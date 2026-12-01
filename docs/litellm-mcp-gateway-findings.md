@@ -157,3 +157,124 @@ x-mcp-gmail-authorization: Bearer <the user's upstream access token>
 - **Model traffic is unchanged.** The same probe (master key, virtual key in `Authorization` and
   `x-litellm-api-key`, a wrong key, no key, a user token on `/chat/completions`, `/v1/models` and
   `/key/info`, a public route) gave byte-identical responses with and without the hook.
+
+## Without `custom_auth`: one virtual key per Nannos user
+
+The hook above returns `None` to hand LiteLLM keys back to LiteLLM, and that only works through
+the `litellm_enterprise` wrapper, which is commercially licensed. This design uses no
+`custom_auth` at all: console-backend (holding the master key) mints one LiteLLM virtual key per
+Nannos user, carrying that user's MCP grant, and Nannos calls the MCP routes with it. Measured on a
+throwaway proxy (stock image, its own Postgres database, same fixtures as above, config with no
+`custom_auth`), on v1.103.0 only: pulling v1.111.1 did not finish within 30 minutes, so it is
+untested.
+
+### 1. The key's grant filters `tools/list` and refuses ungranted calls — yes
+
+```http
+POST /key/generate                      (Authorization: Bearer <master key>)
+{"user_id": "user-a", "models": ["no-default-models"],
+ "object_permission": {"mcp_servers": ["alpha", "beta_tools"],
+                       "mcp_tool_permissions": {"alpha": ["whoami"]}}}
+
+POST /key/generate
+{"user_id": "user-b", "models": ["no-default-models"],
+ "object_permission": {"mcp_servers": ["beta_tools", "locked_delegate", "deleg_openapi"]}}
+```
+
+`object_permission` is not echoed in the `/key/generate` response (it comes back `null`), but it
+is stored and enforced. Calls send the key as `x-litellm-api-key: Bearer <key>` (`Authorization`
+works too).
+
+| key, route | `tools/list` |
+|---|---|
+| A, `/mcp/` | `alpha-whoami`, `beta_tools-beta_echo`, `beta_tools-whoami` |
+| B, `/mcp/` | `beta_tools-beta_echo`, `beta_tools-whoami`, `deleg_openapi-whoami` (`locked_delegate` omitted: no upstream token) |
+| A, `/mcp/alpha` and `/alpha/mcp` | `alpha-whoami` |
+| A, `/mcp/beta_tools` | `beta_tools-beta_echo`, `beta_tools-whoami` |
+| A, `/mcp/locked_delegate` (not granted) | `initialize` 401 `{"detail":"Unauthorized"}` |
+
+Calls by key A: `alpha-whoami` succeeds; `alpha-alpha_secret` →
+`Error: Tool 'alpha_secret' is not allowed for your key/team on server 'alpha'. Contact proxy admin for access.`;
+`locked_delegate-whoami` → `Error: User not allowed to call this tool.`
+
+### 2. Stopping the key from calling models — `models: ["no-default-models"]`, plus `allowed_routes`
+
+| key body (besides `user_id` and `object_permission`) | `/chat/completions` | `/v1/models` | MCP |
+|---|---|---|---|
+| `"models": []` | **200** — an empty list means *all models* | all models | works |
+| `"models": ["no-default-models"]` | 403 `The requested model 'mock-chat' is not available for this API key, …` (`key_model_access_denied`) | 200, empty list | works |
+| `"allowed_routes": ["mcp_inference_routes"]` | 403 `Virtual key is not allowed to call this route. Only allowed to call routes: ['mcp_inference_routes']. Tried to call route: /chat/completions` | 403 (same message) | works |
+| both | 403 (model check) | 403 (route check) | works |
+
+Use both: `no-default-models` denies every model, and `allowed_routes` confines the key to the MCP
+data plane (`mcp_inference_routes` = `/mcp`, `/mcp/...`, `/mcp-rest/tools/{list,call}`,
+`/v1/mcp/tools`, …), so a leaked key cannot reach management or info routes either. Setting
+`allowed_routes` on a key needs a proxy-admin caller, not a licence.
+
+### 3. Updates, user rows, several keys per user
+
+- **`/key/update` takes effect after the key cache expires**, not immediately:
+  `{"key": "<key>", "object_permission": {"mcp_servers": ["beta_tools", "alpha"]}}` became visible
+  after **60.5 s** with the default cache (a narrowing update after 60.7 s), and after **5.1 s /
+  5.4 s** (widen / narrow) with `general_settings.user_api_key_cache_ttl: 5`. Per replica: every
+  proxy replica holds its own in-memory copy. To revoke at once, delete the key instead (below).
+- **A user row without `object_permission` leaves the key's grant alone**, as does no user row at
+  all: `/key/generate` with a `user_id` does **not** create a user row (`/user/info` → 404), and a
+  row made by `/user/new {"user_id": "…"}` (which, note, also mints a key of its own) changed
+  nothing.
+- **A user row *with* `object_permission` narrows every key of that user, immediately.**
+  `/user/update {"user_id": "…", "object_permission": {"mcp_servers": ["alpha"]}}` (which creates
+  the row if missing) cut key A to `alpha-whoami` on the next request; setting
+  `{"mcp_servers": []}` lifted the ceiling again on the next request. It is an intersection: a
+  user ceiling never grants a server the key lacks.
+- **Several keys can share one `user_id`**, each with its own grant. A second key for user A with
+  `{"mcp_servers": ["locked_delegate"]}` listed only `locked_delegate-whoami`, while the first key
+  kept its own list.
+
+### 4. `oauth_delegate` forwarding with the key in `x-litellm-api-key` — works
+
+With key B in `x-litellm-api-key` and `x-mcp-<server>-authorization` per call:
+
+| server | per-server header | result |
+|---|---|---|
+| `locked_delegate` (MCP) | none / `Bearer nope` | `Error: upstream authentication required (HTTP 401)` |
+| `locked_delegate` (MCP) | `Bearer good-token` | upstream received `Authorization: Bearer good-token` |
+| `deleg_openapi` (OpenAPI) | none / `Bearer nope` | `Error: upstream authentication required (HTTP 401)` |
+| `deleg_openapi` (OpenAPI) | `Bearer good-token` | upstream received `Authorization: Bearer good-token` |
+
+The key in `Authorization` (no `x-litellm-api-key`) plus the per-server header also works. A
+plain `Authorization: Bearer <upstream token>` next to `x-litellm-api-key` is forwarded on a
+per-server route (`/mcp/locked_delegate`), but on the aggregated `/mcp` LiteLLM withholds it from
+the listing whenever two delegate servers are in scope, and one call in our runs did not get it
+either. Use the per-server header.
+
+### 5. Rotation — generate a new key, delete the old one
+
+`/key/regenerate` is refused without a licence (HTTP 500, `Regenerating Virtual Keys is an
+Enterprise feature, …`). Generate-then-delete works: the new key listed the same tools; after
+`POST /key/delete {"keys": ["<old key>"]}` the old key got 401 at once (`Authentication Error,
+Invalid proxy server token passed. … Unable to find token in cache or
+LiteLLM_VerificationTokenTable`) while the new one kept working. Deleting is immediate, unlike an
+update.
+
+### 6. Licence checks on this path — none hit
+
+Grepped `premium_user`, `_premium_user_check`, `not_premium_user` and `_license_check` in the
+modules this path runs through (`auth/user_api_key_auth.py`, `auth/auth_checks.py`,
+`auth/route_checks.py`, `management_endpoints/key_management_endpoints.py`,
+`management_endpoints/internal_user_endpoints.py`, and the MCP `server.py`,
+`mcp_server_manager.py`, `auth/user_api_key_auth_mcp.py`, `openapi_to_mcp_generator.py`). The
+gated features are ones this design does not use: external JWT / OAuth2 auth, key `tags` and the
+premium metadata fields (guardrails, policies, logging, …), `model_max_budget`, a model access
+group on a wildcard model, `/key/regenerate`, and the proxy-wide `allowed_routes` /
+`admin_only_routes` in `general_settings` (the per-key `allowed_routes` is not gated). `/user/new`
+checks a user count only against an installed licence's `max_users`; with no licence it never
+refuses. The MCP modules contain no licence checks apart from the JWT bridge and IdP token
+exchange, which are not used here. Every request above succeeded or failed for the reason shown,
+with no licence error.
+
+One thing to know for the licence question: the stock image calls
+`litellm_enterprise`'s `enterprise_custom_auth` on **every** request whenever that package is
+installed (`user_api_key_auth.py`, the `if enterprise_custom_auth is not None` branch), with or
+without `custom_auth` configured; without a hook it returns at once. The per-user-key design does
+not depend on it.
