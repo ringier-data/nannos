@@ -1,6 +1,7 @@
 """LiteLLM adapter: the proxy's upstream-auth tool error → :class:`NeedCredentials`.
 
-LiteLLM (checked against v1.103.0, ``proxy/_experimental/mcp_server/server.py``) turns an
+LiteLLM (checked against v1.103.0 and v1.111.1, ``litellm/proxy/mcp_server/server.py``; before
+v1.111 under ``proxy/_experimental/mcp_server/``) turns an
 upstream 401/403 during an MCP ``tools/call`` into a tool result with ``isError`` set and
 one text block::
 
