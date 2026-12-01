@@ -210,8 +210,9 @@ async def _release_parked_runs(
 ) -> None:
     """A connect completed: answer "approved" for the user's scheduled runs parked on this
     server's sign-in (ADR-0009), as the resume endpoint does when the owner presses the
-    card. Best effort, after the connection is committed: a failure leaves them parked,
-    answerable from their card as before."""
+    card, and switch on the subscriptions held for a connection. Best effort, after the
+    connection is committed: a failure leaves them parked (answerable from their card as
+    before) or held."""
     scheduler = getattr(request.app.state, "scheduler_service", None)
     engine = getattr(request.app.state, "scheduler_engine", None)
     if scheduler is None or engine is None:
@@ -236,6 +237,17 @@ async def _release_parked_runs(
         logger.warning("Could not resume runs of user %s parked on %s", user.id, server, exc_info=True)
     if released:
         logger.info("Resumed %d run(s) of user %s parked on %s", released, user.id, server)
+    # Subscriptions held before a run because this user had not connected a server their
+    # job needs (ADR-0018 pre-flight). Each is re-checked, so one still missing another
+    # server stays held, naming that one.
+    try:
+        switched_on = await scheduler.release_connection_holds(db, user)
+    except Exception:  # noqa: BLE001 — the connection itself has succeeded
+        await db.rollback()
+        logger.warning("Could not release jobs of user %s held for %s", user.id, server, exc_info=True)
+    else:
+        if switched_on:
+            logger.info("Switched on %d job(s) of user %s held for a connection", switched_on, user.id)
 
 
 @router.delete("/{server}", response_model=DisconnectResult)

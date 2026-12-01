@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextvars import ContextVar
 from typing import Any
 
 from ringier_a2a_sdk.tools import (
@@ -31,6 +32,7 @@ from ringier_a2a_sdk.tools import (
     ToolRef,
     UpstreamHeaders,
     build_gateways,
+    call_with_upstream_retry,
     entry_matches,
     no_upstream_headers,
     sanitize_tool_name,
@@ -119,6 +121,13 @@ async def listing_upstream_headers(
     return extra
 
 
+#: The MCP annotations of the tool being called, set by ``LazyMcpTool`` around each call.
+#: The interceptors are bound per server, not per tool, so this is how the single
+#: refresh-and-retry (``call_with_upstream_retry``) learns whether a rejected call is
+#: safe to repeat (``readOnlyHint`` / ``idempotentHint``). Unset: not known safe.
+current_tool_annotations: ContextVar[Mapping[str, Any] | None] = ContextVar("current_tool_annotations", default=None)
+
+
 def gateway_interceptor(
     gateway: ToolGateway,
     server: str | None,
@@ -134,29 +143,52 @@ def gateway_interceptor(
     already on the connection and are not repeated. Without a ``token_source`` (standalone
     execution, a connection already carrying a bearer) the gateway's identity headers are
     left to the connection and only the upstream headers are added.
+
+    A call to a named server goes through ``call_with_upstream_retry``: when the tool
+    server rejects a Nannos-held token, the token is refreshed and the call re-run once
+    where that is safe, else it raises ``NeedCredentialsError(rejected)`` (ADR-0018
+    point 4). Every agent that calls gateway tools (orchestrator, sub-agents, scheduled
+    runs) builds its interceptors here, so they all get it.
     """
 
-    async def _no_token(audience: str) -> str:  # pragma: no cover - guarded below
-        raise RuntimeError("no token source")
-
     async def _inject(request: Any, handler: Any) -> Any:
-        extra: dict[str, str] = {}
+        base: Mapping[str, Any] = request.headers or {}
+        identity: dict[str, str] = {}
         if token_source is not None:
-            extra = await gateway.call_headers(
-                server,
-                token_source,
-                user_ctx=user_ctx,
-                upstream_headers=upstream_headers,
-                include_static=False,
-            )
-        elif upstream_headers is not None and server is not None:
-            # Identity stays whatever the connection carries; never let upstream headers replace it.
-            taken = {k.lower() for k in (request.headers or {})} | {"authorization"}
-            extra = {k: v for k, v in (await upstream_headers(server, user_ctx)).items() if k.lower() not in taken}
-        if not extra:
-            return await handler(request)
-        headers: Mapping[str, Any] = request.headers or {}
-        return await handler(request.override(headers={**headers, **extra}))
+            identity = await gateway.call_headers(server, token_source, user_ctx=user_ctx, include_static=False)
+            # Upstream headers never replace a header the gateway set (static or identity).
+            taken = {k.lower() for k in (*gateway.endpoint(server).headers, *identity)}
+        else:
+            # Identity stays whatever the connection carries.
+            taken = {k.lower() for k in base} | {"authorization"}
+
+        async def _send(extra: Mapping[str, str]) -> Any:
+            if not extra:
+                return await handler(request)
+            return await handler(request.override(headers={**base, **extra}))
+
+        if upstream_headers is None or server is None:
+            return await _send(identity)
+
+        async def _attempt(upstream: Mapping[str, str]) -> Any:
+            extra = dict(identity)
+            for key, value in upstream.items():
+                if key.lower() in taken:
+                    logger.warning("Upstream header %s for server %s ignored: set by the gateway", key, server)
+                    continue
+                extra[key] = value
+            return await _send(extra)
+
+        listed = getattr(request, "name", None)
+        tool = gateway.tool_ref(server, listed).tool if isinstance(listed, str) and listed else None
+        return await call_with_upstream_retry(
+            _attempt,
+            server=server,
+            upstream_headers=upstream_headers,
+            user_ctx=user_ctx,
+            tool=tool,
+            annotations=current_tool_annotations.get(),
+        )
 
     return _inject
 

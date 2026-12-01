@@ -123,6 +123,13 @@ class LiteLLMNeedCredentialsConfig:
             return None
 
 
+def connect_url_for(server: str) -> str | None:
+    """The console's connect link for a Nannos-held ``server`` (its authorize route), from
+    the environment: ``CONSOLE_FRONTEND_URL`` and ``NEED_CREDENTIALS_CONNECT_URL_TEMPLATE``.
+    Whatever gateway serves the server, a Nannos-held connection is made there."""
+    return LiteLLMNeedCredentialsConfig.from_env().connect_url(server)
+
+
 def _build(
     reason: NeedCredentialsReason, server: str | None, tool: str | None, config: LiteLLMNeedCredentialsConfig | None
 ) -> NeedCredentials:

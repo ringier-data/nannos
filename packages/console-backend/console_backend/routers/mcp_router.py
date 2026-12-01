@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from ringier_a2a_sdk.auth.need_credentials import ENVELOPE_KEY, NeedCredentialsError
 from ringier_a2a_sdk.tools import (
     CONSOLE_SERVER,
     GatewayConfigError,
@@ -721,7 +722,18 @@ async def invoke_mcp_tool(
     try:
         # The same call the scheduler makes when it evaluates a watch, so the payload
         # previewed here is the one a condition will actually be evaluated against.
-        call = await call_tool(token, tool_name, body.arguments, timeout=30.0)
+        call = await call_tool(token, tool_name, body.arguments, timeout=30.0, user_ctx=user)
+    except NeedCredentialsError as exc:
+        # The user must connect the tool's server (Nannos-held, ADR-0018): shown as the
+        # tool's own refusal would be, with the connect link, so the dialog needs nothing new.
+        return MCPToolInvokeResponse(
+            tool_name=tool_name,
+            result={ENVELOPE_KEY: exc.need_credentials.model_dump(mode="json", exclude_none=True)},
+            elapsed_ms=0,
+            is_error=True,
+            truncated=False,
+            risk=risk,
+        )
     except ToolNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GatewayTimeout as exc:

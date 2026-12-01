@@ -135,13 +135,63 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   sub-agent discovery and agent-runner's catalogue add the same upstream headers to a
   `tools/list` (`agent_common.core.tool_gateways.listing_upstream_headers`). A listing never
   fails on them: a `NeedCredentialsError` or an unreachable console-backend lists without.
-- **The `nannos` provider.** `agent_common.core.nannos_connections` calls the access-token
-  route with `user_ctx.get(<console-backend audience>)`. It returns
+- **The `nannos` provider.** `ringier_a2a_sdk.tools.nannos_connections.NannosConnectionsProvider`
+  calls the access-token route with `user_ctx.get(<console-backend audience>)`. With several
+  dynamically listed gateways (Gatana next to LiteLLM) it asks the LiteLLM gateway, from the
+  user's cached key listing, whether it serves the server. It returns
   `ToolGateway.upstream_credential_headers(server, token)` (direct:
   `Authorization: Bearer <token>`; LiteLLM: `x-mcp-<name>-authorization`). On a 409 it
   raises `NeedCredentialsError`. It caches per (user `sub`, server) until 60 s before
-  `expires_in`, and does not cache a token of unknown lifetime. The orchestrator and
-  agent-runner install it at startup only when some gateway or server is Nannos-held.
+  `expires_in`, and does not cache a token of unknown lifetime. `refresh(server, user_ctx)`
+  drops the cached token and asks with `force_refresh`. The orchestrator and agent-runner
+  install it at startup (`agent_common.core.nannos_connections.install_from_env`), the voice
+  agent on first use (`voice_agent.tool_gateways.upstream_provider`), each only when some
+  gateway or server is Nannos-held.
+- **console-backend's own calls** (watch checks, the console's tool invoke) use
+  `InProcessConnectionsProvider` (`services/upstream_credentials.py`): the same seam,
+  answered by the connections service in process (audited with console-backend's client id
+  as the caller), installed with `mcp_tool_client.set_upstream_credentials`. `user_ctx` is
+  the user (or user id) the call runs as: the watch's subscriber, the invoking user.
+- **Retry** (`ringier_a2a_sdk.tools.upstream_retry.call_with_upstream_retry`). A call that
+  carried a Nannos-held credential and was rejected — the function runtime's
+  `credentials-rejected`, LiteLLM's `upstream authentication required (HTTP 401)` on an
+  error result, an HTTP 401 from the server itself — is refreshed (`provider.refresh`) and
+  re-run ONCE when that is safe: `credentials-rejected`, or a tool annotated `readOnlyHint`
+  or `idempotentHint`. Otherwise, and when the re-run is rejected too, it raises
+  `NeedCredentialsError(reason=rejected)`; a refresh console-backend refuses raises its own
+  409 (`expired` when the grant is gone). A provider that added no headers (Gatana mode, a
+  shared-key server) leaves the result untouched. Callers: agent-common's
+  `gateway_interceptor` (annotations from the `current_tool_annotations` ContextVar that
+  `LazyMcpTool` sets per call), console-backend's `mcp_tool_client.call_tool` (annotations
+  looked up with a `tools/list` only when a rejection needs them), the voice agent.
+
+## Scheduled-job pre-flight (ADR point 4)
+
+`services/connection_preflight.py`. A job's tools are its watch's `check_tool` and its
+sub-agent's `mcp_tools`; a server counts when its `TOOL_GATEWAYS` holder is `nannos` and it
+is an enabled connection server. Not connected or `expired` is missing.
+
+- Create, subscribe, copy, resume, switch-on, and a `check_tool`/`sub_agent_id` change of an
+  enabled job are refused with `ConnectionRequiredError` (a `ValueError`: a 400 whose detail
+  carries `/api/v1/connections/{server}/authorize`), as ADR-0011 point 6 refuses a user
+  without an offline token.
+- Before each run (`SchedulerEngine._subscriber_connected`) a subscriber missing a
+  connection has the subscription held with `pause_code = awaiting_connection` and
+  `pause_detail = {"server": ...}` (migration 123); the run is recorded failed without
+  counting toward `max_failures`.
+- A completed connect releases the user's `awaiting_connection` holds next to their parked
+  runs (`SchedulerService.release_connection_holds`); each is re-checked, and one still
+  missing another server stays held, naming that one.
+
+## Voice agent
+
+`voice_agent.tool_gateways`. A call's keys on a gateway without an aggregate endpoint (a
+direct server) get an MCP session of their own on that server's endpoint; everything else
+(Gatana servers, names that are not keys) goes through `MCP_GATEWAY_URL` as before. A
+Nannos-held server's session asks the provider per request (`UpstreamCredentialsAuth`) with
+the caller's token exchanged for console-backend by the voice agent, and each call goes
+through `call_with_upstream_retry`. Inbound calls carry no user token, so they reach
+Nannos-held servers without a credential (not built yet, below).
 
 ## Contract 5: the LiteLLM gateway on per-user keys (Amendment 1)
 
@@ -236,8 +286,6 @@ not a shared secret.
 - An admin UI for tool grants (the API is Contract 5).
 - Tools of a server whose upstream wants the user's token to list are not shown to a user
   who has not connected it (LiteLLM lists as the user).
-- The single refresh-and-retry on a rejected token (ADR point 4, "Retry"). The provider
-  can be invalidated per (user, server), and the route takes `force_refresh`, but nothing
-  re-runs a rejected call yet.
-- Nannos-held credentials on console-backend's own tool calls (watch checks, invoke). A
-  watch on a Nannos-held server parks as `not_connected` until this exists.
+- Nannos-held credentials on the voice agent's INBOUND calls: there is no user token to
+  exchange (console-backend mints the gateway bearer from the offline token), and the
+  access-token route deliberately accepts only a user's own exchanged token.

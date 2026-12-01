@@ -7,15 +7,10 @@ import json
 
 import httpx
 import pytest
-from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError, detect_need_credentials
-from ringier_a2a_sdk.tools import build_gateways, no_upstream_headers
 
-from agent_common.core import tool_gateways
-from agent_common.core.nannos_connections import (
-    NannosConnectionsProvider,
-    UpstreamCredentialsError,
-    install_from_env,
-)
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError, detect_need_credentials
+from ringier_a2a_sdk.tools import build_gateways
+from ringier_a2a_sdk.tools.nannos_connections import NannosConnectionsProvider, UpstreamCredentialsError
 
 DIRECT = '[{"slug":"fn","url":"http://fn/mcp"},{"slug":"web","url":"http://web/mcp"}]'
 NANNOS_FN = '[{"name": "direct", "servers": {"fn": "nannos"}}]'
@@ -154,23 +149,44 @@ async def test_without_a_user_there_is_nothing_to_fetch_with():
     assert seen == []
 
 
-def test_install_only_when_a_server_is_nannos_held(monkeypatch):
-    monkeypatch.setattr(tool_gateways, "_default_upstream_headers", None)
-    monkeypatch.setenv("CONSOLE_BACKEND_URL", "http://console-backend")
-    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
-    assert install_from_env() is None
-    assert tool_gateways.default_upstream_headers() is no_upstream_headers
+@pytest.mark.asyncio
+async def test_refresh_drops_the_cached_token_and_forces_a_new_one():
+    tokens = iter(["up-1", "up-2"])
+    provider, seen = _provider(lambda r: httpx.Response(200, json={"access_token": next(tokens), "expires_in": 3600}))
+    user = _User("u")
+    assert await provider("fn", user) == {"Authorization": "Bearer up-1"}
+    assert json.loads(seen[0].content) == {"min_ttl_seconds": 60}
 
-    monkeypatch.setenv("TOOL_GATEWAYS", "gatana,direct")
-    assert install_from_env() is None
+    assert await provider.refresh("fn", user) == {"Authorization": "Bearer up-2"}
+    assert json.loads(seen[1].content) == {"min_ttl_seconds": 60, "force_refresh": True}
+    # The fresh token is the cached one now.
+    assert await provider("fn", user) == {"Authorization": "Bearer up-2"}
+    assert len(seen) == 2
 
-    monkeypatch.setenv("TOOL_GATEWAYS", "[not json")
-    assert install_from_env() is None
 
-    monkeypatch.setenv("TOOL_GATEWAYS", NANNOS_FN)
-    provider = install_from_env()
-    assert isinstance(provider, NannosConnectionsProvider)
-    assert tool_gateways.default_upstream_headers() is provider
+@pytest.mark.asyncio
+async def test_a_refused_refresh_is_need_credentials_and_not_cached():
+    answers = iter(
+        [
+            httpx.Response(200, json={"access_token": "up-1", "expires_in": 3600}),
+            httpx.Response(409, json={"server": "fn", "reason": "expired", "holder": "nannos"}),
+        ]
+    )
+    provider, _ = _provider(lambda r: next(answers))
+    user = _User("u")
+    await provider("fn", user)
+    with pytest.raises(NeedCredentialsError) as exc:
+        await provider.refresh("fn", user)
+    assert exc.value.need_credentials.reason.value == "expired"
+    assert not provider._cache
+
+
+@pytest.mark.asyncio
+async def test_refresh_of_a_server_nannos_does_not_hold_adds_nothing():
+    provider, seen = _provider(_ok())
+    assert await provider.refresh("web", _User("u")) == {}
+    assert seen == []
+    assert provider.holds("fn") and not provider.holds("web")
 
 
 # ------------------------------------------------------------------ the LiteLLM gateway (ADR-0018 Amendment 1)
@@ -229,25 +245,3 @@ async def test_next_to_gatana_the_litellm_server_is_found_through_the_users_key(
     assert await provider("crm-api", _User("u-1")) == {"x-mcp-crm_api-authorization": "Bearer up-crm"}
     assert await provider("gmail", _User("u-1")) == {}
     assert len(seen) == 1
-
-
-@pytest.mark.asyncio
-async def test_listing_carries_upstream_headers_but_never_fails_on_them():
-    async def upstream(server, user_ctx):
-        if server == "unconnected":
-            from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsReason
-
-            raise NeedCredentialsError(
-                NeedCredentials(server=server, reason=NeedCredentialsReason.NOT_CONNECTED, holder="nannos")
-            )
-        if server == "down":
-            raise UpstreamCredentialsError("console-backend down")
-        return {f"x-mcp-{server}-authorization": f"Bearer up-{server}", "x-litellm-api-key": "Bearer hijack"}
-
-    headers = await tool_gateways.listing_upstream_headers(
-        ["a", "unconnected", "down", "a"], upstream, _User("u"), taken={"X-LiteLLM-API-Key": "Bearer sk"}
-    )
-    assert headers == {"x-mcp-a-authorization": "Bearer up-a"}
-    assert await tool_gateways.listing_upstream_headers(["a"], None, _User("u")) == {}
-    # Gatana mode: the default provider adds nothing.
-    assert await tool_gateways.listing_upstream_headers(["a"], no_upstream_headers, _User("u")) == {}

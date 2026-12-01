@@ -38,6 +38,7 @@ from ringier_a2a_sdk.auth.need_credentials import (
     HOLDER_GATEWAY,
     LiteLLMNeedCredentialsConfig,
     NeedCredentials,
+    NeedCredentialsError,
     detect_need_credentials,
 )
 from ringier_a2a_sdk.tools import ToolRef
@@ -193,6 +194,11 @@ def need_credentials_ask(
         found = _need_credentials(output, tool_name, is_error)
     if found is None:
         return None
+    return ask_for(found, tool_name)
+
+
+def ask_for(found: NeedCredentials, tool_name: str) -> dict[str, Any]:
+    """A ``NeedCredentials`` as the ask a parked run carries (see ``need_credentials_ask``)."""
     if found.message:
         description = found.message
     elif found.holder == HOLDER_GATEWAY:
@@ -265,7 +271,14 @@ class WatchEvaluator:
                 )
 
         try:
-            call = await call_tool(token, tool_name, check_args)
+            # As the subscriber: a server whose logins Nannos holds is called with their
+            # upstream token (ADR-0018 point 4). Without it a watch on such a server parked
+            # ``not_connected``, was released on connect and parked again on the next poll.
+            call = await call_tool(token, tool_name, check_args, user_ctx=job.user_id)
+        except NeedCredentialsError as exc:
+            # Not connected, expired, or rejected even after one refresh: the subscriber
+            # must connect, so the run parks on it like any other sign-in ask.
+            return WatchOutcome(condition_met=False, auth_ask=ask_for(exc.need_credentials, tool_name))
         except GatewayError as exc:
             # A failed check is a failed run, not a quiet one: a watch that cannot see
             # its subject must not look like a watch whose condition is false.

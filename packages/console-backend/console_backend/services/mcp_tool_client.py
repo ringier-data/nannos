@@ -25,10 +25,17 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from ringier_a2a_sdk.tools import (
+    UpstreamCredentialsError,
+    UpstreamHeaders,
+    call_with_upstream_retry,
+    no_upstream_headers,
+)
 from ringier_a2a_sdk.utils.http_pool import LazyClient
 
 from ..config import config
 from ..utils.user_token import exchange_for_audience
+from .connection_service import ConnectionService
 from .tool_gateways import ToolRoutingError, ToolTarget, resolve_tool
 
 logger = logging.getLogger(__name__)
@@ -36,6 +43,7 @@ logger = logging.getLogger(__name__)
 #: How long a single tool call may take. The scheduler evaluates jobs concurrently, so a
 #: slow tool delays only its own job, but an unbounded wait would hold a run open.
 DEFAULT_TIMEOUT_SECONDS = 60.0
+
 
 def _console_mcp_url() -> str:
     """This backend's own MCP mount, over loopback.
@@ -217,12 +225,64 @@ def extract_result(rpc_result: dict[str, Any]) -> dict[str, Any]:
     return content_to_result(rpc_result)
 
 
+#: Contract 4 for this backend's own calls: the in-process Nannos-held connections
+#: provider (``services/upstream_credentials.py``), installed at startup. Unset, nothing
+#: is forwarded — a gateway that holds its users' logins (Gatana) needs nothing.
+_upstream_headers: UpstreamHeaders = no_upstream_headers
+
+
+def set_upstream_credentials(provider: UpstreamHeaders | None) -> None:
+    """Install the provider every tool call of this process uses (``None``: none)."""
+    global _upstream_headers
+    _upstream_headers = provider or no_upstream_headers
+
+
+def upstream_credentials() -> UpstreamHeaders:
+    return _upstream_headers
+
+
+async def _post(url: str, headers: dict[str, str], body: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """One JSON-RPC POST; raw ``httpx`` errors escape (the retry reads a 401 off them)."""
+    response = await _client.get().post(
+        url,
+        headers={**headers, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+        json=body,
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    return parse_envelope(response, expect_id=body.get("id"))
+
+
+def _with_upstream(headers: dict[str, str], upstream: dict[str, str], server: str | None) -> dict[str, str]:
+    """``headers`` plus the upstream credential; never replacing a header the gateway set."""
+    merged = dict(headers)
+    taken = {k.lower() for k in headers}
+    for key, value in upstream.items():
+        if key.lower() in taken:
+            logger.warning("Upstream header %s for server %s ignored: set by the gateway", key, server)
+            continue
+        merged[key] = value
+    return merged
+
+
+async def _annotations(url: str, headers: dict[str, str], call_name: str, timeout: float) -> dict[str, Any] | None:
+    """The tool's MCP annotations from a ``tools/list`` on the same endpoint. Asked only
+    when a rejected token makes a re-run's safety the question."""
+    data = await _post(url, headers, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, timeout)
+    for tool in (data.get("result") or {}).get("tools") or []:
+        if isinstance(tool, dict) and tool.get("name") == call_name:
+            annotations = tool.get("annotations")
+            return annotations if isinstance(annotations, dict) else None
+    return None
+
+
 async def call_tool(
     token: str,
     tool_name: str,
     arguments: dict[str, Any] | None = None,
     *,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    user_ctx: Any = None,
 ) -> ToolCallResult:
     """Call one MCP tool and return its response.
 
@@ -230,7 +290,12 @@ async def call_tool(
     `"<server>/<tool>"` key by the gateway serving that server (see
     `services/tool_gateways.py`) — and `token` must come from `token_for`.
 
+    `user_ctx` is the user the call runs as (a `User` or a user id). With it, a server
+    whose logins Nannos holds is called with the user's upstream token, refreshed and
+    re-run once when the server rejects it (ADR-0018 point 4).
+
     Raises:
+        NeedCredentialsError: the user must connect the tool's server (again).
         ToolNotFound: the server rejected the tool name.
         GatewayTimeout: the tool did not answer within `timeout`.
         GatewayError: the server was unreachable or errored.
@@ -240,33 +305,49 @@ async def call_tool(
     except ToolRoutingError as exc:
         raise ToolNotFound(str(exc)) from exc
     url, auth = await _headers_for(target, token)
+    body = {
+        "jsonrpc": "2.0",
+        "id": _CALL_ID,
+        "method": "tools/call",
+        "params": {"name": target.call_name, "arguments": arguments or {}},
+    }
     started = time.perf_counter()
+
+    async def attempt(upstream: dict[str, str]) -> dict[str, Any]:
+        return await _post(url, _with_upstream(auth, upstream, target.server), body, timeout)
+
     try:
-        response = await _client.get().post(
-            url,
-            headers={
-                **auth,
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-            },
-            json={
-                "jsonrpc": "2.0",
-                "id": _CALL_ID,
-                "method": "tools/call",
-                "params": {"name": target.call_name, "arguments": arguments or {}},
-            },
-            timeout=timeout,
-        )
-        response.raise_for_status()
-        data = parse_envelope(response, expect_id=_CALL_ID)
+        if target.server is None or target.is_console or user_ctx is None:
+            data = await attempt({})
+        else:
+            server = target.server
+
+            async def lookup() -> dict[str, Any] | None:
+                return await _annotations(
+                    url,
+                    _with_upstream(auth, await _upstream_headers(server, user_ctx), server),
+                    target.call_name,
+                    timeout,
+                )
+
+            data = await call_with_upstream_retry(
+                attempt,
+                server=server,
+                upstream_headers=_upstream_headers,
+                user_ctx=user_ctx,
+                tool=target.ref.tool if target.ref is not None else None,
+                annotations=lookup,
+                result_of=_rpc_outcome,
+                connect_url=ConnectionService.connect_url(server),
+            )
     except httpx.TimeoutException as exc:
         raise GatewayTimeout(f"'{tool_name}' did not respond within {timeout:.0f}s") from exc
     except httpx.HTTPStatusError as exc:
-        raise GatewayError(
-            f"{url} returned HTTP {exc.response.status_code} for '{tool_name}'"
-        ) from exc
+        raise GatewayError(f"{url} returned HTTP {exc.response.status_code} for '{tool_name}'") from exc
     except httpx.RequestError as exc:
         raise GatewayError(f"Cannot reach {url}: {type(exc).__name__}") from exc
+    except UpstreamCredentialsError as exc:
+        raise GatewayError(str(exc)) from exc
 
     elapsed_ms = int((time.perf_counter() - started) * 1000)
 
@@ -287,3 +368,11 @@ async def call_tool(
         elapsed_ms=elapsed_ms,
         is_error=bool(rpc_result.get("isError")),
     )
+
+
+def _rpc_outcome(data: dict[str, Any]) -> tuple[Any, bool]:
+    """A JSON-RPC reply as ``(content, is_error)`` for the rejection check."""
+    rpc_result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(rpc_result, dict):
+        return None, False
+    return rpc_result.get("content"), bool(rpc_result.get("isError"))

@@ -493,7 +493,14 @@ class ScheduledJobRepository(AuditedRepository):
         ``enabled`` (see ``_SubscriptionRepository.update``)."""
         await self._subs.update(db=db, actor=actor, entity_id=subscription_id, fields=fields)
 
-    async def recode_stop(self, db: AsyncSession, actor: User, subscription_id: int, code: PauseCode) -> bool:
+    async def recode_stop(
+        self,
+        db: AsyncSession,
+        actor: User,
+        subscription_id: int,
+        code: PauseCode,
+        detail: dict[str, Any] | None = None,
+    ) -> bool:
         """Rewrite why a switched-off subscription is off, only while it still is.
 
         For a release that finds a held row cannot be switched on after all. It read the
@@ -504,11 +511,16 @@ class ScheduledJobRepository(AuditedRepository):
         result = await db.execute(
             text("""
                 UPDATE scheduled_job_subscriptions
-                SET pause_code = :code, pause_detail = NULL, updated_at = :now
+                SET pause_code = :code, pause_detail = CAST(:detail AS jsonb), updated_at = :now
                 WHERE id = :id AND NOT enabled
                 RETURNING id
             """),
-            {"id": subscription_id, "code": code.value, "now": datetime.now(timezone.utc)},
+            {
+                "id": subscription_id,
+                "code": code.value,
+                "detail": json.dumps(detail) if detail is not None else None,
+                "now": datetime.now(timezone.utc),
+            },
         )
         if result.first() is None:
             return False
@@ -518,7 +530,7 @@ class ScheduledJobRepository(AuditedRepository):
             entity_type=AuditEntityType.SCHEDULED_JOB_SUBSCRIPTION,
             entity_id=str(subscription_id),
             action=AuditAction.UPDATE,
-            changes={"after": {"pause_code": code.value}},
+            changes={"after": {"pause_code": code.value, **({"pause_detail": detail} if detail else {})}},
         )
         return True
 

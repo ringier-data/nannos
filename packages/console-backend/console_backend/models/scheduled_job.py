@@ -129,6 +129,9 @@ class PauseCode(str, Enum):
     #: A client reported no recipient for a subscriber Nannos cannot judge. Nothing the
     #: backend sees releases it: the subscriber switches the job back on.
     UNDELIVERED = "undelivered"
+    #: The job uses a server whose logins Nannos holds, and the subscriber has not
+    #: connected it (detail: ``server``). Connecting it releases the hold (ADR-0018).
+    AWAITING_CONNECTION = "awaiting_connection"
     #: A reason written as free text before codes existed (detail: ``text``).
     LEGACY = "legacy"
 
@@ -162,6 +165,9 @@ _PAUSE_TEXT: dict[PauseCode, str] = {
     PauseCode.UNDELIVERED: (
         "Nannos couldn't reach you on this job's delivery channel. Message Nannos there once, "
         "then switch the job back on, or change the job's delivery"
+    ),
+    PauseCode.AWAITING_CONNECTION: (
+        "Waiting for you to connect your {server} account in Nannos; the job switches back on once you do"
     ),
     PauseCode.LEGACY: "{text}",
 }

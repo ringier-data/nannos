@@ -45,7 +45,9 @@ from .services.audit_service import AuditService
 from .services.broker_service import BrokerService
 from .services.connection_crypto import KmsEnvelopeCrypto
 from .services.connection_oauth import UpstreamOAuthClient
+from .services.connection_preflight import ConnectionPreflight
 from .services.connection_service import ConnectionService
+from .services.mcp_tool_client import set_upstream_credentials
 from .services.bug_report_service import BugReportService
 from .services.catalog_service import CatalogService
 from .services.conversation_service import ConversationService
@@ -65,6 +67,7 @@ from .services.model_gateway_service import ModelGatewayService
 from .services.rate_card_service import RateCardService
 from .services.scheduler_engine import SchedulerEngine
 from .services.scheduler_service import SchedulerService
+from .services.upstream_credentials import InProcessConnectionsProvider
 from .services.scheduler_token_service import SchedulerTokenService
 from .services.scim_service import ScimGroupService, ScimUserService
 from .services.scim_token_service import ScimTokenService
@@ -422,6 +425,15 @@ async def initialize_services(app: "FastAPI") -> None:
     )
     # A deleted user's connections are revoked and deleted with the account.
     app.state.user_service.set_connection_service(app.state.connection_service)
+    # This backend's own tool calls (watch checks, the console's tool invoke) carry a
+    # Nannos-held connection from that service directly, not over HTTP to itself.
+    app.state.upstream_credentials = InProcessConnectionsProvider(
+        connection_service=app.state.connection_service,
+        session_factory=get_async_session_factory(),
+        user_service=app.state.user_service,
+    )
+    if config.connections.enabled:
+        set_upstream_credentials(app.state.upstream_credentials)
 
     # Nannos-owned tool access (ADR-0018 point 5) projected onto a LiteLLM key per user
     # (Amendment 1): group grants, the keys' lifecycle, the projector. The grants are admin
@@ -467,6 +479,10 @@ async def initialize_services(app: "FastAPI") -> None:
     # The other direction of the same pair: the service tells a newly auto-subscribed
     # member where their results will land, and the engine owns that dispatch (ADR-0010).
     app.state.scheduler_service.set_notice_sender(app.state.scheduler_engine.send_plain_notice)
+    # Pre-flight for Nannos-held connections (ADR-0018 point 4): a job is refused, and a
+    # run held, while its subscriber has not connected a server its tools need.
+    app.state.scheduler_service.set_connection_preflight(ConnectionPreflight())
+    app.state.scheduler_engine.set_connection_check(app.state.scheduler_service.missing_connections)
 
     # Initialize playbook service (connects to docstore database)
     from .db.docstore import get_docstore_session_factory

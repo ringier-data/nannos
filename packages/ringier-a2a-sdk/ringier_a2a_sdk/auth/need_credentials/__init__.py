@@ -7,7 +7,7 @@ Provider adapters (``gatana``, ``litellm``, ``nannos``) live in their own module
 
 from .detect import ALL_PROVIDERS, content_to_text, detect_need_credentials
 from .gatana import ERROR_CODE as GATANA_ERROR_CODE
-from .litellm import LiteLLMNeedCredentialsConfig
+from .litellm import LiteLLMNeedCredentialsConfig, connect_url_for
 from .model import (
     ENVELOPE_KEY,
     HOLDER_GATEWAY,
@@ -28,6 +28,7 @@ __all__ = [
     "NeedCredentials",
     "NeedCredentialsError",
     "NeedCredentialsReason",
+    "connect_url_for",
     "content_to_text",
     "detect_need_credentials",
     "from_access_token_conflict",

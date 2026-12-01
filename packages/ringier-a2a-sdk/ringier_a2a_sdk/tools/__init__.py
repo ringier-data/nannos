@@ -28,6 +28,7 @@ from .gateway import (
     parse_litellm_server_names,
     parse_tool_gateways,
 )
+from .nannos_connections import NannosConnectionsProvider, UpstreamCredentialsError
 from .tool_ref import (
     CONSOLE_SERVER,
     CONSOLE_TOOL_PREFIXES,
@@ -41,6 +42,7 @@ from .tool_ref import (
     sanitize_tool_name,
     split_prefixed_name,
 )
+from .upstream_retry import Rejection, call_with_upstream_retry, may_rerun, rejection_in_error, rejection_in_result
 
 __all__ = [
     "CONSOLE_SERVER",
@@ -60,24 +62,31 @@ __all__ = [
     "LiteLLMServerNames",
     "LiteLLMUserAccess",
     "McpEndpoint",
+    "NannosConnectionsProvider",
+    "Rejection",
     "ServerListing",
     "TokenSource",
     "ToolGateway",
     "ToolRef",
+    "UpstreamCredentialsError",
     "UpstreamHeaders",
     "build_gateways",
     "build_gateways_from_env",
+    "call_with_upstream_retry",
     "console_backend_key_source",
     "default_litellm_server_name",
     "entry_matches",
     "gateway_spec_from_env",
     "is_console_tool_name",
     "is_tool_key",
+    "may_rerun",
     "no_upstream_headers",
     "normalize_tool_entry",
     "parse_direct_servers",
     "parse_litellm_server_names",
     "parse_tool_gateways",
+    "rejection_in_error",
+    "rejection_in_result",
     "sanitize_tool_name",
     "split_prefixed_name",
 ]
