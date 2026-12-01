@@ -24,7 +24,10 @@ RUN find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true && 
 # Copy shared SDK from named build context
 COPY --from=ringier-a2a-sdk . ../ringier-a2a-sdk
 COPY --from=object-storage . ../object-storage
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
+# Gatana packages are an optional extra (ADR-0018). Installed by default; build with
+# --build-arg GATANA_EXTRA= for an image without them.
+ARG GATANA_EXTRA=gatana
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev ${GATANA_EXTRA:+--extra ${GATANA_EXTRA}}
 RUN uv pip install validators
 
 # --- API runtime (no LibreOffice/poppler — lighter image for console-backend) ---

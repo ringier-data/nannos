@@ -48,8 +48,15 @@ dependencies = [
     "langchain-core>=0.3.0",
     "langchain-aws",
     "langsmith>=0.4.37",
-    "gatana-client===1.1.4",
     "cel-python>=0.5.0",
+]
+
+[project.optional-dependencies]
+# Gatana's admin API, imported only by the outbound-SCIM team/server access sync when an
+# endpoint is flagged as the MCP gateway (ADR-0018). The image installs it by default
+# (Dockerfile build arg GATANA_EXTRA).
+gatana = [
+    "gatana-client===1.1.4",
 ]
 
 [tool.setuptools.packages.find]

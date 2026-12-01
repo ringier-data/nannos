@@ -66,11 +66,14 @@ docstore = [
     # Semantic chunking (used by IndexingStoreBackend)
     "nltk>=3.9.0",
 ]
+# The Gatana sandbox provider (SANDBOX_PROVIDER=gatana). Not part of "all": a deployment
+# without Gatana needs none of its packages (ADR-0018 point 7); services that ship it
+# install their own "gatana" extra.
 sandbox-gatana = [
     "gatana-langchain>=0.1.0",
 ]
 all = [
-    "agent-common[openai,google,anthropic,foundry,docstore,sandbox-gatana]",
+    "agent-common[openai,google,anthropic,foundry,docstore]",
 ]
 
 [build-system]

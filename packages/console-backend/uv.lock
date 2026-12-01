@@ -734,7 +734,6 @@ dependencies = [
     { name = "croniter" },
     { name = "cryptography" },
     { name = "fastapi-mcp" },
-    { name = "gatana-client" },
     { name = "google-api-python-client" },
     { name = "google-auth" },
     { name = "google-genai" },
@@ -767,6 +766,11 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "uuid6" },
     { name = "uvicorn" },
+]
+
+[package.optional-dependencies]
+gatana = [
+    { name = "gatana-client" },
 ]
 
 [package.dev-dependencies]
@@ -804,7 +808,7 @@ requires-dist = [
     { name = "croniter", specifier = ">=2.0.0" },
     { name = "cryptography", specifier = ">=42.0.0" },
     { name = "fastapi-mcp", specifier = ">=0.4.0,<0.5" },
-    { name = "gatana-client", specifier = "===1.1.4" },
+    { name = "gatana-client", marker = "extra == 'gatana'", specifier = "===1.1.4" },
     { name = "google-api-python-client", specifier = ">=2.100.0" },
     { name = "google-auth", specifier = ">=2.25.0" },
     { name = "google-genai", specifier = ">=1.0.0" },
@@ -838,6 +842,7 @@ requires-dist = [
     { name = "uuid6", specifier = ">=2024.7.10" },
     { name = "uvicorn", specifier = ">=0.34.0" },
 ]
+provides-extras = ["gatana"]
 
 [package.metadata.requires-dev]
 dev = [

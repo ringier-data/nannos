@@ -43,8 +43,14 @@ dependencies = [
     "psycopg-binary>=3.2.0",
     "psycopg-pool>=3.2.0",
     "python-json-logger>=3.2.0,<4",
-    "gatana-langchain>=0.1.0",
     "sqlalchemy[asyncio]>=2.0",
+]
+
+[project.optional-dependencies]
+# The Gatana sandbox provider, imported only when SANDBOX_PROVIDER=gatana (ADR-0018 point 7).
+# The image installs it by default (Dockerfile build arg GATANA_EXTRA).
+gatana = [
+    "agent-common[sandbox-gatana]>=0.1.0",
 ]
 
 [dependency-groups]
