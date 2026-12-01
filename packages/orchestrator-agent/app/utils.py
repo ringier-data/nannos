@@ -284,6 +284,10 @@ def build_runtime_context(
         # Web search (console-backend MCP tool). Auto-included so the orchestrator can ground
         # answers; sub-agents opt in via their MCP-tools whitelist.
         "console_web_search",
+        # Structured search + question-focused fetch. Listed by console-backend only when the
+        # deployment enables web grounding, so naming them here adds nothing otherwise.
+        "console_web_query",
+        "console_web_fetch",
     }
     if "voice-agent" in subagent_registry:
         # Exact tool names for a voice-agent call's mcp_tools (see above).

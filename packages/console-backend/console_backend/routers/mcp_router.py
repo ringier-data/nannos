@@ -285,6 +285,11 @@ def _get_console_mcp_tools(request: Request, user: User | None = None) -> list[M
         "console_set_bug_report_external_link",
     }
 
+    from ..config import config
+    from ..services.web_grounding import hidden_console_tools
+
+    hidden_by_config = hidden_console_tools(config.web_grounding)
+
     has_triage = False
     if user is not None:
         has_triage = (
@@ -309,6 +314,9 @@ def _get_console_mcp_tools(request: Request, user: User | None = None) -> list[M
             continue
         name = operation_id or route.name or ""
         if not name:
+            continue
+        # Hide tools this deployment switched off (web grounding)
+        if name in hidden_by_config:
             continue
         # Hide triage-only tools from users without triage capability
         if name in triage_only_tools and not has_triage:

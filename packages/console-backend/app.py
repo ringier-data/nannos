@@ -99,6 +99,7 @@ from console_backend.routers.sub_agent_router import router as sub_agent_router
 from console_backend.routers.tool_risk_router import router as tool_risk_router
 from console_backend.routers.usage_router import router as usage_router
 from console_backend.routers.voice_agent_router import router as voice_agent_router
+from console_backend.routers.web_grounding_mcp_tools import router as web_grounding_mcp_router
 from console_backend.routers.web_search_mcp_tools import router as web_search_mcp_router
 from console_backend.service_instances import cleanup_services, initialize_services
 from console_backend.services.conversation_service import ConversationService
@@ -511,6 +512,8 @@ app.include_router(bug_report_mcp_router)
 app.include_router(bug_report_router)
 # web_search MCP tool (console_web_search) — must be registered before FastApiMCP below.
 app.include_router(web_search_mcp_router)
+# Web grounding MCP tools (console_web_query / console_web_fetch), hidden unless enabled.
+app.include_router(web_grounding_mcp_router)
 app.include_router(feedback_router)
 app.include_router(playbook_router)
 app.include_router(skills_registry_router)
@@ -554,7 +557,11 @@ _TRIAGE_ONLY_MCP_TOOLS = {
 @mcp.server.list_tools()
 async def _handle_list_tools() -> list:
     """Return MCP tools, hiding triage-only tools from users without triage capability."""
-    all_tools = mcp.tools
+    from console_backend.config import config as app_config
+    from console_backend.services.web_grounding import hidden_console_tools
+
+    hidden = hidden_console_tools(app_config.web_grounding)
+    all_tools = [t for t in mcp.tools if t.name not in hidden]
     try:
         ctx = mcp.server.request_context
         http_request = getattr(ctx, "request", None)

@@ -592,6 +592,35 @@ def test_provider_uses_explicit_custom_llm_provider_when_present():
     assert rec["provider"] == "anthropic"
 
 
+def test_unified_search_call_is_billed_one_request():
+    """/v1/search/{tool} carries no token usage; without its own unit the record was dropped,
+    so web-search spend never reached the usage rows. Shape as captured from v1.111.1."""
+
+    class _SearchResponse:  # a SearchResponse has results, no usage
+        results = [{"title": "t", "url": "https://example.com"}]
+
+    kwargs = {
+        "call_type": "asearch",
+        "model": "searxng/search",
+        "custom_llm_provider": "searxng",
+        "input": ["musterkasse ceo", "musterkasse prämien"],
+        "litellm_params": {
+            "metadata": {"model_group": "web-search", "spend_logs_metadata": {"user_sub": "u1", "conversation_id": "c1"}}
+        },
+    }
+    rec = cl._build_record(kwargs, _SearchResponse())
+    assert rec is not None
+    assert rec["billing_unit_breakdown"] == {"search_requests": 1}
+    assert rec["model_name"] == "web-search"
+    assert rec["provider"] == "searxng"
+    assert rec["user_sub"] == "u1" and rec["conversation_id"] == "c1"
+
+
+def test_unattributed_search_call_is_skipped():
+    kwargs = {"call_type": "search", "model": "brave/search", "litellm_params": {"metadata": {}}}
+    assert cl._build_record(kwargs, object()) is None
+
+
 def test_estimate_counts_pretokenized_integer_input():
     # Pre-tokenized embedding input (list of token ids) counts one token per id, never $0.
     assert cl._estimate_text_token_units({"input": [[1, 2, 3, 4], [5, 6]]}) == 6

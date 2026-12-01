@@ -512,6 +512,58 @@ class FrontDoorConfig(BaseModel):
     )
 
 
+def _env_bool(name: str, default: str) -> bool:
+    return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+class WebGroundingConfig(BaseModel):
+    """Structured web search + question-focused fetch (``console_web_query`` /
+    ``console_web_fetch``, services/web_grounding). Off by default; ``console_web_search``
+    (the grounded-model search) is unaffected unless ``hide_legacy_search`` is set.
+
+    The search provider is chosen per deployment, like the other gateway features
+    (ADR-0018): ``litellm`` = the model gateway's ``/v1/search/{tool}`` (backend and its key
+    in the gateway's ``search_tools`` config), ``searxng`` = a self-hosted SearXNG.
+    """
+
+    enabled: bool = Field(default_factory=lambda: _env_bool("WEB_GROUNDING_ENABLED", "false"))
+    #: Hide ``console_web_search`` from tool listings while the new tools are on, so an agent
+    #: is not offered two search tools. The endpoint keeps answering stored whitelists.
+    hide_legacy_search: bool = Field(default_factory=lambda: _env_bool("WEB_GROUNDING_HIDE_LEGACY_SEARCH", "false"))
+    search_provider: str = Field(default_factory=lambda: os.getenv("WEB_SEARCH_PROVIDER", "litellm").strip().lower())
+    #: ``search_tool_name`` in the gateway's ``search_tools`` config.
+    search_tool: str = Field(default_factory=lambda: os.getenv("WEB_SEARCH_TOOL", "web-search"))
+    #: The backend behind that tool (``brave``, ``perplexity``, ``exa_ai``, ``tavily``,
+    #: ``searxng``, ``you_com``, …), so freshness/language map to the backend's own params.
+    #: Empty = read it from the gateway's ``GET /v1/search/tools``.
+    search_backend: str = Field(default_factory=lambda: os.getenv("WEB_SEARCH_BACKEND", "").strip().lower())
+    searxng_url: str = Field(default_factory=lambda: os.getenv("WEB_SEARCH_SEARXNG_URL", "http://searxng:8080"))
+    max_queries: int = Field(default_factory=lambda: int(os.getenv("WEB_SEARCH_MAX_QUERIES", "5")))
+    max_results_per_query: int = Field(default_factory=lambda: int(os.getenv("WEB_SEARCH_MAX_RESULTS", "8")))
+    #: Search results are cached per (query, filters) this long. 0 disables; set 0 for a
+    #: backend whose terms forbid storing results.
+    search_cache_ttl_seconds: int = Field(default_factory=lambda: int(os.getenv("WEB_SEARCH_CACHE_TTL_SECONDS", "600")))
+
+    fetch_max_urls: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_MAX_URLS", "8")))
+    fetch_timeout_seconds: float = Field(default_factory=lambda: float(os.getenv("WEB_FETCH_TIMEOUT_SECONDS", "8")))
+    fetch_max_bytes: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_MAX_BYTES", "5000000")))
+    fetch_default_chars: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_DEFAULT_CHARS", "2500")))
+    fetch_respect_robots: bool = Field(default_factory=lambda: _env_bool("WEB_FETCH_RESPECT_ROBOTS", "true"))
+    fetch_cache_ttl_seconds: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_CACHE_TTL_SECONDS", "900")))
+    fetch_user_agent: str = Field(
+        default_factory=lambda: os.getenv(
+            "WEB_FETCH_USER_AGENT",
+            "Mozilla/5.0 (compatible; Nannos-User/1.0; +https://github.com/ringier-data/nannos)",
+        )
+    )
+    #: Product token matched against robots.txt ``User-agent`` lines.
+    fetch_robots_token: str = Field(default_factory=lambda: os.getenv("WEB_FETCH_ROBOTS_TOKEN", "Nannos-User"))
+    #: ``bm25`` (default, free) or ``embeddings`` (re-rank with the gateway's embedding model).
+    fetch_rerank: str = Field(default_factory=lambda: os.getenv("WEB_FETCH_RERANK", "bm25").strip().lower())
+    #: Embedding alias for the re-rank; empty = the admin's default ``embedding`` model.
+    fetch_embedding_model: str = Field(default_factory=lambda: os.getenv("WEB_FETCH_EMBEDDING_MODEL", ""))
+
+
 class Config(BaseModel):
     """Application configuration."""
 
@@ -582,6 +634,7 @@ class Config(BaseModel):
     catalog: CatalogConfig = Field(default_factory=CatalogConfig)
     frontend: FrontendConfig = Field(default_factory=FrontendConfig)
     skills_registry: SkillsRegistryConfig = Field(default_factory=SkillsRegistryConfig)
+    web_grounding: WebGroundingConfig = Field(default_factory=WebGroundingConfig)
 
     def is_local(self) -> bool:
         return self.environment == "local"

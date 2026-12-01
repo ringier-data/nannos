@@ -9830,6 +9830,183 @@ export type VoiceUsageReport = {
 };
 
 /**
+ * WebFetchRequest
+ */
+export type WebFetchRequest = {
+    /**
+     * Urls
+     *
+     * Pages to read, fetched in parallel (from search results).
+     */
+    urls: Array<string>;
+    /**
+     * Question
+     *
+     * What you need from these pages. Only the passages that answer it are returned.
+     */
+    question: string;
+    /**
+     * Max Chars Per Url
+     *
+     * Character budget per page for the returned passages (default 2500).
+     */
+    max_chars_per_url?: number | null;
+};
+
+/**
+ * WebFetchResponse
+ */
+export type WebFetchResponse = {
+    /**
+     * Pages
+     */
+    pages?: Array<WebPage>;
+    /**
+     * Note
+     */
+    note?: string | null;
+};
+
+/**
+ * WebPage
+ */
+export type WebPage = {
+    /**
+     * Url
+     */
+    url: string;
+    status: StatusEnum;
+    /**
+     * Final Url
+     */
+    final_url?: string | null;
+    /**
+     * Title
+     */
+    title?: string | null;
+    /**
+     * Date
+     */
+    date?: string | null;
+    /**
+     * Passages
+     */
+    passages?: Array<string>;
+    /**
+     * Note
+     */
+    note?: string | null;
+};
+
+/**
+ * WebQueryRequest
+ */
+export type WebQueryRequest = {
+    /**
+     * Queries
+     *
+     * One or more short keyword queries, run in parallel. Put every query the task needs in ONE call (e.g. one per client or per angle), not one call per query.
+     */
+    queries: Array<string>;
+    /**
+     * Freshness
+     *
+     * Only results published within this window (dated results outside it are dropped).
+     */
+    freshness?: _0Enum6 | null;
+    /**
+     * Country
+     *
+     * ISO country code to bias results, e.g. 'CH'.
+     */
+    country?: string | null;
+    /**
+     * Language
+     *
+     * ISO language code of the results, e.g. 'de'.
+     */
+    language?: string | null;
+    /**
+     * Sites
+     *
+     * Restrict to these domains, e.g. ['nzz.ch'].
+     */
+    sites?: Array<string>;
+    /**
+     * News
+     *
+     * Prefer news sources (where the search provider has a news vertical).
+     */
+    news?: boolean;
+    /**
+     * Max Results
+     *
+     * Results per query.
+     */
+    max_results?: number;
+};
+
+/**
+ * WebQueryResponse
+ */
+export type WebQueryResponse = {
+    /**
+     * Results
+     */
+    results?: Array<WebResult>;
+    /**
+     * Undated
+     */
+    undated?: number;
+    /**
+     * Dropped Outside Window
+     */
+    dropped_outside_window?: number;
+    /**
+     * Errors
+     */
+    errors?: {
+        [key: string]: string;
+    };
+    /**
+     * Note
+     */
+    note?: string | null;
+};
+
+/**
+ * WebResult
+ */
+export type WebResult = {
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Date
+     *
+     * Publication (or last-update) date, YYYY-MM-DD; null when unknown.
+     */
+    date?: string | null;
+    /**
+     * Snippet
+     */
+    snippet: string;
+    /**
+     * Queries
+     */
+    queries: Array<string>;
+};
+
+/**
  * WebSearchConfig
  *
  * Fully-resolved Web Search picker state — the single backend-owned source of which model
@@ -10181,6 +10358,13 @@ export type HolderEnum = 'gateway' | 'nannos';
  * Operation
  */
 export type OperationEnum = 'set' | 'add' | 'remove';
+
+/**
+ * Status
+ */
+export type StatusEnum = 'ok' | 'blocked' | 'robots' | 'unsupported' | 'error' | 'timeout' | 'empty';
+
+export type _0Enum6 = 'day' | 'week' | 'month' | 'year';
 
 /**
  * ScheduledJob
@@ -18495,6 +18679,56 @@ export type ConsoleWebSearchResponses = {
 };
 
 export type ConsoleWebSearchResponse = ConsoleWebSearchResponses[keyof ConsoleWebSearchResponses];
+
+export type ConsoleWebQueryData = {
+    body: WebQueryRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/web-grounding/mcp-query';
+};
+
+export type ConsoleWebQueryErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ConsoleWebQueryError = ConsoleWebQueryErrors[keyof ConsoleWebQueryErrors];
+
+export type ConsoleWebQueryResponses = {
+    /**
+     * Successful Response
+     */
+    200: WebQueryResponse;
+};
+
+export type ConsoleWebQueryResponse = ConsoleWebQueryResponses[keyof ConsoleWebQueryResponses];
+
+export type ConsoleWebFetchData = {
+    body: WebFetchRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/web-grounding/mcp-fetch';
+};
+
+export type ConsoleWebFetchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ConsoleWebFetchError = ConsoleWebFetchErrors[keyof ConsoleWebFetchErrors];
+
+export type ConsoleWebFetchResponses = {
+    /**
+     * Successful Response
+     */
+    200: WebFetchResponse;
+};
+
+export type ConsoleWebFetchResponse = ConsoleWebFetchResponses[keyof ConsoleWebFetchResponses];
 
 export type DeleteFeedbackApiV1ConversationsConversationIdMessagesMessageIdFeedbackDeleteData = {
     body?: never;

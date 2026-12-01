@@ -531,6 +531,19 @@ def _build_record(kwargs: dict, response_obj) -> dict | None:
             model_name,
         )
 
+    if kwargs.get("call_type") in _SEARCH_CALL_TYPES:
+        # The unified search API (/v1/search/{tool}) has no token usage. Without this branch
+        # the empty breakdown below drops every search, so search spend never reached the
+        # usage records. One call is one provider request: a list query is joined (SearXNG)
+        # or sent as one batched request (Perplexity bills it once), so the unit is the call,
+        # priced per request on the search tool's rate card (model_group = search tool name).
+        return {
+            **_attribution_fields(user_sub, attribution),
+            "provider": provider or litellm_params.get("search_provider"),
+            "model_name": model_name,
+            "billing_unit_breakdown": {"search_requests": 1},
+        }
+
     usage = _as_dict(getattr(response_obj, "usage", None))
     breakdown = _billing_unit_breakdown(usage)
     # Multimodal embeddings report 0 tokens (Vertex), so bill images explicitly.
@@ -562,10 +575,19 @@ def _build_record(kwargs: dict, response_obj) -> dict | None:
         return None
 
     return {
-        "user_sub": user_sub,
+        **_attribution_fields(user_sub, attribution),
         "provider": provider,
         "model_name": model_name,
         "billing_unit_breakdown": breakdown,
+    }
+
+
+_SEARCH_CALL_TYPES = frozenset({"search", "asearch"})
+
+
+def _attribution_fields(user_sub: str, attribution: dict) -> dict:
+    return {
+        "user_sub": user_sub,
         "conversation_id": attribution.get("conversation_id"),
         "sub_agent_id": attribution.get("sub_agent_id"),
         "scheduled_job_id": attribution.get("scheduled_job_id"),

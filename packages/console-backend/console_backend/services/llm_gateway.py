@@ -355,3 +355,35 @@ async def gateway_web_search(
     # Tolerate an empty choices array (content-filter/moderation can map to a 2xx with no
     # choice) — fall through to an empty answer + no citations rather than IndexError.
     return _first_message(resp_json).get("content") or "", _extract_citations(resp_json)
+
+
+def gateway_client() -> httpx.AsyncClient:
+    """The pooled console-backend → gateway client, for callers that build their own request
+    (the web-grounding search provider)."""
+    return _client.get()
+
+
+def gateway_headers(metadata: dict | None = None) -> dict[str, str]:
+    """Auth + attribution headers for a console-backend → gateway call (see `_gateway_headers`)."""
+    return _gateway_headers(metadata)
+
+
+def gateway_base_url() -> str:
+    return config.model_gateway.url.rstrip("/")
+
+
+async def gateway_embed(
+    texts: list[str], *, model: str, metadata: dict | None = None, timeout: float = 20.0
+) -> list[list[float]]:
+    """Embeddings for ``texts`` (one call, order kept) through the gateway's ``/v1/embeddings``."""
+    resp = await _client.get().post(
+        f"{gateway_base_url()}/v1/embeddings",
+        headers=_gateway_headers(metadata),
+        json={"model": model, "input": texts},
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    data = sorted(resp.json().get("data") or [], key=lambda d: d.get("index", 0))
+    if len(data) != len(texts):
+        raise ValueError(f"embeddings: expected {len(texts)} vectors, got {len(data)}")
+    return [d["embedding"] for d in data]
