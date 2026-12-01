@@ -3,13 +3,17 @@
 A call's ``mcp_tools`` name stored keys (``"<server>/<tool>"``). Where each is served is
 the deployment's ``TOOL_GATEWAYS`` (:func:`ringier_a2a_sdk.tools.build_gateways_from_env`):
 
-* a server on a gateway WITHOUT an aggregate endpoint (a direct server) gets an MCP
+* a server on any gateway but Gatana (a direct server, a LiteLLM server) gets an MCP
   session of its own, on that server's endpoint, with the gateway's static and identity
-  headers (:func:`plan_call`);
-* everything else — servers of a gateway with an aggregate endpoint, and names written
-  before keys existed — goes through the aggregate endpoint exactly as before
-  (``MCP_GATEWAY_URL``, Gatana, with the exchanged or backend-minted bearer). Gatana mode
-  is unchanged.
+  headers (:func:`plan_call`) — for LiteLLM the caller's per-user key
+  (``x-litellm-api-key``), fetched from console-backend's key route with the caller's
+  exchanged token;
+* everything else — Gatana's servers, and names written before keys existed — goes
+  through the aggregate endpoint exactly as before (``MCP_GATEWAY_URL``, Gatana, with the
+  exchanged or backend-minted bearer). Gatana mode is unchanged.
+
+Next to Gatana, which LiteLLM server a key names cannot be told without listing; the
+LiteLLM gateway is asked with the caller's key (:func:`litellm_owners`), Gatana never.
 
 A server whose logins Nannos holds is called with the user's upstream token: every HTTP
 request of its session asks the Contract-4 provider (:class:`UpstreamCredentialsAuth`), and
@@ -23,15 +27,17 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError
 from ringier_a2a_sdk.tools import (
+    GatanaGateway,
     GatewayConfigError,
     GatewayRegistry,
+    LiteLLMGateway,
     NannosConnectionsProvider,
     ToolGateway,
     ToolRef,
@@ -101,18 +107,61 @@ class CallPlan:
     servers: tuple[tuple[ToolGateway, str], ...] = ()
 
 
-def plan_call(registry: GatewayRegistry, mcp_tools: Iterable[str]) -> CallPlan:
-    """Split a call's ``mcp_tools`` between the aggregate endpoint and per-server sessions."""
+def _own_session(gateway: ToolGateway) -> bool:
+    """Whether a gateway's servers get a session of their own. The aggregate endpoint here
+    is ``MCP_GATEWAY_URL``, Gatana's: every other gateway is reached per server."""
+    return not isinstance(gateway, GatanaGateway)
+
+
+def plan_call(
+    registry: GatewayRegistry, mcp_tools: Iterable[str], owners: Mapping[str, ToolGateway] | None = None
+) -> CallPlan:
+    """Split a call's ``mcp_tools`` between the aggregate endpoint and per-server sessions.
+
+    ``owners`` names the gateway of servers the registry cannot place without listing
+    (:func:`litellm_owners`)."""
     aggregate = False
     servers: dict[str, ToolGateway] = {}
     for entry in mcp_tools:
         ref = ToolRef.try_parse(entry)
         gateway = registry.gateway_for(ref.server) if ref is not None else None
-        if ref is not None and gateway is not None and not gateway.has_aggregate_endpoint:
+        if gateway is None and ref is not None and owners:
+            gateway = owners.get(ref.server)
+        if ref is not None and gateway is not None and _own_session(gateway):
             servers.setdefault(ref.server, gateway)
         else:
             aggregate = True
     return CallPlan(aggregate=aggregate, servers=tuple((g, s) for s, g in servers.items()))
+
+
+async def litellm_owners(registry: GatewayRegistry, mcp_tools: Iterable[str], token_for: Any) -> dict[str, ToolGateway]:
+    """The LiteLLM gateway of each key's server the registry cannot place without listing
+    (several dynamically listed gateways: Gatana next to LiteLLM).
+
+    Only LiteLLM is asked — its listing is the caller's key's server list, cached — and
+    only with the caller's identity; anything it does not list stays with the aggregate
+    endpoint, as before. A failure to list is logged and leaves everything there.
+    """
+    unknown = {
+        ref.server
+        for entry in mcp_tools
+        if (ref := ToolRef.try_parse(entry)) is not None and registry.gateway_for(ref.server) is None
+    }
+    if not unknown or token_for is None:
+        return {}
+    owners: dict[str, ToolGateway] = {}
+    for gateway in registry:
+        if not isinstance(gateway, LiteLLMGateway):
+            continue
+        try:
+            listed = await gateway.list_servers(token_for)
+        except Exception as exc:  # noqa: BLE001 - the aggregate endpoint still serves what it can
+            logger.warning("LiteLLM servers of the caller unavailable (%s)", type(exc).__name__)
+            continue
+        for server in listed:
+            if server.slug in unknown:
+                owners.setdefault(server.slug, gateway)
+    return owners
 
 
 async def server_endpoints(plan: CallPlan, token_for: Any = None) -> list[ServerEndpoint]:

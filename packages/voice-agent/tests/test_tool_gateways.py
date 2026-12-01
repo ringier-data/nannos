@@ -231,3 +231,141 @@ class TestUpstreamAuth:
         assert await tokens.get("agent-console") == "exchanged"
         assert await tokens.get("agent-console") == "exchanged"
         oidc.exchange_token.assert_awaited_once_with(subject_token="user-tok", target_client_id="agent-console")
+
+
+# ------------------------------------------------------------------ the LiteLLM gateway (Amendment 1)
+
+PROXY_401 = "Error: upstream authentication required (HTTP 401)"
+
+
+def _litellm_registry(names: str = "litellm", servers: tuple[str, ...] = ("crm-api",)):
+    from ringier_a2a_sdk.tools import LiteLLMUserAccess
+
+    asked: list[str] = []
+
+    async def key_source(token_for):
+        asked.append(await token_for("agent-console"))
+        return LiteLLMUserAccess(api_key="sk-user", servers=servers)
+
+    registry = build_gateways(
+        names=names,
+        gatana_url="https://gw.test/mcp",
+        litellm_url="http://proxy:4000",
+        litellm_key_source=key_source,
+    )
+    return registry, asked
+
+
+async def _exchanged(audience: str) -> str:
+    return f"exchanged-{audience}"
+
+
+class TestLiteLLM:
+    @pytest.mark.asyncio
+    async def test_litellm_servers_get_their_own_session_with_the_users_key(self):
+        registry, asked = _litellm_registry()
+        plan = plan_call(registry, ["crm-api/search"])
+        assert plan.aggregate is False and [(g.name, s) for g, s in plan.servers] == [("litellm", "crm-api")]
+        [endpoint] = await server_endpoints(plan, _exchanged)
+        assert endpoint.url == "http://proxy:4000/mcp/crm_api"
+        assert endpoint.headers == {"x-litellm-api-key": "Bearer sk-user"}
+        assert not any(k.lower() == "authorization" for k in endpoint.headers)
+        assert asked == ["exchanged-agent-console"]
+
+    @pytest.mark.asyncio
+    async def test_next_to_gatana_the_users_key_places_litellm_servers(self):
+        registry, _ = _litellm_registry("gatana,litellm")
+        keys = ["crm-api/search", "github/get_me", "gcal_list_events"]
+        assert plan_call(registry, keys).servers == ()  # two dynamic gateways: unknown without listing
+        owners = await tool_gateways.litellm_owners(registry, keys, _exchanged)
+        assert list(owners) == ["crm-api"]
+        plan = plan_call(registry, keys, owners)
+        assert plan.aggregate is True  # github and the legacy name stay on Gatana's endpoint
+        assert [(g.name, s) for g, s in plan.servers] == [("litellm", "crm-api")]
+        # Without a caller (an inbound call) nothing is listed: everything as before.
+        assert await tool_gateways.litellm_owners(registry, keys, None) == {}
+
+    @pytest.mark.asyncio
+    async def test_the_provider_sends_the_token_only_in_the_servers_litellm_header(self):
+        registry, _ = _litellm_registry()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"access_token": "up-crm", "expires_in": 3600})
+
+        provider = NannosConnectionsProvider(
+            console_backend_url="http://console-backend",
+            console_audience="agent-console",
+            gateways=registry,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        user = VoiceUserTokens("h.eyJzdWIiOiJ1LTEifQ.s", MagicMock(exchange_token=AsyncMock(return_value="ex")))
+        seen: list[dict[str, str]] = []
+
+        def tool_server(request: httpx.Request) -> httpx.Response:
+            seen.append(dict(request.headers))
+            return httpx.Response(200)
+
+        auth = UpstreamCredentialsAuth("crm-api", provider, user)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(tool_server), auth=auth) as client:
+            await client.post("http://proxy:4000/mcp/crm_api", headers={"x-litellm-api-key": "Bearer sk-user"})
+        assert seen[0]["x-mcp-crm_api-authorization"] == "Bearer up-crm"
+        assert seen[0]["x-litellm-api-key"] == "Bearer sk-user"
+        assert "authorization" not in seen[0]
+
+    @pytest.mark.asyncio
+    async def test_a_proxy_401_on_a_read_only_tool_is_refreshed_and_re_run(self):
+        registry, _ = _litellm_registry()
+        gateway = registry.get("litellm")
+        session = MagicMock()
+        session.list_tools = AsyncMock(
+            return_value=SimpleNamespace(
+                tools=[
+                    SimpleNamespace(
+                        name="crm_api-search", description="d", inputSchema={}, annotations={"readOnlyHint": True}
+                    )
+                ]
+            )
+        )
+        session.call_tool = AsyncMock(
+            side_effect=[
+                SimpleNamespace(isError=True, content=[_text(PROXY_401)]),
+                SimpleNamespace(isError=False, content=[_text("ok")]),
+            ]
+        )
+        endpoint = ServerEndpoint(gateway=gateway, server="crm-api", url="http://proxy:4000/mcp/crm_api")
+        provider = Provider()
+        agent = GeminiLiveAgent(
+            tool_map={}, mcp_tool_filter=["crm-api/search"], upstream_headers=provider, user_ctx=object()
+        )
+        events: asyncio.Queue[dict] = asyncio.Queue()
+        with patch("voice_agent.agent._score_tool_risk", AsyncMock(return_value=0.0)):
+            await agent._init_mcp_tools([ToolSession(session, endpoint)], events, MagicMock())
+        name = gateway.model_name(gateway.tool_ref("crm-api", "crm_api-search"))
+        reply = await agent.tool_map[name]({"q": "x"})
+        assert reply == "ok" and events.empty()
+        assert session.call_tool.await_count == 2 and provider.refreshes == 1
+        assert session.call_tool.await_args.args[0] == "crm_api-search"
+
+    @pytest.mark.asyncio
+    async def test_call_setup_on_litellm_alone_mints_no_gatana_token(self, monkeypatch):
+        registry, _ = _litellm_registry()
+        monkeypatch.setattr(tool_gateways, "_registry", registry)
+        monkeypatch.setenv("CONSOLE_BACKEND_URL", "http://console-backend")
+        voice = VoiceAgent()
+        voice._credential_injector = MagicMock(get_headers=AsyncMock(return_value={"Authorization": "Bearer gw"}))
+        voice._oauth2_client = MagicMock(exchange_token=AsyncMock(return_value="ex"))
+        with (
+            patch("voice_agent.a2a_agent.GeminiLiveAgent") as live_cls,
+            patch("voice_agent.a2a_agent._MCP_GATEWAY_URL", "https://gw.test/mcp"),
+        ):
+            live_cls.return_value.run = AsyncMock()
+            await voice._create_audio_session(
+                session_key="k", system_prompt=None, voice_name=None, mcp_tools=["crm-api/search"], access_token="t"
+            )
+        kwargs = live_cls.call_args.kwargs
+        assert kwargs["mcp_gateway_url"] is None and kwargs["mcp_headers"] is None
+        voice._credential_injector.get_headers.assert_not_called()
+        [endpoint] = kwargs["mcp_endpoints"]
+        assert (endpoint.server, endpoint.url) == ("crm-api", "http://proxy:4000/mcp/crm_api")
+        assert endpoint.headers == {"x-litellm-api-key": "Bearer sk-user"}
+        assert isinstance(kwargs["upstream_headers"], NannosConnectionsProvider)

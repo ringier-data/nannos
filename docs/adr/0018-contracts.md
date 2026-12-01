@@ -185,13 +185,18 @@ is an enabled connection server. Not connected or `expired` is missing.
 
 ## Voice agent
 
-`voice_agent.tool_gateways`. A call's keys on a gateway without an aggregate endpoint (a
-direct server) get an MCP session of their own on that server's endpoint; everything else
+`voice_agent.tool_gateways`. A call's keys on any gateway but Gatana (a direct server, a
+LiteLLM server) get an MCP session of their own on that server's endpoint; everything else
 (Gatana servers, names that are not keys) goes through `MCP_GATEWAY_URL` as before. A
-Nannos-held server's session asks the provider per request (`UpstreamCredentialsAuth`) with
-the caller's token exchanged for console-backend by the voice agent, and each call goes
-through `call_with_upstream_retry`. Inbound calls carry no user token, so they reach
-Nannos-held servers without a credential (not built yet, below).
+LiteLLM session is identified by the caller's per-user key (`x-litellm-api-key`, from the
+key route with the caller's token exchanged for console-backend); next to Gatana, the
+LiteLLM gateway is asked with that key which of the call's servers it serves
+(`litellm_owners`), Gatana never. A Nannos-held server's session asks the provider per
+request (`UpstreamCredentialsAuth`; on LiteLLM the token travels only as
+`x-mcp-<name>-authorization`) with the caller's token exchanged for console-backend by the
+voice agent, and each call goes through `call_with_upstream_retry`. Inbound calls carry no
+user token, so they reach neither Nannos-held servers nor LiteLLM servers (not built yet,
+below). The voice agent's client id must be in `CONNECTIONS_TOKEN_CALLERS` for both routes.
 
 ## Contract 5: the LiteLLM gateway on per-user keys (Amendment 1)
 
@@ -311,11 +316,10 @@ not a shared secret.
 
 ## Not built yet
 
-- The voice agent on the LiteLLM gateway: it still lists Gatana's aggregate endpoint
-  directly.
 - An admin UI for tool grants (the API is Contract 5).
 - Tools of a server whose upstream wants the user's token to list are not shown to a user
   who has not connected it (LiteLLM lists as the user).
-- Nannos-held credentials on the voice agent's INBOUND calls: there is no user token to
-  exchange (console-backend mints the gateway bearer from the offline token), and the
-  access-token route deliberately accepts only a user's own exchanged token.
+- Nannos-held credentials and LiteLLM tools on the voice agent's INBOUND calls: there is no
+  user token to exchange (console-backend mints the Gatana bearer from the offline token),
+  and the access-token and key routes deliberately accept only a user's own exchanged
+  token. An inbound call's LiteLLM keys get no session (logged); its Gatana tools work.
