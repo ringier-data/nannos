@@ -647,9 +647,7 @@ def _held_server(router: respx.MockRouter, rejection: str, calls: list[str]) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_rejected_nannos_held_token_is_refreshed_and_the_call_re_run_once(
-    pg_session, user, test_admin_user_db
-):
+async def test_a_rejected_nannos_held_token_is_refreshed_and_the_call_re_run_once(pg_session, user, test_admin_user_db):
     connections = FakeConnections(connected=True)
     service = _service(connections=connections)
     await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
