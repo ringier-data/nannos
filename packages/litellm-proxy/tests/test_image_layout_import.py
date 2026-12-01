@@ -54,3 +54,57 @@ def test_custom_logger_loads_by_path_with_a_foreign_pythonpath(tmp_path):
 
     assert result.returncode == 0, result.stderr[-2000:]
     assert "loaded" in result.stdout
+
+
+def _load_hook_by_path(tmp_path, *, wrapper_present: bool) -> subprocess.CompletedProcess:
+    """Load nannos_mcp_auth the way LiteLLM loads `general_settings.custom_auth`: by file path,
+    without registering the module in sys.modules (a dataclass with string annotations fails there)."""
+    etc = tmp_path / "etc-litellm"
+    etc.mkdir()
+    shutil.copy(_PKG / "nannos_mcp_auth.py", etc / "nannos_mcp_auth.py")
+
+    stub = tmp_path / "stub" / "litellm" / "proxy" / "auth"
+    stub.mkdir(parents=True)
+    for pkg in (stub.parent.parent, stub.parent, stub):
+        (pkg / "__init__.py").write_text("")
+    (stub.parent / "_types.py").write_text(
+        "class _M:\n"
+        "    def __init__(self, **kw): self.__dict__.update(kw)\n"
+        "class UserAPIKeyAuth(_M): pass\n"
+        "class LiteLLM_ObjectPermissionTable(_M): pass\n"
+        "class LitellmUserRoles:\n    INTERNAL_USER = 'internal_user'\n"
+        "class ProxyException(Exception): pass\n"
+    )
+    (stub / "user_api_key_auth.py").write_text(
+        "enterprise_custom_auth = object()\n" if wrapper_present else "enterprise_custom_auth = None\n"
+    )
+
+    code = textwrap.dedent(
+        f"""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("nannos_mcp_auth", {str(etc / "nannos_mcp_auth.py")!r})
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        print("loaded", module.user_api_key_auth.__name__)
+        """
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NANNOS_MCP_")}
+    env["PYTHONPATH"] = str(tmp_path / "stub")
+    env["NANNOS_MCP_JWT_ISSUER"] = "https://idp.test/realms/main"
+    env["NANNOS_MCP_JWT_AUDIENCE"] = "nannos-llm-gateway"
+    return subprocess.run(
+        [sys.executable, "-c", code], check=False, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60
+    )
+
+
+def test_mcp_auth_hook_loads_by_path(tmp_path):
+    result = _load_hook_by_path(tmp_path, wrapper_present=True)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "loaded user_api_key_auth" in result.stdout
+
+
+def test_mcp_auth_hook_refuses_to_load_where_none_would_not_fall_through(tmp_path):
+    # Without LiteLLM's custom-auth wrapper, returning None would reject every LiteLLM key.
+    result = _load_hook_by_path(tmp_path, wrapper_present=False)
+    assert result.returncode != 0
+    assert "custom-auth wrapper" in result.stderr
