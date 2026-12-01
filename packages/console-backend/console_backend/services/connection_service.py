@@ -37,6 +37,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from ringier_a2a_sdk.auth.need_credentials import (
+    HOLDER_NANNOS,
+    NeedCredentials,
+    NeedCredentialsReason,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,14 +55,15 @@ from ..models.connection import (
     ConnectionServerUpdate,
     ConnectionState,
     DisconnectResult,
-    NeedCredentials,
-    NeedCredentialsReason,
     UserConnection,
     check_client_secret,
     is_server_slug,
 )
 from ..models.user import User
-from ..repositories.connection_repository import ConnectionServerRepository, UserConnectionRepository
+from ..repositories.connection_repository import (
+    ConnectionServerRepository,
+    UserConnectionRepository,
+)
 from .audit_service import AuditService
 from .connection_crypto import TokenCrypto
 from .connection_oauth import (
@@ -622,7 +628,7 @@ class ConnectionService:
                 tool=tool,
                 reason=reason,
                 connect_url=self.connect_url(slug),
-                holder="nannos",
+                holder=HOLDER_NANNOS,
                 message=messages[reason],
             )
         )

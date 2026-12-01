@@ -3991,7 +3991,7 @@ export type ModelTier = 'low' | 'standard' | 'premium';
 /**
  * NeedCredentials
  *
- * Contract 2: why a call cannot carry the user's credentials, and where they fix it.
+ * A tool call blocked on the user's own credential for an upstream server.
  */
 export type NeedCredentials = {
     /**
@@ -4007,7 +4007,10 @@ export type NeedCredentials = {
      * Connect Url
      */
     connect_url?: string | null;
-    holder: HolderEnum;
+    /**
+     * Holder
+     */
+    holder: string;
     /**
      * Message
      */
@@ -4017,7 +4020,7 @@ export type NeedCredentials = {
 /**
  * NeedCredentialsReason
  *
- * Contract 2 (``ringier_a2a_sdk.auth.need_credentials``).
+ * Why the call needs the user to (re)connect.
  */
 export type NeedCredentialsReason = 'not_connected' | 'expired' | 'rejected';
 
@@ -9787,11 +9790,6 @@ export type ScopeEnum2 = 'personal' | 'group';
 export type VisibilityEnum = 'private' | 'public';
 
 /**
- * Holder
- */
-export type HolderEnum = 'gateway' | 'nannos';
-
-/**
  * Flow Direction
  */
 export type FlowDirectionEnum = 'input' | 'output' | 'other';
@@ -9826,6 +9824,11 @@ export type GatewayStateEnum = 'in_sync' | 'drifted' | 'unknown';
  * Reason
  */
 export type ReasonEnum = 'no_card' | 'card_under_other_provider' | 'provider_underivable';
+
+/**
+ * Holder
+ */
+export type HolderEnum = 'gateway' | 'nannos';
 
 /**
  * Operation

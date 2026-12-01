@@ -28,8 +28,17 @@ import logging
 from dataclasses import dataclass
 from urllib.parse import quote, urlencode
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    status,
+)
 from fastapi.responses import JSONResponse, RedirectResponse
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentials
 
 from ..config import config
 from ..db.session import DbSession
@@ -43,7 +52,6 @@ from ..models.connection import (
     AccessTokenRequest,
     AccessTokenResponse,
     DisconnectResult,
-    NeedCredentials,
     UserConnection,
     is_server_slug,
 )

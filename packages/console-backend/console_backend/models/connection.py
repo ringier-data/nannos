@@ -9,10 +9,8 @@ Two kinds of data:
 * **User connections**: one per (user, server). The refresh token never leaves
   console-backend; Nannos services ask for a short-lived access token.
 
-``NeedCredentials`` mirrors Contract 2 of the pluggable-gateway work. It is defined here
-because ``ringier_a2a_sdk.auth.need_credentials`` (owned by the need-credentials track)
-does not exist on this branch yet; the field names are the contract's, so the 409 body is
-identical once that module lands and this definition is replaced by an import.
+``NeedCredentials`` (the 409 body of the access-token route) is Contract 2 itself,
+``ringier_a2a_sdk.auth.need_credentials``: the agents read it back with the same model.
 """
 
 from __future__ import annotations
@@ -216,22 +214,3 @@ class AccessTokenResponse(BaseModel):
     expires_at: datetime | None = None
     expires_in: int | None = None
     scopes: list[str] = Field(default_factory=list)
-
-
-class NeedCredentialsReason(StrEnum):
-    """Contract 2 (``ringier_a2a_sdk.auth.need_credentials``)."""
-
-    NOT_CONNECTED = "not_connected"
-    EXPIRED = "expired"
-    REJECTED = "rejected"
-
-
-class NeedCredentials(BaseModel):
-    """Contract 2: why a call cannot carry the user's credentials, and where they fix it."""
-
-    server: str
-    tool: str | None = None
-    reason: NeedCredentialsReason
-    connect_url: str | None = None
-    holder: Holder
-    message: str | None = None

@@ -22,6 +22,7 @@ import pytest_asyncio
 import respx
 from fastapi import BackgroundTasks, HTTPException
 from ringier_a2a_sdk.auth import JWTValidationError
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsReason
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -35,14 +36,20 @@ from console_backend.models.connection import (
     ConnectionServerCreate,
     ConnectionServerUpdate,
     ConnectionState,
-    NeedCredentialsReason,
 )
 from console_backend.models.user import User, UserRole, UserStatus
-from console_backend.repositories.connection_repository import ConnectionServerRepository, UserConnectionRepository
+from console_backend.repositories.connection_repository import (
+    ConnectionServerRepository,
+    UserConnectionRepository,
+)
 from console_backend.repositories.scheduled_job_repository import ScheduledJobRepository
 from console_backend.services.audit_service import AuditService
 from console_backend.services.connection_crypto import KmsEnvelopeCrypto
-from console_backend.services.connection_oauth import TokenSet, UpstreamOAuthClient, pkce_challenge
+from console_backend.services.connection_oauth import (
+    TokenSet,
+    UpstreamOAuthClient,
+    pkce_challenge,
+)
 from console_backend.services.connection_service import (
     ConnectionRefusal,
     ConnectionService,
