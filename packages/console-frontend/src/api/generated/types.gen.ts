@@ -213,14 +213,14 @@ export type ApplyUpdateRequest = {
  *
  * Audit action enum.
  */
-export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read' | 'rotate';
+export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read' | 'rotate' | 'tool_call';
 
 /**
  * AuditEntityType
  *
  * Audit entity type enum.
  */
-export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key';
+export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key' | 'front_door_profile' | 'front_door_client';
 
 /**
  * AuditLog
@@ -2518,6 +2518,208 @@ export type FeedbackRating = 'positive' | 'negative';
  * Foundry API scopes for OAuth2 authentication.
  */
 export type FoundryScope = 'api:use-ontologies-read' | 'api:use-ontologies-write' | 'api:use-aip-agents-read' | 'api:use-aip-agents-write' | 'api:use-mediasets-read' | 'api:use-mediasets-write';
+
+/**
+ * FrontDoorClient
+ */
+export type FrontDoorClient = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    match_kind: MatchKindEnum;
+    /**
+     * Match Value
+     */
+    match_value: string;
+    /**
+     * Profile Id
+     */
+    profile_id: number;
+    /**
+     * Profile Name
+     */
+    profile_name: string;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Created By
+     */
+    created_by: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * FrontDoorClientCreate
+ */
+export type FrontDoorClientCreate = {
+    /**
+     * Display Name
+     */
+    display_name: string;
+    match_kind: MatchKindEnum;
+    /**
+     * Match Value
+     */
+    match_value: string;
+    /**
+     * Profile Id
+     */
+    profile_id: number;
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+};
+
+/**
+ * FrontDoorClientListResponse
+ */
+export type FrontDoorClientListResponse = {
+    /**
+     * Clients
+     */
+    clients: Array<FrontDoorClient>;
+    /**
+     * Resource Url
+     */
+    resource_url: string;
+    /**
+     * Authorization Server
+     */
+    authorization_server: string;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+};
+
+/**
+ * FrontDoorClientUpdate
+ */
+export type FrontDoorClientUpdate = {
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
+    /**
+     * Profile Id
+     */
+    profile_id?: number | null;
+    /**
+     * Enabled
+     */
+    enabled?: boolean | null;
+};
+
+/**
+ * FrontDoorProfile
+ */
+export type FrontDoorProfile = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Tools
+     */
+    tools: Array<string>;
+    /**
+     * Risk Ceiling
+     */
+    risk_ceiling: number;
+    /**
+     * Client Count
+     */
+    client_count?: number;
+    /**
+     * Created By
+     */
+    created_by: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * FrontDoorProfileCreate
+ */
+export type FrontDoorProfileCreate = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Tools
+     */
+    tools?: Array<string>;
+    /**
+     * Risk Ceiling
+     */
+    risk_ceiling?: number;
+};
+
+/**
+ * FrontDoorProfileListResponse
+ */
+export type FrontDoorProfileListResponse = {
+    /**
+     * Profiles
+     */
+    profiles: Array<FrontDoorProfile>;
+};
+
+/**
+ * FrontDoorProfileUpdate
+ */
+export type FrontDoorProfileUpdate = {
+    /**
+     * Name
+     */
+    name?: string | null;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Tools
+     */
+    tools?: Array<string> | null;
+    /**
+     * Risk Ceiling
+     */
+    risk_ceiling?: number | null;
+};
 
 /**
  * GatewayKeyStatus
@@ -9892,6 +10094,11 @@ export type _0Enum = 'markdown' | 'slack' | 'google-chat' | 'plain';
 export type _0Enum2 = 'reachable' | 'unreachable' | 'unknown';
 
 /**
+ * Match Kind
+ */
+export type MatchKindEnum = 'client_id' | 'redirect_uri_prefix';
+
+/**
  * State
  */
 export type StateEnum = 'active' | 'revoking';
@@ -11384,6 +11591,238 @@ export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostRespons
 };
 
 export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponse = RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponses[keyof RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponses];
+
+export type ListFrontDoorProfilesApiV1AdminFrontDoorProfilesGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/front-door/profiles';
+};
+
+export type ListFrontDoorProfilesApiV1AdminFrontDoorProfilesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: FrontDoorProfileListResponse;
+};
+
+export type ListFrontDoorProfilesApiV1AdminFrontDoorProfilesGetResponse = ListFrontDoorProfilesApiV1AdminFrontDoorProfilesGetResponses[keyof ListFrontDoorProfilesApiV1AdminFrontDoorProfilesGetResponses];
+
+export type CreateFrontDoorProfileApiV1AdminFrontDoorProfilesPostData = {
+    body: FrontDoorProfileCreate;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/front-door/profiles';
+};
+
+export type CreateFrontDoorProfileApiV1AdminFrontDoorProfilesPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateFrontDoorProfileApiV1AdminFrontDoorProfilesPostError = CreateFrontDoorProfileApiV1AdminFrontDoorProfilesPostErrors[keyof CreateFrontDoorProfileApiV1AdminFrontDoorProfilesPostErrors];
+
+export type CreateFrontDoorProfileApiV1AdminFrontDoorProfilesPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: FrontDoorProfile;
+};
+
+export type CreateFrontDoorProfileApiV1AdminFrontDoorProfilesPostResponse = CreateFrontDoorProfileApiV1AdminFrontDoorProfilesPostResponses[keyof CreateFrontDoorProfileApiV1AdminFrontDoorProfilesPostResponses];
+
+export type DeleteFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Profile Id
+         */
+        profile_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/front-door/profiles/{profile_id}';
+};
+
+export type DeleteFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdDeleteError = DeleteFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdDeleteErrors[keyof DeleteFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdDeleteErrors];
+
+export type DeleteFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdDeleteResponse = DeleteFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdDeleteResponses[keyof DeleteFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdDeleteResponses];
+
+export type GetFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdGetData = {
+    body?: never;
+    path: {
+        /**
+         * Profile Id
+         */
+        profile_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/front-door/profiles/{profile_id}';
+};
+
+export type GetFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdGetError = GetFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdGetErrors[keyof GetFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdGetErrors];
+
+export type GetFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: FrontDoorProfile;
+};
+
+export type GetFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdGetResponse = GetFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdGetResponses[keyof GetFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdGetResponses];
+
+export type UpdateFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdPatchData = {
+    body: FrontDoorProfileUpdate;
+    path: {
+        /**
+         * Profile Id
+         */
+        profile_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/front-door/profiles/{profile_id}';
+};
+
+export type UpdateFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdPatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdPatchError = UpdateFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdPatchErrors[keyof UpdateFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdPatchErrors];
+
+export type UpdateFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: FrontDoorProfile;
+};
+
+export type UpdateFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdPatchResponse = UpdateFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdPatchResponses[keyof UpdateFrontDoorProfileApiV1AdminFrontDoorProfilesProfileIdPatchResponses];
+
+export type ListFrontDoorClientsApiV1AdminFrontDoorClientsGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/front-door/clients';
+};
+
+export type ListFrontDoorClientsApiV1AdminFrontDoorClientsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: FrontDoorClientListResponse;
+};
+
+export type ListFrontDoorClientsApiV1AdminFrontDoorClientsGetResponse = ListFrontDoorClientsApiV1AdminFrontDoorClientsGetResponses[keyof ListFrontDoorClientsApiV1AdminFrontDoorClientsGetResponses];
+
+export type CreateFrontDoorClientApiV1AdminFrontDoorClientsPostData = {
+    body: FrontDoorClientCreate;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/front-door/clients';
+};
+
+export type CreateFrontDoorClientApiV1AdminFrontDoorClientsPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateFrontDoorClientApiV1AdminFrontDoorClientsPostError = CreateFrontDoorClientApiV1AdminFrontDoorClientsPostErrors[keyof CreateFrontDoorClientApiV1AdminFrontDoorClientsPostErrors];
+
+export type CreateFrontDoorClientApiV1AdminFrontDoorClientsPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: FrontDoorClient;
+};
+
+export type CreateFrontDoorClientApiV1AdminFrontDoorClientsPostResponse = CreateFrontDoorClientApiV1AdminFrontDoorClientsPostResponses[keyof CreateFrontDoorClientApiV1AdminFrontDoorClientsPostResponses];
+
+export type DeleteFrontDoorClientApiV1AdminFrontDoorClientsClientPkDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Client Pk
+         */
+        client_pk: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/front-door/clients/{client_pk}';
+};
+
+export type DeleteFrontDoorClientApiV1AdminFrontDoorClientsClientPkDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteFrontDoorClientApiV1AdminFrontDoorClientsClientPkDeleteError = DeleteFrontDoorClientApiV1AdminFrontDoorClientsClientPkDeleteErrors[keyof DeleteFrontDoorClientApiV1AdminFrontDoorClientsClientPkDeleteErrors];
+
+export type DeleteFrontDoorClientApiV1AdminFrontDoorClientsClientPkDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteFrontDoorClientApiV1AdminFrontDoorClientsClientPkDeleteResponse = DeleteFrontDoorClientApiV1AdminFrontDoorClientsClientPkDeleteResponses[keyof DeleteFrontDoorClientApiV1AdminFrontDoorClientsClientPkDeleteResponses];
+
+export type UpdateFrontDoorClientApiV1AdminFrontDoorClientsClientPkPatchData = {
+    body: FrontDoorClientUpdate;
+    path: {
+        /**
+         * Client Pk
+         */
+        client_pk: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/front-door/clients/{client_pk}';
+};
+
+export type UpdateFrontDoorClientApiV1AdminFrontDoorClientsClientPkPatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateFrontDoorClientApiV1AdminFrontDoorClientsClientPkPatchError = UpdateFrontDoorClientApiV1AdminFrontDoorClientsClientPkPatchErrors[keyof UpdateFrontDoorClientApiV1AdminFrontDoorClientsClientPkPatchErrors];
+
+export type UpdateFrontDoorClientApiV1AdminFrontDoorClientsClientPkPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: FrontDoorClient;
+};
+
+export type UpdateFrontDoorClientApiV1AdminFrontDoorClientsClientPkPatchResponse = UpdateFrontDoorClientApiV1AdminFrontDoorClientsClientPkPatchResponses[keyof UpdateFrontDoorClientApiV1AdminFrontDoorClientsClientPkPatchResponses];
 
 export type GetConversationsByUserApiV1ConversationsGetData = {
     body?: never;

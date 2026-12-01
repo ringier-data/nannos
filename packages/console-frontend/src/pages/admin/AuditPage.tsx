@@ -53,6 +53,7 @@ const actionColors: Record<AuditAction, 'default' | 'secondary' | 'destructive' 
   disconnect: 'outline',
   token_read: 'secondary',
   rotate: 'secondary',
+  tool_call: 'secondary',
 };
 
 const entityTypeLabels: Record<AuditEntityType, string> = {
@@ -79,6 +80,8 @@ const entityTypeLabels: Record<AuditEntityType, string> = {
   user_connection: 'User Connection',
   tool_server_grant: 'Tool Server Grant',
   gateway_key: 'Tool Gateway Key',
+  front_door_profile: 'Front Door Profile',
+  front_door_client: 'Front Door Client',
 };
 
 export function AuditPage() {

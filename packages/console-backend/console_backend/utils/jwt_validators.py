@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Any
 
 from ringier_a2a_sdk.auth import JWTValidationError, JWTValidator
 from ringier_a2a_sdk.auth.jwt_validator import InvalidAudienceError, JWKSFetcher
@@ -28,6 +29,32 @@ logger = logging.getLogger(__name__)
 
 _jwks_fetchers: dict[str, JWKSFetcher] = {}
 _validators: dict[tuple[str, tuple[str, ...] | str | None, str | None], JWTValidator] = {}
+
+
+def is_front_door_token(payload: dict[str, Any]) -> bool:
+    """Whether *payload* is a token minted for the MCP front door (ADR-0018 point 9).
+
+    Such a token is held by an outside chat client (ChatGPT, claude.ai). It is good for the
+    front door only, never for this backend's REST API, which otherwise accepts any token
+    of the issuer. Recognised by the front door's audience, unless the token is ALSO
+    addressed to this backend's own client (an exchange for it says so explicitly).
+    """
+    from ..config import config
+
+    aud = payload.get("aud")
+    audiences = [aud] if isinstance(aud, str) else list(aud or [])
+    return config.front_door_audience in audiences and config.oidc.client_id not in audiences
+
+
+class ConsoleBearerValidator(JWTValidator):
+    """The validator of the backend's own bearer paths: any token of the issuer except one
+    minted for the MCP front door."""
+
+    async def validate(self, token: str) -> dict[str, Any]:
+        payload = await super().validate(token)
+        if is_front_door_token(payload):
+            raise InvalidAudienceError("The token was issued for the MCP front door")
+        return payload
 
 
 def get_jwt_validator(
@@ -49,7 +76,10 @@ def get_jwt_validator(
         fetcher = _jwks_fetchers.get(issuer)
         if fetcher is None:
             fetcher = _jwks_fetchers[issuer] = JWKSFetcher(issuer)
-        validator = _validators[key] = JWTValidator(
+        # No audience expected: one of the backend's own bearer paths, which must not accept
+        # a front-door token (see is_front_door_token).
+        cls = ConsoleBearerValidator if expected_aud is None else JWTValidator
+        validator = _validators[key] = cls(
             issuer=issuer,
             expected_azp=expected_azp,
             expected_aud=expected_aud,
@@ -62,7 +92,6 @@ def clear_jwt_validator_cache() -> None:
     """Drop all cached fetchers/validators (tests, or an issuer key rollover)."""
     _jwks_fetchers.clear()
     _validators.clear()
-
 
 
 def bearer_audience_mode() -> str:

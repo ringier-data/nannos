@@ -385,12 +385,12 @@ def _to_mcp_tool(raw: dict[str, Any], ref: ToolRef | None) -> MCPTool:
     )
 
 
-async def _list_gateway_tools(
+async def list_gateway_raw_tools(
     gateway: ToolGateway,
     token_source: Any,
     server_slug: str | None,
-) -> list[MCPTool]:
-    """One gateway's tools for this user, each under its stored key.
+) -> list[tuple[dict[str, Any], ToolRef | None]]:
+    """One gateway's tools for this user, as the raw ``tools/list`` entries with their identity.
 
     With a server filter, that server's endpoint is listed and every name belongs to it.
     Without one, a gateway with an aggregate endpoint (Gatana) is listed there — one
@@ -399,19 +399,22 @@ async def _list_gateway_tools(
     fetched only when some tool needs it (one more request). A per-server listing would
     need no split but costs a request per server. A gateway without an aggregate endpoint
     (direct servers) is listed per server.
+
+    The raw entry keeps what the console's own model drops (``annotations``), for the MCP
+    front door, which serves these tools on to outside clients.
     """
     if server_slug is not None:
         endpoint = gateway.endpoint(server_slug)
         headers = {**endpoint.headers, **await gateway.auth_headers(server_slug, token_source)}
         raw_tools = await _rpc_tools_list(endpoint.url, headers)
-        return [_to_mcp_tool(raw, gateway.tool_ref(server_slug, raw["name"])) for raw in raw_tools]
+        return [(raw, gateway.tool_ref(server_slug, raw["name"])) for raw in raw_tools]
 
     if gateway.has_aggregate_endpoint:
         endpoint = gateway.endpoint(None)
         headers = {**endpoint.headers, **await gateway.auth_headers(None, token_source)}
         raw_tools = await _rpc_tools_list(endpoint.url, headers)
         slugs: list[str] | None = None
-        tools: list[MCPTool] = []
+        tools: list[tuple[dict[str, Any], ToolRef | None]] = []
         for raw in raw_tools:
             named = raw.get("server") or raw.get("serverName")
             if named:
@@ -424,12 +427,21 @@ async def _list_gateway_tools(
                     # Listed under no server the gateway reports: shown, but with no key
                     # to store — it cannot be written into a whitelist.
                     logger.warning("Gateway %s listed a tool under no known server; left unsplit", gateway.name)
-            tools.append(_to_mcp_tool(raw, ref))
+            tools.append((raw, ref))
         return tools
 
     servers = await gateway.list_servers(token_source)
-    listings = await asyncio.gather(*(_list_gateway_tools(gateway, token_source, s.slug) for s in servers))
+    listings = await asyncio.gather(*(list_gateway_raw_tools(gateway, token_source, s.slug) for s in servers))
     return [tool for listing in listings for tool in listing]
+
+
+async def _list_gateway_tools(
+    gateway: ToolGateway,
+    token_source: Any,
+    server_slug: str | None,
+) -> list[MCPTool]:
+    """One gateway's tools for this user, each under its stored key (see ``list_gateway_raw_tools``)."""
+    return [_to_mcp_tool(raw, ref) for raw, ref in await list_gateway_raw_tools(gateway, token_source, server_slug)]
 
 
 async def _list_mcp_tools(
@@ -630,6 +642,7 @@ async def _describes_a_read(request: Request, user: User, tool_name: str) -> boo
         description = (tool.description or "").lstrip()
         return description.upper().startswith(_READ_ONLY_HTTP_METHODS)
     return False
+
 
 #: Serialized result size handed back to the browser. A tool that returns a large
 #: page of records would otherwise stall the dialog rendering it.

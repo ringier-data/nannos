@@ -35,6 +35,8 @@ class AuditEntityType(str, Enum):
     USER_CONNECTION = "user_connection"  # One user's upstream connection to such a server
     TOOL_SERVER_GRANT = "tool_server_grant"  # A group's grant of a tool server (ADR-0018 point 5)
     GATEWAY_KEY = "gateway_key"  # A user's LiteLLM tool-gateway key (ADR-0018 Amendment 1)
+    FRONT_DOOR_PROFILE = "front_door_profile"  # What an outside chat client may see and call (ADR-0018 point 9)
+    FRONT_DOOR_CLIENT = "front_door_client"  # An outside chat client assigned to a profile
 
 
 class AuditAction(str, Enum):
@@ -71,6 +73,8 @@ class AuditAction(str, Enum):
     TOKEN_READ = "token_read"
     # A user's tool-gateway key was replaced by a new one (ADR-0018 Amendment 1).
     ROTATE = "rotate"
+    # MCP front door (ADR-0018 point 9): one tool call by an outside chat client.
+    TOOL_CALL = "tool_call"
 
 
 class AuditLog(BaseModel):

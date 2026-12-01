@@ -80,6 +80,8 @@ from console_backend.routers.delivery_channel_router import router as delivery_c
 from console_backend.routers.feedback_router import router as feedback_router
 from console_backend.routers.file_router import router as file_router
 from console_backend.routers.group_router import router as group_router
+from console_backend.routers.admin_front_door_router import router as admin_front_door_router
+from console_backend.routers.front_door_mcp import FrontDoorMcp
 from console_backend.routers.mcp_router import router as mcp_router
 from console_backend.routers.message_router import router as message_router
 from console_backend.routers.models_router import router as models_router
@@ -331,6 +333,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.mcp_sm_stack = AsyncExitStack()
     await app.state.mcp_sm_stack.enter_async_context(app.state.mcp_session_manager.run())
     logger.info("MCP StreamableHTTP session manager started")
+    # The MCP front door for outside chat clients (ADR-0018 point 9), its own transport.
+    app.state.front_door_session_manager = front_door_mcp.session_manager()
+    await app.state.mcp_sm_stack.enter_async_context(app.state.front_door_session_manager.run())
 
     logger.info("Application startup complete")
 
@@ -471,6 +476,7 @@ app.include_router(connection_router)
 app.include_router(admin_connection_server_router)
 app.include_router(tool_gateway_router)
 app.include_router(admin_tool_access_router)
+app.include_router(admin_front_door_router)
 app.include_router(conversation_router)
 app.include_router(message_router)
 app.include_router(file_router)
@@ -641,6 +647,11 @@ async def _mcp_streamable_asgi(scope: Scope, receive: Receive, send: Send) -> No
     await session_manager.handle_request(scope, receive, send)
 
 
+# The MCP front door for outside chat clients (ADR-0018 point 9) at /mcp/front-door, with
+# its OAuth protected-resource metadata. Registered BEFORE the /mcp mount, which would
+# otherwise take /mcp/front-door as one of its own paths.
+front_door_mcp = FrontDoorMcp()
+app.router.routes.extend(front_door_mcp.routes())
 app.mount("/mcp", _mcp_streamable_asgi)
 # Initialize Socket.IO server with optimized settings.
 # NOTE: no cross-node client_manager (Redis/pub-sub) — conversation rooms, active_tasks,

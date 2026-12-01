@@ -472,6 +472,46 @@ class ConnectionsConfig(BaseModel):
     client_name: str = Field(default_factory=lambda: os.getenv("CONNECTIONS_CLIENT_NAME", "Nannos"))
 
 
+def _split_words(raw: str) -> list[str]:
+    return [w for w in raw.replace(",", " ").split() if w]
+
+
+class FrontDoorConfig(BaseModel):
+    """The MCP front door for outside chat clients (ChatGPT, claude.ai; ADR-0018 point 9).
+
+    Served at ``/mcp/front-door``. The identity provider is its authorization server,
+    announced through OAuth protected-resource metadata (RFC 9728). Which client gets
+    which tools is admin data (``/api/v1/admin/front-door``), not config.
+    """
+
+    enabled: bool = Field(default_factory=lambda: os.getenv("FRONT_DOOR_ENABLED", "false").lower() == "true")
+    #: The canonical URL of the front door, as a user enters it into a chat client and as
+    #: the protected-resource metadata names it. Unset: ``FRONTEND_URL`` + ``/mcp/front-door``.
+    resource_url_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_RESOURCE_URL", "").rstrip("/"))
+    #: The audience a front-door token must carry (``aud``). Unset: the resource URL, which
+    #: is what the identity provider puts there when it honours resource indicators.
+    audience_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_AUDIENCE", ""))
+    #: The authorization server announced to clients. Unset: ``OIDC_ISSUER``.
+    authorization_server_override: str = Field(
+        default_factory=lambda: os.getenv("FRONT_DOOR_AUTHORIZATION_SERVER", "").rstrip("/")
+    )
+    #: ``scopes_supported`` of the metadata, and the ``scope`` of a 401's challenge: what a
+    #: client should request. The identity provider's client scope that adds the
+    #: front-door audience to the token is named here.
+    scopes: list[str] = Field(default_factory=lambda: _split_words(os.getenv("FRONT_DOOR_SCOPES", "nannos-front-door")))
+    #: How long a user's filtered tool listing is reused (per user and client profile).
+    listing_ttl_seconds: int = Field(default_factory=lambda: int(os.getenv("FRONT_DOOR_LISTING_TTL_SECONDS", "60")))
+    #: How long one forwarded tool call may take.
+    call_timeout_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("FRONT_DOOR_CALL_TIMEOUT_SECONDS", "120"))
+    )
+    #: How long a dynamically registered client's redirect URIs, read from the identity
+    #: provider, are reused before they are read again.
+    client_lookup_ttl_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("FRONT_DOOR_CLIENT_LOOKUP_TTL_SECONDS", "600"))
+    )
+
+
 class Config(BaseModel):
     """Application configuration."""
 
@@ -526,6 +566,7 @@ class Config(BaseModel):
     federation: FederationConfig = Field(default_factory=lambda: FederationConfig(idps=FederationConfig._load_idps()))
     broker: BrokerConfig = Field(default_factory=BrokerConfig)
     connections: ConnectionsConfig = Field(default_factory=ConnectionsConfig)
+    front_door: FrontDoorConfig = Field(default_factory=FrontDoorConfig)
     postgres: PostgresConfig = Field(default_factory=PostgresConfig)
     voice_agent: VoiceAgentConfig = Field(default_factory=VoiceAgentConfig)
     docstore: DocstoreConfig = Field(default_factory=DocstoreConfig)
@@ -550,6 +591,20 @@ class Config(BaseModel):
 
     def is_production(self) -> bool:
         return self.environment == "prod"
+
+    @property
+    def front_door_resource_url(self) -> str:
+        """The front door's canonical URL (``FrontDoorConfig.resource_url_override``)."""
+        return self.front_door.resource_url_override or f"{self.frontend_url}/mcp/front-door"
+
+    @property
+    def front_door_audience(self) -> str:
+        """The ``aud`` a front-door token must carry."""
+        return self.front_door.audience_override or self.front_door_resource_url
+
+    @property
+    def front_door_authorization_server(self) -> str:
+        return self.front_door.authorization_server_override or self.oidc.issuer.rstrip("/")
 
     @property
     def console_sign_in_url(self) -> str:

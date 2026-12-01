@@ -30,6 +30,10 @@ spec:
         - path:
             type: PathPrefix
             value: /mcp
+        # RFC 9728 metadata of the MCP front door (/mcp/front-door), at the RFC's location.
+        - path:
+            type: PathPrefix
+            value: /.well-known/oauth-protected-resource
       backendRefs:
         - name: console
           port: 8080

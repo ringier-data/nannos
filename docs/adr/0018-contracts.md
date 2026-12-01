@@ -268,6 +268,36 @@ Admin routes (audited; entity `tool_server_grant` / `gateway_key`):
 - Rotation = mint a new key, mark the old one `revoking` (`/key/regenerate` is Enterprise).
 - A key minted but not stored is deleted at the proxy at once.
 
+## Contract 6: the MCP front door
+
+console-backend serves outside chat clients (ChatGPT, claude.ai) at `/mcp/front-door`
+(ADR point 9). Research, design and the realm configuration are in
+[../mcp-front-door.md](../mcp-front-door.md).
+
+- **Discovery.** RFC 9728 metadata at `/mcp/front-door/.well-known/oauth-protected-resource`
+  (the 401 challenge's `resource_metadata`) and at
+  `/.well-known/oauth-protected-resource/mcp/front-door`: `resource` = `FRONT_DOOR_RESOURCE_URL`,
+  `authorization_servers` = the identity provider's issuer, `scopes_supported` =
+  `FRONT_DOOR_SCOPES`.
+- **Token.** Issued by the identity provider with `aud` ∋ `FRONT_DOOR_AUDIENCE`, a person's
+  `sub` and the client's `azp`. Never forwarded. console-backend's own bearer paths refuse a
+  token that carries the front-door audience without also naming console-backend's client.
+- **Client → profile.** `front_door_clients` (migration 125) matches `azp` exactly
+  (`client_id`) or by a prefix every registered redirect URI must start with
+  (`redirect_uri_prefix`, read from the identity provider's admin API). No match = no tools.
+  Admin API under `/api/v1/admin/front-door`.
+- **`tools/list`.** The user's gateway tools (the console's per-user listing through the
+  gateway seam) ∩ the profile's selectors (`<server>/<tool>`, `<server>/*`) ∩ risk below
+  the profile's `risk_ceiling` (default 0.4, at most 0.8). Names are `<server>_<tool>` in
+  exposed form; schemas and annotations pass through.
+- **`tools/call`.** Only a listed name. The gateway identifies the user with a token minted
+  from their vaulted offline token (as scheduled runs do); a Nannos-held server gets the
+  user's access token through the gateway's credential header (Contract 4). Contract 2's
+  `NeedCredentials` becomes a tool error whose text carries `connect_url` and the
+  Connections page, with the model as `structuredContent.need_credentials`.
+- **Records.** Every call is an audit record (`front_door_client` / `tool_call`, argument
+  names only); every forwarded call a usage row (service `front_door`, unit `tool_calls`).
+
 ## Function runtime (ADR point 6)
 
 `packages/mcp-function-runtime` serves a tool module (`schema` plus
