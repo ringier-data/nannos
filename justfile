@@ -1205,14 +1205,14 @@ stop-local:
   -process-compose down -u "${NANNOS_SLOTS_DIR:-$HOME/.nannos/slots}/0/pc.sock" 2>/dev/null
   docker rm -f nannos-litellm-proxy-local 2>/dev/null || true
   ./scripts/local-dev/slot.sh stop-all
-  cd scripts/local-dev && docker compose down
+  cd scripts/local-dev && docker compose --profile '*' down
 
 # Stop everything and delete all local data — every slot is released
 reset-local:
   -process-compose down -u "${NANNOS_SLOTS_DIR:-$HOME/.nannos/slots}/0/pc.sock" 2>/dev/null
   docker rm -f nannos-litellm-proxy-local 2>/dev/null || true
   ./scripts/local-dev/slot.sh down-all
-  cd scripts/local-dev && docker compose down -v
+  cd scripts/local-dev && docker compose --profile '*' down -v
   @echo "✓ Local infrastructure removed, every slot released. Run 'just start-local' to start fresh."
 
 # ── Stack slots (ADR-0016): side-by-side stacks, one per worktree ──
@@ -1221,12 +1221,15 @@ reset-local:
 # and prints its URLs as JSON. Logs: ~/.nannos/slots/N/logs/.
 
 # Start this worktree's slot (or print it if it runs): --slot N, --local-idp, --debug; --remote-idp /
-# --no-debug remove a flag (a changed flag restarts the slot on its databases)
+# --no-debug remove a flag (a changed flag restarts the slot on its databases). A provider per
+# gateway feature (ADR-0018; left out = what .env configures): --tools=gatana|litellm|direct|mixed,
+# --connections=gateway|nannos, --search=off|litellm-searxng, --front-door=off|on,
+# --sandbox=off|gatana; `--tools=default` drops one again
 up *FLAGS:
   ./scripts/local-dev/slot.sh up {{FLAGS}}
 
 # Stop and start a slot again on its databases, applying new migrations (default: this worktree's);
-# --local-idp / --debug add a flag, --remote-idp / --no-debug remove one
+# --local-idp / --debug add a flag, --remote-idp / --no-debug remove one, provider flags as for `up`
 restart *ARGS:
   ./scripts/local-dev/slot.sh restart {{ARGS}}
 
@@ -1255,6 +1258,20 @@ startup N="":
 # Drop and re-create a slot's databases, re-applying this worktree's migrations
 db-reset *ARGS:
   ./scripts/local-dev/slot.sh db-reset {{ARGS}}
+
+# Sign in to the stack's console once first; idempotent; --slot N. What it seeds: the connection
+# server, tool grants and front-door profile the stack's providers need.
+# Seed the stack for its providers through the console API
+seed *ARGS:
+  uv run --project packages/console-backend --quiet python scripts/local-dev/seed.py seed {{ARGS}}
+
+# Call the console API as the stack's signed-in administrator: just api GET /api/v1/connections
+api *ARGS:
+  uv run --project packages/console-backend --quiet python scripts/local-dev/seed.py api {{ARGS}}
+
+# Connect a Nannos-held server whose authorization server asks nothing (the fake one), browser-free
+connect *ARGS:
+  uv run --project packages/console-backend --quiet python scripts/local-dev/seed.py connect {{ARGS}}
 
 recon: # Reconcile local Kubernetes cluster with Flux (for testing manifests)
   #!/usr/bin/env bash

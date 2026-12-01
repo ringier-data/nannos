@@ -36,6 +36,12 @@ To run another branch beside it (one stack per git worktree, e.g. for coding age
 from that worktree starts a separate, headless stack on its own ports and databases and prints its
 URLs; `just down` removes it. See [ADR-0016](docs/adr/0016-a-local-stack-is-a-numbered-slot.md).
 
+Both take a provider per gateway feature ([ADR-0018](docs/adr/0018-gateway-features-are-pluggable-nannos-owns-identity-connections-and-policy.md)),
+e.g. `just up --tools=litellm --connections=nannos --search=litellm-searxng --front-door=on`;
+without flags the stack runs what `.env` configures. Local test tool servers, a fake OAuth
+authorization server, `just seed` and a walkthrough of the staging sequence are described under
+"Local Development" in [AGENTS.md](AGENTS.md).
+
 ---
 
 ## Deployment Scopes

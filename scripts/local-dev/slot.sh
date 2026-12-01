@@ -8,9 +8,13 @@ set -euo pipefail
 # $NANNOS_SLOTS_DIR (default ~/.nannos/slots) holding its claim, env, logs and the control socket
 # of its process-compose instance; claims are taken under one lock.
 #
-#   slot.sh up [--slot N] [--local-idp] [--debug]   claim a slot for this worktree, start it,
+#   slot.sh up [--slot N] [--local-idp] [--debug] [provider flags]
+#                                                   claim a slot for this worktree, start it,
 #                                                   print its JSON summary when ready;
 #                                                   --remote-idp / --no-debug remove a flag
+#                                                   provider flags (start-local.sh): --tools=,
+#                                                   --connections=, --search=, --front-door=,
+#                                                   --sandbox=; =default removes one
 #   slot.sh restart [N] [flags]                     stop and start again: same claim, same
 #                                                   databases, pending migrations applied;
 #                                                   flags given change the slot's (as for up)
@@ -103,16 +107,28 @@ json.dump(claim, open(path, "w"), indent=2)
 }
 
 # The slot's flags changed by the ones given: --local-idp / --debug add, --remote-idp / --no-debug
-# remove, anything not named stays. Prints one per line.
+# remove, a provider flag (--tools=… and the others) replaces the slot's value for its feature and
+# `=default` drops it; anything not named stays. Prints one per line.
 _merged_args() {  # N flags...
   python3 -c '
 import sys
 current, given = sys.argv[1].split(), sys.argv[2:]
 off = {"--remote-idp": "--local-idp", "--no-debug": "--debug"}
-args = [a for a in current if a not in {off[g] for g in given if g in off}]
-args += [g for g in given if g not in off and g not in args]
+named = {g.split("=", 1)[0] for g in given if "=" in g}
+args = [a for a in current if a not in {off[g] for g in given if g in off} and a.split("=", 1)[0] not in named]
+args += [g for g in given if g not in off and g not in args and not g.endswith("=default")]
 print("\n".join(args))
 ' "$(_claim_field "$1" args)" "${@:2}"
+}
+
+# The flags `up` and `restart` take and keep in the claim.
+_PROVIDER_FLAGS="--tools= --connections= --search= --front-door= --sandbox="
+_is_slot_flag() {  # arg
+  case "$1" in
+    --local-idp|--debug|--remote-idp|--no-debug) return 0 ;;
+    --tools=*|--connections=*|--search=*|--front-door=*|--sandbox=*) return 0 ;;
+  esac
+  return 1
 }
 
 # Take slot N's start lock, held through FD 7 until _start is done. It tells everyone else the
@@ -181,8 +197,8 @@ cmd_up() {
   while [[ $# -gt 0 ]]; do
     case $1 in
       --slot) want="${2:-}"; shift 2 ;;
-      --local-idp|--debug|--remote-idp|--no-debug) flags+=("$1"); shift ;;
-      *) err "Unknown flag for up: $1" ;;
+      *) _is_slot_flag "$1" || err "Unknown flag for up: $1 (flags: --slot N --local-idp --debug $_PROVIDER_FLAGS)"
+         flags+=("$1"); shift ;;
     esac
   done
   [[ -z "$want" || "$want" =~ ^[1-8]$ ]] || err "--slot takes 1-8"
@@ -249,7 +265,10 @@ cmd_up() {
     err "No free slot${want:+ ($want is taken or its ports are in use)}. See 'just slots': 'just down N' releases one, 'just slots-gc' those whose worktree is gone."
   fi
   for a in ${flags[@]+"${flags[@]}"}; do
-    case "$a" in --local-idp|--debug) new_args+=("$a") ;; esac
+    case "$a" in
+      *=default) ;;
+      --local-idp|--debug|--*=*) new_args+=("$a") ;;
+    esac
   done
   python3 -c '
 import json, sys, time
@@ -265,8 +284,8 @@ print(json.dumps({"slot": int(slot), "worktree": worktree, "args": args,
 cmd_restart() {
   local n="" flags=() new_args=() a
   while [[ $# -gt 0 ]]; do
+    if _is_slot_flag "$1"; then flags+=("$1"); shift; continue; fi
     case $1 in
-      --local-idp|--debug|--remote-idp|--no-debug) flags+=("$1"); shift ;;
       *) [[ -z "$n" ]] || err "Unknown argument for restart: $1"; n="$1"; shift ;;
     esac
   done
@@ -326,23 +345,35 @@ _branch_of() {  # worktree
   git -C "$1" branch --show-current 2>/dev/null | grep . || echo "(detached)"
 }
 
+# The provider per feature a stack started with (its stack.json), compactly.
+_providers() {  # N
+  python3 -c '
+import json, sys
+try:
+    p = json.load(open(sys.argv[1])).get("providers") or {}
+except (OSError, ValueError):
+    p = {}
+print(" ".join(k.replace(chr(95), chr(45)) + "=" + str(v) for k, v in p.items()) or "-")
+' "$SLOTS_DIR/$1/stack.json"
+}
+
 cmd_list() {
   local n slot0
   _need_pc
-  local row='%-5s %-9s %-24s %-36s %s\n'
-  printf "$row" SLOT STATE CONSOLE BRANCH WORKTREE
+  local row='%-5s %-9s %-24s %-36s %-58s %s\n'
+  printf "$row" SLOT STATE CONSOLE BRANCH PROVIDERS WORKTREE
   slot0="$(_slot0_worktree)"
   if [[ -n "$slot0" ]]; then
     local state0=legacy  # started before process-compose: found by its backend port only
     if slot_pc_running 0; then
       case "$(slot_pc_verdict 0)" in ready) state0=running ;; starting*) state0=starting ;; *) state0=failed ;; esac
     fi
-    printf "$row" 0 "$state0" "http://localhost:$(slot_port 0 frontend)" "$(_branch_of "$slot0")" "$slot0"
+    printf "$row" 0 "$state0" "http://localhost:$(slot_port 0 frontend)" "$(_branch_of "$slot0")" "$(_providers 0)" "$slot0"
   fi
   for n in 1 2 3 4 5 6 7 8; do
     [[ -f "$SLOTS_DIR/$n/claim.json" ]] || continue
     printf "$row" "$n" "$(_state "$n")" "http://localhost:$(slot_port "$n" frontend)" \
-      "$(_branch_of "$(_claim_field "$n" worktree)")" "$(_claim_field "$n" worktree)"
+      "$(_branch_of "$(_claim_field "$n" worktree)")" "$(_providers "$n")" "$(_claim_field "$n" worktree)"
   done
 }
 

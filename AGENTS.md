@@ -181,6 +181,71 @@ startup order (namespaces `1-infra`, `2-deps`, `3-backend`, `4-agents`, `5-front
   it yourself. `stop-local` / `reset-local` take the shared PostgreSQL and Keycloak away from every
   slot — do not run them.
 
+**Provider per feature (ADR-0018).** `just up` and `just start-local` take one flag per gateway
+feature. A flag left out keeps what `.env` configures, so no flag means today's stack (Gatana when
+`MCP_GATEWAY_URL` is set). Flags are kept in the slot's claim like `--debug`: a changed one restarts
+the slot on its databases, `--<flag>=default` drops it.
+
+| Flag | Values | What the slot gets |
+|------|--------|--------------------|
+| `--tools=` | `gatana`, `litellm`, `direct`, `mixed` (= `gatana,litellm`), or a comma list | `TOOL_GATEWAYS`; `litellm`/`direct` also start the local test servers and the fake OAuth server. Without `gatana`, `MCP_GATEWAY_URL` is emptied |
+| `--connections=` | `gateway`, `nannos` | who holds users' upstream logins on the `litellm`/`direct` entries (default `nannos` on litellm, `gateway` on direct; Gatana always holds its own) |
+| `--search=` | `off`, `litellm-searxng` | a shared SearXNG (compose profile `search`, `:5410`) as the slot gateway's `web-search` search tool, and `WEB_GROUNDING_ENABLED` with `WEB_SEARCH_PROVIDER=litellm`. Development only (docs/web-grounding.md) |
+| `--front-door=` | `off`, `on` | `FRONT_DOOR_ENABLED` (served at `<console>/mcp/front-door`) |
+| `--sandbox=` | `off`, `gatana` | `SANDBOX_PROVIDER` (gatana needs `GATANA_*` in `.env`) |
+
+- **Test servers** (with `--tools` naming `litellm` or `direct`): `hello`, the function runtime
+  serving `packages/mcp-function-runtime/examples/hello` (or `NANNOS_FUNCTION_MODULE`, a tool server
+  checked out anywhere) on port `functions` (slot N: `4N450`, slot 0: `8095`); and `demo-oauth`,
+  the runtime serving `examples/oauth-whoami`, whose tools check the caller's token at the fake OAuth
+  server's userinfo (`4N451` / `8096`). On LiteLLM they are config MCP servers of the slot's gateway,
+  in an include file beside its config (`~/.nannos/slots/N/gateway/tools.yaml`; `demo-oauth` is
+  `demo_oauth` there, `oauth_delegate`); on direct they are `MCP_DIRECT_SERVERS`. With both,
+  direct serves `hello` and LiteLLM `demo-oauth`. Per-user LiteLLM keys are minted with the slot
+  gateway's master key; nothing points at another stack's `litellm` schema.
+- **Fake OAuth server**: `mock-oauth2-server` (compose profile `fake-oauth`, shared, `:5411`, issuer
+  `http://localhost:5411/nannos`): authorization code with PKCE, refresh tokens, no login form.
+- `just up`'s JSON carries `providers` (and `test_servers`, `searxng`, `front_door` when on);
+  `just slots` shows the providers per slot. `stop-local`/`reset-local` stop the optional services too.
+- **Seed and browser-free calls.** A slot signs in at the real IdP, so a person signs in to its
+  console once (the first user is its administrator). Then, from the worktree:
+  `just seed` (idempotent: `demo-oauth` as a connection server when Nannos holds it, a group
+  `local-tools` granting the LiteLLM-served test servers with you as manager, a front-door profile
+  `local` when the front door is on), `just connect demo-oauth` (the connect flow against the fake
+  server, no browser) and `just api METHOD PATH [JSON]` (any console route as that administrator;
+  `/admin/` paths get `X-Admin-Mode`). They use the stack's own session of that sign-in.
+- **`NANNOS_IDP_GROUP_SYNC=off`** (in the worktree's `.env`) keeps groups a slot creates in its own
+  database instead of creating `local-sN-*` groups at the shared IdP — set it before `just seed`
+  when you must not write to the IdP.
+- **Outside chat clients** need the front door on public HTTPS. To try ChatGPT or claude.ai against
+  a slot, put a tunnel in front of the console (e.g. `cloudflared tunnel --url http://localhost:4N173`
+  or `ngrok http 4N173`), set `FRONT_DOOR_RESOURCE_URL=https://<tunnel>/mcp/front-door` in the
+  worktree's `.env`, `just restart`, add a client rule for the product's redirect URI in the console
+  (docs/mcp-front-door.md, table "Client rules") and register the tunnel URL in the IdP as that doc
+  describes. Without a tunnel the front door is reachable only by local MCP clients.
+
+**Testing the staging sequence locally.** The rollout order (ADR-0018) in one slot, each step on
+the same databases:
+
+```bash
+just up                                          # 1. Gatana mode, as deployed today
+# sign in once at the console URL it prints, then:
+just api GET /api/v1/mcp/servers                 #    your Gatana servers
+just up --tools=mixed                            # 2. Gatana + LiteLLM: servers migrate one at a time
+just seed                                        #    demo-oauth as a connection server, LiteLLM grants
+just api GET /api/v1/mcp/tools                   #    Gatana's tools and hello/demo-oauth side by side
+just api POST /api/v1/scheduler/jobs '{"name": "demo watch", "job_type": "watch", "schedule_kind": "interval",
+  "interval_seconds": 3600, "check_tool": "demo-oauth/whoami", "cel_expr": "result.subject != \"\""}'
+                                                 #    refused (400) with the connect link: not connected
+just connect demo-oauth                          #    the connect flow, browser-free
+just api POST /api/v1/mcp/tools/invoke '{"tool_name": "demo-oauth/whoami", "arguments": {}}'
+                                                 #    a Nannos-held call: {"subject": "local-user", ...}
+just up --tools=litellm --front-door=on --search=litellm-searxng
+                                                 # 3. LiteLLM-only, front door and search on
+just seed && just api GET /api/v1/connections
+just down                                        # release the slot
+```
+
 **The env files are gitignored and per-checkout** — they exist in the main checkout, not in a fresh worktree. `just up` and `just start-local` first run `just env-sync`, which copies the files listed in `scripts/local-dev/worktree-env-files` (`.env`, `.env.gateway`, `litellm-local-models.yaml`, `packages/client-slack/.env`, the orchestrator's `tests/integration/.env.integration`) from the main checkout when the worktree lacks them; it never overwrites one you changed (`just env-sync --force` refreshes them). If the main checkout has no `.env` either, or the stack reports no LLM provider / missing config, **STOP and ask the user to provide it — never fabricate secrets, AWS profiles, or OIDC URLs.** Ask only for the *minimal subset the task needs*, not the whole file. Variables group by what they unlock:
 
 | Var(s) | Unlocks |

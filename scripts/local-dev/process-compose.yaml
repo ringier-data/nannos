@@ -18,6 +18,9 @@
 #   NANNOS_DEBUGPY_{BACKEND,ORCHESTRATOR,RUNNER,VOICE}            "-m debugpy --listen …" or empty
 #   NANNOS_CHANNEL_CLIENTS_OFF                                     true except in slot 0
 #   NANNOS_CATALOG_AUTO_SYNC, NANNOS_FRONTEND_URL
+#   NANNOS_TEST_SERVERS_OFF                                        true unless --tools names litellm/direct
+#   NANNOS_FUNCTION_MODULE, NANNOS_FUNCTIONS_PORT, NANNOS_DEMO_OAUTH_PORT, NANNOS_FAKE_OAUTH_ISSUER
+#   NANNOS_INFRA_PROFILES                                          shared optional services (infra.sh)
 
 version: "0.5"
 
@@ -143,6 +146,15 @@ processes:
     working_dir: ${NANNOS_ROOT}/packages/console-frontend
     availability: *once
 
+  deps-function-runtime:
+    namespace: 2-deps
+    log_location: ${NANNOS_LOG_DIR}/deps-function-runtime.log
+    log_configuration: *log
+    command: "npm install --silent --no-save"
+    working_dir: ${NANNOS_ROOT}/packages/mcp-function-runtime
+    availability: *once
+    disabled: ${NANNOS_TEST_SERVERS_OFF:-true}
+
   # @nannos/embed-sdk is a workspace package whose exports point at dist/. The dev server reads
   # the SDK's SOURCE (serve-only aliases in the console's vite.config.ts), but tsconfig has no paths
   # mapping — so the IDE and `tsc -b` still typecheck against dist/*.d.ts, and `npm run build`
@@ -173,6 +185,52 @@ processes:
     shutdown:
       command: "docker stop -t 10 '${NANNOS_GW_CONTAINER}'"
       timeout_seconds: 20
+
+  # ── Local test tool servers (start-local.sh --tools=litellm|direct, ADR-0018) ───────────────
+  # The function runtime serving a tool module (examples/hello, or NANNOS_FUNCTION_MODULE: a tool
+  # server checked out anywhere) as the `hello` server, and the same runtime serving
+  # examples/oauth-whoami as `demo-oauth`, whose tools check the caller's token at the fake OAuth
+  # server: the Nannos-held connection to test. Reached by the slot's Model Gateway (litellm) or
+  # directly by the services (direct). `node --watch` restarts on a change to the module.
+  functions:
+    namespace: 3-backend
+    command: "rm -f '${NANNOS_STACK_DIR}/ready/functions'; exec node --watch src/main.js"
+    working_dir: ${NANNOS_ROOT}/packages/mcp-function-runtime
+    log_location: ${NANNOS_LOG_DIR}/functions.log
+    log_configuration: *log
+    disabled: ${NANNOS_TEST_SERVERS_OFF:-true}
+    environment:
+      - "FUNCTION_MODULE=${NANNOS_FUNCTION_MODULE}"
+      - "FUNCTION_SERVER_NAME=hello"
+      - "PORT=${NANNOS_FUNCTIONS_PORT:-8095}"
+      - "HOST=0.0.0.0"
+    depends_on:
+      deps-function-runtime: {condition: process_completed_successfully}
+    readiness_probe:
+      exec:
+        command: "'${NANNOS_ROOT}/scripts/local-dev/ready.sh' '${NANNOS_STACK_DIR}' functions http://127.0.0.1:${NANNOS_FUNCTIONS_PORT:-8095}/health"
+      <<: *probe
+
+  demo-oauth:
+    namespace: 3-backend
+    command: "rm -f '${NANNOS_STACK_DIR}/ready/demo-oauth'; exec node --watch src/main.js"
+    working_dir: ${NANNOS_ROOT}/packages/mcp-function-runtime
+    log_location: ${NANNOS_LOG_DIR}/demo-oauth.log
+    log_configuration: *log
+    disabled: ${NANNOS_TEST_SERVERS_OFF:-true}
+    environment:
+      - "FUNCTION_MODULE=${NANNOS_ROOT}/packages/mcp-function-runtime/examples/oauth-whoami"
+      - "FUNCTION_SERVER_NAME=demo-oauth"
+      - "FUNCTION_REQUIRE_CREDENTIALS=true"
+      - "OAUTH_USERINFO_URL=${NANNOS_FAKE_OAUTH_ISSUER}/userinfo"
+      - "PORT=${NANNOS_DEMO_OAUTH_PORT:-8096}"
+      - "HOST=0.0.0.0"
+    depends_on:
+      deps-function-runtime: {condition: process_completed_successfully}
+    readiness_probe:
+      exec:
+        command: "'${NANNOS_ROOT}/scripts/local-dev/ready.sh' '${NANNOS_STACK_DIR}' demo-oauth http://127.0.0.1:${NANNOS_DEMO_OAUTH_PORT:-8096}/health"
+      <<: *probe
 
   # ── Services ─────────────────────────────────────────────────────────────────────────────────
   console-backend:
