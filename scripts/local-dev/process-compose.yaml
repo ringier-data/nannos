@@ -114,14 +114,14 @@ processes:
     namespace: 2-deps
     log_location: ${NANNOS_LOG_DIR}/deps-orchestrator.log
     log_configuration: *log
-    command: "uv sync --quiet"
+    command: "uv sync --quiet ${NANNOS_UV_SANDBOX_EXTRA}"
     working_dir: ${NANNOS_ROOT}/packages/orchestrator-agent
     availability: *once
   deps-runner:
     namespace: 2-deps
     log_location: ${NANNOS_LOG_DIR}/deps-runner.log
     log_configuration: *log
-    command: "uv sync --quiet"
+    command: "uv sync --quiet ${NANNOS_UV_SANDBOX_EXTRA}"
     working_dir: ${NANNOS_ROOT}/packages/agent-runner
     availability: *once
   deps-voice-agent:

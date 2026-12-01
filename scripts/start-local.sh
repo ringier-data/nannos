@@ -958,6 +958,14 @@ case "$_P_SANDBOX" in off) SANDBOX_PROVIDER="" ;; gatana) SANDBOX_PROVIDER=gatan
 for _var in SANDBOX_PROVIDER SANDBOX_POOL_CAPACITY SANDBOX_WARM_TTL GATANA_ORG_ID GATANA_API_KEY GATANA_ORG_CAPACITY GATANA_BASE_URL; do
   if [[ -n "${!_var:-}" ]]; then export "${_var?}"; else unset "$_var"; fi
 done
+# The Gatana sandbox packages are an optional extra (ADR-0018 point 7): install them into the
+# orchestrator and agent-runner environments only when that provider is chosen. Without this a
+# plain `uv sync` removes them and SANDBOX_PROVIDER=gatana fails at startup.
+if [[ "${SANDBOX_PROVIDER:-}" == "gatana" ]]; then
+  export NANNOS_UV_SANDBOX_EXTRA="--extra gatana"
+else
+  export NANNOS_UV_SANDBOX_EXTRA=""
+fi
 
 # Provider per feature (0c): what each chosen provider needs, over what .env says. Nothing here
 # runs for a flag left out.
