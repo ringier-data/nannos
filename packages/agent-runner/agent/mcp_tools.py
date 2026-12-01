@@ -39,7 +39,12 @@ from agent_common.agents.dynamic_agent import is_console_backend_tool
 from agent_common.core.catalogue_ingest import fetch_catalogue, fetch_with_retry
 from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalogue import ServerCatalogue, make_lazy_tool
-from agent_common.core.tool_gateways import default_upstream_headers, gateway_interceptor, select_by_entries
+from agent_common.core.tool_gateways import (
+    default_upstream_headers,
+    gateway_interceptor,
+    listing_upstream_headers,
+    select_by_entries,
+)
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import StreamableHttpConnection
@@ -114,6 +119,8 @@ class McpToolResolver:
         self._upstream_headers = upstream_headers
         # Discovery statistics for the last resolve(); logged and surfaced for measurements.
         self.stats: dict[str, Any] = {}
+        # The gateway servers the current listing covers (for their upstream credentials).
+        self._listing_slugs: list[str] = []
 
     # -- identity / connections ----------------------------------------------------------
     def _url(self, server_name: str) -> str:
@@ -199,7 +206,21 @@ class McpToolResolver:
         user), so it asks the provider for it — the only place discovery touches a token.
         """
         headers = await self._identity(server_name)
-        client = MultiServerMCPClient({server_name: self._connection(server_name, headers=headers)})
+        if server_name == GATEWAY_SERVER and self._listing_slugs:
+            # The user's upstream credentials too, where the gateway needs them to list
+            # (LiteLLM lists a delegated server only with the user's token for it).
+            headers.update(
+                await listing_upstream_headers(
+                    self._listing_slugs,
+                    self._upstream_headers or default_upstream_headers(),
+                    self.token_provider,
+                    taken=headers,
+                )
+            )
+        client = MultiServerMCPClient(
+            {server_name: self._connection(server_name, headers=headers)},
+            handle_tool_errors=False,  # see agent_common tool_catalogue: isError must raise ToolException
+        )
         catalogue = await fetch_catalogue(
             server_slug=server_name,
             url=self._url(server_name),
@@ -291,6 +312,7 @@ class McpToolResolver:
         for server in connections:
             await self._identity(server)
         slugs = await self._slugs() if list_everything and GATEWAY_SERVER in connections else None
+        self._listing_slugs = list(slugs or ()) or sorted({ref.server for ref in wanted_refs.values()})
 
         tools: list[BaseTool] = []
         # follow_redirects: console-backend's ``/mcp`` mount answers ``307 → /mcp/``.

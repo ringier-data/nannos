@@ -16,7 +16,12 @@ from agent_common.a2a.factory import make_a2a_async_runnable
 from agent_common.core.catalogue_ingest import STATELESS_TIMEOUT_S, fetch_catalogue, fetch_with_retry
 from agent_common.core.token_provider import UserTokenProvider, bearer_interceptor
 from agent_common.core.tool_catalogue import ServerCatalogue, build_lazy_tools
-from agent_common.core.tool_gateways import default_upstream_headers, gateway_interceptor, select_by_entries
+from agent_common.core.tool_gateways import (
+    default_upstream_headers,
+    gateway_interceptor,
+    listing_upstream_headers,
+    select_by_entries,
+)
 from deepagents import CompiledSubAgent
 from google.protobuf.json_format import ParseDict
 from langchain_core.tools import BaseTool
@@ -406,11 +411,16 @@ class ToolDiscoveryService:
             for gateway, server in servers:
                 endpoint = gateway.endpoint(server.slug)
                 static = dict(endpoint.headers)
+                listing = {**static, **(await gateway.auth_headers(server.slug, provider.get))}
+                # The user's upstream credential too, where the gateway needs it to list.
+                listing.update(
+                    await listing_upstream_headers([server.slug], self.upstream_headers, provider, taken=listing)
+                )
                 # One connection per MCP server, so every tool knows which server it is from.
                 connections[server.slug] = StreamableHttpConnection(
                     transport="streamable_http",
                     url=endpoint.url,
-                    headers={**static, **(await gateway.auth_headers(server.slug, provider.get))},
+                    headers=listing,
                 )
                 call_connection = StreamableHttpConnection(transport="streamable_http", url=endpoint.url)
                 if static:

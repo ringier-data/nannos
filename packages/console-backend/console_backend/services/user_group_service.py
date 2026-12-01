@@ -107,6 +107,7 @@ class UserGroupService:
         self._keycloak_service = keycloak_admin_service
         self._outbound_scim_push_service = None
         self._scheduler_service = None
+        self._tool_access_service = None
 
     def set_repository(self, user_group_repository):
         """Set the user group repository (dependency injection)."""
@@ -127,6 +128,10 @@ class UserGroupService:
     def set_scheduler_service(self, scheduler_service) -> None:
         """Default scheduled jobs follow membership like default agents do (ADR-0010)."""
         self._scheduler_service = scheduler_service
+
+    def set_tool_access_service(self, tool_access_service) -> None:
+        """Membership and group changes re-project members' LiteLLM tool keys (ADR-0018 point 5)."""
+        self._tool_access_service = tool_access_service
 
     def set_outbound_scim_push_service(self, service):
         """Set the outbound SCIM push service (dependency injection)."""
@@ -641,6 +646,9 @@ class UserGroupService:
         # membership can still be read. A soft delete fires no FK cascade.
         if self._scheduler_service is not None:
             await self._scheduler_service.on_group_deleted(db, actor, group_id)
+        # A deleted group grants no tools any more (ADR-0018 point 5).
+        if self._tool_access_service is not None:
+            await self._tool_access_service.group_changed(db, group_id)
 
         try:
             # Get Keycloak group ID before soft delete
@@ -921,6 +929,10 @@ class UserGroupService:
                 await self._scheduler_service.on_members_added(db, actor, group_id, user_ids)
             except Exception as e:
                 logger.error(f"Failed to activate default scheduled jobs for new members: {e}")
+
+        # The group's tool grants now count for the new members (ADR-0018 point 5).
+        if self._tool_access_service is not None:
+            await self._tool_access_service.memberships_changed(db, user_ids)
 
         # Fetch and return added members
         member_query = text(f"""
@@ -1332,6 +1344,10 @@ class UserGroupService:
                 await self._scheduler_service.on_members_removed(db, actor, group_id, removed)
             except Exception as e:
                 logger.error(f"Failed to withdraw scheduled-job subscriptions on member removal: {e}")
+
+        # The group's tool grants no longer count for them (ADR-0018 point 5).
+        if self._tool_access_service is not None and removed:
+            await self._tool_access_service.memberships_changed(db, removed)
 
         return removed
 

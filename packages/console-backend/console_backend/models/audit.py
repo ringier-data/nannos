@@ -33,6 +33,8 @@ class AuditEntityType(str, Enum):
     BROKER_CLIENT = "broker_client"  # For token-broker client registrations
     CONNECTION_SERVER = "connection_server"  # A server whose user connections Nannos holds (ADR-0018)
     USER_CONNECTION = "user_connection"  # One user's upstream connection to such a server
+    TOOL_SERVER_GRANT = "tool_server_grant"  # A group's grant of a tool server (ADR-0018 point 5)
+    GATEWAY_KEY = "gateway_key"  # A user's LiteLLM tool-gateway key (ADR-0018 Amendment 1)
 
 
 class AuditAction(str, Enum):
@@ -67,6 +69,8 @@ class AuditAction(str, Enum):
     CONNECT = "connect"
     DISCONNECT = "disconnect"
     TOKEN_READ = "token_read"
+    # A user's tool-gateway key was replaced by a new one (ADR-0018 Amendment 1).
+    ROTATE = "rotate"
 
 
 class AuditLog(BaseModel):

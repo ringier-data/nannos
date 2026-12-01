@@ -40,6 +40,7 @@ from ..utils.sql_search import like_clause, like_contains
 
 if TYPE_CHECKING:
     from .connection_service import ConnectionService
+    from .tool_access_service import ToolAccessService
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ class UserService:
         self._audit_service = audit_service
         self._keycloak_service = keycloak_admin_service
         self._connection_service: "ConnectionService | None" = None
+        self._tool_access_service: "ToolAccessService | None" = None
 
     def set_repository(self, user_repository: UserRepository):
         """Set the user repository (dependency injection)."""
@@ -92,12 +94,24 @@ class UserService:
         and deleted with the account (ADR-0018)."""
         self._connection_service = connection_service
 
+    def set_tool_access_service(self, tool_access_service: "ToolAccessService"):
+        """Set the tool access service: a deleted or suspended user's LiteLLM tool key is
+        revoked (ADR-0018 Amendment 1)."""
+        self._tool_access_service = tool_access_service
+
     async def _forget_connections(self, db: AsyncSession, actor: User, user_id: str) -> None:
         """Delete (and revoke upstream) every Nannos-held connection of a deleted user, in
-        the caller's transaction. A soft-deleted user keeps their row, so ON DELETE CASCADE
-        does not cover it."""
+        the caller's transaction, and revoke their tool-gateway key. A soft-deleted user
+        keeps their row, so ON DELETE CASCADE does not cover it."""
         if self._connection_service is not None:
             await self._connection_service.forget_user(db, actor, user_id)
+        await self._revoke_gateway_key(db, actor, user_id, "user_deleted")
+
+    async def _revoke_gateway_key(self, db: AsyncSession, actor: User, user_id: str, why: str) -> None:
+        """Mark the user's LiteLLM tool key for revocation in the caller's transaction; the
+        proxy delete follows once it is committed (the projector carries it out)."""
+        if self._tool_access_service is not None:
+            await self._tool_access_service.revoke_user(db, actor, user_id, why)
 
     @property
     def repo(self) -> UserRepository:
@@ -601,6 +615,8 @@ class UserService:
                     {"user_id": user_id, "deleted_at": now},
                 )
                 await self._forget_connections(db, actor, user_id)
+            elif status == UserStatus.SUSPENDED:
+                await self._revoke_gateway_key(db, actor, user_id, "user_suspended")
 
             logger.info(f"Updated user {user_id} status to {status.value}")
             return await self.get_user(db, user_id)
@@ -649,6 +665,8 @@ class UserService:
                 success = await self.repo.bulk_update_status(db, op.user_id, actor, new_status.value)
                 if success and new_status == UserStatus.DELETED:
                     await self._forget_connections(db, actor, op.user_id)
+                elif success and new_status == UserStatus.SUSPENDED:
+                    await self._revoke_gateway_key(db, actor, op.user_id, "user_suspended")
 
                 if not success:
                     results.append(

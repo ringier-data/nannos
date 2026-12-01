@@ -171,3 +171,83 @@ def test_install_only_when_a_server_is_nannos_held(monkeypatch):
     provider = install_from_env()
     assert isinstance(provider, NannosConnectionsProvider)
     assert tool_gateways.default_upstream_headers() is provider
+
+
+# ------------------------------------------------------------------ the LiteLLM gateway (ADR-0018 Amendment 1)
+
+
+def _litellm_registry(names: str, servers: tuple[str, ...] = ("crm-api",)):
+    from ringier_a2a_sdk.tools import LiteLLMUserAccess
+
+    async def key_source(token_for):
+        await token_for("agent-console")
+        return LiteLLMUserAccess(api_key="sk-user", servers=servers)
+
+    return build_gateways(
+        names=names,
+        gatana_url="https://gatana.example/mcp",
+        litellm_url="http://proxy:4000",
+        litellm_key_source=key_source,
+    )
+
+
+@pytest.mark.asyncio
+async def test_litellm_carries_the_token_only_in_its_per_server_header():
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        return _ok("up-crm")(request)
+
+    provider = NannosConnectionsProvider(
+        console_backend_url="http://console-backend",
+        console_audience="agent-console",
+        gateways=_litellm_registry("litellm"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    headers = await provider("crm-api", _User("u-1"))
+    assert headers == {"x-mcp-crm_api-authorization": "Bearer up-crm"}
+    assert not any(k.lower() == "authorization" for k in headers)
+
+
+@pytest.mark.asyncio
+async def test_next_to_gatana_the_litellm_server_is_found_through_the_users_key():
+    """Two dynamic gateways: the registry cannot tell without listing; LiteLLM's list is the
+    user's key's, so it is asked. A Gatana server stays gateway-held (no call at all)."""
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        return _ok("up-crm")(request)
+
+    provider = NannosConnectionsProvider(
+        console_backend_url="http://console-backend",
+        console_audience="agent-console",
+        gateways=_litellm_registry("gatana,litellm"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    assert await provider("crm-api", _User("u-1")) == {"x-mcp-crm_api-authorization": "Bearer up-crm"}
+    assert await provider("gmail", _User("u-1")) == {}
+    assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_listing_carries_upstream_headers_but_never_fails_on_them():
+    async def upstream(server, user_ctx):
+        if server == "unconnected":
+            from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsReason
+
+            raise NeedCredentialsError(
+                NeedCredentials(server=server, reason=NeedCredentialsReason.NOT_CONNECTED, holder="nannos")
+            )
+        if server == "down":
+            raise UpstreamCredentialsError("console-backend down")
+        return {f"x-mcp-{server}-authorization": f"Bearer up-{server}", "x-litellm-api-key": "Bearer hijack"}
+
+    headers = await tool_gateways.listing_upstream_headers(
+        ["a", "unconnected", "down", "a"], upstream, _User("u"), taken={"X-LiteLLM-API-Key": "Bearer sk"}
+    )
+    assert headers == {"x-mcp-a-authorization": "Bearer up-a"}
+    assert await tool_gateways.listing_upstream_headers(["a"], None, _User("u")) == {}
+    # Gatana mode: the default provider adds nothing.
+    assert await tool_gateways.listing_upstream_headers(["a"], no_upstream_headers, _User("u")) == {}

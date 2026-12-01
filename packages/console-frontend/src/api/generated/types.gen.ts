@@ -213,14 +213,14 @@ export type ApplyUpdateRequest = {
  *
  * Audit action enum.
  */
-export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read';
+export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read' | 'rotate';
 
 /**
  * AuditEntityType
  *
  * Audit entity type enum.
  */
-export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection';
+export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key';
 
 /**
  * AuditLog
@@ -2265,6 +2265,24 @@ export type DisconnectResult = {
 };
 
 /**
+ * EffectiveToolAccess
+ *
+ * A user's union of their groups' grants: server -> tools (``None``: every tool).
+ */
+export type EffectiveToolAccess = {
+    /**
+     * User Id
+     */
+    user_id: string;
+    /**
+     * Servers
+     */
+    servers: {
+        [key: string]: Array<string> | null;
+    };
+};
+
+/**
  * EmbedBinding
  *
  * Read model: the binding plus the state of its last sync.
@@ -2500,6 +2518,49 @@ export type FeedbackRating = 'positive' | 'negative';
  * Foundry API scopes for OAuth2 authentication.
  */
 export type FoundryScope = 'api:use-ontologies-read' | 'api:use-ontologies-write' | 'api:use-aip-agents-read' | 'api:use-aip-agents-write' | 'api:use-mediasets-read' | 'api:use-mediasets-write';
+
+/**
+ * GatewayKeyStatus
+ *
+ * A user's LiteLLM key as admins see it: never the key itself.
+ */
+export type GatewayKeyStatus = {
+    /**
+     * User Id
+     */
+    user_id: string | null;
+    /**
+     * Gateway
+     */
+    gateway?: 'litellm';
+    state: StateEnum;
+    /**
+     * Key Alias
+     */
+    key_alias: string;
+    /**
+     * Projected
+     */
+    projected: boolean;
+    /**
+     * Projected At
+     */
+    projected_at?: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * GatewayKeyStatusResponse
+ */
+export type GatewayKeyStatusResponse = {
+    /**
+     * Keys
+     */
+    keys: Array<GatewayKeyStatus>;
+};
 
 /**
  * GatewayModel
@@ -3022,6 +3083,26 @@ export type JobRunStatus = 'running' | 'success' | 'failed' | 'condition_not_met
  * Job type: one-shot task (LLM execution) or conditional watch (poll until condition met).
  */
 export type JobType = 'task' | 'watch';
+
+/**
+ * LiteLLMKeyResponse
+ *
+ * ``POST /api/v1/tool-gateway/litellm/key``: the calling service's user's LiteLLM key.
+ */
+export type LiteLlmKeyResponse = {
+    /**
+     * Api Key
+     */
+    api_key: string;
+    /**
+     * Servers
+     */
+    servers: Array<string>;
+    /**
+     * Cache Seconds
+     */
+    cache_seconds: number;
+};
 
 /**
  * MCPServer
@@ -8180,6 +8261,60 @@ export type ToolRiskScoreUpsertRequest = {
 };
 
 /**
+ * ToolServerGrant
+ */
+export type ToolServerGrant = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Group Id
+     */
+    group_id: number;
+    /**
+     * Server
+     */
+    server: string;
+    /**
+     * Tools
+     */
+    tools?: Array<string> | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ToolServerGrantListResponse
+ */
+export type ToolServerGrantListResponse = {
+    /**
+     * Grants
+     */
+    grants: Array<ToolServerGrant>;
+};
+
+/**
+ * ToolServerGrantWrite
+ *
+ * Body of ``PUT .../tool-grants/{server}``: all tools (``null``) or a non-empty subset.
+ */
+export type ToolServerGrantWrite = {
+    /**
+     * Tools
+     *
+     * Upstream tool names this group may call on the server; null grants every tool.
+     */
+    tools?: Array<string> | null;
+};
+
+/**
  * TriggerDefaults
  *
  * A definition's trigger defaults — what an inherited subscription follows.
@@ -9757,6 +9892,11 @@ export type _0Enum = 'markdown' | 'slack' | 'google-chat' | 'plain';
 export type _0Enum2 = 'reachable' | 'unreachable' | 'unknown';
 
 /**
+ * State
+ */
+export type StateEnum = 'active' | 'revoking';
+
+/**
  * Role
  */
 export type RoleEnum = 'read' | 'write' | 'manager';
@@ -10995,6 +11135,255 @@ export type ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPk
 };
 
 export type ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostResponse = ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostResponses[keyof ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostResponses];
+
+export type LitellmKeyApiV1ToolGatewayLitellmKeyPostData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/tool-gateway/litellm/key';
+};
+
+export type LitellmKeyApiV1ToolGatewayLitellmKeyPostErrors = {
+    /**
+     * Not a Nannos service acting for an active user.
+     */
+    403: unknown;
+    /**
+     * This deployment does not route tools through LiteLLM.
+     */
+    404: unknown;
+    /**
+     * The proxy could not be reached; try again.
+     */
+    503: unknown;
+};
+
+export type LitellmKeyApiV1ToolGatewayLitellmKeyPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: LiteLlmKeyResponse;
+};
+
+export type LitellmKeyApiV1ToolGatewayLitellmKeyPostResponse = LitellmKeyApiV1ToolGatewayLitellmKeyPostResponses[keyof LitellmKeyApiV1ToolGatewayLitellmKeyPostResponses];
+
+export type ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetData = {
+    body?: never;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/groups/{group_id}/tool-grants';
+};
+
+export type ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetError = ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetErrors[keyof ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetErrors];
+
+export type ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ToolServerGrantListResponse;
+};
+
+export type ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetResponse = ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetResponses[keyof ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetResponses];
+
+export type DeleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: number;
+        /**
+         * Server
+         */
+        server: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/groups/{group_id}/tool-grants/{server}';
+};
+
+export type DeleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteError = DeleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteErrors[keyof DeleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteErrors];
+
+export type DeleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteResponse = DeleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteResponses[keyof DeleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteResponses];
+
+export type PutToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutData = {
+    body: ToolServerGrantWrite;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: number;
+        /**
+         * Server
+         */
+        server: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/groups/{group_id}/tool-grants/{server}';
+};
+
+export type PutToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PutToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutError = PutToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutErrors[keyof PutToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutErrors];
+
+export type PutToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: ToolServerGrant;
+};
+
+export type PutToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutResponse = PutToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutResponses[keyof PutToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutResponses];
+
+export type GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetData = {
+    body?: never;
+    path: {
+        /**
+         * User Id
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/users/{user_id}/tool-access';
+};
+
+export type GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetError = GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetErrors[keyof GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetErrors];
+
+export type GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: EffectiveToolAccess;
+};
+
+export type GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetResponse = GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetResponses[keyof GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetResponses];
+
+export type RevokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * User Id
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/users/{user_id}/gateway-key';
+};
+
+export type RevokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RevokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteError = RevokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteErrors[keyof RevokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteErrors];
+
+export type RevokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type RevokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteResponse = RevokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteResponses[keyof RevokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteResponses];
+
+export type GetUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetData = {
+    body?: never;
+    path: {
+        /**
+         * User Id
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/users/{user_id}/gateway-key';
+};
+
+export type GetUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetError = GetUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetErrors[keyof GetUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetErrors];
+
+export type GetUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayKeyStatusResponse;
+};
+
+export type GetUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetResponse = GetUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetResponses[keyof GetUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetResponses];
+
+export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostData = {
+    body?: never;
+    path: {
+        /**
+         * User Id
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/users/{user_id}/gateway-key/rotate';
+};
+
+export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostError = RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostErrors[keyof RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostErrors];
+
+export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponse = RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponses[keyof RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponses];
 
 export type GetConversationsByUserApiV1ConversationsGetData = {
     body?: never;

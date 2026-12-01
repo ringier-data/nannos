@@ -67,65 +67,32 @@ model registration, and proxy-side cost capture. Apps talk to it via
     behavior, not a bug. Genuine implicit hits also never cover 100% of the prompt (a few
     hundred tokens past the last chunk boundary stay uncached) — a first call reporting its
     *entire* prompt as cache-read is the signature of the explicit-caching path leaking back.
-- `nannos_mcp_auth.py` — the `custom_auth` hook that lets the MCP routes accept a user's
-  identity-provider access token (ADR-0018). Inert unless configured; see
-  [MCP routes: user tokens](#mcp-routes-user-tokens-adr-0018).
-- `Dockerfile` — `FROM ghcr.io/berriai/litellm` + the callback and the auth hook.
+- `Dockerfile` — `FROM ghcr.io/berriai/litellm` + the callback.
 
 The `config.yaml` (model_list, regions, `model_info` cost seeds, `store_model_in_db`)
 is **deployment-specific and not committed here** — it's mounted at runtime:
 - **k8s:** a ConfigMap in your deployment/GitOps repo, mounted at `/etc/litellm/config.yaml`.
 - **local:** generated on the fly by `scripts/start-local.sh` (never committed).
 
-## MCP routes: user tokens (ADR-0018)
+## MCP routes: one LiteLLM key per user (ADR-0018)
 
-When the proxy also serves MCP tools (the LiteLLM gateway of ADR-0018), Nannos calls its MCP
-routes as the user, not with an app key. LiteLLM's own external-JWT validation
-(`enable_jwt_auth`) is Enterprise; its `custom_auth` hook is not, and `nannos_mcp_auth.py` is that
-hook. It is off unless a deployment names it **and** sets an issuer:
+When the proxy also serves MCP tools (the LiteLLM gateway of ADR-0018, Amendment 1), Nannos calls
+its MCP routes as the user with that user's own **LiteLLM virtual key**. There is no hook in this
+image: console-backend mints each user's key through the proxy's public key API with the master
+key (`/key/generate` with `user_id`, `models: ["no-default-models"]`,
+`allowed_routes: ["mcp_inference_routes"]` and the user's grant as `object_permission`), keeps it
+encrypted, re-projects it with `/key/update` when the user's groups or their grants change, and
+revokes it with `/key/delete`. Model traffic keeps using the application key, unchanged.
 
-```yaml
-general_settings:
-  custom_auth: nannos_mcp_auth.user_api_key_auth   # resolved next to the config, like the callback
-  # never set custom_auth_settings: `mode: off` skips the hook, `mode: auto` turns its errors into key lookups
-```
+On every tool call Nannos sends `x-litellm-api-key: Bearer <user key>` and, for a server whose
+user login Nannos holds, `x-mcp-<server>-authorization: Bearer <upstream token>` — never a plain
+`Authorization` on the aggregated `/mcp`. Register such servers with `auth_type: oauth_delegate`;
+mark no server `allow_all_keys` (it would be added to every key's grant). Server names may not
+contain `-`; Nannos maps slugs (`LITELLM_SERVER_NAMES`).
 
-```sh
-NANNOS_MCP_JWT_ISSUER=https://idp.example/realms/main   # exact `iss`; unset = hook does nothing
-NANNOS_MCP_JWT_AUDIENCE=nannos-llm-gateway               # the proxy's client id; required with the issuer
-# optional: NANNOS_MCP_JWT_JWKS_URL (default: discovery), NANNOS_MCP_JWT_ALGORITHMS (RS256),
-#           NANNOS_MCP_JWT_LEEWAY_SECONDS (10), NANNOS_MCP_JWKS_TTL_SECONDS (300)
-NANNOS_MCP_GRANTS_URL='http://console-backend/<grants route>/{sub}'   # optional, see below
-NANNOS_MCP_GRANTS_TOKEN=...                                         # bearer for that GET
-# optional: NANNOS_MCP_GRANTS_TTL_SECONDS (30)
-```
-
-**How a request is classified.** A credential starting with `sk-` is a LiteLLM key (virtual or
-master) and the hook returns `None`, so LiteLLM authenticates it exactly as without a hook — model
-traffic never takes another branch. A compact JWS (three base64url segments, a JSON header with
-`alg`) on an MCP data-plane route (`/mcp`, `/mcp/...`, `/{server}/mcp`, `/mcp-rest/tools/{list,call}`)
-is validated offline against the issuer's JWKS (`iss` pinned, `aud`, `exp`, `nbf`, asymmetric
-algorithms only, Keycloak `typ` must be `Bearer`) and becomes `user_id = sub`. A token anywhere
-else falls through and LiteLLM rejects it as an unknown key, as it does today.
-
-`None` falls through only because the upstream image calls the hook through a thin wrapper from
-its bundled `litellm_enterprise` package (with `custom_auth_settings` unset it just forwards the
-call); the plain OSS call site would reject `None`. The hook therefore refuses to load where the
-wrapper is missing, rather than take every LiteLLM key down with it.
-
-**Grants.** With `NANNOS_MCP_GRANTS_URL` set, the hook GETs the user's grants
-(`{"servers": ["<server>"], "tools": {"<server>": ["<tool>"]}}`, a server without a `tools` entry
-grants all its tools), caches them per user and returns them as the auth object's
-`object_permission`; LiteLLM then filters `tools/list` and refuses calls outside the grant. An
-empty grant is sent as LiteLLM's `no-mcp-servers` sentinel, because an empty list reads as
-"unrestricted". A grants source that does not answer fails the request with 503. Without a grants
-source a token caller sees only servers marked `allow_all_keys`; with one, those servers are added
-on top of every non-empty grant — so when Nannos owns the policy, mark no server `allow_all_keys`.
-
-**Upstream credentials** travel per call as `x-mcp-<server>-authorization: Bearer <upstream token>`;
-the caller's own token is never forwarded upstream. Server config, findings (the open questions
-of ADR-0018 answered with evidence) and the exact error strings an unauthorized upstream produces
-are in [`docs/litellm-mcp-gateway-findings.md`](../../docs/litellm-mcp-gateway-findings.md).
+Measurements (v1.103.0 and v1.111.1), the exact request bodies and the error strings an
+unauthorized upstream produces are in
+[`docs/litellm-mcp-gateway-findings.md`](../../docs/litellm-mcp-gateway-findings.md).
 
 ## Failover
 

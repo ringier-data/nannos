@@ -213,9 +213,14 @@ class TestBuild:
         with pytest.raises(GatewayConfigError):
             build_gateways(names="gatana", gatana_url="")
 
-    def test_litellm_is_configurable_but_not_buildable_yet(self):
-        with pytest.raises(GatewayConfigError, match="not implemented yet"):
-            build_gateways(names="litellm")
+    def test_litellm_is_built_only_when_listed(self, monkeypatch):
+        monkeypatch.setenv("LLM_GATEWAY_URL", "http://proxy:4000")
+        monkeypatch.setenv("CONSOLE_BACKEND_URL", "http://console")
+        # Never inferred: today's configuration stays Gatana (+ direct).
+        assert [g.name for g in build_gateways(gatana_url="https://gw/mcp")] == ["gatana"]
+        reg = build_gateways(names="gatana,litellm", gatana_url="https://gw/mcp")
+        assert [g.name for g in reg] == ["gatana", "litellm"]
+        assert reg.get("litellm").connections_holder == "nannos"
 
 
 DIRECT = '[{"slug":"fn","url":"http://fn/mcp"},{"slug":"web","url":"http://web/mcp"}]'

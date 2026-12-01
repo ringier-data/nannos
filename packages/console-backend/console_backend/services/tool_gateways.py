@@ -14,7 +14,9 @@ any other way. What this module adds is the step from a STORED tool name to a ca
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -22,6 +24,9 @@ from functools import lru_cache
 from ringier_a2a_sdk.tools import (
     GatanaGateway,
     GatewayRegistry,
+    LiteLLMKeyError,
+    LiteLLMUserAccess,
+    TokenSource,
     ToolGateway,
     ToolRef,
     build_gateways,
@@ -41,13 +46,76 @@ class ToolRoutingError(LookupError):
     """No configured gateway can serve the named tool."""
 
 
+class LocalLiteLLMKeySource:
+    """The LiteLLM gateway's key source inside console-backend: no HTTP round trip to itself.
+
+    The gateway hands it the request's token source; the token minted for this backend's own
+    audience is validated like any bearer (the same issuer check as the key route) and names
+    the user, whose key ``ToolAccessService`` hands out. Cached per user like the agents'
+    ``ConsoleBackendKeySource``.
+    """
+
+    def __init__(self, *, resolve: Callable[[str], Awaitable[LiteLLMUserAccess]], cache_seconds: float) -> None:
+        self._resolve = resolve
+        self._ttl = cache_seconds
+        self._cache: dict[str, tuple[float, LiteLLMUserAccess]] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    async def __call__(self, token_for: TokenSource) -> LiteLLMUserAccess:
+        from ..utils.jwt_validators import get_jwt_validator
+
+        token = await token_for(config.oidc.client_id)
+        try:
+            claims = await get_jwt_validator(issuer=config.oidc.issuer).validate(token)
+        except Exception as e:  # noqa: BLE001 - any validation failure is a refusal
+            raise LiteLLMKeyError(f"the user's token does not validate ({type(e).__name__})") from None
+        sub = claims.get("sub") if isinstance(claims, dict) else None
+        if not isinstance(sub, str) or not sub:
+            raise LiteLLMKeyError("the token names no user")
+        hit = self._cache.get(sub)
+        if hit is not None and hit[0] > time.monotonic():
+            return hit[1]
+        async with self._locks.setdefault(sub, asyncio.Lock()):
+            hit = self._cache.get(sub)
+            if hit is not None and hit[0] > time.monotonic():
+                return hit[1]
+            access = await self._resolve(sub)
+            self._cache[sub] = (time.monotonic() + self._ttl, access)
+            return access
+
+    def invalidate(self, sub: str | None = None) -> None:
+        if sub is None:
+            self._cache.clear()
+        else:
+            self._cache.pop(sub, None)
+
+
+_litellm_key_source: Callable[[TokenSource], Awaitable[LiteLLMUserAccess]] | None = None
+
+
+def set_litellm_key_source(source: Callable[[TokenSource], Awaitable[LiteLLMUserAccess]] | None) -> None:
+    """Install the key source the LiteLLM gateway uses here (``service_instances`` at startup)."""
+    global _litellm_key_source
+    _litellm_key_source = source
+
+
+async def _installed_key_source(token_for: TokenSource) -> LiteLLMUserAccess:
+    if _litellm_key_source is None:
+        raise LiteLLMKeyError("the LiteLLM key source is not installed in console-backend")
+    return await _litellm_key_source(token_for)
+
+
 @lru_cache(maxsize=4)
 def _build(url: str, client_id: str, direct_servers: str, gateways: str) -> GatewayRegistry:
+    gw = config.mcp_gateway
     registry = build_gateways(
         names=gateways or None,
         gatana_url=url,
         gatana_audience=client_id,
         direct_servers=direct_servers,
+        litellm_url=gw.litellm_mcp_url,
+        litellm_server_names=gw.litellm_server_names,
+        litellm_key_source=_installed_key_source,
     )
     for gateway in registry:
         if isinstance(gateway, GatanaGateway):
@@ -62,8 +130,14 @@ def registry() -> GatewayRegistry:
 
 
 def aggregate_gateway() -> ToolGateway | None:
-    """The one gateway with an aggregate endpoint, if exactly one has it."""
+    """The one gateway with an aggregate endpoint, if exactly one has it.
+
+    Next to LiteLLM, Gatana is the one: a name that is not a key is a legacy Gatana-shaped
+    name (``<slug>_<tool>``), which LiteLLM's aggregate endpoint does not serve.
+    """
     candidates = [g for g in registry() if g.has_aggregate_endpoint]
+    if len(candidates) > 1:
+        candidates = [g for g in candidates if g.name == "gatana"]
     return candidates[0] if len(candidates) == 1 else None
 
 

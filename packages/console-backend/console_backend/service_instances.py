@@ -33,6 +33,7 @@ from .repositories.scheduled_job_repository import ScheduledJobRepository
 from .repositories.secrets_repository import SecretsRepository
 from .repositories.skill_registry_repository import SkillRegistryRepository
 from .repositories.sub_agent_repository import SubAgentRepository
+from .repositories.tool_access_repository import GroupToolGrantRepository, UserGatewayKeyRepository
 from .repositories.tool_risk_repository import ToolRiskRepository
 from .repositories.usage_repository import UsageRepository
 from .repositories.user_group_repository import UserGroupRepository
@@ -69,7 +70,10 @@ from .services.scim_service import ScimGroupService, ScimUserService
 from .services.scim_token_service import ScimTokenService
 from .services.skill_registry_service import SkillRegistryService
 from .services.mcp_gateway_server_access_service import McpGatewayServerAccessService
+from .services.litellm_key_client import LiteLLMKeyClient
 from .services.sub_agent_service import SubAgentService
+from .services.tool_access_service import ToolAccessService
+from .services.tool_gateways import LocalLiteLLMKeySource, set_litellm_key_source
 from .services.tool_risk_service import ToolRiskService
 from .services.usage_service import UsageService
 from .services.voice_session_service import VoiceSessionService
@@ -418,6 +422,36 @@ async def initialize_services(app: "FastAPI") -> None:
     )
     # A deleted user's connections are revoked and deleted with the account.
     app.state.user_service.set_connection_service(app.state.connection_service)
+
+    # Nannos-owned tool access (ADR-0018 point 5) projected onto a LiteLLM key per user
+    # (Amendment 1): group grants, the keys' lifecycle, the projector. The grants are admin
+    # data either way; the keys exist only when TOOL_GATEWAYS lists litellm.
+    from ringier_a2a_sdk.tools import parse_litellm_server_names
+
+    app.state.group_tool_grant_repository = GroupToolGrantRepository()
+    app.state.group_tool_grant_repository.set_audit_service(app.state.audit_service)
+    app.state.litellm_key_client = LiteLLMKeyClient()
+    app.state.tool_access_service = ToolAccessService(
+        grants=app.state.group_tool_grant_repository,
+        keys=UserGatewayKeyRepository(),
+        audit_service=app.state.audit_service,
+        crypto=KmsEnvelopeCrypto(),
+        proxy=app.state.litellm_key_client,
+        server_names=parse_litellm_server_names(config.mcp_gateway.litellm_server_names),
+        enabled=config.mcp_gateway.litellm_enabled,
+        cache_seconds=config.mcp_gateway.litellm_key_cache_seconds,
+        session_factory=get_async_session_factory(),
+    )
+    # A deleted or suspended user's key is revoked; membership changes re-project keys.
+    app.state.user_service.set_tool_access_service(app.state.tool_access_service)
+    app.state.user_group_service.set_tool_access_service(app.state.tool_access_service)
+    if app.state.tool_access_service.enabled:
+        set_litellm_key_source(
+            LocalLiteLLMKeySource(
+                resolve=app.state.tool_access_service.access_by_sub,
+                cache_seconds=config.mcp_gateway.litellm_key_cache_seconds,
+            )
+        )
 
     app.state.scheduler_engine = SchedulerEngine(
         repo=app.state.scheduled_job_repository,

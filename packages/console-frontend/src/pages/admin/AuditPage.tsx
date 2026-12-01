@@ -52,6 +52,7 @@ const actionColors: Record<AuditAction, 'default' | 'secondary' | 'destructive' 
   connect: 'default',
   disconnect: 'outline',
   token_read: 'secondary',
+  rotate: 'secondary',
 };
 
 const entityTypeLabels: Record<AuditEntityType, string> = {
@@ -76,6 +77,8 @@ const entityTypeLabels: Record<AuditEntityType, string> = {
   broker_client: 'Broker Client',
   connection_server: 'Connection Server',
   user_connection: 'User Connection',
+  tool_server_grant: 'Tool Server Grant',
+  gateway_key: 'Tool Gateway Key',
 };
 
 export function AuditPage() {

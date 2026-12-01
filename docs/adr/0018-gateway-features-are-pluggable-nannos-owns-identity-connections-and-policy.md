@@ -1,9 +1,62 @@
 ---
-status: proposed (2026-12-01). Nothing ships until the whole package has run end to end on a
-  staging deployment, in both the Gatana mode and the LiteLLM-only mode.
+status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity is a LiteLLM
+  virtual key per user, not a `custom_auth` hook). Nothing ships until the whole package has run
+  end to end on a staging deployment, in both the Gatana mode and the LiteLLM-only mode.
 ---
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
+
+> **Amendment 1 (2026-12-01) — LiteLLM identity is a virtual key per user, not a hook.**
+> Point 3 had Nannos call LiteLLM's MCP routes with the application key plus a `custom_auth` hook
+> validating the user's Keycloak token. The hook works (it answered the first two open questions,
+> [findings](../litellm-mcp-gateway-findings.md)), but it can only hand LiteLLM's own keys back to
+> LiteLLM by returning `None`, and that fall-through exists only in the wrapper from LiteLLM's
+> bundled `litellm_enterprise` package, which is commercially licensed. Without it, the hook would
+> reject every LiteLLM key, model traffic included. So the hook is gone, and identity uses only
+> LiteLLM's public key API:
+>
+> - **One key per user.** console-backend, which already holds the proxy's master key for the
+>   model gateway, mints each user's LiteLLM virtual key on the user's first tool call through
+>   LiteLLM: `/key/generate` with `user_id` (the Nannos user id), `models: ["no-default-models"]`
+>   (no model at all), `allowed_routes: ["mcp_inference_routes"]` (the MCP data plane only, no
+>   management or info route) and the user's grant as `object_permission`. The key is
+>   KMS-envelope encrypted like `user_offline_tokens` and the connections, never logged, never
+>   in the audit trail, and reaches Nannos services only through
+>   `POST /api/v1/tool-gateway/litellm/key`, authenticated like the connections `access-token`
+>   route (the user's token exchanged by an allow-listed service). They cache it for at most a
+>   minute. No LiteLLM user row is ever given an `object_permission` (it would narrow every key
+>   of the user), and no server is marked `allow_all_keys` (it would widen every key).
+> - **One instance.** The same LiteLLM proxy serves models (the application key, unchanged) and
+>   tools (the per-user keys). Measured on v1.103.0 and v1.111.1: model traffic is unaffected,
+>   and no licence check is hit on this path.
+> - **Headers.** A tool call carries `x-litellm-api-key: Bearer <user key>` and, for a server
+>   whose login Nannos holds, the upstream token ONLY as `x-mcp-<litellm name>-authorization`
+>   (LiteLLM forwards it to that server as its `Authorization`). Never a plain `Authorization` on
+>   the aggregated `/mcp`: LiteLLM withholds it there whenever two delegated servers are in scope.
+> - **Policy (point 5).** Nannos groups grant servers, or subsets of their tools
+>   (`group_tool_grants`, an admin API); a user's access is the union. The LiteLLM projection is
+>   the user's key's `object_permission`, written with `/key/update` from committed rows: on a
+>   group, membership or policy change, before a stale key is handed out, and by a periodic
+>   reconcile. LiteLLM drops server names it does not serve from a permission and reads an empty
+>   list as "every server", so only served names are projected and an empty grant is LiteLLM's
+>   `no-mcp-servers` opt-out. `/key/update` is immediate from v1.111.1 (v1.103.0: after the
+>   key-cache TTL). Gatana keeps its own team and profile projection, untouched.
+> - **Revocation and rotation.** Revoking is deleting the key: the proxy refuses it on the next
+>   request. A user's deletion or suspension revokes their key (marked in the same transaction,
+>   deleted at the proxy once committed, retried until the proxy confirms); reactivation mints a
+>   new one. Rotation is generate-then-delete, because `/key/regenerate` is Enterprise.
+> - **Function runtime isolation.** The proxy forwards the user's upstream token to Nannos's
+>   function runtime (point 6) as `Authorization`. What makes that header trustworthy is that only
+>   the proxy can reach the runtime: a Kubernetes NetworkPolicy admits ingress from the proxy alone
+>   (enforced, since the EKS VPC CNI runs with `enableNetworkPolicy`; the soffice-worker ingress
+>   policy is the precedent). Not a shared secret between proxy and runtime: the network rule is
+>   enforced by the platform and leaves nothing to rotate or leak.
+>
+> Known gap: LiteLLM lists a server's tools by asking the upstream as the user, so a server that
+> wants the user's token even to list (a vendor's MCP server) shows no tools until the user has
+> connected it. Nannos lists with the user's upstream token when it holds one; a user who has not
+> connected is shown the tools of servers that list without one. The interfaces are pinned in
+> [0018-contracts.md](0018-contracts.md), Contract 5.
 
 Every tool Nannos calls today goes through one MCP gateway product, Gatana. A deployment must
 be able to run without it, on the LiteLLM proxy alone, which Nannos already runs as its model
@@ -111,6 +164,8 @@ How the user is identified belongs to the gateway implementation:
 - **Gatana:** Keycloak token exchange to the gateway's audience.
 - **LiteLLM:** the application key, plus a `custom_auth` hook that validates the Keycloak
   token and sets the user, for access policy.
+  _Amended by Amendment 1 (2026-12-01): a LiteLLM virtual key per user, minted and held by
+  console-backend; no hook._
 - **direct:** static headers.
 
 ### 4. User connections
@@ -155,6 +210,8 @@ grants.** Nannos computes that union per user and projects the result:
 - **Gatana:** the existing team and profile sync.
 - **LiteLLM:** per-user server and tool permissions, so its intersection of levels never
   applies.
+  _Amended by Amendment 1 (2026-12-01): the permissions are the `object_permission` of the
+  user's own LiteLLM key._
 
 Projection is event-driven, on group, membership or policy change, with a periodic
 reconcile. Enforcement happens on both sides: Nannos filters at discovery and dispatch, and
@@ -216,6 +273,8 @@ routes, the per-call credentials hook) are pinned in [0018-contracts.md](0018-co
 - **LiteLLM Enterprise.** Not needed. JWT validation is replaced by the `custom_auth` hook,
   SCIM by Nannos's projection (point 5), and audit by Nannos's own audit. The price is
   quote-only.
+  _Amended by Amendment 1 (2026-12-01): JWT validation is replaced by per-user virtual keys;
+  the hook relied on the enterprise wrapper._
 - **LiteLLM's per-user OAuth store as the connections provider.** Rejected:
   - a missing connection silently removes tools and returns no authorize URL, so
     scheduled runs cannot park on it;
@@ -274,9 +333,9 @@ together on staging in both reference configurations.
 ## Open questions
 
 - Can the `custom_auth` hook return per-user MCP permissions directly, making the
-  projection's LiteLLM side unnecessary?
+  projection's LiteLLM side unnecessary? _Yes, but moot: Amendment 1 drops the hook._
 - Does LiteLLM forward a caller-supplied upstream token to OpenAPI-served servers as it does
-  to MCP servers?
+  to MCP servers? _Yes ([findings](../litellm-mcp-gateway-findings.md), B)._
 - Does Gatana accept a caller-supplied credential for a server?
 - Which authorization options does each outside chat client support (dynamic registration
   only, or a pre-registered client)?

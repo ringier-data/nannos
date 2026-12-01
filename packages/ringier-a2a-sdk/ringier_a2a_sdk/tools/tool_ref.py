@@ -178,8 +178,9 @@ def split_prefixed_name(name: str, slugs: Iterable[str]) -> ToolRef | None:
 # the slugs actually configured, and two slugs landing on one name is a configuration error.
 # An explicit name per slug (``overrides``) covers anything else.
 #
-# There is no LiteLLM gateway yet (ADR-0018 rollout phase 4); it is meant to derive its
-# endpoint, header and listed names through this class.
+# The LiteLLM gateway (``gateway.LiteLLMGateway``) derives its endpoints, credential
+# header and listed names through this class; explicit names come from
+# ``LITELLM_SERVER_NAMES``.
 
 
 def default_litellm_server_name(server: str) -> str:

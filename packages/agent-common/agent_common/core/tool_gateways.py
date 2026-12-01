@@ -85,6 +85,40 @@ def default_gateways(
     )
 
 
+async def listing_upstream_headers(
+    servers: Iterable[str],
+    upstream_headers: UpstreamHeaders | None,
+    user_ctx: Any,
+    *,
+    taken: Iterable[str] = (),
+) -> dict[str, str]:
+    """The user's upstream credential headers for LISTING ``servers``, best effort.
+
+    A gateway that asks the upstream on the user's behalf to list its tools (LiteLLM: a
+    server registered with ``oauth_delegate``, or an upstream that wants a token for
+    ``tools/list``) lists nothing without the credential, so a listing carries the same
+    upstream headers a call does. Unlike a call, a listing never fails on them: a user who
+    has not connected a server (``NeedCredentialsError``) or a credentials store that is
+    down is listed without, as before — the call raises ``need-credentials`` itself.
+    Headers in ``taken`` (the gateway's own, case-insensitive) are never replaced.
+    Gatana mode adds nothing: the provider answers ``{}`` for a gateway-held server.
+    """
+    if upstream_headers is None:
+        return {}
+    blocked = {k.lower() for k in taken}
+    extra: dict[str, str] = {}
+    for server in dict.fromkeys(servers):
+        try:
+            headers = await upstream_headers(server, user_ctx)
+        except Exception as exc:  # noqa: BLE001 - a listing degrades, it never fails on a credential
+            logger.info("Listing %s without the user's upstream credential (%s)", server, type(exc).__name__)
+            continue
+        for key, value in headers.items():
+            if key.lower() not in blocked:
+                extra[key] = value
+    return extra
+
+
 def gateway_interceptor(
     gateway: ToolGateway,
     server: str | None,

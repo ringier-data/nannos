@@ -96,6 +96,64 @@ async def _discover(gateways: GatewayRegistry, catalogues: dict[str, list[str]],
     return {t.name: t for t in tools}, report
 
 
+class TestLiteLLMDiscovery:
+    """The LiteLLM gateway (ADR-0018 Amendment 1): the user's own key identifies them, their
+    upstream token rides only in the per-server header, tools come back as (server, tool)."""
+
+    @pytest.mark.asyncio
+    async def test_listing_and_calls_carry_the_users_key_and_upstream_header(self):
+        from ringier_a2a_sdk.tools import LiteLLMGateway, LiteLLMUserAccess
+
+        async def key_source(token_for):
+            await token_for("agent-console")
+            return LiteLLMUserAccess(api_key="sk-user", servers=("crm-api",))
+
+        gateway = LiteLLMGateway(url="http://proxy:4000", key_source=key_source)
+
+        async def upstream(server: str, user_ctx: Any) -> dict[str, str]:
+            return gateway.upstream_credential_headers(server, f"up-{server}")
+
+        seen_listing: list[dict] = []
+        oauth2 = AsyncMock()
+        oauth2.exchange_token = AsyncMock(side_effect=lambda **k: f"tok-{k['target_client_id']}")
+        service = ToolDiscoveryService(
+            _settings(), oauth2, gateways=GatewayRegistry([gateway]), upstream_headers=upstream
+        )
+
+        async def fake_fetch(*, server_slug, url, headers, http_client, session_factory, stateless):
+            assert url == "http://proxy:4000/mcp/crm_api"
+            seen_listing.append(dict(headers))
+            return _catalogue(["crm_api-find_accounts"])
+
+        reset_stateless_memo()
+        with (
+            patch("app.core.discovery.fetch_catalogue", side_effect=fake_fetch),
+            patch("app.core.discovery.MultiServerMCPClient") as client_cls,
+        ):
+            client_cls.return_value.callbacks = None
+            tools = {t.name: t for t in await service.discover_tools("user-token")}
+
+        assert seen_listing == [
+            {"x-litellm-api-key": "Bearer sk-user", "x-mcp-crm_api-authorization": "Bearer up-crm-api"}
+        ]
+        tool = tools["crm_api-find_accounts"]
+        assert tool.metadata["tool_ref"] == "crm-api/find_accounts"
+
+        class Req(SimpleNamespace):
+            def override(self, **kw):
+                return Req(**{**self.__dict__, **kw})
+
+        seen: dict[str, str] = {}
+
+        async def handler(req):
+            seen.update(req.headers)
+            return "ok"
+
+        await tool._interceptors[0](Req(server_name="crm-api", headers=None), handler)
+        assert seen == {"x-litellm-api-key": "Bearer sk-user", "x-mcp-crm_api-authorization": "Bearer up-crm-api"}
+        assert "Authorization" not in seen
+
+
 class TestMergedDiscovery:
     @pytest.mark.asyncio
     async def test_gateways_merge_and_every_tool_carries_its_key(self):
@@ -169,7 +227,8 @@ class TestMergedDiscovery:
         # The first interceptor is the gateway's: identity + upstream headers for this call.
         await tool._interceptors[0](Req(server_name="github", headers=None), handler)
         assert seen == {"Authorization": "Bearer tok-gw", "x-mcp-github-authorization": "Bearer upstream"}
-        assert len(calls) == 1 and calls[0][0] == "github"
+        # Once for the listing (a gateway may need the credential to list) and once for the call.
+        assert [c[0] for c in calls] == ["github", "github"]
 
     @pytest.mark.asyncio
     async def test_white_list_takes_keys(self):

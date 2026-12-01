@@ -624,6 +624,7 @@ class TestToolIdentity:
             return "ok"
 
         await tool._interceptors[0](Req(server_name="github", headers=None), handler)
-        assert calls == [("github", provider)]
+        # Once for the listing (a gateway may need the credential to list) and once for the call.
+        assert calls == [("github", provider), ("github", provider)]
         assert seen["Authorization"].startswith("Bearer ")
         assert seen["x-mcp-github-authorization"] == "Bearer upstream"

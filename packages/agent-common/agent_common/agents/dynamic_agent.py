@@ -117,6 +117,7 @@ from agent_common.core.tool_gateways import (
     default_gateways,
     default_upstream_headers,
     gateway_interceptor,
+    listing_upstream_headers,
     select_by_entries,
 )
 from agent_common.middleware.conversation_context_tools_middleware import ContextGatedTool
@@ -1031,6 +1032,11 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             headers = dict(gateway.endpoint(server).headers)
             if token_source is not None:
                 headers.update(await gateway.auth_headers(server, token_source))
+            if server is not None and self.token_provider is not None:
+                # The user's upstream credential too, where the gateway needs it to list.
+                headers.update(
+                    await listing_upstream_headers([server], self.upstream_headers, self.token_provider, taken=headers)
+                )
             return headers or None
 
         registry = self.gateways

@@ -286,7 +286,8 @@ class TestSubAgentDiscovery:
 
         await tool._interceptors[0](Req(server_name="github", headers=None), handler)
         assert seen == {"Authorization": "Bearer tok-gatana", "x-upstream": "1"}
-        assert calls == [("github", provider)]
+        # Asked once for the listing (a gateway may need the credential to list) and once per call.
+        assert calls == [("github", provider), ("github", provider)]
 
     @pytest.mark.asyncio
     async def test_ref_derivation_matches_tool_ref(self):

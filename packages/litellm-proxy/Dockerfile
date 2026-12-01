@@ -53,10 +53,6 @@ WORKDIR /app
 # logger must live next to the (runtime-mounted) config at /etc/litellm.
 COPY custom_logger.py /etc/litellm/custom_logger.py
 
-# Identity-provider access tokens on the MCP routes (ADR-0018). Inert until a deployment names it
-# in `general_settings.custom_auth` AND sets NANNOS_MCP_JWT_ISSUER; LiteLLM keys never reach it.
-COPY nannos_mcp_auth.py /etc/litellm/nannos_mcp_auth.py
-
 # Trace-export filter, shared with the other services. Copied as a single file
 # rather than installing the SDK: this image has no Python build, and the module
 # is written with no intra-package imports for exactly this reason. custom_logger

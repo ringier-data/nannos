@@ -9,8 +9,9 @@ small on purpose:
   server, for both ``tools/list`` and ``tools/call``; ``None`` names the aggregate
   endpoint when the gateway has one;
 * :meth:`ToolGateway.auth_headers` — how the *user* is identified on a request, evaluated
-  per call (for Gatana a bearer minted by token exchange to the gateway's audience; for a
-  direct server nothing — its static headers are the credential);
+  per call (for Gatana a bearer minted by token exchange to the gateway's audience; for
+  LiteLLM the user's own LiteLLM virtual key, handed out by console-backend; for a direct
+  server nothing — its static headers are the credential);
 * :meth:`ToolGateway.tool_ref` / :meth:`ToolGateway.listed_name` /
   :meth:`ToolGateway.model_name` — the translation between the gateway's tool names and
   the stored ``(server, tool)`` identity (:class:`~ringier_a2a_sdk.tools.tool_ref.ToolRef`).
@@ -36,10 +37,14 @@ tool interceptors on top of it, console-backend and the voice agent use it direc
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import logging
 import os
+import time
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -47,7 +52,7 @@ from typing import Any
 import httpx
 
 from ..auth.need_credentials.model import HOLDER_GATEWAY, HOLDER_NANNOS
-from .tool_ref import CONSOLE_SERVER, ToolRef, sanitize_tool_name, split_prefixed_name
+from .tool_ref import CONSOLE_SERVER, LiteLLMServerNames, ToolRef, sanitize_tool_name, split_prefixed_name
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +336,258 @@ class DirectGateway(ToolGateway):
         return {"Authorization": f"Bearer {access_token}"}
 
 
+class LiteLLMKeyError(RuntimeError):
+    """The user's LiteLLM key could not be had (console-backend unreachable or refusing)."""
+
+
+@dataclass(frozen=True, slots=True)
+class LiteLLMUserAccess:
+    """What one user may reach through the LiteLLM gateway, as console-backend hands it out."""
+
+    #: The user's own LiteLLM virtual key. Confined to the MCP data plane, no models.
+    api_key: str
+    #: The server slugs the user's grant names that LiteLLM serves (the union of their groups').
+    servers: tuple[str, ...] = ()
+
+
+#: Resolves the user behind ``token_for`` to their LiteLLM access (key + servers).
+LiteLLMKeySource = Callable[[TokenSource], Awaitable[LiteLLMUserAccess]]
+
+#: console-backend's route handing a Nannos service the user's LiteLLM key.
+LITELLM_KEY_ROUTE = "/api/v1/tool-gateway/litellm/key"
+
+
+def _unverified_sub(token: str) -> str | None:
+    """The ``sub`` of a JWT, unverified. A cache key only: console-backend validates the token."""
+    try:
+        segment = token.split(".")[1]
+        segment += "=" * (-len(segment) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(segment))
+    except Exception:  # noqa: BLE001 - an opaque token simply is not cached
+        return None
+    sub = claims.get("sub") if isinstance(claims, dict) else None
+    return sub if isinstance(sub, str) and sub else None
+
+
+class ConsoleBackendKeySource:
+    """A :data:`LiteLLMKeySource` asking console-backend (``POST /api/v1/tool-gateway/litellm/key``).
+
+    Authenticated like the connections ``access-token`` route: the USER's token exchanged
+    for console-backend's audience by the calling service (``token_for(audience)``), whose
+    ``azp`` console-backend checks against its allow-list. The answer is cached per user
+    (``sub`` of that token, read unverified as a cache key only) for ``cache_seconds`` or
+    less when console-backend says so. Revocation does not wait for the cache: a deleted key
+    is refused by the proxy at once; the cache only bounds how long a rotated or revoked
+    key keeps being tried.
+
+    Never logged: the key, a response body. Users are named by nothing.
+    """
+
+    def __init__(
+        self,
+        *,
+        console_backend_url: str,
+        audience: str,
+        cache_seconds: float = 60.0,
+        timeout_seconds: float = 10.0,
+        http_client: httpx.AsyncClient | None = None,
+        cache_size: int = 4096,
+    ) -> None:
+        if not console_backend_url:
+            raise GatewayConfigError("the litellm gateway needs CONSOLE_BACKEND_URL to fetch users' keys")
+        self._url = console_backend_url.rstrip("/") + LITELLM_KEY_ROUTE
+        self.audience = audience
+        self._ttl = cache_seconds
+        self._timeout = timeout_seconds
+        self._client = http_client
+        self._cache_size = cache_size
+        self._cache: OrderedDict[str, tuple[float, LiteLLMUserAccess]] = OrderedDict()
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    async def __call__(self, token_for: TokenSource) -> LiteLLMUserAccess:
+        bearer = await token_for(self.audience)
+        sub = _unverified_sub(bearer)
+        if sub is None:
+            access, _ = await self._fetch(bearer)
+            return access
+        if (hit := self._fresh(sub)) is not None:
+            return hit
+        lock = self._locks.setdefault(sub, asyncio.Lock())
+        async with lock:
+            if (hit := self._fresh(sub)) is not None:
+                return hit
+            access, ttl = await self._fetch(bearer)
+            if ttl > 0:
+                self._cache[sub] = (time.monotonic() + ttl, access)
+                self._cache.move_to_end(sub)
+                while len(self._cache) > self._cache_size:
+                    old, _ = self._cache.popitem(last=False)
+                    self._locks.pop(old, None)
+            return access
+
+    def invalidate(self, sub: str | None = None) -> None:
+        """Forget one user's cached access (``sub``), or everyone's."""
+        if sub is None:
+            self._cache.clear()
+        else:
+            self._cache.pop(sub, None)
+
+    def _fresh(self, sub: str) -> LiteLLMUserAccess | None:
+        entry = self._cache.get(sub)
+        if entry is None:
+            return None
+        if entry[0] <= time.monotonic():
+            self._cache.pop(sub, None)
+            return None
+        self._cache.move_to_end(sub)
+        return entry[1]
+
+    async def _fetch(self, bearer: str) -> tuple[LiteLLMUserAccess, float]:
+        headers = {"Authorization": f"Bearer {bearer}"}
+        try:
+            if self._client is not None:
+                response = await self._client.post(self._url, headers=headers, timeout=self._timeout)
+            else:
+                async with httpx.AsyncClient(timeout=self._timeout) as client:
+                    response = await client.post(self._url, headers=headers)
+        except httpx.HTTPError as e:
+            raise LiteLLMKeyError(f"console-backend unreachable for the LiteLLM key ({type(e).__name__})") from None
+        if response.status_code != 200:
+            logger.warning("LiteLLM key route answered %s", response.status_code)
+            raise LiteLLMKeyError(f"console-backend answered {response.status_code} for the LiteLLM key")
+        try:
+            data = response.json()
+            key = data["api_key"]
+            servers = tuple(str(s) for s in data.get("servers") or ())
+        except (ValueError, KeyError, TypeError):
+            raise LiteLLMKeyError("console-backend sent no LiteLLM key") from None
+        if not isinstance(key, str) or not key:
+            raise LiteLLMKeyError("console-backend sent no LiteLLM key")
+        ttl = self._ttl
+        hint = data.get("cache_seconds")
+        if isinstance(hint, (int, float)) and hint >= 0:
+            ttl = min(ttl, float(hint))
+        return LiteLLMUserAccess(api_key=key, servers=servers), ttl
+
+
+_KEY_SOURCES: dict[tuple[str, str], ConsoleBackendKeySource] = {}
+
+
+def console_backend_key_source(console_backend_url: str, audience: str) -> ConsoleBackendKeySource:
+    """The process's one :class:`ConsoleBackendKeySource` per (console-backend, audience), so every
+    registry built in the process shares one key cache."""
+    key = (console_backend_url.rstrip("/"), audience)
+    source = _KEY_SOURCES.get(key)
+    if source is None:
+        source = _KEY_SOURCES[key] = ConsoleBackendKeySource(console_backend_url=key[0], audience=audience)
+    return source
+
+
+class LiteLLMGateway(ToolGateway):
+    """The LiteLLM proxy's MCP gateway, on per-user LiteLLM virtual keys (ADR-0018, Amendment 1).
+
+    * Every user has their own LiteLLM key, minted and held by console-backend, carrying the
+      user's grant (the union of their groups') as the key's ``object_permission``. LiteLLM
+      filters ``tools/list`` and refuses calls by it. The key is confined to the MCP routes
+      and to no model.
+    * The user is identified by ``x-litellm-api-key: Bearer <their key>``, never by
+      ``Authorization`` (on the aggregate ``/mcp`` LiteLLM treats a plain ``Authorization``
+      differently per server).
+    * A Nannos-held upstream credential travels ONLY as ``x-mcp-<litellm name>-authorization``,
+      which LiteLLM forwards to that server as its ``Authorization``.
+    * One endpoint per server (``<base>/mcp/<litellm name>``) and the aggregate ``<base>/mcp/``.
+      Tools are listed as ``<litellm name>-<tool>`` on both.
+    * The servers a user may see are the ones console-backend lists with their key (Nannos
+      owns the policy; LiteLLM enforces the projection of it).
+    * LiteLLM refuses ``-`` in server names, so slugs go through :class:`LiteLLMServerNames`
+      (``-`` folded to ``_`` unless ``server_names`` names one explicitly).
+    """
+
+    name = "litellm"
+    forwards_upstream_credentials = True
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        key_source: LiteLLMKeySource,
+        server_names: Mapping[str, str] | None = None,
+    ) -> None:
+        if not url:
+            raise GatewayConfigError("the litellm gateway needs LITELLM_MCP_URL (or LLM_GATEWAY_URL)")
+        self.base_url = url.rstrip("/").removesuffix("/mcp")
+        self.key_source = key_source
+        self.server_names: dict[str, str] = dict(server_names or {})
+        try:
+            # Validates the explicit names (no "-", no two slugs on one name) at build time.
+            self._names = LiteLLMServerNames(self.server_names, self.server_names)
+        except ValueError as e:
+            raise GatewayConfigError(f"LITELLM_SERVER_NAMES: {e}") from None
+
+    def litellm_name(self, server: str) -> str:
+        """The name LiteLLM knows ``server`` by."""
+        return self._names.litellm_name(server)
+
+    @property
+    def has_aggregate_endpoint(self) -> bool:
+        return True
+
+    async def list_servers(self, token_for: TokenSource) -> list[GatewayServer]:
+        access = await self.key_source(token_for)
+        return [GatewayServer(slug=slug, gateway=self.name) for slug in dict.fromkeys(access.servers)]
+
+    def endpoint(self, server: str | None) -> McpEndpoint:
+        if server is None:
+            return McpEndpoint(url=f"{self.base_url}/mcp/")
+        return McpEndpoint(url=f"{self.base_url}/mcp/{self.litellm_name(server)}")
+
+    async def auth_headers(self, server: str | None, token_for: TokenSource) -> dict[str, str]:
+        access = await self.key_source(token_for)
+        return {"x-litellm-api-key": f"Bearer {access.api_key}"}
+
+    def tool_ref(self, server: str, listed_name: str) -> ToolRef:
+        prefix = f"{self.litellm_name(server)}-"
+        if listed_name.startswith(prefix) and len(listed_name) > len(prefix):
+            return ToolRef(server=server, tool=listed_name[len(prefix) :])
+        return ToolRef(server=server, tool=listed_name)
+
+    def listed_name(self, ref: ToolRef) -> str:
+        return f"{self.litellm_name(ref.server)}-{ref.tool}"
+
+    def tool_ref_from_aggregate(self, listed_name: str, slugs: Iterable[str]) -> ToolRef | None:
+        name, sep, tool = listed_name.partition("-")
+        if not sep or not name or not tool:
+            return None
+        try:
+            server = LiteLLMServerNames(slugs, self.server_names).server(name)
+        except ValueError:  # two served slugs on one LiteLLM name: a config error, raised at build
+            return None
+        return ToolRef(server=server, tool=tool) if server is not None else None
+
+    def upstream_credential_headers(self, server: str, access_token: str) -> dict[str, str]:
+        return {self._names.credential_header(server): f"Bearer {access_token}"}
+
+
+def parse_litellm_server_names(raw: str | Mapping[str, str] | None) -> dict[str, str]:
+    """``LITELLM_SERVER_NAMES``: a JSON object of server slug -> LiteLLM server name, for the
+    slugs whose default name (``-`` folded to ``_``) is wrong or taken. Malformed: refused."""
+    if raw is None:
+        return {}
+    if isinstance(raw, Mapping):
+        parsed: Any = dict(raw)
+    else:
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise GatewayConfigError(f"LITELLM_SERVER_NAMES is not valid JSON ({e.msg})") from None
+    if not isinstance(parsed, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in parsed.items()):
+        raise GatewayConfigError("LITELLM_SERVER_NAMES must map server slugs to LiteLLM server names")
+    return parsed
+
+
 def parse_direct_servers(raw: str | None) -> list[dict[str, Any]]:
     """Parse ``MCP_DIRECT_SERVERS``; see :meth:`DirectGateway.from_json`."""
     raw = raw or ""
@@ -464,12 +721,10 @@ class GatewayRegistry:
 
 
 #: Known gateway implementations, by the name ``TOOL_GATEWAYS`` uses.
-KNOWN_GATEWAYS = ("gatana", "direct")
+KNOWN_GATEWAYS = ("gatana", "direct", "litellm")
 
-#: Names ``TOOL_GATEWAYS`` may configure. ``litellm`` is accepted so its connections
-#: holder can be set (the LiteLLM ``need-credentials`` adapter reads it); building it
-#: fails until the LiteLLM gateway exists (ADR-0018 rollout phase 4).
-CONFIGURABLE_GATEWAYS = (*KNOWN_GATEWAYS, "litellm")
+#: Names ``TOOL_GATEWAYS`` may configure.
+CONFIGURABLE_GATEWAYS = KNOWN_GATEWAYS
 
 #: Who holds users' upstream logins when ``TOOL_GATEWAYS`` does not say, per gateway.
 #: Gatana keeps its own store (today's behaviour); a direct server's static headers are
@@ -580,13 +835,23 @@ def build_gateways(
     gatana_url: str | None = None,
     gatana_audience: str = "gatana",
     direct_servers: str | None = None,
+    litellm_url: str | None = None,
+    litellm_server_names: str | Mapping[str, str] | None = None,
+    litellm_key_source: LiteLLMKeySource | None = None,
+    console_backend_url: str | None = None,
+    console_audience: str | None = None,
 ) -> GatewayRegistry:
     """The deployment's gateways.
 
     ``names`` is ``TOOL_GATEWAYS`` (see :func:`parse_tool_gateways`). Unset, the list is
     inferred from what is configured, which is today's behaviour: ``gatana`` when
     ``MCP_GATEWAY_URL`` is set, ``direct`` when ``MCP_DIRECT_SERVERS`` lists a server, each
-    with its default connections holder.
+    with its default connections holder. ``litellm`` is never inferred; it must be listed.
+
+    The ``litellm`` gateway's settings default to the environment when not given:
+    ``LITELLM_MCP_URL`` (else ``LLM_GATEWAY_URL``), ``LITELLM_SERVER_NAMES``, and a key
+    source asking console-backend (``CONSOLE_BACKEND_URL``, audience
+    ``CONSOLE_BACKEND_CLIENT_ID``). console-backend passes its own key source.
     """
     specs = parse_tool_gateways(names)
     direct = parse_direct_servers(direct_servers)
@@ -602,10 +867,16 @@ def build_gateways(
             gateway = GatanaGateway(url=gatana_url or "", audience=gatana_audience)
         elif spec.name == "direct":
             gateway = DirectGateway(direct)
-        else:
-            raise GatewayConfigError(
-                f"tool gateway {spec.name!r} is not implemented yet; known: {', '.join(KNOWN_GATEWAYS)}"
+        elif spec.name == "litellm":
+            gateway = _build_litellm(
+                url=litellm_url,
+                server_names=litellm_server_names,
+                key_source=litellm_key_source,
+                console_backend_url=console_backend_url,
+                console_audience=console_audience,
             )
+        else:  # pragma: no cover - parse_tool_gateways refuses unknown names
+            raise GatewayConfigError(f"unknown tool gateway {spec.name!r}; known: {', '.join(KNOWN_GATEWAYS)}")
         holders = {spec.connections_holder, *spec.holder_overrides.values()}
         if HOLDER_NANNOS in holders and not gateway.forwards_upstream_credentials:
             raise GatewayConfigError(
@@ -616,6 +887,24 @@ def build_gateways(
         gateway.holder_overrides = dict(spec.holder_overrides)
         gateways.append(gateway)
     return GatewayRegistry(gateways)
+
+
+def _build_litellm(
+    *,
+    url: str | None,
+    server_names: str | Mapping[str, str] | None,
+    key_source: LiteLLMKeySource | None,
+    console_backend_url: str | None,
+    console_audience: str | None,
+) -> LiteLLMGateway:
+    url = url or os.getenv("LITELLM_MCP_URL") or os.getenv("LLM_GATEWAY_URL") or ""
+    names = parse_litellm_server_names(server_names if server_names is not None else os.getenv("LITELLM_SERVER_NAMES"))
+    if key_source is None:
+        key_source = console_backend_key_source(
+            console_backend_url or os.getenv("CONSOLE_BACKEND_URL", ""),
+            console_audience or os.getenv("CONSOLE_BACKEND_CLIENT_ID") or "agent-console",
+        )
+    return LiteLLMGateway(url=url, key_source=key_source, server_names=names)
 
 
 def build_gateways_from_env(

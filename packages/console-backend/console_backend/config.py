@@ -170,6 +170,34 @@ class MCPGatewayConfig(BaseModel):
     client_id: str = Field(default_factory=lambda: os.getenv("MCP_GATEWAY_CLIENT_ID", "gatana"))
     direct_servers: str = Field(default_factory=lambda: os.getenv("MCP_DIRECT_SERVERS", ""))
     gateways: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAYS", ""))
+    # The LiteLLM tool gateway (ADR-0018 Amendment 1): one LiteLLM instance serves models (the
+    # app key) and tools (a virtual key per user, minted with the master key the model gateway
+    # config already holds). Its MCP base URL defaults to the model gateway's.
+    litellm_mcp_url: str = Field(
+        default_factory=lambda: os.getenv("LITELLM_MCP_URL") or os.getenv("LLM_GATEWAY_URL", "")
+    )
+    #: JSON object slug -> LiteLLM server name, for slugs whose default ("-" -> "_") is wrong.
+    litellm_server_names: str = Field(default_factory=lambda: os.getenv("LITELLM_SERVER_NAMES", ""))
+    #: How long a Nannos service may cache a user's key (the route says so with every key).
+    litellm_key_cache_seconds: int = Field(default_factory=lambda: int(os.getenv("LITELLM_KEY_CACHE_SECONDS", "60")))
+    #: How often the projector writes marked keys and pending revocations to the proxy.
+    litellm_projection_interval_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("LITELLM_PROJECTION_INTERVAL_SECONDS", "10"))
+    )
+    #: How often every key is recomputed (catches changes no code path marked).
+    litellm_reconcile_interval_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("LITELLM_RECONCILE_INTERVAL_SECONDS", "900"))
+    )
+
+    @property
+    def litellm_enabled(self) -> bool:
+        """Whether ``TOOL_GATEWAYS`` lists the LiteLLM gateway (it is never inferred)."""
+        from ringier_a2a_sdk.tools import GatewayConfigError, parse_tool_gateways
+
+        try:
+            return any(spec.name == "litellm" for spec in parse_tool_gateways(self.gateways))
+        except GatewayConfigError:
+            return False
 
 
 class ModelGatewayConfig(BaseModel):

@@ -2,8 +2,13 @@
 
 Answers two of ADR-0018's open questions and records how LiteLLM v1.103.0 behaves when a user
 has no working upstream credential, so the LiteLLM side of the `need-credentials` adapter matches
-reality. The hook itself is described in the proxy's
-[README](../packages/litellm-proxy/README.md#mcp-routes-user-tokens-adr-0018).
+reality.
+
+The `custom_auth` hook measured in sections A and B (`nannos_mcp_auth.py`) has since been removed:
+its key fall-through runs through LiteLLM's commercially licensed enterprise wrapper (see
+"Constraints found on the way"). What ships is the per-user-key design measured in
+[Without `custom_auth`](#without-custom_auth-one-virtual-key-per-nannos-user) (ADR-0018,
+Amendment 1). The hook's measurements are kept as the record of why.
 
 ## How this was measured
 

@@ -27,8 +27,9 @@ Change one here when you change it in code.
 - LiteLLM refuses server names containing `-`. `ringier_a2a_sdk.tools.LiteLLMServerNames`
   maps a slug to its LiteLLM name (`-` → `_`, or an explicit name per slug) and back through
   the configured slugs, refuses two slugs that land on one name, and names the per-server
-  credential header `x-mcp-<name>-authorization`. The LiteLLM gateway (rollout phase 4)
-  derives its names through it.
+  credential header `x-mcp-<name>-authorization`. The LiteLLM gateway derives its names
+  through it; explicit names come from `LITELLM_SERVER_NAMES` (a JSON object slug → name),
+  read by the agents' gateway and by console-backend's projection alike.
 
 ## Contract 2: `need-credentials`
 
@@ -127,8 +128,13 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   The comma-separated form (`gatana,direct`), or leaving the variable unset, gives each
   gateway its default holder: `gateway` for `gatana` and `direct`, `nannos` for `litellm`.
   A gateway that cannot forward a caller-supplied credential (`gatana`, unconfirmed) is
-  refused the `nannos` holder at build. `litellm` may be listed, for its holder, but not
-  built until its gateway exists.
+  refused the `nannos` holder at build. `litellm` is never inferred; it is built only when
+  listed (Contract 5).
+- **Listings carry it too.** A gateway may need the user's upstream credential to list a
+  server's tools (LiteLLM asks the upstream as the user), so orchestrator discovery,
+  sub-agent discovery and agent-runner's catalogue add the same upstream headers to a
+  `tools/list` (`agent_common.core.tool_gateways.listing_upstream_headers`). A listing never
+  fails on them: a `NeedCredentialsError` or an unreachable console-backend lists without.
 - **The `nannos` provider.** `agent_common.core.nannos_connections` calls the access-token
   route with `user_ctx.get(<console-backend audience>)`. It returns
   `ToolGateway.upstream_credential_headers(server, token)` (direct:
@@ -137,6 +143,81 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   `expires_in`, and does not cache a token of unknown lifetime. The orchestrator and
   agent-runner install it at startup only when some gateway or server is Nannos-held.
 
+## Contract 5: the LiteLLM gateway on per-user keys (Amendment 1)
+
+**Gateway** (`ringier_a2a_sdk.tools.LiteLLMGateway`, `TOOL_GATEWAYS` entry `litellm`):
+
+- Endpoints: `<base>/mcp/<litellm name>` per server, `<base>/mcp/` aggregate. `<base>` is
+  `LITELLM_MCP_URL`, else `LLM_GATEWAY_URL` (one LiteLLM instance for models and tools).
+- Listed names: `<litellm name>-<tool>` on both; `tool_ref` strips the prefix,
+  `tool_ref_from_aggregate` splits on the first `-` against the served slugs.
+- Headers per request: `x-litellm-api-key: Bearer <user key>` (identity) and, for a
+  Nannos-held server, `x-mcp-<litellm name>-authorization: Bearer <upstream token>`. Never a
+  plain `Authorization`. Upstream headers never replace the identity header.
+- Servers a user sees: the `servers` handed out with their key.
+
+**Key hand-out** — `POST /api/v1/tool-gateway/litellm/key` (console-backend):
+
+- Authentication: as `POST /api/v1/connections/{server}/access-token` (the user's token
+  exchanged for console-backend's audience; `azp` in `CONNECTIONS_TOKEN_CALLERS`; an active
+  user). No body.
+- **200** `{"api_key": str, "servers": [slug, ...], "cache_seconds": int}`, `Cache-Control:
+  no-store`. Minted on the user's first call; a key whose grant is stale is re-projected
+  before it is handed out.
+- **403** not a Nannos service acting for an active user; **404** `litellm` is not in
+  `TOOL_GATEWAYS`; **503** the proxy could not be reached (nothing is stored).
+- Callers: `ringier_a2a_sdk.tools.ConsoleBackendKeySource` (orchestrator, agent-runner),
+  cached per user `sub` for `min(cache_seconds, 60)` s, one cache per process.
+  console-backend's own tool calls resolve the key in-process
+  (`services.tool_gateways.LocalLiteLLMKeySource`, the token validated like a bearer).
+
+**The key at the proxy** (`/key/generate`, master key):
+`{"user_id": <Nannos users.id>, "key_alias": "nannos-tools-<user id>-<8 hex>", "models":
+["no-default-models"], "allowed_routes": ["mcp_inference_routes"], "object_permission":
+{"mcp_servers": [...], "mcp_tool_permissions": {...}}, "metadata": {"nannos_purpose":
+"tool-gateway"}}`. Stored KMS-encrypted in `user_gateway_keys` (migration 122). No LiteLLM
+user row is written; no server is `allow_all_keys`.
+
+**Policy** (migration 122, `group_tool_grants`): a group grants a server slug with
+`tools` null (every tool) or a non-empty list of upstream tool names. A user's access is the
+union over their live groups (a server is in when any grant names it; every tool when any of
+its grants is unrestricted, else the union of the subsets). Its projection:
+
+- `mcp_servers`: the LiteLLM names of the granted servers the proxy serves
+  (`GET /v1/mcp/server`, names and aliases), sorted; none → `["no-mcp-servers"]` (an empty
+  list would mean every server).
+- `mcp_tool_permissions`: `{litellm name: [tools]}` for restricted servers; always sent,
+  possibly `{}`, because the proxy merges an update field by field.
+
+Admin routes (audited; entity `tool_server_grant` / `gateway_key`):
+
+| Route | Body / answer |
+|---|---|
+| `GET /api/v1/admin/groups/{group_id}/tool-grants` | `{grants: [{id, group_id, server, tools: [..] \| null, created_at, updated_at}]}` |
+| `PUT /api/v1/admin/groups/{group_id}/tool-grants/{server}` | body `{tools: [..] \| null}`; 201 created / 200 replaced, the grant |
+| `DELETE /api/v1/admin/groups/{group_id}/tool-grants/{server}` | 204; 404 when the group does not grant it |
+| `GET /api/v1/admin/users/{user_id}/tool-access` | `{user_id, servers: {slug: [..] \| null}}` |
+| `GET /api/v1/admin/users/{user_id}/gateway-key` | `{keys: [{user_id, gateway, state, key_alias, projected, projected_at, created_at}]}` (never the key) |
+| `POST /api/v1/admin/users/{user_id}/gateway-key/rotate` | 204; 404 when the user has no key |
+| `DELETE /api/v1/admin/users/{user_id}/gateway-key` | 204, revoked at once; 404 when none |
+
+**Projection and lifecycle:**
+
+- The proxy is written only from committed rows. A grant write, a membership change
+  (`UserGroupService`, SCIM included) or a group deletion sets `grant_digest = NULL` on the
+  affected keys in its own transaction; the projector (`LITELLM_PROJECTION_INTERVAL_SECONDS`,
+  default 10, and right after an admin write) calls `/key/update` and stores the digest. A full
+  reconcile every `LITELLM_RECONCILE_INTERVAL_SECONDS` (default 900) recomputes every key, so a
+  path that forgot to mark still converges. Grant writes also bump the members' entitlement
+  version.
+- Revocation = `/key/delete`. A user's deletion (single, bulk, SCIM) or suspension marks the
+  key `revoking` in that transaction; the projector deletes it at the proxy once committed and
+  retries until the proxy confirms. The reconcile revokes the key of any user who is no longer
+  active (SCIM `active=false` writes the status directly). The next use after reactivation
+  mints a new key.
+- Rotation = mint a new key, mark the old one `revoking` (`/key/regenerate` is Enterprise).
+- A key minted but not stored is deleted at the proxy at once.
+
 ## Function runtime (ADR point 6)
 
 `packages/mcp-function-runtime` serves a tool module (`schema` plus
@@ -144,13 +225,17 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
 is the forwarded upstream token. The inbound header is `FUNCTION_CREDENTIALS_HEADER`,
 default `authorization`. A credential failure is a tool error whose only content is
 `{"errorCode": "credentials-rejected" | "credentials-missing", "message": ...}`, which the
-`litellm` adapter reads.
+`litellm` adapter reads. The forwarded header is trusted because only the proxy can reach the
+runtime: a Kubernetes NetworkPolicy admits ingress from the proxy's pods alone (Amendment 1),
+not a shared secret.
 
 ## Not built yet
 
-- The LiteLLM gateway implementation and per-user policy projection (rollout phase 4).
-  The proxy's `custom_auth` hook for identity-provider tokens on its MCP routes is in
-  `packages/litellm-proxy`; see `docs/litellm-mcp-gateway-findings.md`.
+- The voice agent on the LiteLLM gateway: it still lists Gatana's aggregate endpoint
+  directly.
+- An admin UI for tool grants (the API is Contract 5).
+- Tools of a server whose upstream wants the user's token to list are not shown to a user
+  who has not connected it (LiteLLM lists as the user).
 - The single refresh-and-retry on a rejected token (ADR point 4, "Retry"). The provider
   can be invalidated per (user, server), and the route takes `force_refresh`, but nothing
   re-runs a rejected call yet.

@@ -47,7 +47,7 @@ from ringier_a2a_sdk.auth.need_credentials import (
     NeedCredentialsReason,
     from_access_token_conflict,
 )
-from ringier_a2a_sdk.tools import GatewayRegistry, UpstreamHeaders, parse_tool_gateways
+from ringier_a2a_sdk.tools import GatewayRegistry, LiteLLMGateway, ToolGateway, UpstreamHeaders, parse_tool_gateways
 from ringier_a2a_sdk.tools.gateway import GatewayConfigError
 
 from agent_common.core.token_provider import jwt_claim
@@ -108,6 +108,8 @@ class NannosConnectionsProvider:
     async def __call__(self, server: str, user_ctx: Any) -> dict[str, str]:
         registry = self._registry_now()
         gateway = registry.gateway_for(server)
+        if gateway is None:
+            gateway = await _litellm_owner(registry, server, user_ctx)
         if gateway is None or gateway.connections_holder_for(server) != HOLDER_NANNOS:
             return {}
         token = await self.access_token(server, user_ctx)
@@ -206,6 +208,25 @@ class NannosConnectionsProvider:
         if not isinstance(token, str) or not token:
             raise UpstreamCredentialsError(f"console-backend sent no token for the {server} connection")
         return token, _expiry(data)
+
+
+async def _litellm_owner(registry: GatewayRegistry, server: str, user_ctx: Any) -> ToolGateway | None:
+    """With several gateways listing their servers dynamically (Gatana next to LiteLLM), the
+    LiteLLM one is asked whether it serves ``server``: its server list comes with the user's
+    key (cached), so asking costs nothing per call. Gatana's would be a request per call,
+    and a Gatana server needs no Nannos credential anyway (its holder is ``gateway``)."""
+    get = getattr(user_ctx, "get", None)
+    if not callable(get):
+        return None
+    for gateway in registry:
+        if isinstance(gateway, LiteLLMGateway):
+            try:
+                servers = await gateway.list_servers(get)
+            except Exception:  # noqa: BLE001 - no key, no LiteLLM call either: the call itself reports it
+                return None
+            if any(s.slug == server for s in servers):
+                return gateway
+    return None
 
 
 def _expiry(data: dict[str, Any]) -> float | None:

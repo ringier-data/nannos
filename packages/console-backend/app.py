@@ -70,6 +70,8 @@ from console_backend.routers.broker_client_router import router as broker_client
 from console_backend.routers.broker_router import router as broker_router
 from console_backend.routers.admin_connection_server_router import router as admin_connection_server_router
 from console_backend.routers.connection_router import router as connection_router
+from console_backend.routers.tool_gateway_router import router as tool_gateway_router
+from console_backend.routers.admin_tool_access_router import router as admin_tool_access_router
 from console_backend.routers.bug_report_mcp_tools import router as bug_report_mcp_router
 from console_backend.routers.bug_report_router import router as bug_report_router
 from console_backend.routers.catalog_router import router as catalog_router
@@ -300,6 +302,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.embed_sync_task = asyncio.create_task(_embed_sync_loop())
     logger.info("Embed binding sync task started")
 
+    # LiteLLM tool keys (ADR-0018 Amendment 1): project committed policy changes, carry out
+    # revocations, reconcile every key periodically. Only when TOOL_GATEWAYS lists litellm.
+    tool_access = getattr(app.state, "tool_access_service", None)
+    if tool_access is not None and tool_access.enabled:
+        app.state.tool_access_task = asyncio.create_task(
+            tool_access.run_forever(
+                interval_seconds=config.mcp_gateway.litellm_projection_interval_seconds,
+                reconcile_interval_seconds=config.mcp_gateway.litellm_reconcile_interval_seconds,
+            )
+        )
+        logger.info("LiteLLM tool-key projector started")
+
     # Start the MCP StreamableHTTP session manager (streaming SSE transport mounted
     # at /mcp). Its run() context owns the background task that services /mcp requests.
     # A fresh instance is created here each startup because run() can only be entered
@@ -328,6 +342,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.session_sweep_task.cancel()
     if hasattr(app.state, "embed_sync_task"):
         app.state.embed_sync_task.cancel()
+    if hasattr(app.state, "tool_access_task"):
+        app.state.tool_access_task.cancel()
+    if hasattr(app.state, "litellm_key_client"):
+        await app.state.litellm_key_client.aclose()
     if hasattr(app.state, "mcp_sm_stack"):
         await app.state.mcp_sm_stack.aclose()
         logger.info("MCP StreamableHTTP session manager stopped")
@@ -451,6 +469,8 @@ app.include_router(broker_router)
 app.include_router(broker_client_router)
 app.include_router(connection_router)
 app.include_router(admin_connection_server_router)
+app.include_router(tool_gateway_router)
+app.include_router(admin_tool_access_router)
 app.include_router(conversation_router)
 app.include_router(message_router)
 app.include_router(file_router)
