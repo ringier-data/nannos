@@ -194,9 +194,9 @@ class TestCallTool:
     async def test_a_timeout_is_a_gateway_error(self, monkeypatch):
         client = MagicMock()
         client.post = AsyncMock(side_effect=httpx.TimeoutException("too slow"))
-        client.__aenter__ = AsyncMock(return_value=client)
-        client.__aexit__ = AsyncMock(return_value=False)
-        monkeypatch.setattr(tc.httpx, "AsyncClient", MagicMock(return_value=client))
+        # The pooled client, not httpx.AsyncClient: patching the class would be cached by the
+        # process-wide LazyClient if it were first built here, and leak into later tests.
+        monkeypatch.setattr(tc._client, "get", lambda: client)
         with pytest.raises(GatewayError, match="did not respond"):
             await call_tool("tok", "slow_tool")
 

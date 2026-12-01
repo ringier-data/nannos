@@ -521,6 +521,26 @@ async def oauth_service(mock_config, mock_httpx_client):
 
 
 @pytest.fixture(autouse=True)
+def fresh_process_wide_clients():
+    """Process-wide state a test may change, put back after every test.
+
+    * The pooled ``httpx.AsyncClient`` singletons are built on first use, so one first
+      built while a test had ``httpx.AsyncClient`` patched would keep the fake for every
+      later test in the worker (whatever ran first decided, so failures moved with xdist's
+      distribution).
+    * This backend's Contract-4 provider and LiteLLM key source are installed globally.
+    """
+    from console_backend.services import front_door_service, llm_gateway, mcp_tool_client, tool_gateways
+
+    clients = (mcp_tool_client._client, front_door_service._http, llm_gateway._client)
+    yield
+    for client in clients:
+        client.reset()
+    mcp_tool_client.set_upstream_credentials(None)
+    tool_gateways.set_litellm_key_source(None)
+
+
+@pytest.fixture(autouse=True)
 def mock_oauth(mock_config, monkeypatch):
     """Mock the oauth.oidc client for all tests.
 

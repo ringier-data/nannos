@@ -106,15 +106,18 @@ async def _installed_key_source(token_for: TokenSource) -> LiteLLMUserAccess:
 
 
 @lru_cache(maxsize=4)
-def _build(url: str, client_id: str, direct_servers: str, gateways: str) -> GatewayRegistry:
-    gw = config.mcp_gateway
+def _build(
+    url: str, client_id: str, direct_servers: str, gateways: str, litellm_url: str, litellm_server_names: str
+) -> GatewayRegistry:
+    # Every config value read here is in the key: a registry is never served for a
+    # configuration it was not built from.
     registry = build_gateways(
         names=gateways or None,
         gatana_url=url,
         gatana_audience=client_id,
         direct_servers=direct_servers,
-        litellm_url=gw.litellm_mcp_url,
-        litellm_server_names=gw.litellm_server_names,
+        litellm_url=litellm_url,
+        litellm_server_names=litellm_server_names,
         litellm_key_source=_installed_key_source,
     )
     for gateway in registry:
@@ -126,7 +129,7 @@ def _build(url: str, client_id: str, direct_servers: str, gateways: str) -> Gate
 def registry() -> GatewayRegistry:
     """The deployment's gateways (memoized per configuration)."""
     gw = config.mcp_gateway
-    return _build(gw.url, gw.client_id, gw.direct_servers, gw.gateways)
+    return _build(gw.url, gw.client_id, gw.direct_servers, gw.gateways, gw.litellm_mcp_url, gw.litellm_server_names)
 
 
 def aggregate_gateway() -> ToolGateway | None:
