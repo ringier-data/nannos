@@ -122,6 +122,17 @@ def create_lifespan(
         # Start background polling
         await budget_guard.start_polling()
 
+        # Nannos-held connections (ADR-0018): servers whose TOOL_GATEWAYS entry says
+        # connections_holder=nannos get the user's upstream token per call. Nothing is
+        # installed otherwise, and calls carry no upstream headers (Gatana mode).
+        from agent_common.core.nannos_connections import install_from_env
+
+        install_from_env(
+            console_backend_url=os.getenv("CONSOLE_BACKEND_URL", "http://localhost:5001"),
+            console_audience=os.getenv("CONSOLE_BACKEND_CLIENT_ID", "agent-console"),
+            gateways=agent_executor.agent.tool_discovery_service.gateways,
+        )
+
         # Start cost logger for tracking LLM usage
         if agent_executor.agent._graph_factory.cost_logger is not None:
             await agent_executor.agent._graph_factory.cost_logger.start()

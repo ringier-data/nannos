@@ -94,6 +94,19 @@ async def lifespan(app) -> AsyncIterator[None]:
     await agent.ensure_store_setup()
     await agent.init_sandbox_pool()
 
+    # Nannos-held connections (ADR-0018): servers whose TOOL_GATEWAYS entry says
+    # connections_holder=nannos get the user's upstream token per call. Nothing is
+    # installed otherwise, and calls carry no upstream headers (Gatana mode).
+    from agent_common.core.nannos_connections import install_from_env
+
+    from agent.core import _CONSOLE_BACKEND_CLIENT_ID, _CONSOLE_BACKEND_URL, _tool_gateways
+
+    install_from_env(
+        console_backend_url=_CONSOLE_BACKEND_URL,
+        console_audience=_CONSOLE_BACKEND_CLIENT_ID,
+        gateways=_tool_gateways,
+    )
+
     # Prewarm the gateway model cache at startup (best-effort). The cold-path resolution does a
     # blocking urllib fetch; warming it here keeps that off the event loop on the first real
     # request (agent-runner has no other prewarm, unlike the orchestrator's create_app).
