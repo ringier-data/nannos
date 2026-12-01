@@ -56,6 +56,7 @@ none of them serves an agent card, so none is a delegation target.
 | `client-slack-frontend` | React/TS | SPA | 8080 | Slack admin config UI |
 | `client-email` | Node/TS | A2A Svc | 3001 | Email client via AWS SES/SNS. Express 5 |
 | `client-google-chat` | Node/TS | A2A Svc | 3000 | Google Chat bot. Express 5, per-user OIDC auth |
+| `mcp-function-runtime` | Node/JS | MCP Svc | 8080 | Serves a hosted-function tool module (`schema` + `fn(args, credentials)`) as a stateless streamable-HTTP MCP server; base image for our own tool servers (ADR-0018 point 6) |
 
 ### Dependency Chain
 
