@@ -131,9 +131,11 @@ class FakeConnections:
     def __init__(self, connected: bool) -> None:
         self.connected = connected
         self.asked: list[tuple[str, str, str | None]] = []
+        self.forced: list[bool] = []
 
     async def access_token(self, db, user, slug, body, caller):
         self.asked.append((user.id, slug, body.tool))
+        self.forced.append(body.force_refresh)
         if not self.connected:
             raise NeedCredentialsRefusal(
                 NeedCredentials(
@@ -147,7 +149,7 @@ class FakeConnections:
             )
 
         class _Token:
-            access_token = "upstream-token"
+            access_token = "fresh-token" if body.force_refresh else "upstream-token"
 
         return _Token()
 
@@ -626,6 +628,66 @@ async def test_a_nannos_held_server_gets_the_users_connection(pg_session, user, 
     assert connections.asked == [(user.id, "held", "search_issues")]
     assert calls[0]["headers"]["authorization"] == "Bearer upstream-token"
     assert calls[0]["url"] == HELD_URL
+
+
+def _held_server(router: respx.MockRouter, rejection: str, calls: list[str]) -> None:
+    """The Nannos-held server: ``tools/call`` with the stored token is refused with ``rejection``."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["method"] == "tools/list":
+            return _rpc_reply({"tools": HELD_TOOLS})
+        token = request.headers.get("authorization", "")
+        calls.append(token)
+        if token == "Bearer upstream-token":
+            return _rpc_reply({"isError": True, "content": [{"type": "text", "text": rejection}]})
+        return _rpc_reply({"content": [{"type": "text", "text": "found"}]})
+
+    router.post(TOOLS_URL).mock(return_value=_rpc_reply({"tools": []}))
+    router.post(HELD_URL).mock(side_effect=answer)
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_nannos_held_token_is_refreshed_and_the_call_re_run_once(
+    pg_session, user, test_admin_user_db
+):
+    connections = FakeConnections(connected=True)
+    service = _service(connections=connections)
+    await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
+    caller = FrontDoorCaller(
+        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
+    )
+    calls: list[str] = []
+    marker = json.dumps({"errorCode": "credentials-rejected", "message": "token revoked"})
+    with respx.mock(assert_all_called=False) as router:
+        _held_server(router, marker, calls)
+        result = await service.call_tool(pg_session, caller, "held_search_issues", {})
+    assert not result.isError and result.content[0].text == "found"
+    assert calls == ["Bearer upstream-token", "Bearer fresh-token"]
+    assert connections.forced == [False, True]
+    [row] = await _audit_rows(pg_session)
+    assert row["changes"]["outcome"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_proxy_401_on_a_tool_that_may_write_asks_to_reconnect_without_a_second_call(
+    pg_session, user, test_admin_user_db
+):
+    connections = FakeConnections(connected=True)
+    service = _service(connections=connections)
+    await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
+    caller = FrontDoorCaller(
+        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
+    )
+    calls: list[str] = []
+    with respx.mock(assert_all_called=False) as router:
+        _held_server(router, "Error: upstream authentication required (HTTP 401)", calls)
+        result = await service.call_tool(pg_session, caller, "held_search_issues", {})
+    assert result.isError
+    assert result.structuredContent["need_credentials"]["reason"] == "rejected"
+    assert f"{CONSOLE}/api/v1/connections/held/authorize" in result.content[0].text
+    assert calls == ["Bearer upstream-token"] and connections.forced == [False]
+    [row] = await _audit_rows(pg_session)
+    assert row["changes"]["outcome"] == "need_credentials"
 
 
 @pytest.mark.asyncio

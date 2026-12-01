@@ -42,9 +42,11 @@ import mcp.types as mcp_types
 from ringier_a2a_sdk.auth.need_credentials import (
     HOLDER_NANNOS,
     NeedCredentials,
+    NeedCredentialsError,
+    NeedCredentialsReason,
     detect_need_credentials,
 )
-from ringier_a2a_sdk.tools import GatewayRegistry, ToolGateway, ToolRef, sanitize_tool_name
+from ringier_a2a_sdk.tools import GatewayRegistry, ToolGateway, ToolRef, call_with_upstream_retry, sanitize_tool_name
 from ringier_a2a_sdk.utils.http_pool import LazyClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -254,7 +256,15 @@ def tool_error(message: str, *, need_credentials: NeedCredentials | None = None)
 
 def need_credentials_message(need: NeedCredentials) -> str:
     """What the user is told when a server needs them to connect (no sign-in card here)."""
-    lead = need.message or f"Your {need.server or 'tool'} account is not connected to Nannos."
+    server = need.server or "tool"
+    if need.message:
+        lead = need.message
+    elif need.reason == NeedCredentialsReason.REJECTED:
+        lead = f"Your {server} account refused the sign-in Nannos holds for it; connect it again."
+    elif need.reason == NeedCredentialsReason.EXPIRED:
+        lead = f"Your {server} sign-in in Nannos has expired."
+    else:
+        lead = f"Your {server} account is not connected to Nannos."
     parts = [lead]
     if need.connect_url:
         parts.append(f"Connect it here, then try again: {need.connect_url}")
@@ -627,19 +637,43 @@ class FrontDoorService:
             )
 
         try:
-            url, headers = await self._call_target(db, caller, tool)
+            url, identity = await self._call_target(db, caller, tool)
         except FrontDoorRefusal as e:
             return await finish("refused_identity", tool_error(e.message))
-        except _NeedCredentialsAnswer as e:
-            return await finish(
-                "need_credentials", tool_error(need_credentials_message(e.need), need_credentials=e.need)
-            )
+
+        server = tool.ref.server
+        upstream = _FrontDoorUpstream(self, db, caller.user, tool)
+        sent = False
+
+        async def attempt(extra: dict[str, str]) -> mcp_types.CallToolResult:
+            nonlocal sent
+            sent = True
+            return await self._forward(url, _with_upstream(identity, extra, server), tool, arguments)
 
         try:
-            result = await self._forward(url, headers, tool, arguments)
-        except GatewayError as e:
+            # A rejected Nannos-held token is refreshed and the call re-run once where that
+            # is safe (ADR-0018 point 4); a gateway-held server's result passes untouched.
+            result = await call_with_upstream_retry(
+                attempt,
+                server=server,
+                upstream_headers=upstream,
+                user_ctx=caller.user,
+                tool=tool.ref.tool,
+                annotations=_annotations_of(tool.raw),
+                connect_url=_connect_url(server),
+            )
+        except FrontDoorRefusal as e:
+            return await finish("refused_identity", tool_error(e.message), forwarded=sent)
+        except NeedCredentialsError as e:
+            need = e.need_credentials
+            return await finish(
+                "need_credentials", tool_error(need_credentials_message(need), need_credentials=need), forwarded=sent
+            )
+        except (GatewayError, httpx.HTTPError) as e:
             logger.warning("Front door: call to %s failed: %s", tool.ref.key, type(e).__name__)
-            return await finish("failed", tool_error(f"The call to '{name}' failed: {e}"), forwarded=True)
+            return await finish(
+                "failed", tool_error(f"The call to '{name}' failed: {_gateway_failure(e)}"), forwarded=True
+            )
 
         if result.isError:
             need = detect_need_credentials(
@@ -660,61 +694,61 @@ class FrontDoorService:
     async def _call_target(
         self, db: AsyncSession, caller: FrontDoorCaller, tool: ListedTool
     ) -> tuple[str, dict[str, str]]:
-        """The URL and headers of one call: the gateway's, the user's identity, and the
-        user's upstream credential when Nannos holds the server's connections."""
+        """The URL and headers of one call: the gateway's and the user's identity. The
+        user's upstream credential, when Nannos holds the server's connections, is added
+        per attempt (:class:`_FrontDoorUpstream`)."""
         gateway, server = tool.gateway, tool.ref.server
         source = self._token_source(db, caller.user)
-
-        async def upstream(slug: str, _user_ctx: Any) -> dict[str, str]:
-            if gateway.connections_holder_for(slug) != HOLDER_NANNOS:
-                return {}
-            from .connection_service import ConnectionRefusal, NeedCredentialsRefusal
-
-            if self._connections is None:
-                raise FrontDoorRefusal("Nannos-held connections are not enabled on this deployment.")
-            try:
-                token = await self._connections.access_token(
-                    db, caller.user, slug, AccessTokenRequest(tool=tool.ref.tool), "front-door"
-                )
-            except NeedCredentialsRefusal as e:
-                raise _NeedCredentialsAnswer(e.body) from None
-            except ConnectionRefusal as e:
-                raise FrontDoorRefusal(f"The connection to {slug} is not available: {e.detail}") from None
-            return gateway.upstream_credential_headers(slug, token.access_token)
-
         endpoint = gateway.endpoint(server)
-        headers = await gateway.call_headers(server, source, user_ctx=caller.user, upstream_headers=upstream)
+        headers = await gateway.call_headers(server, source, user_ctx=caller.user)
         return endpoint.url, headers
+
+    async def _upstream_headers(
+        self, db: AsyncSession, user: User, tool: ListedTool, *, force_refresh: bool
+    ) -> dict[str, str]:
+        """The user's upstream credential for ``tool``'s server when Nannos holds it, else
+        nothing. A missing connection raises ``NeedCredentialsError``."""
+        gateway, slug = tool.gateway, tool.ref.server
+        if gateway.connections_holder_for(slug) != HOLDER_NANNOS:
+            return {}
+        from .connection_service import ConnectionRefusal, NeedCredentialsRefusal
+
+        if self._connections is None:
+            raise FrontDoorRefusal("Nannos-held connections are not enabled on this deployment.")
+        try:
+            token = await self._connections.access_token(
+                db, user, slug, AccessTokenRequest(tool=tool.ref.tool, force_refresh=force_refresh), "front-door"
+            )
+        except NeedCredentialsRefusal as e:
+            raise NeedCredentialsError(e.body) from None
+        except ConnectionRefusal as e:
+            raise FrontDoorRefusal(f"The connection to {slug} is not available: {e.detail}") from None
+        return gateway.upstream_credential_headers(slug, token.access_token)
 
     async def _forward(
         self, url: str, headers: dict[str, str], tool: ListedTool, arguments: dict[str, Any]
     ) -> mcp_types.CallToolResult:
-        """One ``tools/call`` to the gateway; the upstream's result passed on as it came."""
-        timeout = config.front_door.call_timeout_seconds
-        try:
-            response = await _http.get().post(
-                url,
-                headers={
-                    **headers,
-                    "Content-Type": "application/json",
-                    "Accept": "application/json, text/event-stream",
-                },
-                json={
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {"name": tool.gateway.listed_name(tool.ref), "arguments": arguments},
-                },
-                timeout=timeout,
-            )
-            response.raise_for_status()
-            envelope = parse_envelope(response, expect_id=1)
-        except httpx.TimeoutException as e:
-            raise GatewayError(f"no answer within {timeout:.0f}s") from e
-        except httpx.HTTPStatusError as e:
-            raise GatewayError(f"the gateway answered HTTP {e.response.status_code}") from e
-        except httpx.RequestError as e:
-            raise GatewayError(f"the gateway could not be reached ({type(e).__name__})") from e
+        """One ``tools/call`` to the gateway; the upstream's result passed on as it came.
+
+        Raw ``httpx`` errors escape: the refresh-and-retry reads a 401 off them, and the
+        caller turns what is left into a failed call."""
+        response = await _http.get().post(
+            url,
+            headers={
+                **headers,
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool.gateway.listed_name(tool.ref), "arguments": arguments},
+            },
+            timeout=config.front_door.call_timeout_seconds,
+        )
+        response.raise_for_status()
+        envelope = parse_envelope(response, expect_id=1)
         error = envelope.get("error")
         if error is not None:
             message = str(error.get("message") if isinstance(error, dict) else error)[:_MAX_ERROR_TEXT]
@@ -765,7 +799,53 @@ class FrontDoorService:
         )
 
 
-class _NeedCredentialsAnswer(Exception):
-    def __init__(self, need: NeedCredentials) -> None:
-        super().__init__(need.message or "need-credentials")
-        self.need = need
+class _FrontDoorUpstream:
+    """Contract 4 for one front-door call: the user's Nannos-held connection, and a token
+    minted now (``refresh``) when the tool server rejected the last one."""
+
+    def __init__(self, service: FrontDoorService, db: AsyncSession, user: User, tool: ListedTool) -> None:
+        self._service, self._db, self._user, self._tool = service, db, user, tool
+
+    async def __call__(self, server: str, user_ctx: Any) -> dict[str, str]:
+        return await self._service._upstream_headers(self._db, self._user, self._tool, force_refresh=False)
+
+    async def refresh(self, server: str, user_ctx: Any) -> dict[str, str]:
+        return await self._service._upstream_headers(self._db, self._user, self._tool, force_refresh=True)
+
+    def invalidate(self, server: str, user_ctx: Any = None) -> None:
+        """Nothing is cached here: the connections service serves its stored token."""
+
+
+def _with_upstream(headers: dict[str, str], upstream: dict[str, str], server: str) -> dict[str, str]:
+    """``headers`` plus the upstream credential; never replacing a header the gateway set."""
+    merged = dict(headers)
+    taken = {k.lower() for k in headers}
+    for key, value in upstream.items():
+        if key.lower() in taken:
+            logger.warning("Upstream header %s for server %s ignored: set by the gateway", key, server)
+            continue
+        merged[key] = value
+    return merged
+
+
+def _annotations_of(raw: dict[str, Any]) -> dict[str, Any] | None:
+    annotations = raw.get("annotations") if isinstance(raw, dict) else None
+    return annotations if isinstance(annotations, dict) else None
+
+
+def _connect_url(server: str) -> str:
+    from .connection_service import ConnectionService
+
+    return ConnectionService.connect_url(server)
+
+
+def _gateway_failure(error: Exception) -> str:
+    """What a failed forward is called in the tool error: never a body or a header."""
+    timeout = config.front_door.call_timeout_seconds
+    if isinstance(error, httpx.TimeoutException):
+        return f"no answer within {timeout:.0f}s"
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"the gateway answered HTTP {error.response.status_code}"
+    if isinstance(error, httpx.RequestError):
+        return f"the gateway could not be reached ({type(error).__name__})"
+    return str(error)

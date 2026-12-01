@@ -163,7 +163,9 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   shared-key server) leaves the result untouched. Callers: agent-common's
   `gateway_interceptor` (annotations from the `current_tool_annotations` ContextVar that
   `LazyMcpTool` sets per call), console-backend's `mcp_tool_client.call_tool` (annotations
-  looked up with a `tools/list` only when a rejection needs them), the voice agent.
+  looked up with a `tools/list` only when a rejection needs them), the voice agent, the
+  front door (annotations from its listing; a refresh is the connections service's
+  `force_refresh`).
 
 ## Scheduled-job pre-flight (ADR point 4)
 
@@ -297,7 +299,8 @@ console-backend serves outside chat clients (ChatGPT, claude.ai) at `/mcp/front-
   exposed form; schemas and annotations pass through.
 - **`tools/call`.** Only a listed name. The gateway identifies the user with a token minted
   from their vaulted offline token (as scheduled runs do); a Nannos-held server gets the
-  user's access token through the gateway's credential header (Contract 4). Contract 2's
+  user's access token through the gateway's credential header (Contract 4), with the single
+  refresh-and-retry when the server rejects it (Contract 4, "Retry"). Contract 2's
   `NeedCredentials` becomes a tool error whose text carries `connect_url` and the
   Connections page, with the model as `structuredContent.need_credentials`.
 - **Records.** Every call is an audit record (`front_door_client` / `tool_call`, argument
