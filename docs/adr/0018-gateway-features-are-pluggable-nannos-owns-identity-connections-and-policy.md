@@ -1,0 +1,279 @@
+---
+status: proposed (2026-12-01). Nothing ships until the whole package has run end to end on a
+  staging deployment, in both the Gatana mode and the LiteLLM-only mode.
+---
+
+# Gateway features are pluggable; Nannos owns identity, connections and policy
+
+Every tool Nannos calls today goes through one MCP gateway product, Gatana. A deployment must
+be able to run without it, on the LiteLLM proxy alone, which Nannos already runs as its model
+gateway. Gatana stays a supported choice.
+
+We decided to split what the gateway does into **seven features, each with its own provider
+choice**. Nannos itself owns the parts that define what a user is allowed to do: who they are,
+which upstream accounts they have connected, which tools they may use, and how outside chat
+clients reach those tools. Gateways, tool-server hosting and sandboxes become replaceable
+plumbing.
+
+## Context
+
+Gatana is more than a router. Nannos depends on it for:
+
+1. **Tool routing.** One MCP endpoint, a per-server filter (`?includeOnlyServerSlugs=`) and a
+   server list (`/api/v1/mcp-servers`). It is reached with a Keycloak token exchanged for the
+   gateway's audience (`discovery.py`, `dynamic_agent.py`, agent-runner `mcp_tools.py`,
+   console-backend `mcp_router.py` and `gatana_auth.py`, the voice agent).
+2. **Each user's upstream accounts.** Gatana runs the OAuth flow per user, stores and refreshes
+   the tokens, and answers a call it cannot authorize with `need-credentials` and an
+   `authorizeUrl`. In-task sign-in (`AuthErrorDetectionMiddleware`), parked scheduled runs
+   (ADR-0009), the Slack and Google Chat sign-in cards and the voice agent are all built on
+   that answer.
+3. **Access.** Groups are pushed to Gatana teams by outbound SCIM
+   (`mcp_gateway_server_access_service`). Gatana profiles narrow the tools a user sees, so a
+   `tools/list` is a per-user view.
+4. **Hosting.** Hosted functions (`fn(args, credentials)` in Node), stdio processes, and
+   OpenAPI specs served as tools.
+5. **A code sandbox** for sub-agents (`SANDBOX_PROVIDER=gatana`).
+6. **Compression** of large tool results (a gateway-side server that the orchestrator
+   whitelists automatically).
+7. **An MCP endpoint for outside chat clients** (ChatGPT, claude.ai), with MCP OAuth,
+   dynamic client registration and a profile per client.
+
+The open-source LiteLLM proxy (checked against v1.103.0 source) covers some of this:
+
+- **Free:** an aggregated `/mcp` endpoint and per-server endpoints; servers registered in
+  config or the database; OpenAPI served as tools; per-key, per-team and per-user server and
+  tool permissions, with `tools/list` filtered per caller; upstream OAuth modes
+  (`authorization_code` with a per-user token store and refresh, `oauth_delegate`,
+  `true_passthrough`, `oauth2_token_exchange`, `x-mcp-{alias}-authorization`); a
+  `custom_auth` hook; progress notifications.
+- **Enterprise:** validating an external JWT (`enable_jwt_auth`), token introspection, SCIM,
+  audit logs, organizations, and SSO for more than five users. The price is quote-only.
+- **Missing:** when a user has not connected an account, that server's tools silently drop
+  out of the aggregated `tools/list`, and a call returns
+  `upstream authentication required (HTTP 401)` with no authorize URL, so an unattended
+  caller cannot drive consent. There is no hosted-function runtime, no sandbox and no
+  result compression. Its skills store is distribution only.
+
+Most of what was registered on Gatana when this ADR was written is not Gatana's own code:
+
+- remote MCP servers with a per-user login (vendor servers such as Google's Gmail, Calendar
+  and Drive, Slack, GitHub, Grafana, LangSmith);
+- remote servers with one shared key (a web-fetch provider, log search);
+- open-source servers that Gatana runs as stdio processes;
+- OpenAPI specs;
+- two hosted functions.
+
+Only the compression, code-mode and artifacts servers are Gatana's own.
+
+## Decision
+
+### 1. Seven features, each with a provider
+
+| # | Feature | Owner | Chosen per | Providers |
+|---|---|---|---|---|
+| 1 | Tool gateway | provider | server | `gatana`, `litellm`, `direct` |
+| 2 | User connections | Nannos or the gateway | deployment, with a per-server override | `gateway`, `nannos` |
+| 3 | Access policy | **Nannos**, projected to each gateway | always Nannos | projection to Gatana teams and profiles, or to LiteLLM user permissions |
+| 4 | Sandbox | provider | deployment | off, `gatana`, later others |
+| 5 | Large tool results | Nannos | always Nannos | native offload |
+| 6 | Tool-server hosting | provider | server | Nannos function runtime, Gatana hosted functions, OpenAPI on the gateway, remote |
+| 7 | Outside chat clients | **Nannos** | deployment | Nannos front door, or the gateway's own endpoint |
+
+Servers can be mixed within one deployment: one server behind LiteLLM and another behind
+Gatana. Two reference configurations bracket the range:
+
+- **Gatana mode** is today's behaviour behind the new interfaces.
+- **LiteLLM-only mode** means LiteLLM routes, Nannos holds the connections, our runtime hosts
+  our functions, the sandbox is off, and the Nannos front door serves outside clients.
+
+### 2. What Nannos owns, whatever the provider
+
+- **Tool identity is a `(server, tool)` pair.** No provider-shaped name is stored: not
+  Gatana's `<slug>_<tool>`, `<slug>_<method>_<path>` or LiteLLM's `<server>-<tool>`. The name
+  the model sees is derived at the edge. This applies to sub-agent whitelists, scheduled jobs
+  and tool risk scores, which need a one-time migration.
+- **`need-credentials` is a Nannos contract.** It carries the server, the reason (not
+  connected, expired, rejected) and a connect link. Each provider adapter translates into
+  it. The middleware, ADR-0009 parking, the chat sign-in cards and the voice agent read only
+  this shape.
+- **A server slug is unique across gateways.** Two gateways serving the same slug is a
+  configuration error, raised at discovery.
+
+### 3. Tool gateway
+
+The interface is: list the servers a user may see, list a server's tools for that user, and
+call a tool as that user. A deployment lists its gateways, and discovery merges them, as it
+already merges the console, Gatana and `MCP_DIRECT_SERVERS`.
+
+How the user is identified belongs to the gateway implementation:
+
+- **Gatana:** Keycloak token exchange to the gateway's audience.
+- **LiteLLM:** the application key, plus a `custom_auth` hook that validates the Keycloak
+  token and sets the user, for access policy.
+- **direct:** static headers.
+
+### 4. User connections
+
+There are two providers:
+
+- **`gateway`:** the gateway keeps the logins. This is Gatana today. LiteLLM's per-user
+  store is not used, because it gives no consent signal (see Considered options).
+- **`nannos`:** console-backend keeps them. This is required in LiteLLM-only mode.
+
+A server's override lets connections move one server at a time.
+
+In the `nannos` provider:
+
+- **Storage.** Refresh tokens are encrypted with the same KMS machinery as
+  `user_offline_tokens` (ADR-0011). They never leave console-backend. A call carries only an
+  access token, minted when needed.
+- **Refresh.** One refresh per user and server runs at a time across replicas (a row lock).
+  A rotated refresh token is stored in the same transaction as the access token, so
+  rotation never locks a user out.
+- **Connecting.** console-backend runs the flow, and the callback lands there.
+  - **Servers that speak MCP OAuth:** we use protected-resource discovery, dynamic client
+    registration and PKCE.
+  - **Other servers:** we use an OAuth client registered with the upstream.
+  - **When a connection completes:** parked runs waiting for it resume, as in ADR-0009.
+- **Retry.** When a tool server rejects the token, Nannos refreshes and re-runs the call
+  once, but only if the tool did nothing before the rejection. The contract is
+  `CredentialsRejectedError`, or a 401 for read-only and idempotent tools.
+- **Pre-flight.** Nannos knows before calling whether a user is connected, so it raises
+  `need-credentials` itself. A scheduled job is checked when it is created and before each
+  run, and the job is held with the existing sign-in hold codes instead of failing.
+- **Connections page.** The console lists each server's state for the user (connected, not
+  connected, expired) with connect and disconnect actions.
+- **Shared keys.** Server-scoped credentials (one key for all users) stay in the gateway's
+  configuration. They are not connections.
+
+### 5. Access policy
+
+Nannos groups are the source of truth. **A user's access is the union of their groups'
+grants.** Nannos computes that union per user and projects the result:
+
+- **Gatana:** the existing team and profile sync.
+- **LiteLLM:** per-user server and tool permissions, so its intersection of levels never
+  applies.
+
+Projection is event-driven, on group, membership or policy change, with a periodic
+reconcile. Enforcement happens on both sides: Nannos filters at discovery and dispatch, and
+the gateway refuses what the projection does not grant.
+
+### 6. Tool-server hosting
+
+Our tool servers follow one contract:
+
+- exported `async function tool(args, credentials)`;
+- a zod schema per tool, with MCP annotations;
+- the caller's upstream token in `credentials.headers.authorization`;
+- `throw new CredentialsRejectedError()` when the upstream refuses the token.
+
+A small Nannos runtime (Node, the MCP SDK, streamable HTTP) loads such a module, registers
+its tools, builds `credentials` from the forwarded token header, and turns
+`CredentialsRejectedError` into the rejection that point 4 retries. Each server ships as an
+image (runtime plus source) and is deployed by engineers with the platform's usual
+manifests. **There is no self-service upload.**
+
+The same source runs unchanged on Gatana's hosted functions. Open-source stdio servers run as
+containers in the same way. OpenAPI specs are served by whichever gateway the server uses.
+
+### 7. Sandbox
+
+The `SandboxPool` interface is unchanged. With `SANDBOX_PROVIDER` unset the sandbox is off,
+and nothing imports a provider package at module load (today the orchestrator imports the
+Gatana packages unconditionally). A second provider is added when LiteLLM-only deployments
+need one.
+
+### 8. Large tool results
+
+Gateway-side compression is dropped. The orchestrator stops auto-including the compression
+server's tools, and large results rely on Nannos's own offloading.
+
+### 9. Outside chat clients
+
+console-backend serves an MCP front door. Its `/mcp` endpoint, authenticated by Keycloak,
+already exists for console tools.
+
+- **Authorization server:** Keycloak, announced through protected-resource metadata. Dynamic
+  client registration is open only for the redirect URIs of allowed clients.
+- **Tools:** filtered by the user's access policy, narrowed further by a per-client profile
+  owned by Nannos.
+- **Calls:** pass the risk gate and carry the user's Nannos-held connection.
+- **Not yet connected:** a missing connection is a tool error with a link to the connections
+  page, because these clients cannot render Nannos's sign-in cards.
+
+The LiteLLM proxy is never exposed to end users. Its free version has no inbound OAuth, and
+it serves model traffic.
+
+## Considered options
+
+- **Deprecating Gatana.** Rejected. It stays a choice per feature, and the decision to
+  switch it off becomes purely commercial.
+- **LiteLLM Enterprise.** Not needed. JWT validation is replaced by the `custom_auth` hook,
+  SCIM by Nannos's projection (point 5), and audit by Nannos's own audit. The price is
+  quote-only.
+- **LiteLLM's per-user OAuth store as the connections provider.** Rejected:
+  - a missing connection silently removes tools and returns no authorize URL, so
+    scheduled runs cannot park on it;
+  - tokens are keyed by LiteLLM's user, not Nannos's;
+  - each gateway would hold its own copy of a user's consent.
+- **LiteLLM as the endpoint for outside chat clients.** Rejected:
+  - it has no inbound OAuth in the free version;
+  - users would connect each account twice (once for the client, once for Nannos);
+  - calls would bypass Nannos's policy, risk gate and usage records.
+- **Exposing each hosted function directly to outside clients.** Rejected beyond a single
+  server. Every server would repeat the authorization server, the connections and the
+  policy.
+- **A self-service function platform** (upload from the console, per-tenant isolation,
+  scale to zero). Rejected for now. Only engineers write tool servers, so images and
+  manifests are enough.
+- **Intersecting group access** (one gateway team per group). Rejected in favour of the
+  union. If per-user projection proves too costly, this is the fallback.
+
+## Consequences
+
+- **Migration.** Stored tool names (sub-agent whitelists, scheduled jobs, risk scores) are
+  migrated to `(server, tool)` once, before a second gateway is enabled.
+- **OAuth registrations.** Nannos registers its own OAuth clients with every upstream that
+  does not support dynamic registration (for example Google, and Salesforce connected apps).
+  Callbacks that point at the gateway today move to console-backend.
+- **Security surface.** console-backend becomes the custodian of users' third-party refresh
+  tokens. Encryption at rest, no token in any log (errors carry field paths only), an audit
+  record per read, and revocation on disconnect and user deletion are requirements, not
+  follow-ups.
+- **Gatana mode and Nannos-held connections.** Gatana mode can use Nannos-held connections
+  only if Gatana accepts a caller-supplied credential for a server. Until that is confirmed,
+  Gatana mode keeps Gatana's own store.
+- **Two logins during the transition.** While outside clients still reach tools through
+  Gatana, a user who also uses Nannos-held connections logs in to the same upstream twice.
+- **Sandbox in LiteLLM-only mode.** Features that need a sandbox are off until a second
+  provider exists.
+- **Web fetch.** It is a remote server with a shared key, so any gateway can serve it.
+- **Gatana's own servers.** Code mode and artifacts are not used by Nannos; this needs
+  confirming before LiteLLM-only mode.
+
+## Rollout
+
+Each phase leaves the product working. Nothing is released until phases 1 to 5 have run
+together on staging in both reference configurations.
+
+| Phase | Content |
+|---|---|
+| 0 | Spike: an upstream token held by Nannos, forwarded by LiteLLM's header to the function runtime, then to the upstream; a forced expiry exercises refresh and the single retry. Confirm the outside-client authorization options and Keycloak's registration restrictions. |
+| 1 | Interfaces for features 1 to 3 with Gatana as the only implementation; the `(server, tool)` migration; the Nannos `need-credentials` contract; lazy sandbox imports; compression removed. |
+| 2 | Nannos-held connections: storage, refresh, connect flow, connections page, pre-flight for scheduled jobs. |
+| 3 | Function runtime; our hosted functions and stdio servers move to images. |
+| 4 | LiteLLM gateway implementation and per-user policy projection. |
+| 5 | Front door for outside chat clients. |
+| 6 | Second sandbox provider, when needed. |
+
+## Open questions
+
+- Can the `custom_auth` hook return per-user MCP permissions directly, making the
+  projection's LiteLLM side unnecessary?
+- Does LiteLLM forward a caller-supplied upstream token to OpenAPI-served servers as it does
+  to MCP servers?
+- Does Gatana accept a caller-supplied credential for a server?
+- Which authorization options does each outside chat client support (dynamic registration
+  only, or a pre-registered client)?
