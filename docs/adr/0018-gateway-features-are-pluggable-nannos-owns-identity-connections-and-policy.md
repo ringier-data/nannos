@@ -206,6 +206,9 @@ already exists for console tools.
 The LiteLLM proxy is never exposed to end users. Its free version has no inbound OAuth, and
 it serves model traffic.
 
+The interfaces between the packages (tool identity, `need-credentials`, the connections
+routes, the per-call credentials hook) are pinned in [0018-contracts.md](0018-contracts.md).
+
 ## Considered options
 
 - **Deprecating Gatana.** Rejected. It stays a choice per feature, and the decision to
