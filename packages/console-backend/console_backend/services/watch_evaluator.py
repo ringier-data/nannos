@@ -30,11 +30,11 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from ringier_a2a_sdk.auth.need_credentials import HOLDER_GATEWAY, detect_need_credentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from .cel_condition import CelEvaluationError, CelSyntaxError, evaluate_arg_exprs, evaluate_cel
 
@@ -129,55 +129,55 @@ class WatchOutcome:
     auth_ask: dict[str, Any] | None = None
 
 
-#: The gateway's structured refusal when a tool needs the caller's own credential. The
-#: same payload ``AuthErrorDetectionMiddleware`` detects on the agent path; only the
-#: field check is mirrored here, since the tool client has already parsed the JSON.
-_NEED_CREDENTIALS = "need-credentials"
-_NEED_CREDENTIALS_FIELD_RE = re.compile(r'"errorCode"\s*:\s*"need-credentials"')
-_AUTHORIZE_URL_RE = re.compile(r'"authorizeUrl"\s*:\s*"([^"]+)"')
-_AUTH_MESSAGE_RE = re.compile(r'"message"\s*:\s*"([^"]+)"')
-
-
-def need_credentials_ask(tool_name: str, check_result: dict[str, Any] | None) -> dict[str, Any] | None:
+def need_credentials_ask(
+    tool_name: str, check_result: dict[str, Any] | None, *, is_error: bool = False
+) -> dict[str, Any] | None:
     """The ask a ``need-credentials`` tool result amounts to, or None for any other result.
 
-    Matched on the actual ``errorCode`` field, never on the words appearing somewhere in
-    a payload: a tool's business data may legitimately mention credentials.
+    Read through the Nannos contract (``ringier_a2a_sdk.auth.need_credentials``,
+    ADR-0018): whichever gateway or tool server refused — Gatana's ``errorCode`` payload,
+    the LiteLLM proxy's upstream-auth error, the function runtime's markers — the same
+    ``NeedCredentials`` comes back. Matched on a structured field, never on the words
+    appearing somewhere in a payload: a tool's business data may legitimately mention
+    credentials. Prose-only refusals (LiteLLM's) count only on an error result.
 
     Shaped as the in-task-auth ``client_payload`` so ``parked_payload`` on the run reads
     the same whether the ask came from an agent's interrupt or from this check: the
     console's ``readParkedAsk`` and the chat clients' cards look for
     ``auth_requirement.auth_methods[].auth_url`` and ``auth_requirement.resource``. The
     resource is the tool, which is the one thing that tells the owner WHAT they are
-    authorizing. The service is left empty exactly as the agent path leaves it (the
-    gateway's payload names no service), so a card built from either ask names the tool.
+    authorizing. The service is the server the refusal names, and empty when it names
+    none — exactly as the agent path leaves it — so a card built from either ask names
+    the tool.
     """
     if not isinstance(check_result, dict):
         return None
-    if check_result.get("errorCode") == _NEED_CREDENTIALS:
-        authorize_url = check_result.get("authorizeUrl")
-        message = check_result.get("message")
-    else:
+    found = detect_need_credentials(check_result, tool=tool_name, is_error=is_error)
+    if found is None:
         # The refusal wrapped in prose, or one of several content blocks: the tool client
-        # folds anything that is not a single JSON object under ``output``, so the field
-        # is looked for in that text — the field, still, not the words.
+        # folds anything that is not a single JSON object under ``output``.
         output = check_result.get("output")
-        if not isinstance(output, str) or not _NEED_CREDENTIALS_FIELD_RE.search(output):
+        if not isinstance(output, str):
             return None
-        url_match = _AUTHORIZE_URL_RE.search(output)
-        msg_match = _AUTH_MESSAGE_RE.search(output)
-        authorize_url = url_match.group(1) if url_match else None
-        message = msg_match.group(1) if msg_match else None
+        found = detect_need_credentials(output, tool=tool_name, is_error=is_error)
+    if found is None:
+        return None
+    if found.message:
+        description = found.message
+    elif found.holder == HOLDER_GATEWAY:
+        description = f"Authorization required for {tool_name}"
+    else:
+        description = found.user_message()
     return {
         "requires_auth": True,
         "auth_requirement": {
-            "service": "",
+            "service": found.server or "",
             "resource": tool_name,
             "auth_methods": [
                 {
                     "method": "oauth2",
-                    "description": message if isinstance(message, str) and message else f"Authorization required for {tool_name}",
-                    **({"auth_url": authorize_url} if isinstance(authorize_url, str) and authorize_url else {}),
+                    "description": description,
+                    **({"auth_url": found.connect_url} if found.connect_url else {}),
                 }
             ],
             "required_scopes": [],
@@ -241,7 +241,7 @@ class WatchEvaluator:
             return WatchOutcome(condition_met=False, error=str(exc))
 
         check_result = call.result
-        ask = need_credentials_ask(tool_name, check_result)
+        ask = need_credentials_ask(tool_name, check_result, is_error=call.is_error)
         if ask is not None:
             # Not a failure of the check: the owner has not authorized this tool. The
             # engine parks the run on the ask rather than recording a failed poll — and

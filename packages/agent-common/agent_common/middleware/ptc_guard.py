@@ -45,6 +45,8 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langgraph.config import get_config
 from langgraph.prebuilt import ToolRuntime
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError, detect_need_credentials
+from ringier_a2a_sdk.auth.need_credentials import gatana as gatana_need_credentials
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -196,34 +198,35 @@ def repeated_call_payload(tool_name: str, message: str) -> dict[str, str]:
     return {"error": _PTC_REPEATED_CALL_ERROR, "tool": tool_name, "message": message}
 
 
-# The gateway's secondary-authorization error. Raised by the INNER tool, but it
-# escapes ``eval``, so the middleware that reads it sees only the sandbox tool
-# and would report "authorize eval" — which is meaningless to a user and reads
-# to the model as "the real tool is unavailable". Annotating the payload here,
-# where the inner tool is known, is the only place the two facts meet.
-_NEED_CREDENTIALS_FIELD = '"errorCode"'
+# A ``need-credentials`` answer. Raised by the INNER tool, but it escapes ``eval``,
+# so the middleware that reads it sees only the sandbox tool and would report
+# "authorize eval" — which is meaningless to a user and reads to the model as
+# "the real tool is unavailable". Annotating the error here, where the inner tool
+# (and its server) is known, is the only place the two facts meet.
+#
+# The Gatana payload is stamped in place (``tool`` / ``service``), exactly as it
+# always was. An answer that names neither (the LiteLLM proxy's upstream-auth
+# error), or a Nannos-raised ``NeedCredentialsError``, leaves as the Nannos
+# envelope with the inner tool and server filled in — LiteLLM's connect link can
+# only be built here, where the server is known.
+_ENVELOPE_PROVIDERS = ("nannos", "litellm")
 
 
 def annotate_need_credentials(exc: BaseException, tool_name: str, server_slug: str | None) -> BaseException:
-    """Name the tool (and its server) inside a ``need-credentials`` payload.
+    """Name the tool (and its server) inside a ``need-credentials`` answer.
 
-    Returns ``exc`` untouched for anything else, and for a payload that is not a
-    plain JSON object — a best-effort annotation must never swallow the original
-    error or change how it is detected.
+    Returns ``exc`` untouched for anything else, and for a Gatana payload that is
+    not a plain JSON object — a best-effort annotation must never swallow the
+    original error or change how it is detected.
     """
-    text = str(exc)
-    if _NEED_CREDENTIALS_FIELD not in text or "need-credentials" not in text:
+    stamped = gatana_need_credentials.annotate(str(exc), tool=tool_name, server=server_slug)
+    if stamped is not None:
+        return ToolException(stamped)
+    server = server_slug if server_slug and server_slug != "_self" else None
+    found = detect_need_credentials(exc, server=server, tool=tool_name, providers=_ENVELOPE_PROVIDERS)
+    if found is None:
         return exc
-    try:
-        payload = json.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return exc
-    if not isinstance(payload, dict) or payload.get("errorCode") != "need-credentials":
-        return exc
-    payload.setdefault("tool", tool_name)
-    if server_slug:
-        payload.setdefault("service", server_slug)
-    return ToolException(json.dumps(payload))
+    return ToolException(found.to_error_text())
 
 
 # ---------------------------------------------------------------------------
@@ -717,7 +720,7 @@ def wrap_tool_for_ptc(
                 return repeated_call_payload(tool_name, loop_detection.blocked_message(tool_name, verdict))
         try:
             return _non_empty(await inner.arun(_inject_for_inner(inner, kwargs, runtime)))
-        except ToolException as exc:
+        except (ToolException, NeedCredentialsError) as exc:
             # A quota error is terminal for this run: the model cannot wait inside
             # ``eval`` and every immediate retry fails the same way. Return it, like
             # the approval/rejection payloads, so the program sees a value naming

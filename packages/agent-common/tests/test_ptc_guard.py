@@ -885,3 +885,39 @@ async def test_hitl_round_trips_do_not_consume_the_repeat_budget():
     # A rejection is not recorded either.
     assert (await phase("reject"))["error"] == "human_rejected"
     assert history == {"eval:read_file": [policy._hash_args({"path": "/etc/passwd"})]}
+
+
+# The LiteLLM proxy's upstream-auth error names no server and no URL; inside `eval`
+# the server is known, so it leaves as the Nannos envelope with both filled in.
+_LITELLM_AUTH_ERROR = "Error: upstream authentication required (HTTP 401)"
+
+
+def test_annotate_turns_a_litellm_error_into_the_nannos_envelope(monkeypatch):
+    from ringier_a2a_sdk.auth.need_credentials import detect_need_credentials
+
+    monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
+    monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
+    monkeypatch.delenv("LITELLM_MCP_CONNECTIONS_HOLDER", raising=False)
+    annotated = annotate_need_credentials(ToolException(_LITELLM_AUTH_ERROR), "github-get_me", "github")
+    assert isinstance(annotated, ToolException)
+    # Read back by the outer middleware even though `eval` is all it sees, and
+    # whatever status the eval result carries.
+    nc = detect_need_credentials(str(annotated), tool="eval")
+    assert (nc.server, nc.tool) == ("github", "github-get_me")
+    assert nc.connect_url == "https://console.example/api/v1/connections/github/authorize"
+
+
+def test_annotate_does_not_name_the_self_slug():
+    from ringier_a2a_sdk.auth.need_credentials import detect_need_credentials
+
+    annotated = annotate_need_credentials(ToolException(_LITELLM_AUTH_ERROR), "local_tool", "_self")
+    assert detect_need_credentials(str(annotated)).server == ""
+
+
+def test_annotate_carries_a_nannos_need_credentials_error():
+    from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError, detect_need_credentials
+
+    nc = NeedCredentials(server="", reason="not_connected", holder="nannos")
+    annotated = annotate_need_credentials(NeedCredentialsError(nc), "github_get_me", "github")
+    found = detect_need_credentials(str(annotated))
+    assert (found.server, found.tool, found.reason.value) == ("github", "github_get_me", "not_connected")

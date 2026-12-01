@@ -4,11 +4,14 @@ This middleware detects authentication errors from tool responses and uses
 LangGraph's interrupt mechanism to pause execution in a resumable state.
 
 Key Features:
-- Detects structured JSON auth errors (errorCode: "need-credentials") — the
-  format the gatana MCP tool gateway emits when secondary authorization is
-  required. Deliberately does NOT scan for free-text auth phrasing ("401
-  unauthorized", "access denied", etc.): that's ambiguous against arbitrary
-  tool payload data and is left for the LLM to interpret, same as A2A 401s.
+- Detects ``need-credentials`` through the Nannos contract
+  (``ringier_a2a_sdk.auth.need_credentials``, ADR-0018): each provider adapter
+  (the Gatana ``errorCode`` payload, the LiteLLM proxy's upstream-auth error,
+  a Nannos ``NeedCredentials``) turns its own wire format into one model, and
+  this middleware reads only that. Deliberately does NOT scan for free-text
+  auth phrasing ("401 unauthorized", "access denied", etc.): that's ambiguous
+  against arbitrary tool payload data and is left for the LLM to interpret,
+  same as A2A 401s.
 - Uses interrupt() to pause graph execution when auth is required
 - Supports resumable execution after authentication completion
 
@@ -51,9 +54,7 @@ Integration:
     ```
 """
 
-import json
 import logging
-import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Dict
@@ -64,6 +65,13 @@ from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 from langgraph.typing import ContextT
+from ringier_a2a_sdk.auth.need_credentials import (
+    GATANA_ERROR_CODE,
+    NeedCredentials,
+    NeedCredentialsError,
+    content_to_text,
+    detect_need_credentials,
+)
 from typing_extensions import NotRequired
 
 from agent_common.core.hitl_resume import (
@@ -78,26 +86,17 @@ from agent_common.core.turn_stops import DECLINED_AUTH_LEAD
 
 logger = logging.getLogger(__name__)
 
-# Compiled once at import: `_detect_auth_error` runs on every tool result.
-# Used to pull the structured fields out of an embedded ``need-credentials`` payload.
-_AUTHORIZE_URL_RE = re.compile(r'"authorizeUrl"\s*:\s*"([^"]+)"')
-_AUTH_MESSAGE_RE = re.compile(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"')
-
 # "Run the call again": what a resumed auth interrupt returns when the user said
 # the authorization is done. A sentinel rather than a bare retry inside
 # `_after_auth_interrupt`, so the retry goes back through the SAME detection loop
 # in `awrap_tool_call` and a still-unauthorized call asks once more.
 _RETRY = object()
 
-# The actual JSON field, not a bare substring — a business payload merely
-# mentioning the word "need-credentials" in prose must not match this.
-_NEED_CREDENTIALS_FIELD_RE = re.compile(r'"errorCode"\s*:\s*"need-credentials"')
-
-# The inner tool / server the PTC guard stamps onto the payload before it escapes
-# the sandbox (ptc_guard.annotate_need_credentials), read back out of the wrapped
-# text the same way as authorizeUrl.
-_AUTH_TOOL_RE = re.compile(r'"tool"\s*:\s*"([^"]+)"')
-_AUTH_SERVICE_RE = re.compile(r'"service"\s*:\s*"([^"]+)"')
+# The adapters tried before the caller's server is known, and the one tried after.
+# The Gatana payload names its own server (or deliberately none), so it is never
+# completed with a slug resolved here: that would change what Gatana mode shows.
+_SELF_DESCRIBING_PROVIDERS = ("nannos", "gatana")
+_SERVER_NEEDING_PROVIDERS = ("litellm",)
 
 
 class AuthErrorState(AgentState):
@@ -268,12 +267,11 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
 
         try:
             result = await handler(request)
-        except ToolException as e:
+        except (ToolException, NeedCredentialsError) as e:
             # Auth-related ToolExceptions become an interrupt before
             # ToolRetryMiddleware can turn them into a ToolMessage.
-            exception_str = str(e)
-            logger.info(f"[AUTH MIDDLEWARE] Caught ToolException: {exception_str}")
-            auth_metadata = self._detect_auth_error(exception_str)
+            logger.info(f"[AUTH MIDDLEWARE] Caught {type(e).__name__} from {tool_name}")
+            auth_metadata = self._detect_auth_error(e, is_error=True, server=self._server_of(request, tool_name))
             if auth_metadata:
                 logger.info(f"[AUTH MIDDLEWARE] ToolException carries an auth requirement: {tool_name}")
                 return None, self._auth_requirement(auth_metadata, request, tool_name)
@@ -300,7 +298,11 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
         additional_kwargs = getattr(message, "additional_kwargs", {})
         auth_metadata = self._check_a2a_auth_metadata(
             additional_kwargs.get("a2a_metadata"), subagent_type or tool_name
-        ) or self._detect_auth_error(message.content)
+        ) or self._detect_auth_error(
+            message.content,
+            is_error=getattr(message, "status", None) == "error",
+            server=self._server_of(request, tool_name),
+        )
         if not auth_metadata:
             return result, None
         return None, self._auth_requirement(auth_metadata, request, tool_name)
@@ -561,108 +563,77 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
 
     @staticmethod
     def _content_to_text(content: Any) -> str:
-        """Normalise tool-message content to a single string.
+        """Normalise tool-message content to a single string (see ``content_to_text``)."""
+        return content_to_text(content)
 
-        Provider content can arrive as a plain string, a list of content blocks
-        (``[{"type": "text", "text": "..."}]`` — common with Gemini/Anthropic),
-        or other shapes.  We flatten everything to text so pattern/JSON detection
-        below has something to scan.
+    @staticmethod
+    def _server_of(request: ToolCallRequest, tool_name: str) -> str | None:
+        """The MCP server slug behind the call, when the request can tell.
+
+        Needed only by adapters whose error names no server (LiteLLM), to build the
+        connect link. Same sources, in the same order, as the PTC guard's resolution:
+        the run context's ``tool_server_map``, then the slug MCP discovery stamps on
+        the tool's metadata.
         """
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for part in content:
-                if isinstance(part, dict):
-                    parts.append(part.get("text") or part.get("content") or "")
-                else:
-                    parts.append(str(part))
-            return " ".join(p for p in parts if p)
-        if content is None:
-            return ""
-        return str(content)
+        context = getattr(getattr(request, "runtime", None), "context", None)
+        server_map = getattr(context, "tool_server_map", None)
+        if isinstance(server_map, dict) and isinstance(server_map.get(tool_name), str):
+            return server_map[tool_name] or None
+        metadata = getattr(getattr(request, "tool", None), "metadata", None)
+        if isinstance(metadata, dict) and isinstance(metadata.get("server_name"), str):
+            return metadata["server_name"] or None
+        return None
 
-    def _detect_auth_error(self, content: Any) -> Dict[str, Any] | None:
-        """Detect authentication errors deterministically from tool message content.
+    @staticmethod
+    def _need_credentials(content: Any, *, is_error: bool = False, server: str | None = None) -> NeedCredentials | None:
+        """The ``NeedCredentials`` a tool result or error amounts to, or None."""
+        found = detect_need_credentials(content, is_error=is_error, providers=_SELF_DESCRIBING_PROVIDERS)
+        if found is None:
+            found = detect_need_credentials(
+                content, is_error=is_error, server=server, providers=_SERVER_NEEDING_PROVIDERS
+            )
+        return found
 
-        Checks for the specific error format returned by tools when authentication is required:
-        {
-          "errorCode": "need-credentials",
-          "authorizeUrl": "https://....",
-          "message": "This tool requires secondary authorization..."
-        }
+    def _detect_auth_error(
+        self, content: Any, *, is_error: bool = False, server: str | None = None
+    ) -> dict[str, Any] | None:
+        """Detect a ``need-credentials`` answer in a tool result, deterministically.
 
-        The structured payload is detected in two positions, in order:
-        1. The *entire* content is that JSON object (tool returned it verbatim).
-        2. The JSON is *embedded* in a larger string.  ``ToolRetryMiddleware``
-           wraps the original ``ToolException`` as
-           ``"Tool 'X' failed after N attempts with ToolException: {...}. Please try again."``
-           so by the time this (outer) middleware sees the result the JSON is no
-           longer the whole payload — we locate the ``need-credentials`` marker
-           and pull ``authorizeUrl`` / ``message`` out of the surrounding text.
+        The wire formats are the provider adapters' business
+        (``ringier_a2a_sdk.auth.need_credentials``); this reads the resulting
+        ``NeedCredentials`` and keeps the auth metadata shape the interrupt value is
+        built from, so every downstream consumer — the A2A ``auth_requirement``, the
+        chat clients' cards, ADR-0009 parking — sees exactly what it saw before.
 
-        Deliberately deterministic and structured-only: this is the format the
-        gatana MCP tool gateway actually emits when a tool needs secondary
-        authorization, and detecting it doesn't require guessing. Free-text
-        auth phrasing ("access denied", "please authorize", …) is NOT scanned
-        here — it's ambiguous (ordinary business data can legitimately contain
-        those words) and, per this middleware's class docstring, is already
-        left for the LLM to interpret from the raw tool content, the same way
-        A2A 401s and LLM-reported errors are handled.
+        The Gatana payload is found whole or embedded in a larger text
+        (``ToolRetryMiddleware`` wraps the original ``ToolException`` as ``"Tool 'X'
+        failed after N attempts with ToolException: {...}. Please try again."``),
+        and on its ``errorCode`` FIELD only — business data merely mentioning
+        "need-credentials" in prose does not match. Free-text auth phrasing
+        ("access denied", "please authorize", …) is never scanned: it is ambiguous
+        and left for the LLM, the same way A2A 401s and LLM-reported errors are.
+        The LiteLLM proxy's upstream-auth error is prose too, so it is only believed
+        on a result already known to be an error (``is_error``).
 
         Returns auth error metadata dict if auth error detected, None otherwise.
         """
-        content = self._content_to_text(content)
-        if not content:
+        found = self._need_credentials(content, is_error=is_error, server=server)
+        if found is None:
             return None
-
-        # 1. Fast path: the whole content is the structured error JSON.
-        try:
-            content_dict = json.loads(content)
-            if isinstance(content_dict, dict) and content_dict.get("errorCode") == "need-credentials":
-                authorize_url = content_dict.get("authorizeUrl", "")
-                error_message = content_dict.get("message", "Authentication required.")
-                logger.info(f"[AUTH MIDDLEWARE] Detected JSON auth error: {error_message}")
-                logger.info(f"[AUTH MIDDLEWARE] Auth URL: {authorize_url}")
-                return {
-                    "auth_url": authorize_url,
-                    "auth_message": error_message,
-                    "error_code": "need-credentials",
-                    # Stamped by the PTC guard where the inner tool is still known
-                    # (ptc_guard.annotate_need_credentials). Absent for a tool that
-                    # failed outside the sandbox, where the outer name IS the truth.
-                    "tool": content_dict.get("tool") or "",
-                    "service": content_dict.get("service") or "",
-                }
-        except json.JSONDecodeError:
-            pass
-
-        # 2. Embedded structured error (e.g. wrapped by ToolRetryMiddleware).
-        #    Detect the marker and extract the fields directly from the text so
-        #    we don't depend on the whole payload being parseable JSON. Match the
-        #    actual `"errorCode":"need-credentials"` field, not a bare substring —
-        #    business data merely mentioning "need-credentials" in prose must not
-        #    match here.
-        if _NEED_CREDENTIALS_FIELD_RE.search(content):
-            url_match = _AUTHORIZE_URL_RE.search(content)
-            msg_match = _AUTH_MESSAGE_RE.search(content)
-            authorize_url = url_match.group(1) if url_match else ""
-            if msg_match:
-                try:
-                    error_message = json.loads(f'"{msg_match.group(1)}"')
-                except json.JSONDecodeError:
-                    error_message = msg_match.group(1)
-            else:
-                error_message = "This tool requires secondary authorization."
-            tool_match = _AUTH_TOOL_RE.search(content)
-            service_match = _AUTH_SERVICE_RE.search(content)
-            logger.info(f"[AUTH MIDDLEWARE] Detected embedded auth error. Auth URL: {authorize_url}")
-            return {
-                "auth_url": authorize_url,
-                "auth_message": error_message,
-                "error_code": "need-credentials",
-                "tool": tool_match.group(1) if tool_match else "",
-                "service": service_match.group(1) if service_match else "",
-            }
-
-        return None
+        logger.info(
+            "[AUTH MIDDLEWARE] Detected need-credentials: server=%s reason=%s holder=%s has_url=%s",
+            found.server or "-",
+            found.reason.value,
+            found.holder,
+            bool(found.connect_url),
+        )
+        return {
+            "auth_url": found.connect_url or "",
+            "auth_message": found.user_message(),
+            "error_code": GATANA_ERROR_CODE,
+            # Stamped by the PTC guard where the inner tool is still known
+            # (ptc_guard.annotate_need_credentials). Absent for a tool that
+            # failed outside the sandbox, where the outer name IS the truth.
+            "tool": found.tool or "",
+            "service": found.server or "",
+        }

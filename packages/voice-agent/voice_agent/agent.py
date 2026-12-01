@@ -39,6 +39,7 @@ from ringier_a2a_sdk.utils.mcp_client import mcp_client
 from langsmith import trace, traceable
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
+from ringier_a2a_sdk.auth.need_credentials import detect_need_credentials
 from ringier_a2a_sdk.tools import ToolRef, entry_matches, split_prefixed_name
 
 logger = logging.getLogger(__name__)
@@ -986,39 +987,35 @@ class GeminiLiveAgent:
 
                 result = await mcp_session.call_tool_mcp(_name, args)
                 if result.is_error:
-                    # Check whether the gateway returned a need-credentials error.
-                    # Gatana MCP embeds JSON: {"errorCode":"need-credentials","authorizeUrl":"..."}
-                    error_texts = [c.text for c in result.content if hasattr(c, "text")]
-                    for text in error_texts:
-                        try:
-                            data = json.loads(text)
-                            if data.get("errorCode") == "need-credentials":
-                                authorize_url = data.get("authorizeUrl", "")
-                                logger.warning(
-                                    "Tool %r requires secondary authorization (url=%s)",
-                                    _name,
-                                    authorize_url,
-                                )
-                                if not _auth_notified[0]:
-                                    _auth_notified[0] = True
-                                    await event_out.put(
-                                        {
-                                            "type": "mcp_auth_failed",
-                                            "message": data.get(
-                                                "message", "Tool requires authorization"
-                                            ),
-                                            "authorize_url": authorize_url,
-                                        }
-                                    )
-                                    return (
-                                        "TOOL_AUTH_REQUIRED. A link was sent to the user's phone. "
-                                        "Briefly tell them to check their SMS and try again later. "
-                                        "Do not elaborate or repeat."
-                                    )
-                                # This is an attempt to prevent a looping response from the agent
-                                return "TOOL_UNAVAILABLE. Do not retry or mention this tool again."
-                        except (json.JSONDecodeError, AttributeError):
-                            pass
+                    # Did the gateway answer need-credentials? Whatever its wire format
+                    # (Gatana's errorCode payload, the LiteLLM proxy's upstream-auth error),
+                    # the Nannos contract reads it (ADR-0018).
+                    need = detect_need_credentials(result.content, tool=_name, is_error=True)
+                    if need is not None:
+                        authorize_url = need.connect_url or ""
+                        logger.warning(
+                            "Tool %r requires authorization (server=%s reason=%s has_url=%s)",
+                            _name,
+                            need.server or "-",
+                            need.reason.value,
+                            bool(authorize_url),
+                        )
+                        if not _auth_notified[0]:
+                            _auth_notified[0] = True
+                            await event_out.put(
+                                {
+                                    "type": "mcp_auth_failed",
+                                    "message": need.user_message(),
+                                    "authorize_url": authorize_url,
+                                }
+                            )
+                            return (
+                                "TOOL_AUTH_REQUIRED. A link was sent to the user's phone. "
+                                "Briefly tell them to check their SMS and try again later. "
+                                "Do not elaborate or repeat."
+                            )
+                        # This is an attempt to prevent a looping response from the agent
+                        return "TOOL_UNAVAILABLE. Do not retry or mention this tool again."
                     return f"Tool error: {result.content}"
                 texts = [c.text for c in result.content if hasattr(c, "text")]
                 full_text = "\n".join(texts) if texts else str(result.content)

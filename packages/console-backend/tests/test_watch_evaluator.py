@@ -133,6 +133,34 @@ class TestAMissingCredentialIsAnAskNotAFailure:
         assert "naonous_get_campaign" in method["description"]
 
 
+class TestOtherProvidersRefusalsAreAsksToo:
+    """ADR-0018: the check reads the Nannos NeedCredentials contract, not Gatana's format."""
+
+    @pytest.mark.asyncio
+    async def test_litellm_upstream_auth_error_is_an_ask(self, monkeypatch):
+        _gateway(monkeypatch, {"output": "Error: upstream authentication required (HTTP 401)"}, is_error=True)
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(), "token")
+        assert outcome.error is None
+        requirement = outcome.auth_ask["auth_requirement"]
+        assert requirement["resource"] == "naonous_get_campaign"
+        # A refused token asks to reconnect, not to connect for the first time.
+        assert "Reconnect" in requirement["auth_methods"][0]["description"]
+
+    @pytest.mark.asyncio
+    async def test_litellm_phrase_in_a_successful_result_is_data(self, monkeypatch):
+        _gateway(monkeypatch, {"output": "Error: upstream authentication required (HTTP 401)"})
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(cel_expr="true"), "token")
+        assert outcome.auth_ask is None
+
+    @pytest.mark.asyncio
+    async def test_function_runtime_marker_is_an_ask(self, monkeypatch):
+        _gateway(monkeypatch, {"errorCode": "credentials-missing", "message": "tool text"}, is_error=True)
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(), "token")
+        description = outcome.auth_ask["auth_requirement"]["auth_methods"][0]["description"]
+        # The tool's own words are not the ask's text.
+        assert description == "Connect your account to continue."
+
+
 class TestFailuresAreNotQuietOutcomes:
     """A watch that cannot see its subject must not look like one whose answer is no."""
 
