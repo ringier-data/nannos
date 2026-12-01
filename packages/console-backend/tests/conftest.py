@@ -769,7 +769,9 @@ def _provision_postgres(client: docker.DockerClient, run_tag: str) -> dict[str, 
                 "RAMBLER_SCHEMA": _PG_SCHEMA,
             },
         )
-        logger.info(f"Rambler migrations applied: {rambler_result.decode()}")
+        # docker-py returns no output when the daemon's logging driver is neither json-file
+        # nor journald (e.g. Docker Desktop's "local"); a failed run raised already.
+        logger.info(f"Rambler migrations applied: {(rambler_result or b'').decode()}")
 
         # Mark the database as a template for fast cloning (no sessions may be open on it)
         pg_container.exec_run(
