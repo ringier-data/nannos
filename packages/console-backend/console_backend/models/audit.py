@@ -31,6 +31,8 @@ class AuditEntityType(str, Enum):
     BUDGET_SETTING = "budget_setting"  # For Budget Guard configuration changes
     VOICE_SESSION = "voice_session"  # For voice call session lifecycle
     BROKER_CLIENT = "broker_client"  # For token-broker client registrations
+    CONNECTION_SERVER = "connection_server"  # A server whose user connections Nannos holds (ADR-0018)
+    USER_CONNECTION = "user_connection"  # One user's upstream connection to such a server
 
 
 class AuditAction(str, Enum):
@@ -60,6 +62,11 @@ class AuditAction(str, Enum):
     SUBSCRIBE = "subscribe"
     UNSUBSCRIBE = "unsubscribe"
     RESET_OVERRIDES = "reset_overrides"
+    # Nannos-held connections (ADR-0018): a user connected or disconnected an upstream
+    # account, and an upstream access token was handed to a Nannos service.
+    CONNECT = "connect"
+    DISCONNECT = "disconnect"
+    TOKEN_READ = "token_read"
 
 
 class AuditLog(BaseModel):

@@ -49,6 +49,9 @@ const actionColors: Record<AuditAction, 'default' | 'secondary' | 'destructive' 
   subscribe: 'default',
   unsubscribe: 'outline',
   reset_overrides: 'secondary',
+  connect: 'default',
+  disconnect: 'outline',
+  token_read: 'secondary',
 };
 
 const entityTypeLabels: Record<AuditEntityType, string> = {
@@ -71,6 +74,8 @@ const entityTypeLabels: Record<AuditEntityType, string> = {
   budget_setting: 'Budget Setting',
   voice_session: 'Voice Session',
   broker_client: 'Broker Client',
+  connection_server: 'Connection Server',
+  user_connection: 'User Connection',
 };
 
 export function AuditPage() {

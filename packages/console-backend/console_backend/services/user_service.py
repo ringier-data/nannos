@@ -5,7 +5,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -37,6 +37,9 @@ from ..repositories.onboarding_issues import (
     summarize_onboarding,
 )
 from ..utils.sql_search import like_clause, like_contains
+
+if TYPE_CHECKING:
+    from .connection_service import ConnectionService
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +73,7 @@ class UserService:
         self._repo = user_repository
         self._audit_service = audit_service
         self._keycloak_service = keycloak_admin_service
+        self._connection_service: "ConnectionService | None" = None
 
     def set_repository(self, user_repository: UserRepository):
         """Set the user repository (dependency injection)."""
@@ -82,6 +86,18 @@ class UserService:
     def set_keycloak_service(self, keycloak_admin_service: KeycloakAdminService):
         """Set the Keycloak admin service (dependency injection)."""
         self._keycloak_service = keycloak_admin_service
+
+    def set_connection_service(self, connection_service: "ConnectionService"):
+        """Set the connections service: a deleted user's upstream connections are revoked
+        and deleted with the account (ADR-0018)."""
+        self._connection_service = connection_service
+
+    async def _forget_connections(self, db: AsyncSession, actor: User, user_id: str) -> None:
+        """Delete (and revoke upstream) every Nannos-held connection of a deleted user, in
+        the caller's transaction. A soft-deleted user keeps their row, so ON DELETE CASCADE
+        does not cover it."""
+        if self._connection_service is not None:
+            await self._connection_service.forget_user(db, actor, user_id)
 
     @property
     def repo(self) -> UserRepository:
@@ -584,6 +600,7 @@ class UserService:
                     text("UPDATE users SET deleted_at = :deleted_at WHERE id = :user_id"),
                     {"user_id": user_id, "deleted_at": now},
                 )
+                await self._forget_connections(db, actor, user_id)
 
             logger.info(f"Updated user {user_id} status to {status.value}")
             return await self.get_user(db, user_id)
@@ -630,6 +647,8 @@ class UserService:
 
                 # Use repository for status update (with automatic audit per user)
                 success = await self.repo.bulk_update_status(db, op.user_id, actor, new_status.value)
+                if success and new_status == UserStatus.DELETED:
+                    await self._forget_connections(db, actor, op.user_id)
 
                 if not success:
                     results.append(

@@ -487,6 +487,20 @@ class SchedulerEngine:
         logger.info("Manual run-now triggered for job %d by user request", job.id)
         await self._dispatch_job(job, run_id=run_id, trigger=RunTrigger.MANUAL)
 
+    async def claim_parked_resume(self, db: Any, job: ScheduledJob, parked_run_id: int) -> int | None:
+        """Claim a parked run's ask and write the RESUMED run that continues it, in the
+        caller's transaction (which must commit before ``resume_parked_run`` is started).
+        None when the ask was already answered.
+
+        Both writes in one transaction, so the ask cannot be spent without a run to show
+        for it: a death between them would leave a card nobody can answer and no run.
+        """
+        if not await self._repo.clear_parked_task(db, parked_run_id):
+            return None
+        return await self._repo.create_run(
+            db, job.id, trigger=RunTrigger.RESUMED, delivery_channel_id=job.delivery_channel_id
+        )
+
     async def resume_parked_run(
         self,
         job: ScheduledJob,

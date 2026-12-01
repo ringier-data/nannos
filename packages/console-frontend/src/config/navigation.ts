@@ -21,6 +21,7 @@ import {
   Wallet,
   Activity,
   LogIn,
+  Plug,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -65,6 +66,11 @@ export const mainNavItems: NavItem[] = [
     title: 'Delivery Channels',
     url: '/app/delivery-channels',
     icon: Webhook,
+  },
+  {
+    title: 'Connections',
+    url: '/app/connections',
+    icon: Plug,
   },
   {
     title: 'Playbooks',

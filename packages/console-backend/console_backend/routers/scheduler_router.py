@@ -1631,11 +1631,7 @@ async def resume_parked_run(
     # task id is what says a question is still outstanding, and clearing it is the claim.
     # The check above is the cheap path; this conditional write is what actually decides,
     # because two clicks can pass the check together.
-    if not await engine._repo.clear_parked_task(db, run_id):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This run has already been answered.",
-        )
+    #
     # The resumed run row is written in the SAME transaction that consumes the ask, so
     # the two cannot come apart. Backgrounding the insert instead left a window — a pod
     # roll or an OOM between the commit and the task — where the ask was spent and no run
@@ -1643,9 +1639,12 @@ async def resume_parked_run(
     # nothing swept it, because the healer only looks at ``running`` rows. Writing the row
     # here means a death in that window leaves exactly such a row, and a ``resumed`` run
     # earns the fresh attempt ADR-0007 gives any interrupted one.
-    resumed_run_id = await engine._repo.create_run(
-        db, job_id, trigger=RunTrigger.RESUMED, delivery_channel_id=job.delivery_channel_id
-    )
+    resumed_run_id = await engine.claim_parked_resume(db, job, run_id)
+    if resumed_run_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This run has already been answered.",
+        )
     await db.commit()
 
     background_tasks.add_task(

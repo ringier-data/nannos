@@ -19,6 +19,7 @@ from .utils.jwt_validators import bearer_audience_mode
 from .db.connection import get_async_session_factory, get_sync_session_factory
 from .repositories.broker_client_repository import BrokerClientRepository
 from .repositories.broker_login_request_repository import BrokerLoginRequestRepository
+from .repositories.connection_repository import ConnectionServerRepository, UserConnectionRepository
 from .repositories.bug_report_repository import BugReportRepository
 from .repositories.catalog_repository import CatalogRepository
 from .repositories.delivery_channel_repository import DeliveryChannelRepository
@@ -41,6 +42,9 @@ from .services import SecretsService, SessionService, SocketSessionService, User
 from .services.analytics_service import AnalyticsService
 from .services.audit_service import AuditService
 from .services.broker_service import BrokerService
+from .services.connection_crypto import KmsEnvelopeCrypto
+from .services.connection_oauth import UpstreamOAuthClient
+from .services.connection_service import ConnectionService
 from .services.bug_report_service import BugReportService
 from .services.catalog_service import CatalogService
 from .services.conversation_service import ConversationService
@@ -398,6 +402,22 @@ async def initialize_services(app: "FastAPI") -> None:
         " (tokens for other audiences are ACCEPTED and only logged)" if bearer_audience_mode() == "report" else "",
         config.oidc.client_id,
     )
+
+    # Nannos-held connections (ADR-0018 point 4): each user's upstream OAuth connection
+    # to a tool server, encrypted with the vault's KMS key (routers/connection_router.py).
+    app.state.connection_server_repository = ConnectionServerRepository()
+    app.state.connection_server_repository.set_audit_service(app.state.audit_service)
+    app.state.connection_service = ConnectionService(
+        server_repo=app.state.connection_server_repository,
+        connection_repo=UserConnectionRepository(),
+        audit_service=app.state.audit_service,
+        crypto=KmsEnvelopeCrypto(),
+        oauth=UpstreamOAuthClient(
+            timeout_seconds=config.connections.upstream_timeout_seconds, allow_http=config.is_local()
+        ),
+    )
+    # A deleted user's connections are revoked and deleted with the account.
+    app.state.user_service.set_connection_service(app.state.connection_service)
 
     app.state.scheduler_engine = SchedulerEngine(
         repo=app.state.scheduled_job_repository,

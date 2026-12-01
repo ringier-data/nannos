@@ -5,6 +5,52 @@ export type ClientOptions = {
 };
 
 /**
+ * AccessTokenRequest
+ *
+ * Body of the service-to-service access-token call. All optional.
+ */
+export type AccessTokenRequest = {
+    /**
+     * Tool
+     */
+    tool?: string | null;
+    /**
+     * Force Refresh
+     */
+    force_refresh?: boolean;
+    /**
+     * Min Ttl Seconds
+     */
+    min_ttl_seconds?: number;
+};
+
+/**
+ * AccessTokenResponse
+ */
+export type AccessTokenResponse = {
+    /**
+     * Access Token
+     */
+    access_token: string;
+    /**
+     * Token Type
+     */
+    token_type?: 'Bearer';
+    /**
+     * Expires At
+     */
+    expires_at?: string | null;
+    /**
+     * Expires In
+     */
+    expires_in?: number | null;
+    /**
+     * Scopes
+     */
+    scopes?: Array<string>;
+};
+
+/**
  * ActivateRequest
  *
  * Request to activate a registry skill for an agent.
@@ -167,14 +213,14 @@ export type ApplyUpdateRequest = {
  *
  * Audit action enum.
  */
-export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides';
+export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read';
 
 /**
  * AuditEntityType
  *
  * Audit entity type enum.
  */
-export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client';
+export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection';
 
 /**
  * AuditLog
@@ -1688,6 +1734,221 @@ export type ConditionEvaluation = {
 };
 
 /**
+ * ConnectionServer
+ *
+ * A Nannos-held server as the admin API returns it. The client secret never is.
+ */
+export type ConnectionServer = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Server
+     */
+    server: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    auth_mode: AuthModeEnum;
+    /**
+     * Resource Url
+     */
+    resource_url?: string | null;
+    /**
+     * Client Id
+     */
+    client_id?: string | null;
+    /**
+     * Has Client Secret
+     */
+    has_client_secret?: boolean;
+    /**
+     * Authorize Url
+     */
+    authorize_url?: string | null;
+    /**
+     * Token Url
+     */
+    token_url?: string | null;
+    /**
+     * Revocation Url
+     */
+    revocation_url?: string | null;
+    token_endpoint_auth_method: TokenEndpointAuthMethodEnum;
+    /**
+     * Scopes
+     */
+    scopes?: Array<string>;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Registered At
+     */
+    registered_at?: string | null;
+    /**
+     * Connection Count
+     */
+    connection_count?: number;
+    /**
+     * Created By
+     */
+    created_by: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ConnectionServerCreate
+ *
+ * Admin request body: hold the connections of one server in Nannos.
+ */
+export type ConnectionServerCreate = {
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Resource Url
+     */
+    resource_url?: string | null;
+    /**
+     * Client Id
+     */
+    client_id?: string | null;
+    /**
+     * Client Secret
+     */
+    client_secret?: string | null;
+    /**
+     * Authorize Url
+     */
+    authorize_url?: string | null;
+    /**
+     * Token Url
+     */
+    token_url?: string | null;
+    /**
+     * Revocation Url
+     */
+    revocation_url?: string | null;
+    /**
+     * Token Endpoint Auth Method
+     */
+    token_endpoint_auth_method?: TokenEndpointAuthMethodEnum | null;
+    /**
+     * Scopes
+     */
+    scopes?: Array<string> | null;
+    /**
+     * Enabled
+     */
+    enabled?: boolean | null;
+    /**
+     * Server
+     */
+    server: string;
+    auth_mode: AuthModeEnum;
+};
+
+/**
+ * ConnectionServerListResponse
+ */
+export type ConnectionServerListResponse = {
+    /**
+     * Servers
+     */
+    servers: Array<ConnectionServer>;
+    /**
+     * Redirect Uri Template
+     */
+    redirect_uri_template: string;
+};
+
+/**
+ * ConnectionServerUpdate
+ *
+ * Admin request body for a partial update. The slug and the mode are fixed: every
+ * user's connection is keyed by the slug, and a mode change is a new server. An explicit
+ * null clears ``description``, ``revocation_url`` or ``client_secret``; an omitted field
+ * keeps its value.
+ */
+export type ConnectionServerUpdate = {
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Resource Url
+     */
+    resource_url?: string | null;
+    /**
+     * Client Id
+     */
+    client_id?: string | null;
+    /**
+     * Client Secret
+     */
+    client_secret?: string | null;
+    /**
+     * Authorize Url
+     */
+    authorize_url?: string | null;
+    /**
+     * Token Url
+     */
+    token_url?: string | null;
+    /**
+     * Revocation Url
+     */
+    revocation_url?: string | null;
+    /**
+     * Token Endpoint Auth Method
+     */
+    token_endpoint_auth_method?: TokenEndpointAuthMethodEnum | null;
+    /**
+     * Scopes
+     */
+    scopes?: Array<string> | null;
+    /**
+     * Enabled
+     */
+    enabled?: boolean | null;
+    /**
+     * Auth Mode
+     *
+     * Must match the stored mode if given.
+     */
+    auth_mode?: AuthModeEnum | null;
+};
+
+/**
+ * ConnectionState
+ */
+export type ConnectionState = 'connected' | 'not_connected' | 'expired';
+
+/**
  * CopyRequest
  *
  * Request to copy a skill (creating an editable local version).
@@ -1987,6 +2248,20 @@ export type DetailedUsageReport = {
      * Billing Unit Breakdown
      */
     billing_unit_breakdown?: Array<BillingUnitBreakdown>;
+};
+
+/**
+ * DisconnectResult
+ */
+export type DisconnectResult = {
+    /**
+     * Server
+     */
+    server: string;
+    /**
+     * Revoked
+     */
+    revoked: boolean | null;
 };
 
 /**
@@ -3714,6 +3989,39 @@ export type ModelRegistrationResponse = {
 export type ModelTier = 'low' | 'standard' | 'premium';
 
 /**
+ * NeedCredentials
+ *
+ * Contract 2: why a call cannot carry the user's credentials, and where they fix it.
+ */
+export type NeedCredentials = {
+    /**
+     * Server
+     */
+    server: string;
+    /**
+     * Tool
+     */
+    tool?: string | null;
+    reason: NeedCredentialsReason;
+    /**
+     * Connect Url
+     */
+    connect_url?: string | null;
+    holder: HolderEnum;
+    /**
+     * Message
+     */
+    message?: string | null;
+};
+
+/**
+ * NeedCredentialsReason
+ *
+ * Contract 2 (``ringier_a2a_sdk.auth.need_credentials``).
+ */
+export type NeedCredentialsReason = 'not_connected' | 'expired' | 'rejected';
+
+/**
  * NotificationListResponse
  *
  * Response model for listing notifications.
@@ -4743,6 +5051,16 @@ export type RenameConversationRequest = {
      * Title
      */
     title: string;
+};
+
+/**
+ * ResetRegistrationResult
+ */
+export type ResetRegistrationResult = {
+    /**
+     * Had Registration
+     */
+    had_registration: boolean;
 };
 
 /**
@@ -8382,6 +8700,36 @@ export type UserAdminUpdate = {
 };
 
 /**
+ * UserConnection
+ *
+ * One server in the signed-in user's connections list (Contract 3).
+ */
+export type UserConnection = {
+    /**
+     * Server
+     */
+    server: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    state: ConnectionState;
+    holder?: HolderEnum;
+    /**
+     * Connected At
+     */
+    connected_at?: string | null;
+    /**
+     * Expires Hint
+     */
+    expires_hint?: string | null;
+};
+
+/**
  * UserDetailResponse
  *
  * Single user detail response.
@@ -9391,6 +9739,16 @@ export type ActionEnum = 'suspend' | 'activate' | 'delete';
  */
 export type ModeEnum = 'judge' | 'cel' | 'cel+judge';
 
+/**
+ * Auth Mode
+ */
+export type AuthModeEnum = 'mcp_oauth' | 'preregistered';
+
+/**
+ * Token Endpoint Auth Method
+ */
+export type TokenEndpointAuthMethodEnum = 'none' | 'client_secret_post' | 'client_secret_basic';
+
 export type _0Enum = 'markdown' | 'slack' | 'google-chat' | 'plain';
 
 export type _0Enum2 = 'reachable' | 'unreachable' | 'unknown';
@@ -9427,6 +9785,11 @@ export type ScopeEnum2 = 'personal' | 'group';
  * Registry visibility: 'private' (only you) or 'public' (everyone)
  */
 export type VisibilityEnum = 'private' | 'public';
+
+/**
+ * Holder
+ */
+export type HolderEnum = 'gateway' | 'nannos';
 
 /**
  * Flow Direction
@@ -10319,6 +10682,316 @@ export type UpdateBrokerClientApiV1AdminBrokerClientsClientPkPatchResponses = {
 };
 
 export type UpdateBrokerClientApiV1AdminBrokerClientsClientPkPatchResponse = UpdateBrokerClientApiV1AdminBrokerClientsClientPkPatchResponses[keyof UpdateBrokerClientApiV1AdminBrokerClientsClientPkPatchResponses];
+
+export type ListConnectionsApiV1ConnectionsGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/connections';
+};
+
+export type ListConnectionsApiV1ConnectionsGetResponses = {
+    /**
+     * Response List Connections Api V1 Connections Get
+     *
+     * Successful Response
+     */
+    200: Array<UserConnection>;
+};
+
+export type ListConnectionsApiV1ConnectionsGetResponse = ListConnectionsApiV1ConnectionsGetResponses[keyof ListConnectionsApiV1ConnectionsGetResponses];
+
+export type AuthorizeApiV1ConnectionsServerAuthorizeGetData = {
+    body?: never;
+    path: {
+        /**
+         * Server
+         */
+        server: string;
+    };
+    query?: {
+        /**
+         * Return To
+         */
+        return_to?: string | null;
+    };
+    url: '/api/v1/connections/{server}/authorize';
+};
+
+export type AuthorizeApiV1ConnectionsServerAuthorizeGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AuthorizeApiV1ConnectionsServerAuthorizeGetError = AuthorizeApiV1ConnectionsServerAuthorizeGetErrors[keyof AuthorizeApiV1ConnectionsServerAuthorizeGetErrors];
+
+export type CallbackApiV1ConnectionsServerCallbackGetData = {
+    body?: never;
+    path: {
+        /**
+         * Server
+         */
+        server: string;
+    };
+    query?: {
+        /**
+         * State
+         */
+        state?: string | null;
+        /**
+         * Code
+         */
+        code?: string | null;
+        /**
+         * Error
+         */
+        error?: string | null;
+    };
+    url: '/api/v1/connections/{server}/callback';
+};
+
+export type CallbackApiV1ConnectionsServerCallbackGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CallbackApiV1ConnectionsServerCallbackGetError = CallbackApiV1ConnectionsServerCallbackGetErrors[keyof CallbackApiV1ConnectionsServerCallbackGetErrors];
+
+export type DisconnectApiV1ConnectionsServerDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Server
+         */
+        server: string;
+    };
+    query?: never;
+    url: '/api/v1/connections/{server}';
+};
+
+export type DisconnectApiV1ConnectionsServerDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DisconnectApiV1ConnectionsServerDeleteError = DisconnectApiV1ConnectionsServerDeleteErrors[keyof DisconnectApiV1ConnectionsServerDeleteErrors];
+
+export type DisconnectApiV1ConnectionsServerDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    200: DisconnectResult;
+};
+
+export type DisconnectApiV1ConnectionsServerDeleteResponse = DisconnectApiV1ConnectionsServerDeleteResponses[keyof DisconnectApiV1ConnectionsServerDeleteResponses];
+
+export type AccessTokenApiV1ConnectionsServerAccessTokenPostData = {
+    /**
+     * Body
+     */
+    body?: AccessTokenRequest | null;
+    path: {
+        /**
+         * Server
+         */
+        server: string;
+    };
+    query?: never;
+    url: '/api/v1/connections/{server}/access-token';
+};
+
+export type AccessTokenApiV1ConnectionsServerAccessTokenPostErrors = {
+    /**
+     * The user must connect (again); the body says why and where.
+     */
+    409: NeedCredentials;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+    /**
+     * The authorization server failed for a reason unrelated to the grant; try again.
+     */
+    502: unknown;
+};
+
+export type AccessTokenApiV1ConnectionsServerAccessTokenPostError = AccessTokenApiV1ConnectionsServerAccessTokenPostErrors[keyof AccessTokenApiV1ConnectionsServerAccessTokenPostErrors];
+
+export type AccessTokenApiV1ConnectionsServerAccessTokenPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: AccessTokenResponse;
+};
+
+export type AccessTokenApiV1ConnectionsServerAccessTokenPostResponse = AccessTokenApiV1ConnectionsServerAccessTokenPostResponses[keyof AccessTokenApiV1ConnectionsServerAccessTokenPostResponses];
+
+export type ListConnectionServersApiV1AdminConnectionServersGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/connection-servers';
+};
+
+export type ListConnectionServersApiV1AdminConnectionServersGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ConnectionServerListResponse;
+};
+
+export type ListConnectionServersApiV1AdminConnectionServersGetResponse = ListConnectionServersApiV1AdminConnectionServersGetResponses[keyof ListConnectionServersApiV1AdminConnectionServersGetResponses];
+
+export type CreateConnectionServerApiV1AdminConnectionServersPostData = {
+    body: ConnectionServerCreate;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/connection-servers';
+};
+
+export type CreateConnectionServerApiV1AdminConnectionServersPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateConnectionServerApiV1AdminConnectionServersPostError = CreateConnectionServerApiV1AdminConnectionServersPostErrors[keyof CreateConnectionServerApiV1AdminConnectionServersPostErrors];
+
+export type CreateConnectionServerApiV1AdminConnectionServersPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: ConnectionServer;
+};
+
+export type CreateConnectionServerApiV1AdminConnectionServersPostResponse = CreateConnectionServerApiV1AdminConnectionServersPostResponses[keyof CreateConnectionServerApiV1AdminConnectionServersPostResponses];
+
+export type DeleteConnectionServerApiV1AdminConnectionServersServerPkDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Server Pk
+         */
+        server_pk: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/connection-servers/{server_pk}';
+};
+
+export type DeleteConnectionServerApiV1AdminConnectionServersServerPkDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteConnectionServerApiV1AdminConnectionServersServerPkDeleteError = DeleteConnectionServerApiV1AdminConnectionServersServerPkDeleteErrors[keyof DeleteConnectionServerApiV1AdminConnectionServersServerPkDeleteErrors];
+
+export type DeleteConnectionServerApiV1AdminConnectionServersServerPkDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteConnectionServerApiV1AdminConnectionServersServerPkDeleteResponse = DeleteConnectionServerApiV1AdminConnectionServersServerPkDeleteResponses[keyof DeleteConnectionServerApiV1AdminConnectionServersServerPkDeleteResponses];
+
+export type GetConnectionServerApiV1AdminConnectionServersServerPkGetData = {
+    body?: never;
+    path: {
+        /**
+         * Server Pk
+         */
+        server_pk: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/connection-servers/{server_pk}';
+};
+
+export type GetConnectionServerApiV1AdminConnectionServersServerPkGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetConnectionServerApiV1AdminConnectionServersServerPkGetError = GetConnectionServerApiV1AdminConnectionServersServerPkGetErrors[keyof GetConnectionServerApiV1AdminConnectionServersServerPkGetErrors];
+
+export type GetConnectionServerApiV1AdminConnectionServersServerPkGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ConnectionServer;
+};
+
+export type GetConnectionServerApiV1AdminConnectionServersServerPkGetResponse = GetConnectionServerApiV1AdminConnectionServersServerPkGetResponses[keyof GetConnectionServerApiV1AdminConnectionServersServerPkGetResponses];
+
+export type UpdateConnectionServerApiV1AdminConnectionServersServerPkPatchData = {
+    body: ConnectionServerUpdate;
+    path: {
+        /**
+         * Server Pk
+         */
+        server_pk: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/connection-servers/{server_pk}';
+};
+
+export type UpdateConnectionServerApiV1AdminConnectionServersServerPkPatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateConnectionServerApiV1AdminConnectionServersServerPkPatchError = UpdateConnectionServerApiV1AdminConnectionServersServerPkPatchErrors[keyof UpdateConnectionServerApiV1AdminConnectionServersServerPkPatchErrors];
+
+export type UpdateConnectionServerApiV1AdminConnectionServersServerPkPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: ConnectionServer;
+};
+
+export type UpdateConnectionServerApiV1AdminConnectionServersServerPkPatchResponse = UpdateConnectionServerApiV1AdminConnectionServersServerPkPatchResponses[keyof UpdateConnectionServerApiV1AdminConnectionServersServerPkPatchResponses];
+
+export type ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostData = {
+    body?: never;
+    path: {
+        /**
+         * Server Pk
+         */
+        server_pk: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/connection-servers/{server_pk}/reset-registration';
+};
+
+export type ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostError = ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostErrors[keyof ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostErrors];
+
+export type ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ResetRegistrationResult;
+};
+
+export type ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostResponse = ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostResponses[keyof ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostResponses];
 
 export type GetConversationsByUserApiV1ConversationsGetData = {
     body?: never;

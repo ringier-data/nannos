@@ -410,6 +410,40 @@ class BrokerConfig(BaseModel):
     )
 
 
+def _default_connection_token_callers() -> list[str]:
+    """The Nannos services whose calls carry tool credentials: the orchestrator (chat
+    turns), agent-runner (scheduled runs) and the voice agent."""
+    raw = os.getenv("CONNECTIONS_TOKEN_CALLERS")
+    if raw is not None:
+        return [c.strip() for c in raw.split(",") if c.strip()]
+    callers = [os.getenv("ORCHESTRATOR_CLIENT_ID", ""), "agent-runner", os.getenv("VOICE_AGENT_CLIENT_ID", "voice-agent")]
+    return [c for c in dict.fromkeys(callers) if c]
+
+
+class ConnectionsConfig(BaseModel):
+    """Nannos-held connections (``/api/v1/connections``, ADR-0018 point 4): console-backend
+    runs each user's OAuth flow against a tool server's authorization server, keeps the
+    refresh token, and hands Nannos services short-lived access tokens.
+
+    Which servers are Nannos-held is admin data (``/api/v1/admin/connection-servers``).
+    """
+
+    enabled: bool = Field(default_factory=lambda: os.getenv("CONNECTIONS_ENABLED", "true").lower() == "true")
+    #: How long a started connect may take before its callback is refused.
+    login_request_ttl_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("CONNECTIONS_LOGIN_REQUEST_TTL_SECONDS", "600"))
+    )
+    #: Timeout of every call to an upstream authorization server.
+    upstream_timeout_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("CONNECTIONS_UPSTREAM_TIMEOUT_SECONDS", "15"))
+    )
+    #: The ``azp`` of the tokens allowed to call ``POST .../access-token``: the user's own
+    #: token, exchanged for this backend's audience by one of these services. Comma-separated.
+    token_callers: list[str] = Field(default_factory=_default_connection_token_callers)
+    #: The name dynamic client registration gives the upstream for this deployment.
+    client_name: str = Field(default_factory=lambda: os.getenv("CONNECTIONS_CLIENT_NAME", "Nannos"))
+
+
 class Config(BaseModel):
     """Application configuration."""
 
@@ -463,6 +497,7 @@ class Config(BaseModel):
     oidc: OidcConfig = Field(default_factory=OidcConfig)
     federation: FederationConfig = Field(default_factory=lambda: FederationConfig(idps=FederationConfig._load_idps()))
     broker: BrokerConfig = Field(default_factory=BrokerConfig)
+    connections: ConnectionsConfig = Field(default_factory=ConnectionsConfig)
     postgres: PostgresConfig = Field(default_factory=PostgresConfig)
     voice_agent: VoiceAgentConfig = Field(default_factory=VoiceAgentConfig)
     docstore: DocstoreConfig = Field(default_factory=DocstoreConfig)

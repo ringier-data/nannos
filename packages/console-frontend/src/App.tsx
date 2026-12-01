@@ -10,6 +10,7 @@ import { SubAgentCreatePage } from './pages/SubAgentCreatePage';
 import { SubAgentDetailPage } from './pages/SubAgentDetailPage';
 import { UsagePage } from './pages/UsagePage';
 import { SchedulerPage } from './pages/SchedulerPage';
+import { ConnectionsPage } from './pages/ConnectionsPage';
 import { SchedulerJobDetailPage } from './pages/SchedulerJobDetailPage';
 import { DeliveryChannelsPage } from './pages/DeliveryChannelsPage';
 import { PlaybooksPage } from './pages/PlaybooksPage';
@@ -82,6 +83,7 @@ function App() {
         <Route path="catalogs/new" element={<CatalogsPage create />} />
         <Route path="catalogs/:id" element={<CatalogDetailPage />} />
         <Route path="delivery-channels" element={<DeliveryChannelsPage />} />
+        <Route path="connections" element={<ConnectionsPage />} />
         <Route path="playbooks" element={<PlaybooksPage />} />
         <Route path="skill-registry" element={<SkillRegistryPage />} />
         <Route

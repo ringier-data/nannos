@@ -68,6 +68,8 @@ from console_backend.routers.analytics_router import router as analytics_router
 from console_backend.routers.auth_router import router as auth_router
 from console_backend.routers.broker_client_router import router as broker_client_router
 from console_backend.routers.broker_router import router as broker_router
+from console_backend.routers.admin_connection_server_router import router as admin_connection_server_router
+from console_backend.routers.connection_router import router as connection_router
 from console_backend.routers.bug_report_mcp_tools import router as bug_report_mcp_router
 from console_backend.routers.bug_report_router import router as bug_report_router
 from console_backend.routers.catalog_router import router as catalog_router
@@ -447,6 +449,8 @@ app.add_middleware(CustomSessionMiddleware)
 app.include_router(auth_router)
 app.include_router(broker_router)
 app.include_router(broker_client_router)
+app.include_router(connection_router)
+app.include_router(admin_connection_server_router)
 app.include_router(conversation_router)
 app.include_router(message_router)
 app.include_router(file_router)
