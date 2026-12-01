@@ -57,6 +57,7 @@ from agent_common.core.client_action_tool import (
 )
 from agent_common.core.hitl_resume import REFUSAL_LEADS, decisions_from_resume, decisions_from_resume_sync
 from agent_common.core.stream_watchdog import await_with_keepalive
+from agent_common.core.tool_gateways import bypass_rule_key
 from agent_common.core.tool_risk_cache import ToolRiskCache, ToolRiskEntry
 from agent_common.core.turn_stops import REFUSED_AGAIN_LEAD
 from agent_common.middleware.ptc_guard import PTC_CODE_INTERPRETER_TOOL_NAME
@@ -1169,7 +1170,7 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
             "other_tool::server": {"bypass_patterns": {"param": ["glob1", "glob2"]}}
         }
         """
-        key: str = f"{tool_name}::{server_slug}"
+        key: str = bypass_rule_key(tool_name, server_slug)
         rule: BypassRule | None = bypass_rules.get(key)
         if rule is None:
             return False
@@ -1219,7 +1220,7 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
         if bypass_rules is None:
             return
 
-        key = f"{tool_name}::{server_slug}"
+        key = bypass_rule_key(tool_name, server_slug)
         existing: BypassRule = bypass_rules.get(key, {})  # type: ignore[assignment]
 
         if bypass_all:

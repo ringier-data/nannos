@@ -368,12 +368,24 @@ class UserSettingsUpdate(BaseModel):
     language: str | None = None
     timezone: str | None = None
     custom_prompt: str | None = None
-    mcp_tools: list[str] | None = None
+    mcp_tools: list[str] | None = Field(
+        default=None,
+        description=(
+            "Tools enabled for the orchestrator, each named exactly as the tool listing names it: "
+            "'<server>/<tool>' for a gateway tool, or a console tool's own name."
+        ),
+    )
     preferred_model: str | None = None
     enable_thinking: bool | None = None
     thinking_level: OrchestratorThinkingLevel | None = None
     phone_number_override: str | None = None
-    tool_bypass_rules: dict[str, Any] | None = None
+    tool_bypass_rules: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "HITL bypass rules keyed '<tool>::<server>', where <tool> is a gateway tool's own name "
+            "(no server prefix) or a console/built-in tool's name."
+        ),
+    )
 
     @field_validator("timezone")
     @classmethod

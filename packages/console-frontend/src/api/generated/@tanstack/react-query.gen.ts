@@ -1004,8 +1004,10 @@ export const consoleGrepMcpToolsQueryKey = (options: Options<ConsoleGrepMcpTools
  *
  * Search/grep available MCP tools by name, description, and schema fields.
  *
- * Uses MCP JSON-RPC standard to fetch tools list, then performs full-text search with relevance scoring.
- * Performs token exchange to obtain a token for the gatana client.
+ * Lists the user's tools across every tool gateway, then performs full-text search with
+ * relevance scoring. Each result's `name` is the tool's key ('<server>/<tool>', or a
+ * console tool's own name) — the exact string to write into a sub-agent's `mcp_tools`
+ * or a watch's `check_tool`.
  *
  * Scoring algorithm:
  * - Exact phrase match in name: +100 points
@@ -1045,10 +1047,11 @@ export const consoleListMcpToolsQueryKey = (options?: Options<ConsoleListMcpTool
 /**
  * List Mcp Tools
  *
- * List available MCP tools from Gatana gateway.
+ * List the MCP tools this user can reach, across every tool gateway, plus console tools.
  *
- * Uses MCP JSON-RPC standard to fetch tools list.
- * Performs token exchange to obtain a token for the gatana client.
+ * Each gateway tool is named by its key '<server>/<tool>' — the string to write into a
+ * sub-agent's `mcp_tools` or a watch's `check_tool`. Console tools keep their own names.
+ * Filter to one server with `server_slug` (see console_list_mcp_servers).
  *
  * Returns:
  * List of available MCP tools with names and descriptions.

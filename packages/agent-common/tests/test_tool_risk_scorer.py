@@ -436,3 +436,43 @@ async def test_a_finished_classification_is_not_reused_for_a_later_miss(monkeypa
 
     assert classified == 2
     assert tool_risk_scorer._inflight == {}
+
+
+async def test_gateway_tools_are_scored_under_their_server_tool_identity(monkeypatch):
+    """ADR-0018: a score is stored per (server, tool), never per model-facing name, so the same
+    tool keeps its score whatever a gateway calls it. The LLM still sees the model-facing name."""
+    from langchain_core.tools import StructuredTool
+
+    seen_names: list[str] = []
+
+    async def classify(tool_name, description, input_schema):
+        seen_names.append(tool_name)
+        return _profile()
+
+    monkeypatch.setattr("agent_common.core.tool_risk_scorer._score_tool_via_llm", classify)
+
+    def get_me() -> str:
+        """Who am I."""
+        return ""
+
+    tool = StructuredTool.from_function(
+        get_me, name="github_get_me", metadata={"server_name": "github", "tool_ref": "github/get_me"}
+    )
+    cache = _missing_cache()
+    await score_tool_risk("github_get_me", {}, tool=tool, cache=cache, server_slug="github")
+
+    assert cache.get.call_args.args[:2] == ("get_me", "github")
+    assert cache.persist_entry.call_args.args[:2] == ("get_me", "github")
+    assert cache.put.call_args.args[:2] == ("get_me", "github")
+    assert seen_names == ["github_get_me"]
+
+
+async def test_console_tools_keep_their_name_as_identity(monkeypatch):
+    cache = _missing_cache()
+
+    async def classify(tool_name, description, input_schema):
+        return _profile()
+
+    monkeypatch.setattr("agent_common.core.tool_risk_scorer._score_tool_via_llm", classify)
+    await score_tool_risk("console_x", {}, tool=_wipe_tool(), cache=cache, server_slug="console")
+    assert cache.get.call_args.args[:2] == ("console_x", "console")

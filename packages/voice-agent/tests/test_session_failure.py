@@ -432,3 +432,31 @@ class TestRefusalAndPersonaNotes:
         assert any("gmail_search_threads" in r.content for r in responses[:-1])
         assert responses[-1].state == TaskState.TASK_STATE_COMPLETED
         assert "gmail_search_threads" in responses[-1].content
+
+
+class TestToolFilterKeys:
+    """ADR-0018: a call's mcp_tools are (server, tool) keys; the gateway lists <server>_<tool>."""
+
+    def test_keys_select_listed_names(self):
+        from voice_agent.agent import resolve_tool_filter
+
+        available = ["gcal_list_events", "gcal_create_event", "gmail_search_threads"]
+        allowed, unknown = resolve_tool_filter(["gcal/list_events", "gmail_search_threads"], available)
+        assert allowed == {"gcal_list_events", "gmail_search_threads"}
+        assert unknown == {}
+
+    def test_unknown_key_gets_key_suggestions(self):
+        from voice_agent.agent import resolve_tool_filter
+
+        available = ["gmail_get_message", "gmail_search_threads", "gcal_list_events"]
+        allowed, unknown = resolve_tool_filter(["gmail/list_messages"], available)
+        assert allowed == set()
+        assert unknown == {"gmail/list_messages": ["gmail/get_message", "gmail/search_threads"]}
+
+    def test_a_key_does_not_select_by_prefix_collision(self):
+        from voice_agent.agent import resolve_tool_filter
+
+        # "slack-riad" is the requested server; "slack" tools are not it.
+        allowed, unknown = resolve_tool_filter(["slack-riad/send"], ["slack_send", "slack-riad_send"])
+        assert allowed == {"slack-riad_send"}
+        assert unknown == {}

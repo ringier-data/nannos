@@ -6,7 +6,7 @@ sub-agents that run in-process but communicate via the A2A protocol.
 Unlike the file-analyzer (simple local agent) or remote A2A agents (network calls),
 DynamicLocalAgentRunnable wraps a full LangGraph agent with:
 - Custom system prompts (user-configurable)
-- MCP tool discovery from Gatana gateway (lazy-loaded on first invocation)
+- MCP tool discovery from the deployment's tool gateways (lazy-loaded on first invocation)
 - Optional tool whitelist filtering (mcp_tools from config)
 - Standard A2A state responses (completed, input_required, failed)
 - Structured output for explicit task state determination (no guessing)
@@ -14,8 +14,9 @@ DynamicLocalAgentRunnable wraps a full LangGraph agent with:
 Architecture:
 - Inherits from LocalA2ARunnable for A2A protocol compliance
 - Lazily creates a LangGraph agent on first invocation
-- Always uses Gatana MCP gateway for tool discovery
-- If config.mcp_tools is a non-empty list, filters discovered tools by that whitelist
+- Discovers tools through the tool-gateway seam (ADR-0018; ``ringier_a2a_sdk.tools``)
+- If config.mcp_tools is a non-empty list (``"<server>/<tool>"`` keys and console tool
+  names), filters discovered tools by that whitelist
 - Otherwise (None or empty list), agent has NO MCP tools (only essential orchestrator tools)
 - Uses structured output (SubAgentResponseSchema) for explicit task state
 
@@ -45,6 +46,16 @@ from langgraph.errors import GraphInterrupt
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.postgres.aio import AsyncPostgresStore
 from ringier_a2a_sdk.oauth import OidcOAuth2Client
+from ringier_a2a_sdk.tools import (
+    CONSOLE_TOOL_PREFIXES,
+    GatewayRegistry,
+    ToolGateway,
+    ToolRef,
+    UpstreamHeaders,
+    entry_matches,
+    is_tool_key,
+    normalize_tool_entry,
+)
 from ringier_a2a_sdk.utils.mcp_errors import (
     format_mcp_error,
     is_mcp_transport_error,
@@ -102,6 +113,12 @@ from agent_common.core.step_budget import (
 from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalog import TOOL_CATALOG_PROMPT_ADDENDUM, ToolCatalogMiddleware
 from agent_common.core.tool_catalogue import make_lazy_tool
+from agent_common.core.tool_gateways import (
+    default_gateways,
+    default_upstream_headers,
+    gateway_interceptor,
+    select_by_entries,
+)
 from agent_common.middleware.conversation_context_tools_middleware import ContextGatedTool
 from agent_common.utils import get_language_display_name
 
@@ -149,13 +166,12 @@ _SUB_AGENT_MAX_MODEL_CALLS = resolve_max_model_calls(
 
 # Tool-name prefixes served by the console-backend MCP (FastAPI routes tagged
 # ``MCP``): the ``console_*`` tools AND the ``scheduler_*`` scheduler tools.
-# Everything else is served by the Gatana gateway. This is the single source of
-# truth for deciding which MCP server connection(s) to open during discovery.
-CONSOLE_BACKEND_TOOL_PREFIXES = ("console_", "scheduler_")
+# Everything else is a gateway tool. Single source of truth: ``ringier_a2a_sdk.tools``.
+CONSOLE_BACKEND_TOOL_PREFIXES = CONSOLE_TOOL_PREFIXES
 
 
 def is_console_backend_tool(name: str) -> bool:
-    """Return True if ``name`` is served by the console-backend MCP, not the gateway."""
+    """Return True if ``name`` is served by the console-backend MCP, not a gateway."""
     return name.startswith(CONSOLE_BACKEND_TOOL_PREFIXES)
 
 
@@ -175,38 +191,16 @@ class _TokenExchangeError(Exception):
     """
 
 
-# HTTP-method tokens the Gatana gateway embeds in tool names: ``<slug>_<method>_<path>``.
-_MCP_HTTP_METHOD_TOKENS = ("get", "post", "put", "delete", "patch", "head", "options")
+class _DiscoveryTarget:
+    """One connection a sub-agent lists, and the whitelist entries it can serve."""
 
+    __slots__ = ("name", "gateway", "server", "entries")
 
-def derive_mcp_server_slug(tool_name: str) -> str | None:
-    """Best-effort MCP server slug for a gateway/console tool from its NAME.
-
-    The Gatana gateway names each tool ``<slug>_<method>_<path>`` — the slug may
-    itself contain hyphens, e.g. ``alloy-riad_delete_campaign_by_id`` → ``alloy-riad``.
-    Console-backend tools (``console_*``/``scheduler_*``) resolve to ``console``.
-    Returns None when the slug can't be determined (caller leaves it unstamped).
-
-    Why this exists: the orchestrator's ToolDiscoveryService creates one MCP
-    connection per server and stamps ``tool.metadata["server_name"]`` from the
-    gateway's slug (discovery.py). The sub-agent uses a single blended gateway
-    connection and cannot recover the per-tool server that way — so without this,
-    sub-agent MCP tools carry no ``server_name``, their ``tool_server_map`` is
-    empty, and the HITL/PTC risk resolvers fall back to ``_self``. That splits a
-    tool's risk score across ``_self`` (sub-agent path) and its real slug
-    (orchestrator path), and makes per-tool HITL overrides entered under the real
-    slug silently ineffective for the sub-agent path. Deriving from the name (the
-    same string the gateway prefixes) keys scores consistently across both paths.
-    """
-    if is_console_backend_tool(tool_name):
-        return "console"
-    # Split at the EARLIEST method token, not the first one in tuple order: the
-    # path part may itself contain a verb (``alloy_post_get_report`` is slug
-    # ``alloy``, method ``post``; scanning ``get`` first would yield ``alloy_post``).
-    positions = [idx for method in _MCP_HTTP_METHOD_TOKENS if (idx := tool_name.find(f"_{method}_")) > 0]
-    if positions:
-        return tool_name[: min(positions)]
-    return None
+    def __init__(self, name: str, gateway: ToolGateway | None, server: str | None, entries: set[str]) -> None:
+        self.name = name  # connection name (MultiServerMCPClient key)
+        self.gateway = gateway  # None: console-backend
+        self.server = server  # None: the gateway's aggregate endpoint (legacy names)
+        self.entries = entries
 
 
 def _validate_tool_schema(tool: BaseTool) -> BaseTool:
@@ -312,6 +306,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         tool_bypass_rules: dict[str, Any] | None = None,
         pending_bypass_rules: list[dict[str, Any]] | None = None,
         max_model_calls: int | None = None,
+        gateways: GatewayRegistry | None = None,
+        upstream_headers: UpstreamHeaders | None = None,
     ):
         """Initialize the dynamic local agent runnable.
 
@@ -329,9 +325,16 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             sub_agent_id: Optional sub_agent ID for tracking agent-created agents
             store: Shared AsyncPostgresStore for document storage (enables FilesystemMiddleware persistence)
             backend_factory: Factory function for creating CompositeBackend (for FilesystemMiddleware)
-            mcp_gateway_url: MCP gateway URL (defaults to MCP_GATEWAY_URL env var)
-            mcp_gateway_client_id: MCP gateway client ID (defaults to MCP_GATEWAY_CLIENT_ID env var)
+            mcp_gateway_url: Gatana gateway URL (defaults to MCP_GATEWAY_URL env var); used to
+                build the default ``gateways`` when none are given
+            mcp_gateway_client_id: Gatana audience (defaults to MCP_GATEWAY_CLIENT_ID env var)
             console_backend_client_id: Console backend OIDC client ID for token exchange (defaults to CONSOLE_BACKEND_CLIENT_ID env var)
+            gateways: The deployment's tool gateways (ADR-0018). Default: built from
+                ``mcp_gateway_url``/``mcp_gateway_client_id`` plus ``TOOL_GATEWAYS`` and
+                ``MCP_DIRECT_SERVERS`` from the environment.
+            upstream_headers: Contract-4 hook adding a user's upstream credential headers to
+                each gateway tool call this agent discovers itself (default: the process-wide
+                provider, none unless one was installed).
             user_id: User's stable database ID (for playbook loading)
             group_ids: User's group IDs for group playbook loading (all groups)
             extra_middlewares: Optional list of middleware instances to prepend to the standard stack.
@@ -383,6 +386,9 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         self.group_ids = group_ids
         self.mcp_gateway_url = mcp_gateway_url or os.getenv("MCP_GATEWAY_URL", "")
         self.mcp_gateway_client_id = mcp_gateway_client_id or os.getenv("MCP_GATEWAY_CLIENT_ID", "gatana")
+        # Built on first use: a misconfigured gateway list must fail discovery, not construction.
+        self._gateways: GatewayRegistry | None = gateways
+        self._upstream_headers: UpstreamHeaders | None = upstream_headers
         self.console_backend_client_id = console_backend_client_id or os.getenv(
             "CONSOLE_BACKEND_CLIENT_ID", "agent-console"
         )
@@ -442,6 +448,18 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         #: Cached stand-in graph for checkpoint reads when ``_agent`` is None
         #: (sandbox agents). See ``_graph_for_state``.
         self._state_graph: CompiledStateGraph | None = None
+
+    @property
+    def gateways(self) -> GatewayRegistry:
+        if self._gateways is None:
+            self._gateways = default_gateways(
+                gatana_url=self.mcp_gateway_url, gatana_audience=self.mcp_gateway_client_id
+            )
+        return self._gateways
+
+    @property
+    def upstream_headers(self) -> UpstreamHeaders:
+        return self._upstream_headers or default_upstream_headers()
 
     @property
     def name(self) -> str:
@@ -770,13 +788,13 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
     async def _discover_mcp_tools(self) -> List[BaseTool]:
         """Discover tools from MCP servers with authentication.
 
-        Connects to:
-        - Gatana MCP gateway (for standard MCP tools)
-        - Console backend MCP (for console_ prefixed tools, if any in whitelist)
+        Connects to (see ``_build_discovery_connections``):
+        - the gateway serving each ``"<server>/<tool>"`` entry, on that server's endpoint
+        - Console backend MCP (for console_/scheduler_ names, if any in whitelist)
 
         This is called lazily on first invocation if config.mcp_tools is set.
-        Uses the same token exchange flow as the orchestrator's ToolDiscoveryService
-        to authenticate with the MCP gateway.
+        Identifies the user the way the orchestrator's ToolDiscoveryService does (the
+        gateway's ``auth_headers``: for Gatana an exchanged bearer).
 
         If config.mcp_tools is set, only those tools are returned (whitelist filtering).
         The discovered tools override orchestrator tools entirely when whitelist is specified.
@@ -804,31 +822,21 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         """
         import asyncio
 
-        mcp_gateway_url = self.mcp_gateway_url
-        mcp_gateway_client_id = self.mcp_gateway_client_id
         wanted = set(self.config.mcp_tools or [])
 
-        # Reuse the orchestrator's already-authenticated tools for every name it holds;
+        # Reuse the orchestrator's already-authenticated tools for every entry it holds;
         # only the remainder needs a connection of our own.
-        pre_resolved = self._take_pre_resolved(wanted)
-        mcp_tool_names = wanted - pre_resolved.keys()
+        pre_resolved, mcp_tool_names = self._take_pre_resolved(wanted)
         if pre_resolved:
             logger.info(
-                f"Reusing {len(pre_resolved)}/{len(wanted)} MCP tools for {self.name} from the orchestrator "
-                f"(no token exchange, no tools/list); {len(mcp_tool_names)} still to discover"
+                f"Reusing {len(pre_resolved)} MCP tools for {self.name} from the orchestrator "
+                f"(no token exchange, no tools/list); {len(mcp_tool_names)}/{len(wanted)} entries still to discover"
             )
         if not mcp_tool_names:
             self._mcp_discovery_error = None
             return list(pre_resolved.values())
 
-        # Determine which MCP servers to connect to. ``is_console_backend_tool``
-        # (module-level) is the single source of truth for the console-backend
-        # tool prefixes (``console_*`` and ``scheduler_*``); everything else is a
-        # Gatana gateway tool.
-        has_console_tools = any(is_console_backend_tool(name) for name in mcp_tool_names)
-        has_gateway_tools = any(not is_console_backend_tool(name) for name in mcp_tool_names)
-
-        logger.info(f"Discovering MCP tools for {self.name}: gateway={has_gateway_tools}, console={has_console_tools}")
+        logger.info(f"Discovering MCP tools for {self.name}: {sorted(mcp_tool_names)}")
 
         # Retry parameters
         max_retries = 3
@@ -836,77 +844,22 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
 
         for attempt in range(max_retries):
             try:
-                # Build the connections dict, one MCP connection per server
-                connections: dict[str, StreamableHttpConnection] = {}
-
-                # Add Gatana gateway connection if there are non-console tools
-                if has_gateway_tools and mcp_gateway_url:
-                    # Build auth headers for Gatana gateway
-                    headers: dict[str, str] = {}
-                    if self.oauth2_client and self.user_token:
-                        logger.debug(f"Exchanging token for MCP gateway access for {self.name}")
-                        mcp_gateway_token = await self._exchange_token_for(mcp_gateway_client_id)
-                        headers["Authorization"] = f"Bearer {mcp_gateway_token}"
-                        logger.info(f"Successfully exchanged token for MCP gateway ({self.name})")
-                    else:
-                        logger.warning(
-                            f"No OAuth2 client or user token available for {self.name}. "
-                            f"MCP discovery may fail if authentication is required."
-                        )
-
-                    connections[mcp_gateway_client_id] = StreamableHttpConnection(
-                        transport="streamable_http",
-                        url=mcp_gateway_url,
-                        headers=headers if headers else None,
-                    )
-
-                # Add console backend MCP connection if there are console_ tools
-                if has_console_tools and self.console_backend_mcp_url:
-                    console_headers: dict[str, str] = {}
-                    if self.oauth2_client and self.user_token:
-                        logger.debug(f"Exchanging token for console backend access for {self.name}")
-                        console_token = await self._exchange_token_for(self.console_backend_client_id)
-                        console_headers["Authorization"] = f"Bearer {console_token}"
-                        logger.info(f"Successfully exchanged token for console backend ({self.name})")
-                    elif self.user_token:
-                        console_headers["Authorization"] = f"Bearer {self.user_token}"
-                    connections["console"] = StreamableHttpConnection(
-                        transport="streamable_http",
-                        url=self.console_backend_mcp_url,
-                        headers=console_headers if console_headers else None,
-                    )
-                elif has_console_tools and not self.console_backend_mcp_url:
-                    logger.warning(
-                        f"Console MCP tools requested for {self.name} but CONSOLE_BACKEND_URL not configured"
-                    )
+                connections, targets = await self._build_discovery_connections(mcp_tool_names)
 
                 if not connections:
                     logger.warning(f"No MCP connections to establish for {self.name}")
                     return []
 
-                tools = await self._resolve_catalogue_tools(connections, mcp_tool_names)
+                client = MultiServerMCPClient(
+                    connections=connections,
+                    callbacks=Callbacks(on_progress=on_mcp_progress),
+                )
+
+                tools = await self._resolve_catalogue_tools(client, connections, targets)
                 logger.info(f"Filtered to {len(tools)} tools based on whitelist for {self.name}")
 
                 # Validate tool schemas to prevent OpenAI API errors
                 validated_tools = list(pre_resolved.values()) + [_validate_tool_schema(tool) for tool in tools]
-
-                # Stamp server_name so risk-score resolution matches the orchestrator.
-                # This single blended-gateway connection can't recover the per-tool
-                # server the way the orchestrator's per-server connections do, so we
-                # derive the slug from the tool name (the gateway prefixes it there).
-                # Without this, sub-agent MCP tools resolve to "_self" and their risk
-                # scores split from the orchestrator's real-slug scores (see
-                # derive_mcp_server_slug). Only fill it in when absent — never clobber
-                # a server_name the adapter already provided.
-                for tool in validated_tools:
-                    md = getattr(tool, "metadata", None)
-                    if not isinstance(md, dict):
-                        md = {}
-                        tool.metadata = md
-                    if not md.get("server_name"):
-                        slug = derive_mcp_server_slug(tool.name)
-                        if slug:
-                            md["server_name"] = slug
 
                 if attempt > 0:
                     logger.info(f"Successfully discovered MCP tools for {self.name} on attempt {attempt + 1}")
@@ -1001,87 +954,218 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         }
     )
 
-    def _take_pre_resolved(self, wanted: set[str]) -> dict[str, BaseTool]:
-        """Pick the wanted names the orchestrator already resolved, as validated private copies.
+    def _take_pre_resolved(self, wanted: set[str]) -> tuple[dict[str, BaseTool], set[str]]:
+        """Pick the wanted entries the orchestrator already resolved, as validated private copies.
+
+        Entries are stored keys (``"<server>/<tool>"``) or console names; the orchestrator's
+        tools are matched on their identity (``tool_ref``), not their model-facing name.
+        Returns ``({model_name: tool}, entries left to discover)``.
 
         Copies (``model_copy``) because ``_validate_tool_schema`` may rewrite ``args_schema``
         in place and the originals are the orchestrator's live registry entries shared with
         every other consumer this turn.
         """
-        found: dict[str, BaseTool] = {}
-        for name in wanted:
-            tool = self.pre_resolved_tools.get(name)
-            if isinstance(tool, BaseTool):
-                found[name] = _validate_tool_schema(tool.model_copy())
-        return found
+        candidates = [t for t in self.pre_resolved_tools.values() if isinstance(t, BaseTool)]
+        selected, unmatched = select_by_entries(wanted, candidates)
+        return {name: _validate_tool_schema(tool.model_copy()) for name, tool in selected.items()}, unmatched
+
+    def _token_source(self) -> Callable[[str], Any] | None:
+        """How this agent mints audience tokens for discovery, or ``None`` when it cannot."""
+        if self.token_provider is not None or (self.oauth2_client and self.user_token):
+            return self._exchange_token_for
+        return None
+
+    async def _build_discovery_connections(
+        self, entries: set[str]
+    ) -> tuple[dict[str, StreamableHttpConnection], list[_DiscoveryTarget]]:
+        """The connections needed to resolve ``entries``, each with the entries it can serve.
+
+        * console names (``console_*``, ``scheduler_*``) → console-backend's ``/mcp``;
+        * keys (``"<server>/<tool>"``) → that server's endpoint on the gateway serving it;
+        * any other name (written before the keys existed and not migrated) → the aggregate
+          endpoint of the deployment's gateway, matched by name as before.
+
+        The listing connections carry the user's identity for this request; the tools built
+        from them mint it again per call (see ``_resolve_catalogue_tools``).
+        """
+        token_source = self._token_source()
+        connections: dict[str, StreamableHttpConnection] = {}
+        targets: list[_DiscoveryTarget] = []
+
+        console_entries = {e for e in entries if not is_tool_key(e) and is_console_backend_tool(e)}
+        keyed: dict[str, set[str]] = {}
+        legacy: set[str] = set()
+        for entry in entries - console_entries:
+            ref = ToolRef.try_parse(entry)
+            if ref is not None:
+                keyed.setdefault(ref.server, set()).add(entry)
+            else:
+                legacy.add(entry)
+
+        if console_entries and self.console_backend_mcp_url:
+            console_headers: dict[str, str] = {}
+            if self.oauth2_client and self.user_token:
+                console_token = await self._exchange_token_for(self.console_backend_client_id)
+                console_headers["Authorization"] = f"Bearer {console_token}"
+            elif self.user_token:
+                console_headers["Authorization"] = f"Bearer {self.user_token}"
+            connections["console"] = StreamableHttpConnection(
+                transport="streamable_http",
+                url=self.console_backend_mcp_url,
+                headers=console_headers if console_headers else None,
+            )
+            targets.append(_DiscoveryTarget("console", None, None, console_entries))
+        elif console_entries:
+            logger.warning(f"Console MCP tools requested for {self.name} but CONSOLE_BACKEND_URL not configured")
+
+        if not keyed and not legacy:
+            return connections, targets
+
+        if token_source is None:
+            logger.warning(
+                f"No OAuth2 client or user token available for {self.name}. "
+                f"MCP discovery may fail if authentication is required."
+            )
+
+        async def _listing_headers(gateway: ToolGateway, server: str | None) -> dict[str, str] | None:
+            headers = dict(gateway.endpoint(server).headers)
+            if token_source is not None:
+                headers.update(await gateway.auth_headers(server, token_source))
+            return headers or None
+
+        registry = self.gateways
+        unrouted: set[str] = set()
+        listed_owner: dict[str, ToolGateway] | None = None
+        for server, server_entries in sorted(keyed.items()):
+            gateway = registry.gateway_for(server)
+            if gateway is None and token_source is not None:
+                # Several gateways that list their servers dynamically: ask them who serves it.
+                if listed_owner is None:
+                    listing = await registry.list_servers(token_source)
+                    listed_owner = {slug: gw for slug, (gw, _srv) in listing.servers.items()}
+                gateway = listed_owner.get(server)
+            if gateway is None:
+                unrouted |= server_entries
+                continue
+            name = f"{gateway.name}:{server}"
+            connections[name] = StreamableHttpConnection(
+                transport="streamable_http",
+                url=gateway.endpoint(server).url,
+                headers=await _listing_headers(gateway, server),
+            )
+            targets.append(_DiscoveryTarget(name, gateway, server, server_entries))
+
+        if legacy:
+            aggregate = next((g for g in registry if g.has_aggregate_endpoint), None)
+            if aggregate is None:
+                unrouted |= legacy
+            else:
+                connections[aggregate.name] = StreamableHttpConnection(
+                    transport="streamable_http",
+                    url=aggregate.endpoint(None).url,
+                    headers=await _listing_headers(aggregate, None),
+                )
+                targets.append(_DiscoveryTarget(aggregate.name, aggregate, None, legacy))
+
+        if unrouted:
+            logger.warning(f"No tool gateway serves {sorted(unrouted)} for {self.name}; skipping them")
+        return connections, targets
 
     async def _resolve_catalogue_tools(
         self,
         connections: Mapping[str, Any],
-        wanted: set[str],
+        targets: list[_DiscoveryTarget],
     ) -> List[BaseTool]:
-        """Resolve whitelisted names by listing this agent's own connection(s).
+        """Resolve whitelist entries by listing this agent's own connection(s).
 
-        Only names the orchestrator did not already hand over (``pre_resolved_tools`` — the
-        user's own discovered view) reach here. A ``tools/list`` is a per-user view: a Gatana
+        Only entries the orchestrator did not already hand over (``pre_resolved_tools`` — the
+        user's own discovered view) reach here. A ``tools/list`` is a per-user view: a gateway
         profile may hide tools of a server from one user and not another, so it is always
-        made on this agent's connection with this user's token and never served from another
-        run's listing. Each page is flattened to bytes as it arrives (pydantic objects
+        made on this agent's connection with this user's identity and never served from
+        another run's listing. Each page is flattened to bytes as it arrives (pydantic objects
         dropped) and every returned tool is a :class:`LazyMcpTool` bound to *this agent's*
-        connection — token-free with the provider in its auth slot when a token provider is
+        connection — token-free with a per-call identity interceptor when a token provider is
         configured, else carrying this agent's own exchanged token (standalone execution).
         """
         tools: list[BaseTool] = []
-        # With a provider, tools must not embed the listing bearer: strip it from the connection
-        # they call on and mint per request instead (same as the orchestrator's tools).
         provider = self.token_provider
         console_audience = self.console_backend_client_id or "agent-console"
-        gateway_audience = self.mcp_gateway_client_id or "gatana"
 
-        def _call_connection(connection: Any, server_name: str) -> Any:
+        def _interceptors(target: _DiscoveryTarget) -> list[Any] | None:
+            if target.gateway is None:  # console
+                if provider is None:
+                    return None
+                return [bearer_interceptor(provider, lambda _server: console_audience)]
+            return [
+                gateway_interceptor(
+                    target.gateway,
+                    target.server,
+                    provider.get if provider is not None else None,
+                    upstream_headers=self.upstream_headers,
+                    user_ctx=provider,
+                )
+            ]
+
+        def _call_connection(target: _DiscoveryTarget, connection: Any) -> Any:
+            """The connection tools keep: the listing one, minus the identity a provider re-mints."""
             if provider is None or not isinstance(connection, dict):
                 return connection
-            headers = {k: v for k, v in (connection.get("headers") or {}).items() if k.lower() != "authorization"}
-            audience = console_audience if server_name == "console" else gateway_audience
-            auth = self._mcp_auths.setdefault(audience, bearer_auth(provider, audience))
-            return {**connection, "headers": headers, "auth": auth}
+            if target.gateway is None:
+                headers = {k: v for k, v in (connection.get("headers") or {}).items() if k.lower() != "authorization"}
+            else:
+                headers = dict(target.gateway.endpoint(target.server).headers)
+            base = {k: v for k, v in connection.items() if k != "headers"}
+            # Drop the key when empty: the adapter merges call headers via {**connection.get("headers", {})}.
+            return {**base, "headers": headers} if headers else base
 
-        # Console-backend names (console_*/scheduler_*) come from the ``console`` connection,
-        # everything else from the gateway connection(s); a connection that can serve none of
-        # the wanted names is not listed at all.
-        #
         # The listing goes through ``fetch_catalogue``, which tries a stateless tools/list
         # POST before opening an SDK session and remembers per URL whether that worked.
-        # Both paths hit the same URL with the same bearer, so the per-user view is
+        # Both paths hit the same URL with the same identity, so the per-user view is
         # identical; the stateless one just skips the handshake and the pydantic parse.
         # It matters most on a cold start with nothing cached — a scheduled run is
         # entirely cold starts — which is why this is shared rather than living in the
         # service that noticed it first.
         async with httpx.AsyncClient(timeout=_CATALOGUE_LIST_TIMEOUT_S) as http_client:
-            for conn_name, connection in connections.items():
-                is_console = conn_name == "console"
-                server_wanted = sorted(n for n in wanted if is_console_backend_tool(n) == is_console)
-                if not server_wanted:
-                    continue
+            for target in targets:
+                connection = connections[target.name]
+
+                def _open_session(name: str = target.name) -> Any:
+                    return client.session(name)
 
                 conn = connection if isinstance(connection, dict) else {}
                 catalogue = await fetch_catalogue(
-                    server_slug=conn_name,
+                    server_slug=target.server or target.name,
                     url=conn.get("url", ""),
                     headers=conn.get("headers"),
                     http_client=http_client if conn.get("url") else None,
                     session_factory=lambda connection=connection: mcp_client(connection),
                 )
-                # One connection, so one auth, per server: a run's client is keyed on it.
-                call_connection = _call_connection(connection, conn_name)
-                for name in server_wanted:
-                    entry = catalogue.tools.get(name)
-                    if entry is None:
-                        continue  # not offered to this user by this server
-                    tools.append(
-                        make_lazy_tool(entry, server_name=catalogue.server_name, connection=call_connection)
+                interceptors = _interceptors(target)
+                call_connection = _call_connection(target, connection)
+                normalized = {normalize_tool_entry(e) for e in target.entries}
+                for entry in catalogue.tools.values():
+                    ref = (
+                        target.gateway.tool_ref(target.server, entry.call_name)
+                        if target.gateway is not None and target.server is not None
+                        else None
                     )
-        logger.info("Resolved %d/%d MCP tools for %s via tools/list", len(tools), len(wanted), self.name)
+                    if ref is not None:
+                        if not any(entry_matches(e, key=ref.key, model_name=entry.name) for e in target.entries):
+                            continue
+                    elif entry.name not in normalized:
+                        continue  # console / aggregate (legacy) targets match by name
+                    tools.append(
+                        make_lazy_tool(
+                            entry,
+                            server_name="console" if target.gateway is None else (target.server or target.name),
+                            connection=call_connection,
+                            callbacks=callbacks,
+                            tool_interceptors=interceptors,
+                            tool_ref=ref,
+                        )
+                    )
+        wanted = sum(len(t.entries) for t in targets)
+        logger.info("Resolved %d MCP tools for %d entries of %s via tools/list", len(tools), wanted, self.name)
         return tools
 
     def _wrap_with_agent_name(self, tool: BaseTool) -> BaseTool:
@@ -1161,8 +1245,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             return []
 
         wanted = set(self._CONSOLE_SELF_IMPROVEMENT_TOOLS)
-        pre_resolved = self._take_pre_resolved(wanted)
-        missing = wanted - pre_resolved.keys()
+        pre_resolved, missing = self._take_pre_resolved(wanted)
         pre_wrapped = [self._wrap_with_agent_name(t) for t in pre_resolved.values()]
         if not missing:
             logger.info(
@@ -1185,7 +1268,14 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                     headers=console_headers if console_headers else None,
                 ),
             }
-            tools = await self._resolve_catalogue_tools(connections, missing)
+            client = MultiServerMCPClient(
+                connections=connections,
+                callbacks=Callbacks(on_progress=on_mcp_progress),
+            )
+
+            tools = await self._resolve_catalogue_tools(
+                client, connections, [_DiscoveryTarget("console", None, None, set(missing))]
+            )
             validated = [_validate_tool_schema(t) for t in tools]
 
             # Wrap tools to auto-inject agent_name so the LLM doesn't need to provide it

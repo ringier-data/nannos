@@ -258,7 +258,7 @@ export type AutomatedSubAgentConfig = {
     /**
      * Mcp Tools
      *
-     * List of MCP tool names that the agent is allowed to call. Leave empty if the task requires no tools. Call the console_grep_mcp_tools API to get available tools and their input schemas.
+     * The MCP tools the agent is allowed to call, each named exactly as console_grep_mcp_tools lists it: '<server>/<tool>' for a gateway tool, or a console tool's own name. Leave empty if the task requires no tools. Call console_grep_mcp_tools to find tools and their input schemas.
      */
     mcp_tools?: Array<string> | null;
     /**
@@ -2788,6 +2788,8 @@ export type McpServersResponse = {
 export type McpTool = {
     /**
      * Name
+     *
+     * The tool's identity — the exact string to write wherever a tool is named (a sub-agent's `mcp_tools`, a watch's `check_tool`): '<server>/<tool>' for a gateway tool, the tool's own name for a console tool.
      */
     name: string;
     /**
@@ -2808,8 +2810,16 @@ export type McpTool = {
     } | null;
     /**
      * Server
+     *
+     * Server slug the tool belongs to ('console' for console tools).
      */
     server?: string | null;
+    /**
+     * Tool
+     *
+     * The tool's own name on its server (for display).
+     */
+    tool?: string | null;
 };
 
 /**
@@ -2820,6 +2830,8 @@ export type McpTool = {
 export type McpToolInvokeRequest = {
     /**
      * Tool Name
+     *
+     * The tool's identity as listed: '<server>/<tool>', or a console tool's name.
      */
     tool_name: string;
     /**
@@ -2828,12 +2840,6 @@ export type McpToolInvokeRequest = {
     arguments?: {
         [key: string]: unknown;
     };
-    /**
-     * Server Slug
-     *
-     * Server the tool belongs to. Used only to look up the tool's risk score — the call itself resolves the tool by name across all servers, so a wrong slug cannot make the call fail.
-     */
-    server_slug?: string | null;
     /**
      * Acknowledge Risk
      *
@@ -5067,7 +5073,7 @@ export type ScheduledJobCreate = {
     /**
      * Check Tool
      *
-     * MCP tool name to evaluate the watch condition
+     * The tool whose response the watch condition is evaluated against, named exactly as console_grep_mcp_tools lists it: '<server>/<tool>', or a console tool's own name.
      */
     check_tool?: string | null;
     /**
@@ -5187,7 +5193,7 @@ export type ScheduledJobDraft = {
     /**
      * Check Tool
      *
-     * MCP tool name to evaluate the watch condition
+     * The tool whose response the watch condition is evaluated against, named exactly as console_grep_mcp_tools lists it: '<server>/<tool>', or a console tool's own name.
      */
     check_tool?: string | null;
     /**
@@ -7232,6 +7238,8 @@ export type SubAgentCreate = {
     agent_url?: string | null;
     /**
      * Mcp Tools
+     *
+     * MCP tools enabled for this version, each named exactly as console_list_mcp_tools / console_grep_mcp_tools list it: '<server>/<tool>' for a gateway tool, or a console tool's own name.
      */
     mcp_tools?: Array<string> | null;
     /**
@@ -7559,6 +7567,8 @@ export type SubAgentUpdate = {
     agent_url?: string | null;
     /**
      * Mcp Tools
+     *
+     * MCP tools enabled for this version, each named exactly as console_list_mcp_tools / console_grep_mcp_tools list it: '<server>/<tool>' for a gateway tool, or a console tool's own name.
      */
     mcp_tools?: Array<string> | null;
     /**
@@ -8708,6 +8718,8 @@ export type UserSettingsUpdate = {
     custom_prompt?: string | null;
     /**
      * Mcp Tools
+     *
+     * Tools enabled for the orchestrator, each named exactly as the tool listing names it: '<server>/<tool>' for a gateway tool, or a console tool's own name.
      */
     mcp_tools?: Array<string> | null;
     /**
@@ -8725,6 +8737,8 @@ export type UserSettingsUpdate = {
     phone_number_override?: string | null;
     /**
      * Tool Bypass Rules
+     *
+     * HITL bypass rules keyed '<tool>::<server>', where <tool> is a gateway tool's own name (no server prefix) or a console/built-in tool's name.
      */
     tool_bypass_rules?: {
         [key: string]: unknown;

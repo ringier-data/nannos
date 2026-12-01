@@ -127,6 +127,7 @@ import { SearchableSelect } from '@/components/SearchableSelect';
 import { useMyGroupsPicker } from '@/hooks/use-my-groups-picker';
 import { getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGet } from '@/api/generated/sdk.gen';
 import { totalCountFrom } from '@/api/total-count';
+import { formatToolEntry } from '@/lib/mcpTools';
 
 const statusConfig: Record<
   SubAgentStatus,
@@ -2305,7 +2306,7 @@ function SubAgentDetail() {
                                       {displayedMcpTools.map((tool) => (
                                         <div key={tool} className="flex items-center gap-1.5">
                                           <Wrench className="h-2.5 w-2.5 text-muted-foreground" />
-                                          <code className="text-[11px]">{tool}</code>
+                                          <code className="text-[11px]" title={tool}>{formatToolEntry(tool)}</code>
                                         </div>
                                       ))}
                                     </div>

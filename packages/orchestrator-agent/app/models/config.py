@@ -418,11 +418,6 @@ class AgentSettings:
     # above the exchanged tokens' lifetime to force an exchange on every call (QA lever).
     MCP_TOKEN_LEEWAY_SECONDS = max(0, _int_env("MCP_TOKEN_LEEWAY_SECONDS", 90))
 
-    # Gatana compression: slug of the MCP server that provides compression utilities.
-    # When tools from compression-enabled servers are in use, all tools from this
-    # server are automatically included so agents can access compressed outputs.
-    GATANA_COMPRESSION_SERVER_SLUG = "compression"
-
     # Console backend URL — used to subscribe to console's MCP endpoint
     CONSOLE_BACKEND_URL: str | None = os.getenv("CONSOLE_BACKEND_URL", None)
     CONSOLE_BACKEND_CLIENT_ID: str = os.getenv("CONSOLE_BACKEND_CLIENT_ID", "agent-console")
@@ -434,6 +429,12 @@ class AgentSettings:
     # static bearer token; per-user token exchange remains the production path
     # (ADR-0002).
     MCP_DIRECT_SERVERS: str = os.getenv("MCP_DIRECT_SERVERS", "")
+
+    # The tool gateways this deployment routes through (ADR-0018), comma-separated:
+    # "gatana", "direct". Unset, it is inferred from what is configured — gatana when
+    # MCP_GATEWAY_URL is set (it always is here: it has a default), direct when
+    # MCP_DIRECT_SERVERS lists a server — which is the behaviour before the seam existed.
+    TOOL_GATEWAYS: str = os.getenv("TOOL_GATEWAYS", "")
 
     POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
     POSTGRES_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
@@ -633,7 +634,7 @@ class AgentSettings:
         "connects it to a Gemini Live AI agent, and returns the full transcript.\n"
         "The task description MUST be a JSON object (not prose), e.g. "
         "{\"system_prompt\": \"Greet the user, then read their two latest emails\", "
-        "\"mcp_tools\": [\"<exact names from console_grep_mcp_tools>\"]}. Put what the call should do "
+        "\"mcp_tools\": [\"<exact names (server/tool keys) from console_grep_mcp_tools>\"]}. Put what the call should do "
         "in system_prompt.\n"
         "Optional: sub_agent_id (integer): ID of a sub-agent whose system_prompt and settings that "
         "should be used for the call. Look up the relevant sub-agent from the subagent_registry when the user "

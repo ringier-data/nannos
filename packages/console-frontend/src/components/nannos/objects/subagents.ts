@@ -68,7 +68,7 @@ export const subAgentObjectTypes = {
       mcp_tools: z
         .array(z.string())
         .describe(
-          "Local agents only. Exact names of the MCP tools the agent may call, as listed in the tool picker. Empty = no MCP tools at all, only the built-in essentials. Not settable when the embedding application publishes the tool list"
+          "Local agents only. The MCP tools the agent may call, each exactly as the tool catalogue names it: '<server>/<tool>' for a gateway tool, a console tool's own name otherwise. Empty = no MCP tools at all, only the built-in essentials. Not settable when the embedding application publishes the tool list"
         ),
       enable_thinking: z
         .boolean()

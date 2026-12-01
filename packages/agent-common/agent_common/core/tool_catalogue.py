@@ -46,7 +46,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -54,6 +53,7 @@ from typing import Any, Literal
 
 from langchain_core.tools import BaseTool, ToolException
 from pydantic import PrivateAttr
+from ringier_a2a_sdk.tools.tool_ref import sanitize_tool_name
 
 from agent_common.core.stream_watchdog import await_with_keepalive
 from agent_common.core.tool_search import first_line
@@ -92,34 +92,15 @@ def canonical_bytes(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-# Characters a tool name may keep when it is exposed to an agent; everything else is
-# folded to "_" at ingest. A PTC agent reaches its tools as ``tools.<camelCase(name)>``
-# and ``langchain_quickjs`` SKIPS any tool whose camelCase name is not a valid JS
-# identifier — its only word separators are "-" and "_". The gateway serves dotted names
-# (``authrion-atp-v1_okrs.v1.search_okrs``), which camelCase to
-# ``authrionAtpV1Okrs.v1.searchOkrs``: not an identifier, so all 29 tools of that server
-# were in the catalogue yet invisible to the orchestrator and to every sub-agent, which
-# then reported them as non-existent (2026-08-28). Sanitising here — the one seam every
-# ingest path goes through — keeps the catalogue, the model-facing name and the PTC
-# namespace in agreement; the original name is kept as ``wire_name`` for dispatch.
-_UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
-
-
-def sanitize_tool_name(name: str) -> str:
-    """The name a tool is exposed under: its wire name with PTC-hostile characters folded to "_".
-
-    Idempotent, so a name that is already exposed-form passes through untouched — which is
-    what lets the config boundaries apply it to every stored whitelist blindly: a setting
-    saved before this existed still matches the tool it enabled.
-    """
-    safe = _UNSAFE_NAME_CHARS.sub("_", name)
-    # A JS identifier may not start with a digit, and a leading "-" survives camelCasing
-    # only when a lowercase letter follows. Neither occurs in a gateway name today.
-    if safe[:1].isdigit():
-        safe = f"_{safe}"
-    elif safe.startswith("-"):
-        safe = f"_{safe[1:]}"
-    return safe
+# A tool name is exposed to an agent with PTC-hostile characters folded to "_" at ingest.
+# A PTC agent reaches its tools as ``tools.<camelCase(name)>`` and ``langchain_quickjs``
+# SKIPS any tool whose camelCase name is not a valid JS identifier. The gateway serves dotted
+# names (``authrion-atp-v1_okrs.v1.search_okrs``) whose camelCase form is not an identifier,
+# so all 29 tools of that server were in the catalogue yet invisible to every agent
+# (2026-08-28). Sanitising here — the one seam every ingest path goes through — keeps the
+# catalogue, the model-facing name and the PTC namespace in agreement; the original name is
+# kept as ``wire_name`` for dispatch. The function itself lives in the SDK next to ToolRef,
+# whose keys fold their tool part the same way (console-backend uses it without this package).
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,10 +373,14 @@ def build_lazy_tools(
     *,
     connection: Any,
     extra_metadata: Mapping[str, Any] | None = None,
+    ref_for: Callable[[CatalogueTool], Any] | None = None,
 ) -> list[LazyMcpTool]:
     """Wrap every catalogue entry as a :class:`LazyMcpTool` bound to ``connection``.
 
-    Metadata is the tool's ``annotations`` flattened plus ``_meta``, and always carries ``server_name`` (discovery previously stamped it after the fact).
+    Metadata is the tool's ``annotations`` flattened plus ``_meta``, and always carries
+    ``server_name`` (discovery previously stamped it after the fact). ``ref_for`` maps an
+    entry to its ``ToolRef`` (the gateway's translation of the listed name), stamped as
+    ``metadata["tool_ref"]``; console tools have none.
     """
     return [
         make_lazy_tool(
@@ -403,6 +388,7 @@ def build_lazy_tools(
             server_name=catalogue.server_name,
             connection=connection,
             extra_metadata=extra_metadata,
+            tool_ref=ref_for(entry) if ref_for is not None else None,
         )
         for entry in catalogue.tools.values()
     ]
@@ -414,12 +400,21 @@ def make_lazy_tool(
     server_name: str,
     connection: Any,
     extra_metadata: Mapping[str, Any] | None = None,
+    tool_ref: Any = None,
 ) -> LazyMcpTool:
-    """Wrap one catalogue entry as a :class:`LazyMcpTool` bound to ``connection``."""
+    """Wrap one catalogue entry as a :class:`LazyMcpTool` bound to ``connection``.
+
+    ``tool_ref`` (a ``ToolRef``) is the tool's stored identity; its key is stamped as
+    ``metadata["tool_ref"]`` and its server as ``server_name``.
+    """
     metadata: dict[str, Any] = {**(entry.annotations or {})}
     if entry.meta is not None:
         metadata["_meta"] = entry.meta
     metadata["server_name"] = server_name
+    if tool_ref is not None:
+        metadata["tool_ref"] = tool_ref.key
+        metadata["server_name"] = tool_ref.server
+        server_name = tool_ref.server
     if extra_metadata:
         metadata.update(extra_metadata)
     tool = LazyMcpTool(

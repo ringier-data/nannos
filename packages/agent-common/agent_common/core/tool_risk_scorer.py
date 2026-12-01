@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from agent_common.core.client_action_tool import CLIENT_ACTION_TOOL_NAME
 from agent_common.core.notify_user_tool import NOTIFY_USER_TOOL_NAME
 from agent_common.core.load_skill_tool import LOAD_SKILL_TOOL_NAME
+from agent_common.core.tool_gateways import risk_identity
 from agent_common.core.tool_risk_cache import ParamRiskProfile, ToolRiskCache, ToolRiskEntry
 
 logger = logging.getLogger(__name__)
@@ -219,8 +220,13 @@ async def score_tool_risk(
     # Compute schema hash
     current_hash = compute_schema_hash(tool) if tool is not None else ""
 
+    # Scores are stored per tool IDENTITY, not per model-facing name: for a gateway tool
+    # that is its (server, tool) pair (ADR-0018). The name shown to the model still drives
+    # the classification prompt and the destructive floor below.
+    risk_name, risk_server = risk_identity(tool_name, server_slug, tool)
+
     # 1. Check in-memory cache
-    entry = cache.get(tool_name, server_slug, current_hash)
+    entry = cache.get(risk_name, risk_server, current_hash)
     if entry is not None:
         score = entry.match_args(args)
         # The floor must hold on the HIT path too: the incident entry
@@ -272,7 +278,7 @@ async def score_tool_risk(
 
     # 3. LLM scoring — one classification per tool, however many calls miss at once
     try:
-        entry = await _classify_once(tool_name, tool, cache, server_slug, current_hash)
+        entry = await _classify_once(tool_name, tool, cache, (risk_name, risk_server), current_hash)
         score = entry.match_args(args)
         return score, entry
     except Exception:
@@ -289,14 +295,14 @@ _inflight: dict[tuple[int, str, str, str], asyncio.Task[ToolRiskEntry]] = {}
 
 
 async def _classify_once(
-    tool_name: str, tool: BaseTool, cache: ToolRiskCache, server_slug: str, current_hash: str
+    tool_name: str, tool: BaseTool, cache: ToolRiskCache, identity: tuple[str, str], current_hash: str
 ) -> ToolRiskEntry:
-    key = (id(cache), tool_name, server_slug, current_hash)
+    key = (id(cache), *identity, current_hash)
     task = _inflight.get(key)
     if task is None or task.get_loop() is not asyncio.get_running_loop():
         # Runs in the context of the call that started it, so a classification shared by
         # several turns is billed and traced to that first turn.
-        task = asyncio.ensure_future(_classify_and_cache(tool_name, tool, cache, server_slug, current_hash))
+        task = asyncio.ensure_future(_classify_and_cache(tool_name, tool, cache, identity, current_hash))
         _inflight[key] = task
 
         def _done(t: asyncio.Task[ToolRiskEntry]) -> None:
@@ -313,8 +319,9 @@ async def _classify_once(
 
 
 async def _classify_and_cache(
-    tool_name: str, tool: BaseTool, cache: ToolRiskCache, server_slug: str, current_hash: str
+    tool_name: str, tool: BaseTool, cache: ToolRiskCache, identity: tuple[str, str], current_hash: str
 ) -> ToolRiskEntry:
+    """Classify ``tool`` (shown to the LLM as ``tool_name``) and store it under ``identity``."""
     description = tool.description or ""
     input_schema: dict[str, Any] = tool.get_input_schema().model_json_schema()
 
@@ -337,10 +344,10 @@ async def _classify_and_cache(
         entry.base_score = floor
 
     # Update cache immediately
-    cache.put(tool_name, server_slug, entry)
+    cache.put(*identity, entry)
 
     # Write-through to database (fire-and-forget)
-    cache.persist_entry(tool_name, server_slug, entry)
+    cache.persist_entry(*identity, entry)
     return entry
 
 

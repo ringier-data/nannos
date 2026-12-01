@@ -5,10 +5,11 @@ tool here, and the console UI previews the same call so a condition can be writt
 against a real response. If the two unwrapped a tool's output differently, the preview
 would show a payload the job never sees.
 
-Tools come from two places. Most are behind the Gatana gateway. The rest are this
-backend's own routes, exposed on its own /mcp mount and named `console_*` — reaching
-those means calling ourselves over loopback with a token minted for our own audience,
-which is exactly what agent-runner has always done to reach them from outside.
+Tools come from two places. Most are behind a tool gateway (``services/tool_gateways.py``),
+named by their stored key ``"<server>/<tool>"``. The rest are this backend's own routes,
+exposed on its own /mcp mount and named ``console_*``/``scheduler_*`` — reaching those
+means calling ourselves over loopback with a token minted for our own audience, which is
+exactly what agent-runner has always done to reach them from outside.
 
 Both speak JSON-RPC over HTTP and answer in either JSON or SSE depending on the request,
 so both shapes are handled for every method.
@@ -27,22 +28,14 @@ import httpx
 from ringier_a2a_sdk.utils.http_pool import LazyClient
 
 from ..config import config
-from ..utils.gatana_auth import exchange_for_audience
+from ..utils.user_token import exchange_for_audience
+from .tool_gateways import ToolRoutingError, ToolTarget, resolve_tool
 
 logger = logging.getLogger(__name__)
 
 #: How long a single tool call may take. The scheduler evaluates jobs concurrently, so a
 #: slow tool delays only its own job, but an unbounded wait would hold a run open.
 DEFAULT_TIMEOUT_SECONDS = 60.0
-
-#: Prefix of the tools this backend serves itself.
-CONSOLE_TOOL_PREFIX = "console_"
-
-
-def is_console_tool(tool_name: str) -> bool:
-    """Whether a tool is served by this backend rather than the gateway."""
-    return tool_name.startswith(CONSOLE_TOOL_PREFIX)
-
 
 def _console_mcp_url() -> str:
     """This backend's own MCP mount, over loopback.
@@ -58,13 +51,51 @@ def _console_mcp_url() -> str:
 
 
 async def token_for(tool_name: str, user_access_token: str) -> str:
-    """Mint a token the server hosting `tool_name` will accept.
+    """Mint the credential the server hosting `tool_name` will accept.
 
     Each audience validates its own: the gateway rejects a token minted for this backend
-    and vice versa, so which server a tool lives on decides which exchange to perform.
+    and vice versa, so which server a tool lives on decides which exchange to perform. For
+    a gateway tool the gateway itself names the audience (``auth_headers``); a gateway
+    that identifies no user (a direct server's static headers) asks for none, and the
+    credential is then empty.
+
+    Raises:
+        ValueError: the exchange was refused, or no gateway serves the tool.
     """
-    audience = config.oidc.client_id if is_console_tool(tool_name) else config.mcp_gateway.client_id
-    return await exchange_for_audience(user_access_token, audience)
+    try:
+        target = resolve_tool(tool_name)
+    except ToolRoutingError as exc:
+        raise ValueError(str(exc)) from exc
+    if target.is_console:
+        return await exchange_for_audience(user_access_token, config.oidc.client_id)
+    minted: list[str] = []
+
+    async def source(audience: str) -> str:
+        token = await exchange_for_audience(user_access_token, audience)
+        minted.append(token)
+        return token
+
+    assert target.gateway is not None
+    await target.gateway.auth_headers(target.server, source)
+    return minted[-1] if minted else ""
+
+
+async def _headers_for(target: ToolTarget, token: str) -> tuple[str, dict[str, str]]:
+    """The URL and auth headers for one call to `target` with an already-minted `token`."""
+    if target.is_console:
+        return _console_mcp_url(), {"Authorization": f"Bearer {token}"}
+    gateway = target.gateway
+    assert gateway is not None
+    # The aggregate endpoint when there is one: it resolves by name, so a Gatana call goes
+    # to the same URL it always did.
+    endpoint = gateway.endpoint(None if gateway.has_aggregate_endpoint else target.server)
+
+    async def minted(_audience: str) -> str:
+        return token
+
+    headers = dict(endpoint.headers)
+    headers.update(await gateway.auth_headers(target.server, minted))
+    return endpoint.url, headers
 
 
 #: The JSON-RPC id this client sends, so a streamed reply can be told from a
@@ -195,26 +226,26 @@ async def call_tool(
 ) -> ToolCallResult:
     """Call one MCP tool and return its response.
 
-    The server is chosen from the tool's name — `console_*` tools are served here, the
-    rest by the gateway — and `token` must be minted for that server's audience; see
-    `token_for`.
-
-    No server filter is applied to gateway calls: tools/call resolves by name, and
-    narrowing to a slug the caller guessed wrong would hide the tool and fail the call
-    outright.
+    The server is chosen from the tool's stored name — console tools are served here, a
+    `"<server>/<tool>"` key by the gateway serving that server (see
+    `services/tool_gateways.py`) — and `token` must come from `token_for`.
 
     Raises:
         ToolNotFound: the server rejected the tool name.
         GatewayTimeout: the tool did not answer within `timeout`.
         GatewayError: the server was unreachable or errored.
     """
-    url = _console_mcp_url() if is_console_tool(tool_name) else config.mcp_gateway.url
+    try:
+        target = resolve_tool(tool_name)
+    except ToolRoutingError as exc:
+        raise ToolNotFound(str(exc)) from exc
+    url, auth = await _headers_for(target, token)
     started = time.perf_counter()
     try:
         response = await _client.get().post(
             url,
             headers={
-                "Authorization": f"Bearer {token}",
+                **auth,
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             },
@@ -222,7 +253,7 @@ async def call_tool(
                 "jsonrpc": "2.0",
                 "id": _CALL_ID,
                 "method": "tools/call",
-                "params": {"name": tool_name, "arguments": arguments or {}},
+                "params": {"name": target.call_name, "arguments": arguments or {}},
             },
             timeout=timeout,
         )

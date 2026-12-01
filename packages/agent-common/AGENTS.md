@@ -246,3 +246,11 @@ uv run pytest tests/test_specific.py -v
 - Use real LangGraph graph execution for integration tests
 - Test skill resolution with all three tiers
 - Verify HITL interrupt propagation
+
+### Tool gateways and tool identity (core/tool_gateways.py, ADR-0018)
+
+A gateway tool's stored identity is `"<server>/<tool>"` (`ringier_a2a_sdk.tools.ToolRef`; the tool part is the upstream name). Whitelists (`mcp_tools`, user settings) hold these keys plus console tool names; they are matched with `select_by_entries` / `entry_matches` on `metadata["tool_ref"]`, never on the model-facing name, which stays the gateway's (Gatana: `<server>_<tool>`) and is derived at the edge. An entry without `/` still matches a model-facing name, for names migration 116 could not split and for embed hosts' raw names.
+
+- Which gateway serves a server comes from the deployment's `GatewayRegistry` (`default_gateways()`: `TOOL_GATEWAYS`, `MCP_GATEWAY_URL`, `MCP_DIRECT_SERVERS`). A slug served by two gateways is a `GatewayConfigError`, raised at discovery.
+- Gateway tools identify the user per call through `gateway_interceptor` (Gatana: an exchanged bearer) and get the contract-4 `upstream_headers(server, user_ctx)`; the process default (`set_default_upstream_headers`) adds nothing. `user_ctx` is the caller's `UserTokenProvider`.
+- Risk scores and HITL bypass rules are keyed by `risk_identity()` — `(sanitized upstream tool, server)` for gateway tools, `(name, server)` for console/`_self` tools. The model-facing name still drives the classification prompt and the destructive floor.

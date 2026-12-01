@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..db.session import DbSession
 from ..dependencies import is_admin_mode, require_auth, require_auth_or_bearer_token
+from ..models.tool_entries import ToolEntryError
 from ..models.scheduled_job import (
     GenerateConditionRequest,
     GenerateConditionResponse,
@@ -1370,6 +1371,8 @@ async def update_job(
         )
     except SchedulerAccessError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
+    except ToolEntryError as e:
+        raise e.to_http() from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     except IntegrityError as e:

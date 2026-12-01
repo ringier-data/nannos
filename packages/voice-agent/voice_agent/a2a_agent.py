@@ -11,7 +11,7 @@ Callers send a JSON object as the A2A message text::
                                            //   the backend and used for the call.
         "system_prompt": "You are …",     // optional — explicit prompt (only used
                                            //   when sub_agent_id is absent).
-        "mcp_tools": ["gcal_list_events"] // optional — gateway tools the call may
+        "mcp_tools": ["gcal/list_events"] // optional — gateway tools the call may
                                            //   use. Empty / absent = no tools; a
                                            //   sub_agent_id persona's own list (even
                                            //   an empty one) replaces it.
@@ -194,7 +194,8 @@ class VoiceCallRequest(BaseModel):
     mcp_tools: list[str] = Field(
         default_factory=list,
         description=(
-            "Exact names of the MCP gateway tools the call may use, e.g. ['gcal_list_events']. "
+            "Exact keys ('<server>/<tool>', as console_grep_mcp_tools returns them) of the gateway tools "
+            "the call may use, e.g. ['gcal/list_events']. "
             "Leave empty when the call needs no tools: the call then gets none."
         ),
     )

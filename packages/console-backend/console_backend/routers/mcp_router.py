@@ -1,5 +1,11 @@
-"""MCP tools router for discovering available tools from MCP gateway."""
+"""MCP tools router: the tool catalogue a user sees across the tool gateways, plus console tools.
 
+Every gateway tool is listed under its stored key ``"<server>/<tool>"`` (ADR-0018) — the
+string an agent or the console writes into a whitelist or a watch — and console tools
+under their own names.
+"""
+
+import asyncio
 import json
 import logging
 from typing import Any
@@ -7,9 +13,16 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from ringier_a2a_sdk.tools import (
+    CONSOLE_SERVER,
+    GatewayConfigError,
+    ToolGateway,
+    ToolRef,
+    is_console_tool_name,
+    sanitize_tool_name,
+)
 from ringier_a2a_sdk.utils.schema_cleaning import clean_gemini_schema
 
-from ..config import config
 from ..db.session import DbSession
 from ..dependencies import require_auth, require_auth_or_bearer_token
 from ..models.user import User
@@ -21,7 +34,8 @@ from ..services.mcp_tool_client import (
     parse_envelope,
     token_for,
 )
-from ..utils.gatana_auth import get_user_subject_token
+from ..services.tool_gateways import memoized_token_source, registry
+from ..utils.user_token import exchange_for_audience, get_user_subject_token
 
 logger = logging.getLogger(__name__)
 
@@ -32,11 +46,18 @@ router: APIRouter = APIRouter(prefix="/api/v1/mcp", tags=["mcp"])
 class MCPTool(BaseModel):
     """MCP tool information."""
 
-    name: str
+    name: str = Field(
+        description=(
+            "The tool's identity — the exact string to write wherever a tool is named (a sub-agent's "
+            "`mcp_tools`, a watch's `check_tool`): '<server>/<tool>' for a gateway tool, the tool's "
+            "own name for a console tool."
+        )
+    )
     description: str | None = None
     input_schema: dict | None = None  # JSON Schema for tool parameters
     output_schema: dict | None = None  # JSON Schema for tool output validation
-    server: str | None = None  # MCP server name if provided by gateway
+    server: str | None = Field(default=None, description="Server slug the tool belongs to ('console' for console tools).")
+    tool: str | None = Field(default=None, description="The tool's own name on its server (for display).")
 
 
 class MCPToolsResponse(BaseModel):
@@ -48,16 +69,13 @@ class MCPToolsResponse(BaseModel):
 class MCPToolInvokeRequest(BaseModel):
     """Request body for a one-off tool call made on the user's behalf."""
 
-    tool_name: str = Field(..., min_length=1, max_length=256)
-    arguments: dict[str, Any] = Field(default_factory=dict)
-    server_slug: str | None = Field(
-        default=None,
-        description=(
-            "Server the tool belongs to. Used only to look up the tool's risk score — "
-            "the call itself resolves the tool by name across all servers, so a wrong "
-            "slug cannot make the call fail."
-        ),
+    tool_name: str = Field(
+        ...,
+        min_length=1,
+        max_length=256,
+        description="The tool's identity as listed: '<server>/<tool>', or a console tool's name.",
     )
+    arguments: dict[str, Any] = Field(default_factory=dict)
     acknowledge_risk: bool = Field(
         default=False,
         description=(
@@ -123,8 +141,10 @@ async def grep_mcp_tools(
 ) -> MCPToolsResponse:
     """Search/grep available MCP tools by name, description, and schema fields.
 
-    Uses MCP JSON-RPC standard to fetch tools list, then performs full-text search with relevance scoring.
-    Performs token exchange to obtain a token for the gatana client.
+    Lists the user's tools across every tool gateway, then performs full-text search with
+    relevance scoring. Each result's `name` is the tool's key ('<server>/<tool>', or a
+    console tool's own name) — the exact string to write into a sub-agent's `mcp_tools`
+    or a watch's `check_tool`.
 
     Scoring algorithm:
     - Exact phrase match in name: +100 points
@@ -155,13 +175,13 @@ async def grep_mcp_tools(
         logger.error(f"MCP gateway returned HTTP error during grep: {e.response.status_code}: {e.response.text}")
         raise HTTPException(
             status_code=503,
-            detail=f"Gatana MCP gateway returned error: HTTP {e.response.status_code}",
+            detail=f"MCP gateway returned error: HTTP {e.response.status_code}",
         )
     except (httpx.ConnectError, httpx.TimeoutException, httpx.RequestError) as e:
         logger.error(f"Network error fetching MCP tools during grep: {e}")
         raise HTTPException(
             status_code=503,
-            detail=f"Cannot reach Gatana MCP gateway: {type(e).__name__}",
+            detail=f"Cannot reach MCP gateway: {type(e).__name__}",
         )
     except Exception as e:
         logger.exception(f"Unexpected error fetching MCP tools during grep: {e}")
@@ -299,47 +319,27 @@ def _get_console_mcp_tools(request: Request, user: User | None = None) -> list[M
                 name=name,
                 description=f"{summary} {description}".strip() if summary or description else None,
                 input_schema=clean_gemini_schema(schemas.get(name)),
-                server="console",
+                server=CONSOLE_SERVER,
+                tool=name,
             )
         )
     return tools
 
 
-async def _list_mcp_tools(
-    request: Request,
-    user: User,
-    server_slug: str | None = None,
-) -> MCPToolsResponse:
-    # When impersonating, return empty tools list since we don't have impersonated user's token
-    # MCP tools are tied to the user's access token, not their user object
-    if hasattr(request.state, "original_user") and request.state.original_user:
-        logger.info(
-            f"Admin {request.state.original_user.id} is impersonating {user.id}. "
-            "Returning empty MCP tools list (impersonated user's token not available)"
-        )
-        return MCPToolsResponse(tools=[])
+async def _rpc_tools_list(url: str, headers: dict[str, str]) -> list[dict[str, Any]]:
+    """One MCP ``tools/list`` over JSON-RPC; the raw tool dicts.
 
-    # If filtering by "console" server, return only console backend's own MCP tools
-    if server_slug == "console":
-        console_tools = _get_console_mcp_tools(request, user)
-        return MCPToolsResponse(tools=console_tools)
-
-    # Get Gatana token (handles both session-based and Bearer token authentication)
-    mcp_gateway_token = await _get_gatana_token(request, user)
-
-    if server_slug:
-        logger.info(f"Fetching tools for server '{server_slug}' from Gatana MCP gateway")
-        gatana_url = f"{config.mcp_gateway.url}?includeOnlyServerSlugs={server_slug}"
-    else:
-        logger.info("Fetching all tools from Gatana MCP gateway")
-        gatana_url = config.mcp_gateway.url
+    Raises:
+        httpx.HTTPError: the endpoint failed (mapped to 503/504 by the callers).
+        HTTPException: 503, the reply was not a tools listing.
+    """
     async with httpx.AsyncClient(timeout=10.0) as client:
-        # MCP standard JSON-RPC request for tools/list with authentication
-        # Gatana requires both application/json and text/event-stream in Accept header
+        # MCP standard JSON-RPC request for tools/list. Gateways answer JSON or SSE, so
+        # both are accepted.
         response = await client.post(
-            gatana_url,
+            url,
             headers={
-                "Authorization": f"Bearer {mcp_gateway_token}",
+                **headers,
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             },
@@ -360,47 +360,162 @@ async def _list_mcp_tools(
             # this listing has always answered 503 for an unreadable gateway reply.
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-        # Extract tools from MCP response
         if "result" not in data or "tools" not in data["result"]:
-            logger.error(f"Unexpected MCP response format: {data}")
+            logger.error("Unexpected MCP response format from %s (keys: %s)", url, sorted(data))
             raise HTTPException(
                 status_code=503,
                 detail="Invalid response from MCP gateway",
             )
+        return [t for t in data["result"]["tools"] if isinstance(t, dict) and t.get("name")]
 
-        mcp_tools = data["result"]["tools"]
 
-        # Convert to our response model.
-        # Gateway tool schemas can carry JSON-Schema $ref/$defs (e.g. union types like
-        # HttpStreamingTransportConfig). Gemini/Vertex rejects $ref/$defs, so inline them
-        # here before the schema is echoed to the agent and reaches the model. clean_gemini_schema
-        # is a no-op on schemas that have no $ref/$defs, so non-Gemini providers are unaffected.
-        tools = [
-            MCPTool(
-                name=tool.get("name", ""),
-                description=tool.get("description"),
-                input_schema=clean_gemini_schema(tool.get("inputSchema")),  # MCP standard field
-                output_schema=clean_gemini_schema(tool.get("outputSchema")),  # MCP standard field for output validation
-                server=tool.get("server") or tool.get("serverName"),  # Check both possible fields
-            )
-            for tool in mcp_tools
-            if tool.get("name")
-        ]
+def _to_mcp_tool(raw: dict[str, Any], ref: ToolRef | None) -> MCPTool:
+    # Gateway tool schemas can carry JSON-Schema $ref/$defs (e.g. union types like
+    # HttpStreamingTransportConfig). Gemini/Vertex rejects $ref/$defs, so inline them
+    # here before the schema is echoed to the agent and reaches the model. clean_gemini_schema
+    # is a no-op on schemas that have no $ref/$defs, so non-Gemini providers are unaffected.
+    return MCPTool(
+        name=ref.key if ref is not None else raw["name"],
+        description=raw.get("description"),
+        input_schema=clean_gemini_schema(raw.get("inputSchema")),
+        output_schema=clean_gemini_schema(raw.get("outputSchema")),
+        server=ref.server if ref is not None else (raw.get("server") or raw.get("serverName")),
+        tool=ref.tool if ref is not None else None,
+    )
 
-        logger.info(f"Fetched {len(tools)} MCP tools from Gatana gateway")
 
-        # Log sample tool for debugging (helps understand available fields)
-        if tools:
-            logger.debug(f"Sample MCP tool structure: {tools[0]}")
+async def _list_gateway_tools(
+    gateway: ToolGateway,
+    token_source: Any,
+    server_slug: str | None,
+) -> list[MCPTool]:
+    """One gateway's tools for this user, each under its stored key.
 
-        # Append console backend's own MCP tools (tagged "MCP" in FastAPI routes)
-        # These are tool endpoints served by this backend (e.g., bug report management)
+    With a server filter, that server's endpoint is listed and every name belongs to it.
+    Without one, a gateway with an aggregate endpoint (Gatana) is listed there — one
+    request, as before — and each name is split into ``(server, tool)``: from the server
+    the gateway names on the tool when it does, else against the gateway's server list,
+    fetched only when some tool needs it (one more request). A per-server listing would
+    need no split but costs a request per server. A gateway without an aggregate endpoint
+    (direct servers) is listed per server.
+    """
+    if server_slug is not None:
+        endpoint = gateway.endpoint(server_slug)
+        headers = {**endpoint.headers, **await gateway.auth_headers(server_slug, token_source)}
+        raw_tools = await _rpc_tools_list(endpoint.url, headers)
+        return [_to_mcp_tool(raw, gateway.tool_ref(server_slug, raw["name"])) for raw in raw_tools]
+
+    if gateway.has_aggregate_endpoint:
+        endpoint = gateway.endpoint(None)
+        headers = {**endpoint.headers, **await gateway.auth_headers(None, token_source)}
+        raw_tools = await _rpc_tools_list(endpoint.url, headers)
+        slugs: list[str] | None = None
+        tools: list[MCPTool] = []
+        for raw in raw_tools:
+            named = raw.get("server") or raw.get("serverName")
+            if named:
+                ref: ToolRef | None = gateway.tool_ref(str(named), raw["name"])
+            else:
+                if slugs is None:
+                    slugs = [s.slug for s in await gateway.list_servers(token_source)]
+                ref = gateway.tool_ref_from_aggregate(raw["name"], slugs)
+                if ref is None:
+                    # Listed under no server the gateway reports: shown, but with no key
+                    # to store — it cannot be written into a whitelist.
+                    logger.warning("Gateway %s listed a tool under no known server; left unsplit", gateway.name)
+            tools.append(_to_mcp_tool(raw, ref))
+        return tools
+
+    servers = await gateway.list_servers(token_source)
+    listings = await asyncio.gather(*(_list_gateway_tools(gateway, token_source, s.slug) for s in servers))
+    return [tool for listing in listings for tool in listing]
+
+
+async def _list_mcp_tools(
+    request: Request,
+    user: User,
+    server_slug: str | None = None,
+) -> MCPToolsResponse:
+    # When impersonating, return empty tools list since we don't have impersonated user's token
+    # MCP tools are tied to the user's access token, not their user object
+    if hasattr(request.state, "original_user") and request.state.original_user:
+        logger.info(
+            f"Admin {request.state.original_user.id} is impersonating {user.id}. "
+            "Returning empty MCP tools list (impersonated user's token not available)"
+        )
+        return MCPToolsResponse(tools=[])
+
+    # If filtering by "console" server, return only console backend's own MCP tools
+    if server_slug == CONSOLE_SERVER:
+        console_tools = _get_console_mcp_tools(request, user)
+        return MCPToolsResponse(tools=console_tools)
+
+    subject_token = await get_user_subject_token(request, user)
+    token_source = memoized_token_source(_exchange_or_401(subject_token))
+
+    gateways = registry()
+    if server_slug:
+        gateway = gateways.gateway_for(server_slug)
+        if gateway is None:
+            listing = await gateways.list_servers(token_source)
+            gateway = listing.servers[server_slug][0] if server_slug in listing.servers else None
+        if gateway is None:
+            raise HTTPException(status_code=404, detail=f"No tool gateway serves the server '{server_slug}'")
+        logger.info(f"Fetching tools for server '{server_slug}' from the {gateway.name} gateway")
+        tools = await _list_gateway_tools(gateway, token_source, server_slug)
+    else:
+        logger.info("Fetching all tools from %d tool gateway(s)", len(gateways.gateways))
+        listings = await asyncio.gather(*(_list_gateway_tools(g, token_source, None) for g in gateways))
+        _refuse_duplicate_servers(list(zip((g.name for g in gateways), listings)))
+        tools = [tool for listing in listings for tool in listing]
+
+    logger.info(f"Fetched {len(tools)} MCP tools from the tool gateways")
+
+    # Append console backend's own MCP tools (tagged "MCP" in FastAPI routes)
+    # These are tool endpoints served by this backend (e.g., bug report management)
+    if not server_slug:
         console_tools = _get_console_mcp_tools(request, user)
         if console_tools:
             tools.extend(console_tools)
             logger.info(f"Added {len(console_tools)} console backend MCP tools")
 
-        return MCPToolsResponse(tools=tools)
+    return MCPToolsResponse(tools=tools)
+
+
+def _refuse_duplicate_servers(listings: list[tuple[str, list[MCPTool]]]) -> None:
+    """A server slug served by two gateways is a configuration error (ADR-0018)."""
+    owner: dict[str, str] = {}
+    for gateway_name, tools in listings:
+        for tool in tools:
+            if not tool.server:
+                continue
+            if owner.setdefault(tool.server, gateway_name) != gateway_name:
+                raise GatewayConfigError(
+                    f"server '{tool.server}' is served by two gateways "
+                    f"('{owner[tool.server]}' and '{gateway_name}'); a server slug must be unique across gateways"
+                )
+
+
+def _failed_url(error: httpx.RequestError) -> str:
+    try:
+        return str(error.request.url.copy_with(query=None))
+    except Exception:  # noqa: BLE001 - a hand-built error carries no request
+        return "the configured URL"
+
+
+def _exchange_or_401(subject_token: str):
+    """An exchange for any audience a gateway asks for; a refusal is the user's 401."""
+
+    async def exchange(audience: str) -> str:
+        try:
+            token = await exchange_for_audience(subject_token, audience)
+        except ValueError as e:
+            logger.error(f"Token exchange failed: {e}")
+            raise HTTPException(status_code=401, detail=f"Token exchange failed: {e}")
+        logger.info(f"Exchanged token for {audience} audience")
+        return token
+
+    return exchange
 
 
 @router.get("/tools", response_model=MCPToolsResponse, operation_id="console_list_mcp_tools")
@@ -409,10 +524,11 @@ async def list_mcp_tools(
     user: User = Depends(require_auth_or_bearer_token),
     server_slug: str | None = None,
 ) -> MCPToolsResponse:
-    """List available MCP tools from Gatana gateway.
+    """List the MCP tools this user can reach, across every tool gateway, plus console tools.
 
-    Uses MCP JSON-RPC standard to fetch tools list.
-    Performs token exchange to obtain a token for the gatana client.
+    Each gateway tool is named by its key '<server>/<tool>' — the string to write into a
+    sub-agent's `mcp_tools` or a watch's `check_tool`. Console tools keep their own names.
+    Filter to one server with `server_slug` (see console_list_mcp_servers).
 
     Returns:
         List of available MCP tools with names and descriptions.
@@ -430,30 +546,33 @@ async def list_mcp_tools(
     except httpx.HTTPStatusError as e:
         logger.error(f"MCP gateway returned HTTP error: {e.response.status_code}: {e.response.text}")
 
-        detail = f"Gatana MCP gateway returned error: HTTP {e.response.status_code}"
+        detail = f"MCP gateway returned error: HTTP {e.response.status_code}"
 
         raise HTTPException(
             status_code=503,
             detail=detail,
         )
     except httpx.ConnectError as e:
-        logger.error(f"Cannot connect to Gatana MCP gateway: {e}")
+        logger.error(f"Cannot connect to MCP gateway: {e}")
         raise HTTPException(
             status_code=503,
-            detail=f"Cannot connect to Gatana MCP gateway at {config.mcp_gateway.url}. Gateway may be offline.",
+            detail=f"Cannot connect to MCP gateway at {_failed_url(e)}. Gateway may be offline.",
         )
     except httpx.TimeoutException as e:
-        logger.error(f"Gatana MCP gateway request timed out: {e}")
+        logger.error(f"MCP gateway request timed out: {e}")
         raise HTTPException(
             status_code=504,
-            detail="Gatana MCP gateway request timed out. Gateway may be overloaded.",
+            detail="MCP gateway request timed out. Gateway may be overloaded.",
         )
     except httpx.RequestError as e:
-        logger.error(f"Network error connecting to Gatana MCP gateway: {e}")
+        logger.error(f"Network error connecting to MCP gateway: {e}")
         raise HTTPException(
             status_code=503,
-            detail=f"Network error connecting to Gatana: {type(e).__name__}",
+            detail=f"Network error connecting to MCP gateway: {type(e).__name__}",
         )
+    except GatewayConfigError as e:
+        logger.error(f"Tool gateway configuration error: {e}")
+        raise HTTPException(status_code=500, detail=f"Tool gateway configuration error: {e}")
     except Exception as e:
         logger.exception(f"Unexpected error fetching MCP tools: {e}")
         # Check if it's a token exchange error
@@ -481,6 +600,20 @@ _READ_ONLY_RISK_CEILING = 0.4
 #: the tool as read-only when nothing has scored it yet. Consulted only in that case:
 #: a recorded score always wins, so this can never downgrade a known risk.
 _READ_ONLY_HTTP_METHODS = ("GET ", "HEAD ", "OPTIONS ")
+
+
+async def _risk_rows(risk_service: Any, db: Any, tool_name: str) -> list[dict[str, Any]]:
+    """The risk scores recorded for a stored tool name.
+
+    Scores are keyed (tool_name, server_slug), where a gateway tool's tool_name is its own
+    (folded) name without the server prefix (migration 116). A key therefore looks up its
+    tool part on its server; a console or legacy name is looked up as it is.
+    """
+    ref = None if is_console_tool_name(tool_name) else ToolRef.try_parse(tool_name)
+    if ref is None:
+        return await risk_service.get_scores_by_tool(db, tool_name)
+    rows = await risk_service.get_scores_by_tool(db, sanitize_tool_name(ref.tool))
+    return [r for r in rows if r.get("server_slug") == ref.server]
 
 
 async def _describes_a_read(request: Request, user: User, tool_name: str) -> bool:
@@ -532,7 +665,7 @@ async def invoke_mcp_tool(
     rows: list[dict[str, Any]] = []
     try:
         risk_service = request.app.state.tool_risk_service
-        rows = await risk_service.get_scores_by_tool(db, tool_name)
+        rows = await _risk_rows(risk_service, db, tool_name)
     except Exception:  # pragma: no cover - risk lookup must never block the call path
         logger.warning("Risk score lookup failed for %s; treating as unscored", tool_name, exc_info=True)
 
@@ -570,16 +703,15 @@ async def invoke_mcp_tool(
     # enums and would need their own migration. Arguments are logged by key only —
     # values routinely carry ids, addresses and other user data.
     logger.info(
-        "MCP tool invoke by %s: tool=%s server=%s arg_keys=%s risk=%s",
-        user.sub,
+        "MCP tool invoke by %s: tool=%s arg_keys=%s risk=%s",
+        user.id,
         tool_name,
-        body.server_slug or "-",
         sorted(body.arguments.keys()),
         base_score,
     )
 
-    # The audience follows the tool: a console_* tool is served by this backend and
-    # rejects a gateway token, and vice versa.
+    # The audience follows the tool: a console tool is served by this backend and rejects
+    # a gateway token, and vice versa; the gateway serving a key names its own audience.
     subject_token = await get_user_subject_token(request, user)
     try:
         token = await token_for(tool_name, subject_token)
@@ -619,16 +751,6 @@ async def invoke_mcp_tool(
     )
 
 
-async def _get_gatana_token(request: Request, user: User) -> str:
-    """Get Gatana MCP gateway token from request.
-
-    Delegates to shared utility in console_backend.utils.gatana_auth.
-    """
-    from ..utils.gatana_auth import get_gatana_token
-
-    return await get_gatana_token(request, user)
-
-
 @router.get(
     "/servers",
     response_model=MCPServersResponse,
@@ -646,60 +768,52 @@ async def list_mcp_servers(
     user: User = Depends(require_auth_or_bearer_token),
 ) -> MCPServersResponse:
     """
-    List available MCP servers with tool counts.
+    List the MCP servers this user can reach, across every tool gateway.
 
-    This provides a high-level overview of integration servers available through
-    the Gatana MCP gateway. Each server represents an integration (GitHub, Jira, etc.)
-    and contains multiple tools for interacting with that service.
-
-    Authorization:
-        Requires Gatana MCP gateway token in Authorization header (orchestrator exchanges user token).
+    Each server represents an integration (GitHub, Jira, etc.) and contains multiple tools
+    for interacting with that service. Its `name` is the server part of the tool keys
+    ('<server>/<tool>') that console_list_mcp_tools and console_grep_mcp_tools return.
 
     Returns:
-        MCPServersResponse: List of servers with tool counts for navigation
+        MCPServersResponse: the servers, plus the console backend as a virtual server
     """
-    gatana_token = await _get_gatana_token(request, user)
+    subject_token = await get_user_subject_token(request, user)
+    token_source = memoized_token_source(_exchange_or_401(subject_token))
 
     try:
-        # Call the Gatana gateway's /api/v1/mcp-servers endpoint to get the server list
-        # Extract base URL from mcp_gateway.url (remove /mcp suffix if present). Strip
-        # the trailing slash first: rstrip("/mcp") strips a character *set* (/,m,c,p),
-        # not the literal suffix, so a host ending in one of those letters gets
-        # corrupted, and removesuffix("/mcp") alone is a no-op on ".../mcp/".
-        base_url = config.mcp_gateway.url.rstrip("/").removesuffix("/mcp")
-        servers_url = f"{base_url}/api/v1/mcp-servers"
+        listing = await registry().list_servers(token_source)
+        if listing.failures:
+            # One gateway down fails the listing, as the single-gateway listing always did:
+            # a partial server list reads as "these are all the integrations you have".
+            raise next(iter(listing.failures.values()))
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            headers = {"Authorization": f"Bearer {gatana_token}"}
+        servers = [
+            MCPServer(name=slug, description=server.description, visibility=server.visibility)
+            for slug, (_gateway, server) in listing.servers.items()
+            if server.enabled
+        ]
 
-            logger.info(f"Fetching MCP servers from Gatana gateway: {servers_url}")
-            response = await client.get(servers_url, headers=headers)
-            response.raise_for_status()
+        # Append console backend as a virtual MCP server
+        servers.append(
+            MCPServer(
+                name=CONSOLE_SERVER,
+                description="Console backend tools (bug reports, sub-agents)",
+                visibility="organization",
+            )
+        )
 
-            data = response.json()
-            servers_data = data.get("servers", [])
+        logger.info(f"Discovered {len(servers)} MCP servers from the tool gateways")
 
-            # Convert to our response model with name and tool_count
-            # Note: Gateway returns 'slug' and doesn't include tool counts
-            # We'll set tool_count to 0 for now (could fetch tools per server if needed)
-            servers = [
-                MCPServer(name=server.get("slug", "unknown"), description=server.get("description"), visibility=server.get("visibility"))
-                for server in servers_data
-                if server.get("slug") and server.get("isEnabled", False)
-            ]
-
-            # Append console backend as a virtual MCP server
-            servers.append(MCPServer(name="console", description="Console backend tools (bug reports, sub-agents)", visibility="organization"))
-
-            logger.info(f"Discovered {len(servers)} MCP servers from gateway")
-
-            return MCPServersResponse(servers=servers)
+        return MCPServersResponse(servers=servers)
 
     except HTTPException:
         raise
     except httpx.HTTPStatusError as e:
         logger.error(f"MCP gateway returned HTTP error: {e.response.status_code}: {e.response.text}")
-        raise HTTPException(status_code=503, detail=f"Gatana MCP gateway returned error: HTTP {e.response.status_code}")
+        raise HTTPException(status_code=503, detail=f"MCP gateway returned error: HTTP {e.response.status_code}")
+    except GatewayConfigError as e:
+        logger.error(f"Tool gateway configuration error: {e}")
+        raise HTTPException(status_code=500, detail=f"Tool gateway configuration error: {e}")
     except Exception as e:
         logger.exception(f"Unexpected error fetching MCP servers: {e}")
         raise HTTPException(status_code=500, detail=f"Internal server error: {type(e).__name__}")

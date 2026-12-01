@@ -13,6 +13,7 @@ from ..authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
 from ..config import config
 from ..models.notification import NotificationData, NotificationType
 from ..models.listing import ActivationFilter, OwnershipFilter
+from ..models.tool_entries import check_tool_entries
 from ..models.sub_agent import (
     ActivationSource,
     SkillDefinition,
@@ -1213,6 +1214,13 @@ class SubAgentService:
                 else:
                     version_model = current_config.model if current_config else None
                     version_model_tier = current_config.model_tier.value if (current_config and current_config.model_tier) else None
+                # Keys or console names; an entry the current version already has is
+                # kept as it is (see models/tool_entries.py).
+                check_tool_entries(
+                    data.mcp_tools,
+                    field="mcp_tools",
+                    already_stored=current_config.mcp_tools if current_config else None,
+                )
                 version_mcp_tools = (
                     data.mcp_tools
                     if data.mcp_tools is not None

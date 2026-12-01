@@ -42,8 +42,6 @@ from agent_common.core.sandbox_pool import SandboxPool
 from agent_common.core.tool_risk_cache import ToolRiskCache
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from gatana_client import GatanaClient
-from gatana_langchain import GatanaSandbox
 from google.protobuf.json_format import MessageToDict
 from rcplus_alloy_common.logging import configure_existing_logger, configure_logger
 from ringier_a2a_sdk.cost_tracking import CostLogger
@@ -150,6 +148,11 @@ def create_lifespan(
                 warm_ttl = float(os.environ.get("SANDBOX_WARM_TTL", "300"))
 
                 if sandbox_provider_name == "gatana":
+                    # Imported only when this provider is selected (ADR-0018 point 7): a
+                    # deployment without SANDBOX_PROVIDER needs no Gatana packages at all.
+                    from gatana_client import GatanaClient
+                    from gatana_langchain import GatanaSandbox
+
                     if not os.environ.get("GATANA_API_KEY") or not os.environ.get("GATANA_ORG_ID"):
                         raise ValueError(
                             "GATANA_API_KEY and GATANA_ORG_ID environment variables must be set for Gatana sandbox provider"

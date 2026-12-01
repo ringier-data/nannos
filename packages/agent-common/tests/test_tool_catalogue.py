@@ -169,12 +169,12 @@ class TestLazyMcpTool:
             meta={"k": "v"},
         )
         cat = build_server_catalogue("s", [entry], source="stateless")
-        (tool,) = build_lazy_tools(cat, connection={}, extra_metadata={"compression_enabled": True})
+        (tool,) = build_lazy_tools(cat, connection={}, extra_metadata={"direct_server": True})
         assert tool.metadata == {
             "readOnlyHint": True,
             "_meta": {"k": "v"},
             "server_name": "s",
-            "compression_enabled": True,
+            "direct_server": True,
         }
 
     @pytest.mark.asyncio

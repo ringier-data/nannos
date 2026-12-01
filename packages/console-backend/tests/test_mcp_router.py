@@ -66,7 +66,8 @@ class TestListMcpTools:
                         "serverName": "weather-server",  # Alternative field name
                     },
                     {
-                        "name": "calculate",
+                        # No server on the tool: split against the gateway's server list.
+                        "name": "calc-tools_v2_calculate",
                         "description": None,  # Test missing description
                         "inputSchema": None,  # Test missing schema
                     },
@@ -77,7 +78,7 @@ class TestListMcpTools:
     @pytest.mark.asyncio
     async def test_successful_token_exchange_and_tool_fetch(self, mock_request, mock_user, sample_mcp_response):
         """Test successful flow: token exchange → MCP request → parse tools."""
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             # Mock OAuth2 client
             mock_oauth = AsyncMock()
             mock_oauth.exchange_token = AsyncMock(return_value="mcp_gateway_token")
@@ -90,9 +91,14 @@ class TestListMcpTools:
                 mock_response.json.return_value = sample_mcp_response
                 mock_response.raise_for_status = MagicMock()
 
+                servers_response = MagicMock()
+                servers_response.raise_for_status = MagicMock()
+                servers_response.json.return_value = {"servers": [{"slug": "calc-tools"}, {"slug": "calc-tools_v2"}]}
+
                 mock_client = AsyncMock()
                 mock_client.__aenter__.return_value = mock_client
                 mock_client.post = AsyncMock(return_value=mock_response)
+                mock_client.get = AsyncMock(return_value=servers_response)
                 mock_client_class.return_value = mock_client
 
                 # Call endpoint
@@ -113,13 +119,21 @@ class TestListMcpTools:
                 assert call_args[1]["json"]["method"] == "tools/list"
                 assert call_args[1]["json"]["jsonrpc"] == "2.0"
 
-                # Verify response
+                # The server list was asked for once, for the tool that names no server.
+                mock_client.get.assert_awaited_once()
+                assert mock_client.get.call_args[0][0] == "https://nannos.gatana.nannos.ringier.ch/api/v1/mcp-servers"
+
+                # Verify response: every gateway tool under its stored key (ADR-0018)
                 assert isinstance(result, MCPToolsResponse)
                 assert len(result.tools) == 3
-                assert result.tools[0].name == "search_web"
+                assert result.tools[0].name == "search-server/search_web"
+                assert result.tools[0].tool == "search_web"
                 assert result.tools[0].description == "Search the web for information"
                 assert result.tools[0].server == "search-server"
                 assert result.tools[1].server == "weather-server"  # serverName fallback
+                # Longest known slug wins.
+                assert result.tools[2].name == "calc-tools_v2/calculate"
+                assert result.tools[2].server == "calc-tools_v2"
                 assert result.tools[2].description is None  # Missing description
 
     @pytest.mark.asyncio
@@ -127,7 +141,7 @@ class TestListMcpTools:
         """Test parsing Server-Sent Events (SSE) response format."""
         sse_response_text = 'data: {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"tool1"}]}}\n\n'
 
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             mock_oauth.exchange_token = AsyncMock(return_value="mcp_token")
             mock_oauth_class.return_value = mock_oauth
@@ -178,7 +192,7 @@ class TestListMcpTools:
         request.app.state.session_service.update_session = AsyncMock()
         request.app.state.scheduler_token_service.store_session_rotation = AsyncMock()
 
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             # Create two separate mock instances for refresh and exchange
             mock_oauth_refresh = AsyncMock()
             mock_oauth_refresh.refresh_token = AsyncMock(
@@ -236,7 +250,7 @@ class TestListMcpTools:
         request.state.original_user = None
         request.headers.get = MagicMock(return_value=None)  # No Authorization header
 
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             mock_oauth.refresh_token = AsyncMock(side_effect=Exception("Invalid refresh token"))
             mock_oauth_class.return_value = mock_oauth
@@ -266,7 +280,7 @@ class TestListMcpTools:
     @pytest.mark.asyncio
     async def test_token_exchange_failure_raises_401(self, mock_request, mock_user):
         """Test that failed token exchange raises 401."""
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             # Simulate token exchange failure
             mock_oauth.exchange_token = AsyncMock(side_effect=Exception("Token exchange failed"))
@@ -282,7 +296,7 @@ class TestListMcpTools:
     @pytest.mark.asyncio
     async def test_mcp_gateway_connect_error_raises_503(self, mock_request, mock_user):
         """Test that connection error to MCP gateway raises 503."""
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             mock_oauth.exchange_token = AsyncMock(return_value="mcp_token")
             mock_oauth_class.return_value = mock_oauth
@@ -297,13 +311,13 @@ class TestListMcpTools:
                     await list_mcp_tools(mock_request, mock_user)
 
                 assert exc_info.value.status_code == 503
-                assert "Cannot connect to Gatana MCP gateway" in exc_info.value.detail
+                assert "Cannot connect to MCP gateway" in exc_info.value.detail
                 assert "Gateway may be offline" in exc_info.value.detail
 
     @pytest.mark.asyncio
     async def test_mcp_gateway_timeout_raises_504(self, mock_request, mock_user):
         """Test that timeout to MCP gateway raises 504."""
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             mock_oauth.exchange_token = AsyncMock(return_value="mcp_token")
             mock_oauth_class.return_value = mock_oauth
@@ -323,7 +337,7 @@ class TestListMcpTools:
     @pytest.mark.asyncio
     async def test_mcp_gateway_http_error_raises_503(self, mock_request, mock_user):
         """Test that HTTP error from MCP gateway raises 503."""
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             mock_oauth.exchange_token = AsyncMock(return_value="mcp_token")
             mock_oauth_class.return_value = mock_oauth
@@ -345,12 +359,12 @@ class TestListMcpTools:
                     await list_mcp_tools(mock_request, mock_user)
 
                 assert exc_info.value.status_code == 503
-                assert "Gatana MCP gateway returned error" in exc_info.value.detail
+                assert "MCP gateway returned error" in exc_info.value.detail
 
     @pytest.mark.asyncio
     async def test_invalid_mcp_response_format_raises_503(self, mock_request, mock_user):
         """Test that invalid MCP response format raises 503."""
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             mock_oauth.exchange_token = AsyncMock(return_value="mcp_token")
             mock_oauth_class.return_value = mock_oauth
@@ -376,7 +390,7 @@ class TestListMcpTools:
     @pytest.mark.asyncio
     async def test_invalid_sse_response_raises_503(self, mock_request, mock_user):
         """Test that invalid SSE response raises 503."""
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             mock_oauth.exchange_token = AsyncMock(return_value="mcp_token")
             mock_oauth_class.return_value = mock_oauth
@@ -415,7 +429,7 @@ class TestListMcpTools:
             },
         }
 
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             mock_oauth.exchange_token = AsyncMock(return_value="mcp_token")
             mock_oauth_class.return_value = mock_oauth
@@ -443,7 +457,7 @@ class TestListMcpTools:
         """Test that empty tools list returns valid empty response."""
         empty_response = {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}
 
-        with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
+        with patch("console_backend.utils.user_token.OidcOAuth2Client") as mock_oauth_class:
             mock_oauth = AsyncMock()
             mock_oauth.exchange_token = AsyncMock(return_value="mcp_token")
             mock_oauth_class.return_value = mock_oauth
@@ -493,3 +507,84 @@ class TestConsoleMcpToolSchemas:
 
         assert tools
         assert all(t.input_schema is None for t in tools)
+
+
+class TestGatewaySeam:
+    """Listing across the tool gateways (ADR-0018)."""
+
+    @pytest.fixture
+    def request_(self):
+        request = MagicMock()
+        request.state.original_user = None
+        request.headers.get = MagicMock(return_value="Bearer subject")
+        return request
+
+    @pytest.fixture
+    def user(self):
+        return MagicMock(id="user-1")
+
+    def _client(self, tools_by_url: dict[str, list[dict]]):
+        async def post(url, **kwargs):
+            response = MagicMock()
+            response.headers = {"content-type": "application/json"}
+            response.raise_for_status = MagicMock()
+            response.json.return_value = {"jsonrpc": "2.0", "id": 1, "result": {"tools": tools_by_url[url]}}
+            return response
+
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.post = AsyncMock(side_effect=post)
+        return client
+
+    @pytest.mark.asyncio
+    async def test_a_server_filter_lists_that_server_and_keys_its_tools(self, request_, user):
+        url = "https://nannos.gatana.nannos.ringier.ch/mcp?includeOnlyServerSlugs=alloy-riad"
+        client = self._client({url: [{"name": "alloy-riad_getHealth"}]})
+        with (
+            patch("console_backend.utils.user_token.OidcOAuth2Client") as oauth,
+            patch("console_backend.routers.mcp_router.httpx.AsyncClient", return_value=client),
+        ):
+            oauth.return_value.exchange_token = AsyncMock(return_value="gw")
+            result = await list_mcp_tools(request_, user, server_slug="alloy-riad")
+        assert [(t.name, t.server, t.tool) for t in result.tools] == [
+            ("alloy-riad/getHealth", "alloy-riad", "getHealth")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_direct_servers_are_listed_per_server_with_static_headers(self, request_, user, monkeypatch):
+        from console_backend.config import config
+
+        monkeypatch.setattr(config.mcp_gateway, "gateways", "direct")
+        monkeypatch.setattr(
+            config.mcp_gateway, "direct_servers", '[{"slug": "host", "url": "http://host/mcp", "headers": {"X-K": "v"}}]'
+        )
+        client = self._client({"http://host/mcp": [{"name": "get_thing"}]})
+        with patch("console_backend.routers.mcp_router.httpx.AsyncClient", return_value=client):
+            result = await list_mcp_tools(request_, user)
+        gateway_tools = [t for t in result.tools if t.server != "console"]
+        assert [t.name for t in gateway_tools] == ["host/get_thing"]
+        assert client.post.await_args.kwargs["headers"]["X-K"] == "v"
+        assert "Authorization" not in client.post.await_args.kwargs["headers"]
+
+    @pytest.mark.asyncio
+    async def test_a_slug_served_by_two_gateways_is_a_configuration_error(self, request_, user, monkeypatch):
+        from console_backend.config import config
+
+        monkeypatch.setattr(
+            config.mcp_gateway, "direct_servers", '[{"slug": "github", "url": "http://host/mcp"}]'
+        )
+        client = self._client(
+            {
+                "https://nannos.gatana.nannos.ringier.ch/mcp": [{"name": "github_get_me", "server": "github"}],
+                "http://host/mcp": [{"name": "get_me"}],
+            }
+        )
+        with (
+            patch("console_backend.utils.user_token.OidcOAuth2Client") as oauth,
+            patch("console_backend.routers.mcp_router.httpx.AsyncClient", return_value=client),
+        ):
+            oauth.return_value.exchange_token = AsyncMock(return_value="gw")
+            with pytest.raises(HTTPException) as exc:
+                await list_mcp_tools(request_, user)
+        assert exc.value.status_code == 500
+        assert "served by two gateways" in exc.value.detail

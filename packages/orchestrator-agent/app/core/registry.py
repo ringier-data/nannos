@@ -9,23 +9,22 @@ from typing import Any
 import httpx
 from agent_common.a2a.models import LocalFoundrySubAgentConfig, LocalLangGraphSubAgentConfig, LocalSubAgentConfig
 from agent_common.core.console_token import ConsoleTokens
-from agent_common.core.tool_catalogue import sanitize_tool_name
 from agent_common.models.base import ThinkingLevel
 from pydantic import BaseModel, Field, ValidationError, field_validator
+from ringier_a2a_sdk.tools import normalize_tool_entry
 
 from .discovery_cache import UserStamps
 from .prompt_placeholders import resolve_prompt_placeholders
 
 logger = logging.getLogger(__name__)
 
-# A stored whitelist names tools as console-backend's raw ``tools/list`` did, which may
-# differ from the name the catalogue exposes them under (see ``sanitize_tool_name``).
-# Normalising the two models that carry a whitelist into this process — user settings and
-# a sub-agent's config version — is what lets every consumer downstream (orchestrator
-# binding, PTC exposure, sub-agent discovery) compare exposed names and nothing else.
+# A stored whitelist holds ``"<server>/<tool>"`` keys and console tool names (ADR-0018). A
+# key's tool part may be the upstream name (``okrs.v1.search``) or the exposed one
+# (``okrs_v1_search``); ``normalize_tool_entry`` folds both to one form, so every consumer
+# downstream (orchestrator binding, PTC exposure, sub-agent discovery) compares one shape.
 # Assigning it in each model is what registers it: pydantic collects validators from the
 # class namespace, so the attribute is never read by name but must exist.
-_sanitize_whitelist = field_validator("mcp_tools")(lambda cls, v: [sanitize_tool_name(n) for n in v] if v else v)
+_sanitize_whitelist = field_validator("mcp_tools")(lambda cls, v: [normalize_tool_entry(n) for n in v] if v else v)
 
 # System prompt addendum for playground mode
 PLAYGROUND_MODE_ADDENDUM = """

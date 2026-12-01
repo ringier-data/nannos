@@ -186,28 +186,32 @@ class TestTruncation:
 
 
 class TestRiskLookupKeying:
-    """Scores are keyed per server, but the caller may not know which slug was used."""
+    """Scores are keyed (tool_name, server_slug); a gateway tool's tool_name is its own name
+    without the server prefix (migration 116), so a key looks up its tool part on its server."""
 
     @pytest.mark.asyncio
-    async def test_a_score_is_found_whatever_slug_the_caller_passes(self, user, monkeypatch):
-        # Stored slugs come from the agent runtime ("github", "_self"), not from what
-        # the gateway reports to this endpoint, so the name alone has to be enough.
+    async def test_a_key_looks_up_its_tool_on_its_server(self, user, monkeypatch):
+        _gateway(monkeypatch, {})
+        risk = MagicMock()
+        risk.get_scores_by_tool = AsyncMock(
+            return_value=[
+                {"base_score": 0.9, "risk_factors": {}, "server_slug": "other"},
+                {"base_score": 0.05, "risk_factors": {}, "server_slug": "gdrive"},
+            ]
+        )
+        request = MagicMock()
+        request.app.state.tool_risk_service = risk
+        body = MCPToolInvokeRequest(tool_name="gdrive/get.file_metadata")
+        result = await invoke_mcp_tool(body, request, AsyncMock(), user)
+        # Folded like the catalogue folds names, and only this server's row counts.
+        assert risk.get_scores_by_tool.await_args.args[1] == "get_file_metadata"
+        assert result.risk.base_score == 0.05
+
+    @pytest.mark.asyncio
+    async def test_a_legacy_name_is_looked_up_as_it_is(self, user, monkeypatch):
         _gateway(monkeypatch, {})
         request = _request(0.05)
-        body = MCPToolInvokeRequest(
-            tool_name="gdrive_get_file_metadata", server_slug="Google Drive"
-        )
+        body = MCPToolInvokeRequest(tool_name="gdrive_get_file_metadata")
         result = await invoke_mcp_tool(body, request, AsyncMock(), user)
         assert result.risk.base_score == 0.05
-        # Looked up by name only — the slug is not part of the query.
-        request.app.state.tool_risk_service.get_scores_by_tool.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_the_slug_never_reaches_the_gateway_call(self, user, monkeypatch):
-        # It is a lookup key only: a wrong slug must not be able to narrow the call and
-        # hide the tool. (That the call itself is unscoped is the client's own test.)
-        stub = _gateway(monkeypatch, {})
-        body = MCPToolInvokeRequest(tool_name="some_tool", server_slug="wrong", acknowledge_risk=True)
-        await invoke_mcp_tool(body, _request(None), AsyncMock(), user)
-        _, kwargs = stub.await_args
-        assert "wrong" not in str(kwargs)
+        assert request.app.state.tool_risk_service.get_scores_by_tool.await_args.args[1] == "gdrive_get_file_metadata"

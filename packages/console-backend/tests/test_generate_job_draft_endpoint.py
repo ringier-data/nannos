@@ -457,8 +457,8 @@ class TestEditingAnExistingJob:
     def test_moving_to_another_tool_does_not_verify_against_the_old_tools_response(
         self, draft_client, gateway, catalogue
     ):
-        catalogue.return_value = MCPToolsResponse(tools=CATALOGUE + [_tool("crm_list_deals", "List CRM deals")])
-        gateway.return_value = {"check_tool": "crm_list_deals", "cel_expr": "result.deals"}
+        catalogue.return_value = MCPToolsResponse(tools=CATALOGUE + [_tool("crm/list_deals", "List CRM deals")])
+        gateway.return_value = {"check_tool": "crm/list_deals", "cel_expr": "result.deals"}
 
         resp = draft_client.post(
             URL, json={"query": "watch crm deals instead", "current": CURRENT, "result": {"reports": []}}
@@ -469,7 +469,7 @@ class TestEditingAnExistingJob:
         # every repair round.
         assert gateway.await_count == 1
         body = _filled(resp)
-        assert body["check_tool"] == "crm_list_deals"
+        assert body["check_tool"] == "crm/list_deals"
         assert body["cel_expr"] == "result.deals"
         assert "check_args" not in body  # written for the old tool
 

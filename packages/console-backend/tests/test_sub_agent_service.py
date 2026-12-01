@@ -115,7 +115,7 @@ class TestSubAgentVersionCreation:
             description="Test description",
             model="gpt-4o",
             system_prompt="You are a helpful assistant",
-            mcp_tools=["tool1", "tool2"],
+            mcp_tools=["srv/tool1", "srv/tool2"],
         )
 
         agent = await service.create_sub_agent(pg_session, data, user)
@@ -592,7 +592,7 @@ class TestSubAgentVersionCreation:
             description="Desc",
             model="gpt-4o",
             system_prompt="Prompt A",
-            mcp_tools=["tool1"],
+            mcp_tools=["srv/tool1"],
         )
         agent1 = await service.create_sub_agent(pg_session, data1, actor=user)
         assert agent1.config_version is not None
@@ -613,7 +613,7 @@ class TestSubAgentVersionCreation:
         hash3 = agent3.config_version.version_hash
 
         # Modify mcp_tools
-        update = SubAgentUpdate(description="Desc", mcp_tools=["tool1", "tool2"], change_summary="Added tool")
+        update = SubAgentUpdate(description="Desc", mcp_tools=["srv/tool1", "srv/tool2"], change_summary="Added tool")
         agent4 = await service.update_sub_agent(pg_session, agent3.id, update, actor=user)
         assert agent4 is not None
         assert agent4.config_version is not None
@@ -651,12 +651,12 @@ class TestSubAgentVersionCreation:
 
         # Update to explicit tools
         update = SubAgentUpdate(
-            description="Updated desc", mcp_tools=["custom_tool"], change_summary="Added custom tools"
+            description="Updated desc", mcp_tools=["srv/custom_tool"], change_summary="Added custom tools"
         )
         agent = await service.update_sub_agent(pg_session, agent.id, update, actor=user)
         assert agent is not None
         assert agent.config_version is not None
-        assert agent.config_version.mcp_tools == ["custom_tool"]
+        assert agent.config_version.mcp_tools == ["srv/custom_tool"]
 
         # Update back to None/empty list (orchestrator defaults)
         update = SubAgentUpdate(description="Updated desc", mcp_tools=[], change_summary="Back to defaults")
@@ -1097,7 +1097,7 @@ class TestVersionReversion:
             description="V1 description",
             model="gpt-4o",
             system_prompt="V1 prompt",
-            mcp_tools=["tool1", "tool2"],
+            mcp_tools=["srv/tool1", "srv/tool2"],
         )
         agent = await service.create_sub_agent(pg_session, data, user)
 
@@ -1108,7 +1108,7 @@ class TestVersionReversion:
             SubAgentUpdate(
                 description="V2 description",
                 system_prompt="V2 prompt",
-                mcp_tools=["tool3"],
+                mcp_tools=["srv/tool3"],
             ),
             actor=user,
         )
@@ -1120,7 +1120,7 @@ class TestVersionReversion:
         assert result.config_version is not None
         assert result.config_version.description == "V1 description"
         assert result.config_version.system_prompt == "V1 prompt"
-        assert result.config_version.mcp_tools == ["tool1", "tool2"]
+        assert result.config_version.mcp_tools == ["srv/tool1", "srv/tool2"]
         assert result.config_version.model == "gpt-4o"
 
     @pytest.mark.asyncio

@@ -158,10 +158,18 @@ class KeycloakAdminConfig(BaseModel):
 
 
 class MCPGatewayConfig(BaseModel):
-    """MCP Gateway configuration for tool discovery."""
+    """Tool gateways (ADR-0018): which gateways this deployment routes MCP tools through.
+
+    ``url``/``client_id`` configure the Gatana gateway; ``direct_servers`` lists servers
+    reached without a gateway; ``gateways`` (``TOOL_GATEWAYS``, comma-separated) names the
+    gateways in use and, when unset, is inferred from what is configured — today's
+    behaviour. See ``ringier_a2a_sdk.tools.build_gateways``.
+    """
 
     url: str = Field(default_factory=lambda: os.getenv("MCP_GATEWAY_URL", "https://nannos.gatana.nannos.ringier.ch/mcp"))
     client_id: str = Field(default_factory=lambda: os.getenv("MCP_GATEWAY_CLIENT_ID", "gatana"))
+    direct_servers: str = Field(default_factory=lambda: os.getenv("MCP_DIRECT_SERVERS", ""))
+    gateways: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAYS", ""))
 
 
 class ModelGatewayConfig(BaseModel):

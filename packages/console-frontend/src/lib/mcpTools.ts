@@ -7,28 +7,73 @@
 import type { McpTool } from '@/api/generated/types.gen';
 
 /**
- * Server a tool belongs to. The gateway sets `server` inconsistently, so fall back
- * to the tool name's own prefix (`gdrive_copy_file` → `gdrive`), which is how the
- * aggregating gateway names them anyway.
+ * Server a tool belongs to. Every gateway tool is listed under its key
+ * `<server>/<tool>` with `server` set (ADR-0018); a console tool's server is `console`.
  */
 export function toolServer(tool: McpTool): string {
   if (tool.server) return tool.server;
-  const underscore = tool.name.indexOf('_');
-  return underscore > 0 ? tool.name.slice(0, underscore) : 'other';
+  return splitToolKey(tool.name)?.server ?? 'other';
 }
 
 /**
- * Tool name without its server prefix, for display only.
+ * Tool name without its server, for display only.
  *
- * In a list of several hundred tools the repeated prefix is a large share of the
+ * In a list of several hundred tools the repeated server is a large share of the
  * horizontal space and carries no distinguishing signal — the server is shown once,
  * as a badge.
  */
 export function toolShortName(tool: McpTool): string {
-  const server = tool.server;
-  if (server && tool.name.startsWith(`${server}_`)) return tool.name.slice(server.length + 1);
-  const underscore = tool.name.indexOf('_');
-  return underscore > 0 ? tool.name.slice(underscore + 1) : tool.name;
+  if (tool.tool) return tool.tool;
+  return splitToolKey(tool.name)?.tool ?? tool.name;
+}
+
+/**
+ * A stored tool key `<server>/<tool>` split on its FIRST `/` (MCP tool names cannot
+ * contain one), or null for a console tool name or a legacy name.
+ */
+export function splitToolKey(entry: string): { server: string; tool: string } | null {
+  const slash = entry.indexOf('/');
+  if (slash <= 0 || slash === entry.length - 1) return null;
+  return { server: entry.slice(0, slash), tool: entry.slice(slash + 1) };
+}
+
+/** A stored tool entry as a person reads it: `tool (server)` for a key, else as stored. */
+export function formatToolEntry(entry: string): string {
+  const parts = splitToolKey(entry);
+  return parts ? `${parts.tool} (${parts.server})` : entry;
+}
+
+/** The PTC-safe folding the backend applies to every exposed tool name. */
+function sanitizeToolName(name: string): string {
+  let safe = name.replace(/[^A-Za-z0-9_-]/g, '_');
+  if (/^[0-9]/.test(safe)) safe = `_${safe}`;
+  else if (safe.startsWith('-')) safe = `_${safe.slice(1)}`;
+  return safe;
+}
+
+/**
+ * Rewrite stored entries the backend migration could not split (the gateway-prefixed
+ * name the model used to see, `<server>_<tool>`) to the key of the catalogue tool they
+ * name. Keys, console names and names no catalogue tool answers to are left unchanged;
+ * the backend keeps accepting an unchanged entry that was already stored.
+ */
+export function normalizeToolEntries(entries: string[], catalogue: McpTool[]): string[] {
+  const byLegacyName = new Map<string, string>();
+  for (const tool of catalogue) {
+    if (tool.server && tool.tool && tool.server !== 'console') {
+      byLegacyName.set(sanitizeToolName(`${tool.server}_${tool.tool}`), tool.name);
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of entries) {
+    const mapped = splitToolKey(entry) ? entry : (byLegacyName.get(entry) ?? entry);
+    if (!seen.has(mapped)) {
+      seen.add(mapped);
+      out.push(mapped);
+    }
+  }
+  return out;
 }
 
 /** A parameter that can be rendered as a single form control. */

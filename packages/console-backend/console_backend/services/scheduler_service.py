@@ -17,6 +17,7 @@ from console_backend.services.sub_agent_service import SubAgentService
 from console_backend.services.user_settings_service import UserSettingsService
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..models.tool_entries import check_tool_name
 from ..models.scheduled_job import (
     SIGN_IN_HOLD_CODES,
     JobType,
@@ -806,6 +807,8 @@ class SchedulerService:
         if notification_message is not _UNSET:
             def_fields["notification_message"] = notification_message
         if check_tool is not _UNSET:
+            # A key or a console name; a name already on the job is kept as it is.
+            check_tool_name(check_tool, field="check_tool", already_stored=job.check_tool)
             def_fields["check_tool"] = check_tool
         if check_args_exprs is not _UNSET:
             def_fields["check_args_exprs"] = json.dumps(check_args_exprs) if check_args_exprs is not None else None

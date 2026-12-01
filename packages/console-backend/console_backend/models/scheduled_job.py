@@ -13,6 +13,7 @@ from pydantic.fields import FieldInfo
 
 from ..utils.timezones import validate_timezone_name as _validate_timezone_name
 from .delivery_channel import DeliveryFailure, DeliveryReachability
+from .tool_entries import ToolEntry
 from .sub_agent import (
     SUB_AGENT_NAME_RULE,
     ModelName,
@@ -484,11 +485,13 @@ class AutomatedSubAgentConfig(BaseModel):
         max_length=500,
         description=("System prompt describing the task for the agent."),
     )
-    mcp_tools: list[str] | None = Field(
+    mcp_tools: list[ToolEntry] | None = Field(
         default=None,
         max_length=3,
         description=(
-            "List of MCP tool names that the agent is allowed to call. Leave empty if the task requires no tools. Call the console_grep_mcp_tools API to get available tools and their input schemas."
+            "The MCP tools the agent is allowed to call, each named exactly as console_grep_mcp_tools "
+            "lists it: '<server>/<tool>' for a gateway tool, or a console tool's own name. Leave empty if "
+            "the task requires no tools. Call console_grep_mcp_tools to find tools and their input schemas."
         ),
     )
     # Extended thinking configuration (only supported for Claude Sonnet and Gemini models)
@@ -627,7 +630,13 @@ class ScheduledJobCreate(BaseModel):
     )
 
     # Watch fields — required when job_type='watch'
-    check_tool: str | None = Field(default=None, description="MCP tool name to evaluate the watch condition")
+    check_tool: ToolEntry | None = Field(
+        default=None,
+        description=(
+            "The tool whose response the watch condition is evaluated against, named exactly as "
+            "console_grep_mcp_tools lists it: '<server>/<tool>', or a console tool's own name."
+        ),
+    )
     check_args: dict[str, Any] | None = Field(default=None, description="Arguments for the check tool")
     check_args_exprs: dict[str, str] | None = Field(
         default=None,

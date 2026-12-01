@@ -37,6 +37,9 @@ from google import genai
 from google.genai import types
 from ringier_a2a_sdk.utils.mcp_client import mcp_client
 from langsmith import trace, traceable
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+from ringier_a2a_sdk.tools import ToolRef, entry_matches, split_prefixed_name
 
 logger = logging.getLogger(__name__)
 
@@ -598,6 +601,36 @@ def similar_tool_names(requested: str, available: list[str], limit: int = 25) ->
     return list(dict.fromkeys(close + same_server))[:limit]
 
 
+def resolve_tool_filter(entries: list[str], available: list[str]) -> tuple[set[str], dict[str, list[str]]]:
+    """Resolve a call's ``mcp_tools`` against the gateway's listed tool names.
+
+    Entries are stored keys (``"<server>/<tool>"``, ADR-0018) or names written before keys
+    existed. The voice agent lists the gateway's aggregate endpoint, whose tools are named
+    ``<server>_<tool>``; a listed name's key is recovered with the servers the entries name.
+
+    Returns ``(listed names to offer, {unknown entry: suggestions})``. Suggestions are
+    keys where a suggestion splits against a requested server, else listed names.
+    """
+    servers = {ref.server for e in entries if (ref := ToolRef.try_parse(e)) is not None}
+
+    def key_of(name: str) -> str:
+        ref = split_prefixed_name(name, servers)
+        return ref.key if ref is not None else name
+
+    keys = {name: key_of(name) for name in available}
+    selected: set[str] = set()
+    unknown: dict[str, list[str]] = {}
+    for entry in entries:
+        hits = {name for name in available if entry_matches(entry, key=keys[name], model_name=name)}
+        if hits:
+            selected |= hits
+            continue
+        ref = ToolRef.try_parse(entry)
+        guess = ref.model_name() if ref is not None else entry
+        unknown[entry] = [keys[name] for name in similar_tool_names(guess, available)]
+    return selected, unknown
+
+
 def build_live_config(
     voice_name: str = VOICE_NAME,
     system_prompt: str | None = None,
@@ -843,15 +876,12 @@ class GeminiLiveAgent:
         and returns the list of ``FunctionDeclaration``s for building the
         Gemini Live connect config.
         """
-        tools_result = await mcp_session.list_tools_mcp()
+        tools_result = await mcp_session.list_tools()
+        # The listed names the call may use (None: no filter, every tool).
+        allowed: set[str] | None = None
         if self.mcp_tool_filter:
             available = [t.name for t in tools_result.tools]
-            offered = set(available)
-            self.unknown_tools = {
-                name: similar_tool_names(name, available)
-                for name in self.mcp_tool_filter
-                if name not in offered
-            }
+            allowed, self.unknown_tools = resolve_tool_filter(self.mcp_tool_filter, available)
             if self.unknown_tools:
                 logger.warning(
                     "Requested MCP tools not offered by the gateway: %s",
@@ -866,10 +896,7 @@ class GeminiLiveAgent:
         # _score_tool_risk caches into _TOOL_RISK_CACHE, so the loop's calls then hit
         # the cache instantly. Results handled per-call (cache + keyword fallback);
         # return_exceptions just guards the gather itself.
-        to_score = [
-            t for t in tools_result.tools
-            if not (self.mcp_tool_filter and t.name not in self.mcp_tool_filter)
-        ]
+        to_score = [t for t in tools_result.tools if allowed is None or t.name in allowed]
         if to_score:
             await asyncio.gather(
                 *(
@@ -901,7 +928,7 @@ class GeminiLiveAgent:
 
         for tool in tools_result.tools:
             # If a tool filter was specified, skip tools not in the list.
-            if self.mcp_tool_filter and tool.name not in self.mcp_tool_filter:
+            if allowed is not None and tool.name not in allowed:
                 logger.debug(
                     "MCP tool %r skipped (not in filter %s)",
                     tool.name,

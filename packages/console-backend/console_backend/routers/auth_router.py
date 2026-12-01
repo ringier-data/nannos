@@ -13,6 +13,7 @@ from ..controllers.auth_controller import AuthController, register_oauth_provide
 from ..db.session import get_db_session
 from ..dependencies import require_admin, require_auth, require_auth_or_bearer_token
 from ..models.audit import AuditAction, AuditEntityType
+from ..models.tool_entries import ToolEntryError, check_tool_entries
 from ..models.user import (
     PhoneVerificationCheckRequest,
     PhoneVerificationRequest,
@@ -363,6 +364,14 @@ async def update_current_user_settings(
             detail="Phone number override can only be set through the verified phone flow. "
             "Use POST /me/phone/verify and /me/phone/confirm instead.",
         )
+
+    # Tool entries are keys or console names; one the user already has is kept as it is.
+    if "mcp_tools" in update_request.model_fields_set and update_request.mcp_tools:
+        current = await user_settings_service.get_settings(db, user.id)
+        try:
+            check_tool_entries(update_request.mcp_tools, field="mcp_tools", already_stored=current.mcp_tools)
+        except ToolEntryError as e:
+            raise e.to_http() from e
 
     # Use model_fields_set to detect which fields were explicitly provided
     # If field is in model_fields_set, pass its value (including None)

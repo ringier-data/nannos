@@ -143,7 +143,7 @@ class TestOrchestratorAuthTokenExchange:
 
 
 class TestTheSessionRowIsTheSubject:
-    """Another writer (a second socket, or an MCP request through gatana_auth) refreshes the
+    """Another writer (a second socket, or an MCP request through utils/user_token) refreshes the
     session; this instance must exchange the session's token, not the expired one it was
     created with."""
 

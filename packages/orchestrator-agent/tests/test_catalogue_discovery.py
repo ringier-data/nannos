@@ -21,6 +21,7 @@ from agent_common.core.tool_catalogue import (
     make_catalogue_tool,
 )
 from app.models.config import AgentSettings
+from ringier_a2a_sdk.tools import GatewayServer
 
 SCHEMA = {
     "type": "object",
@@ -77,8 +78,11 @@ async def _discover(config: Mock, client, servers: list[dict]) -> list[BaseTool]
     oauth2 = AsyncMock()
     oauth2.exchange_token = AsyncMock(return_value="gw_token")
     service = ToolDiscoveryService(config, oauth2)
-    service.fetch_available_servers = AsyncMock(return_value=servers)
-    with patch("app.core.discovery.mcp_client", client):
+    gatana = service.gateways.get("gatana")
+    service.fetch_available_servers = AsyncMock(
+        return_value=[(gatana, GatewayServer(slug=s["slug"], gateway="gatana")) for s in servers]
+    )
+    with patch("app.core.discovery.MultiServerMCPClient", return_value=client):
         return await service.discover_tools("user_token")
 
 
