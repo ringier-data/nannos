@@ -37,7 +37,7 @@ def _retry_wrapped(inner: str) -> str:
 def _console_env(monkeypatch):
     monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example/")
     monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
-    monkeypatch.delenv("LITELLM_MCP_CONNECTIONS_HOLDER", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
 
 
 # --------------------------------------------------------------------------- model
@@ -226,12 +226,22 @@ class TestLiteLLM:
         assert detect_need_credentials(text, is_error=True, server="github") is None
 
     def test_gateway_holder_means_not_connected(self, monkeypatch):
-        monkeypatch.setenv("LITELLM_MCP_CONNECTIONS_HOLDER", "gateway")
+        monkeypatch.setenv("TOOL_GATEWAYS", '[{"name": "litellm", "connections_holder": "gateway"}]')
         nc = detect_need_credentials(LITELLM_TEXT, is_error=True, server="github")
         assert (nc.holder, nc.reason) == ("gateway", NeedCredentialsReason.NOT_CONNECTED)
 
-    def test_unknown_holder_falls_back_to_nannos(self, monkeypatch):
-        monkeypatch.setenv("LITELLM_MCP_CONNECTIONS_HOLDER", "someone")
+    def test_holder_is_overridden_per_server(self, monkeypatch):
+        monkeypatch.setenv("TOOL_GATEWAYS", '[{"name": "litellm", "servers": {"github": "gateway"}}]')
+        assert detect_need_credentials(LITELLM_TEXT, is_error=True, server="github").holder == "gateway"
+        other = detect_need_credentials(LITELLM_TEXT, is_error=True, server="slack")
+        assert (other.holder, other.reason) == ("nannos", NeedCredentialsReason.REJECTED)
+
+    def test_litellm_not_listed_means_nannos(self, monkeypatch):
+        monkeypatch.setenv("TOOL_GATEWAYS", "gatana,direct")
+        assert detect_need_credentials(LITELLM_TEXT, is_error=True, server="s").holder == "nannos"
+
+    def test_unreadable_gateway_list_falls_back_to_nannos(self, monkeypatch):
+        monkeypatch.setenv("TOOL_GATEWAYS", '[{"name": "litellm", "connections_holder": "someone"}]')
         assert detect_need_credentials(LITELLM_TEXT, is_error=True, server="s").holder == "nannos"
 
     def test_template_override(self, monkeypatch):

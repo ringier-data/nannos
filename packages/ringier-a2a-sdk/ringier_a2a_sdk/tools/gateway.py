@@ -24,6 +24,12 @@ headers carrying a user's *upstream* credential for a server. The default
 (:func:`no_upstream_headers`) adds nothing — in the Gatana configuration the gateway holds
 the user's upstream accounts itself.
 
+Who holds a user's upstream logins (ADR-0018 point 4) is a property of each gateway entry
+in ``TOOL_GATEWAYS``: ``connections_holder`` is ``gateway`` (the gateway keeps them; Gatana
+today) or ``nannos`` (console-backend keeps them and a Contract-4 provider forwards a
+short-lived access token per call), with an optional per-server override. See
+:func:`parse_tool_gateways`.
+
 This module has no LangChain dependency; ``agent_common`` builds its MCP connections and
 tool interceptors on top of it, console-backend and the voice agent use it directly.
 """
@@ -40,6 +46,7 @@ from typing import Any
 
 import httpx
 
+from ..auth.need_credentials.model import HOLDER_GATEWAY, HOLDER_NANNOS
 from .tool_ref import CONSOLE_SERVER, ToolRef, sanitize_tool_name, split_prefixed_name
 
 logger = logging.getLogger(__name__)
@@ -87,6 +94,29 @@ class ToolGateway(ABC):
 
     #: Short, stable implementation name (``"gatana"``, ``"direct"``, ...).
     name: str = ""
+
+    #: Whether this gateway can carry a caller-supplied upstream credential to a server
+    #: (:meth:`upstream_credential_headers`). A gateway that cannot only supports the
+    #: ``gateway`` connections holder.
+    forwards_upstream_credentials: bool = False
+
+    #: Who holds users' upstream logins for this gateway's servers, unless overridden per
+    #: server (:meth:`connections_holder_for`). Set by :func:`build_gateways`.
+    connections_holder: str = HOLDER_GATEWAY
+    holder_overrides: Mapping[str, str] = {}
+
+    def connections_holder_for(self, server: str) -> str:
+        """``gateway`` or ``nannos``: who holds the user's login to ``server``."""
+        return self.holder_overrides.get(server, self.connections_holder)
+
+    def upstream_credential_headers(self, server: str, access_token: str) -> dict[str, str]:
+        """The headers carrying a Nannos-held upstream ``access_token`` to ``server``.
+
+        Only meaningful when :attr:`forwards_upstream_credentials` is set; a gateway that
+        cannot forward a credential never gets the ``nannos`` holder (:func:`build_gateways`
+        refuses it), so this is never asked of it.
+        """
+        raise NotImplementedError(f"gateway '{self.name}' cannot forward an upstream credential")
 
     @abstractmethod
     async def list_servers(self, token_for: TokenSource) -> list[GatewayServer]:
@@ -164,6 +194,9 @@ class GatanaGateway(ToolGateway):
     * ``GET <base>/api/v1/mcp-servers`` lists the servers a user may see.
     * The user is identified by a Keycloak token exchanged for the gateway's audience.
     * Tools are named ``<slug>_<tool>`` on both the aggregate and the per-server endpoint.
+    * It keeps users' upstream logins itself. Whether it accepts a caller-supplied
+      credential is unconfirmed (ADR-0018, Consequences), so the ``nannos`` holder is
+      refused for it.
     """
 
     name = "gatana"
@@ -245,9 +278,15 @@ class DirectGateway(ToolGateway):
     Each server has its own URL and optional static headers. The static headers ARE the
     credential (a service identity, for local dev and embedding hosts); nothing is minted
     per user. Tools are listed under their own names (no prefix).
+
+    With the ``nannos`` holder a server's call carries the user's upstream access token as
+    ``Authorization: Bearer <token>`` — what a Nannos function runtime reads by default
+    (``FUNCTION_CREDENTIALS_HEADER``). A server whose static headers already set
+    ``Authorization`` keeps them: upstream headers never replace a gateway's.
     """
 
     name = "direct"
+    forwards_upstream_credentials = True
 
     def __init__(self, servers: Iterable[Mapping[str, Any]]) -> None:
         self._servers: dict[str, McpEndpoint] = {}
@@ -287,6 +326,9 @@ class DirectGateway(ToolGateway):
 
     def listed_name(self, ref: ToolRef) -> str:
         return ref.tool
+
+    def upstream_credential_headers(self, server: str, access_token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {access_token}"}
 
 
 def parse_direct_servers(raw: str | None) -> list[dict[str, Any]]:
@@ -407,41 +449,172 @@ class GatewayRegistry:
             slugs |= gateway.static_slugs() or set()
         return frozenset(slugs)
 
+    def connections_holder_for(self, server: str) -> str | None:
+        """Who holds the user's login to ``server``, or ``None`` when its gateway is not
+        known without listing (see :meth:`gateway_for`)."""
+        gateway = self.gateway_for(server)
+        return gateway.connections_holder_for(server) if gateway is not None else None
+
+    @property
+    def uses_nannos_connections(self) -> bool:
+        """Whether any gateway or server is configured with the ``nannos`` holder."""
+        return any(
+            g.connections_holder == HOLDER_NANNOS or HOLDER_NANNOS in g.holder_overrides.values() for g in self.gateways
+        )
+
 
 #: Known gateway implementations, by the name ``TOOL_GATEWAYS`` uses.
 KNOWN_GATEWAYS = ("gatana", "direct")
 
+#: Names ``TOOL_GATEWAYS`` may configure. ``litellm`` is accepted so its connections
+#: holder can be set (the LiteLLM ``need-credentials`` adapter reads it); building it
+#: fails until the LiteLLM gateway exists (ADR-0018 rollout phase 4).
+CONFIGURABLE_GATEWAYS = (*KNOWN_GATEWAYS, "litellm")
+
+#: Who holds users' upstream logins when ``TOOL_GATEWAYS`` does not say, per gateway.
+#: Gatana keeps its own store (today's behaviour); a direct server's static headers are
+#: its credential; LiteLLM's per-user store gives no consent signal, so Nannos holds them.
+DEFAULT_CONNECTIONS_HOLDER: Mapping[str, str] = {
+    "gatana": HOLDER_GATEWAY,
+    "direct": HOLDER_GATEWAY,
+    "litellm": HOLDER_NANNOS,
+}
+
+_HOLDERS = (HOLDER_GATEWAY, HOLDER_NANNOS)
+
+
+@dataclass(frozen=True, slots=True)
+class GatewaySpec:
+    """One ``TOOL_GATEWAYS`` entry: a gateway and who holds its servers' user logins."""
+
+    name: str
+    connections_holder: str
+    #: server slug -> holder, for servers that differ from the gateway's holder.
+    holder_overrides: Mapping[str, str] = field(default_factory=dict)
+
+    def holder_for(self, server: str) -> str:
+        return self.holder_overrides.get(server, self.connections_holder)
+
+
+def _holder(value: Any, where: str) -> str:
+    holder = str(value).strip().lower() if value is not None else ""
+    if holder not in _HOLDERS:
+        raise GatewayConfigError(f"{where}: connections_holder must be one of {', '.join(_HOLDERS)}, got {value!r}")
+    return holder
+
+
+def _spec(entry: Any) -> GatewaySpec:
+    if isinstance(entry, str):
+        entry = {"name": entry}
+    if not isinstance(entry, Mapping) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+        raise GatewayConfigError("TOOL_GATEWAYS: every entry needs a gateway name")
+    name = entry["name"].strip()
+    if name not in CONFIGURABLE_GATEWAYS:
+        raise GatewayConfigError(f"unknown tool gateway {name!r}; known: {', '.join(CONFIGURABLE_GATEWAYS)}")
+    raw_holder = entry.get("connections_holder")
+    holder = DEFAULT_CONNECTIONS_HOLDER[name] if raw_holder is None else _holder(raw_holder, f"gateway '{name}'")
+    raw_overrides = entry.get("servers") or {}
+    if not isinstance(raw_overrides, Mapping):
+        raise GatewayConfigError(f"gateway '{name}': servers must map a server slug to its settings")
+    overrides: dict[str, str] = {}
+    for server, settings in raw_overrides.items():
+        value = settings.get("connections_holder") if isinstance(settings, Mapping) else settings
+        overrides[str(server)] = _holder(value, f"gateway '{name}', server '{server}'")
+    return GatewaySpec(name=name, connections_holder=holder, holder_overrides=overrides)
+
+
+def parse_tool_gateways(raw: str | Iterable[Any] | None) -> list[GatewaySpec]:
+    """Parse ``TOOL_GATEWAYS``.
+
+    Two forms:
+
+    * names, comma-separated (``gatana,direct``): each gateway with its default holder
+      (:data:`DEFAULT_CONNECTIONS_HOLDER`);
+    * a JSON array, of names or of objects::
+
+        [{"name": "litellm", "connections_holder": "nannos",
+          "servers": {"web-search": {"connections_holder": "gateway"}}},
+         "direct"]
+
+      ``servers`` overrides the holder per server (the value may also be the holder
+      string itself).
+
+    Raises :class:`GatewayConfigError` on an unknown gateway, an unknown holder, a gateway
+    listed twice, or malformed JSON — a misconfigured list must fail loudly, not fall back.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        if text.startswith("["):
+            try:
+                entries: Iterable[Any] = json.loads(text)
+            except json.JSONDecodeError as e:
+                raise GatewayConfigError(f"TOOL_GATEWAYS is not valid JSON ({e.msg})") from None
+            if not isinstance(entries, list):  # pragma: no cover - startswith("[") guarantees a list
+                raise GatewayConfigError("TOOL_GATEWAYS must be a JSON array")
+        else:
+            entries = [n.strip() for n in text.split(",") if n.strip()]
+    else:
+        entries = raw
+    specs = [_spec(e) for e in entries]
+    names = [spec.name for spec in specs]
+    if len(names) != len(set(names)):
+        raise GatewayConfigError(f"a gateway is listed twice in TOOL_GATEWAYS: {names}")
+    return specs
+
+
+def gateway_spec_from_env(name: str) -> GatewaySpec:
+    """The ``TOOL_GATEWAYS`` entry for gateway ``name``, or its defaults when not listed."""
+    for spec in parse_tool_gateways(os.getenv("TOOL_GATEWAYS")):
+        if spec.name == name:
+            return spec
+    return GatewaySpec(name=name, connections_holder=DEFAULT_CONNECTIONS_HOLDER.get(name, HOLDER_GATEWAY))
+
 
 def build_gateways(
     *,
-    names: str | Iterable[str] | None = None,
+    names: str | Iterable[Any] | None = None,
     gatana_url: str | None = None,
     gatana_audience: str = "gatana",
     direct_servers: str | None = None,
 ) -> GatewayRegistry:
     """The deployment's gateways.
 
-    ``names`` is ``TOOL_GATEWAYS`` (comma-separated). Unset, the list is inferred from what
-    is configured, which is today's behaviour: ``gatana`` when ``MCP_GATEWAY_URL`` is set,
-    ``direct`` when ``MCP_DIRECT_SERVERS`` lists a server.
+    ``names`` is ``TOOL_GATEWAYS`` (see :func:`parse_tool_gateways`). Unset, the list is
+    inferred from what is configured, which is today's behaviour: ``gatana`` when
+    ``MCP_GATEWAY_URL`` is set, ``direct`` when ``MCP_DIRECT_SERVERS`` lists a server, each
+    with its default connections holder.
     """
-    if isinstance(names, str):
-        names = [n.strip() for n in names.split(",") if n.strip()]
-    selected = list(names or [])
+    specs = parse_tool_gateways(names)
     direct = parse_direct_servers(direct_servers)
-    if not selected:
+    if not specs:
         if gatana_url:
-            selected.append("gatana")
+            specs.append(GatewaySpec(name="gatana", connections_holder=DEFAULT_CONNECTIONS_HOLDER["gatana"]))
         if direct:
-            selected.append("direct")
+            specs.append(GatewaySpec(name="direct", connections_holder=DEFAULT_CONNECTIONS_HOLDER["direct"]))
     gateways: list[ToolGateway] = []
-    for name in selected:
-        if name == "gatana":
-            gateways.append(GatanaGateway(url=gatana_url or "", audience=gatana_audience))
-        elif name == "direct":
-            gateways.append(DirectGateway(direct))
+    for spec in specs:
+        gateway: ToolGateway
+        if spec.name == "gatana":
+            gateway = GatanaGateway(url=gatana_url or "", audience=gatana_audience)
+        elif spec.name == "direct":
+            gateway = DirectGateway(direct)
         else:
-            raise GatewayConfigError(f"unknown tool gateway {name!r}; known: {', '.join(KNOWN_GATEWAYS)}")
+            raise GatewayConfigError(
+                f"tool gateway {spec.name!r} is not implemented yet; known: {', '.join(KNOWN_GATEWAYS)}"
+            )
+        holders = {spec.connections_holder, *spec.holder_overrides.values()}
+        if HOLDER_NANNOS in holders and not gateway.forwards_upstream_credentials:
+            raise GatewayConfigError(
+                f"gateway '{spec.name}' cannot forward a Nannos-held credential; "
+                "its servers need connections_holder 'gateway'"
+            )
+        gateway.connections_holder = spec.connections_holder
+        gateway.holder_overrides = dict(spec.holder_overrides)
+        gateways.append(gateway)
     return GatewayRegistry(gateways)
 
 

@@ -25,7 +25,7 @@ and is never stored. :meth:`ToolRef.model_name` is the derivation the Gatana gat
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 #: The server slug of the tools console-backend serves on its own ``/mcp`` mount.
@@ -166,3 +166,54 @@ def split_prefixed_name(name: str, slugs: Iterable[str]) -> ToolRef | None:
     if best is None:
         return None
     return ToolRef(server=best, tool=name[len(best) + 1 :])
+
+
+# --------------------------------------------------------------------------- LiteLLM names
+#
+# The LiteLLM proxy refuses to start when an MCP server's name contains "-" (checked
+# against v1.103.0), and its per-server credential header is ``x-mcp-<name>-authorization``.
+# Nannos server slugs may contain "-", so the LiteLLM side of a ToolRef translates the slug
+# to a LiteLLM server name and back. The default translation is "-" -> "_"; it is not
+# reversible on its own ("a-b" and "a_b" both become "a_b"), so the way back goes through
+# the slugs actually configured, and two slugs landing on one name is a configuration error.
+# An explicit name per slug (``overrides``) covers anything else.
+#
+# There is no LiteLLM gateway yet (ADR-0018 rollout phase 4); it is meant to derive its
+# endpoint, header and listed names through this class.
+
+
+def default_litellm_server_name(server: str) -> str:
+    """The LiteLLM server name a slug gets unless configured otherwise: ``-`` folded to ``_``."""
+    return server.replace("-", "_")
+
+
+class LiteLLMServerNames:
+    """Server slug <-> LiteLLM server name, for the slugs a deployment routes through LiteLLM."""
+
+    def __init__(self, slugs: Iterable[str], overrides: Mapping[str, str] | None = None) -> None:
+        overrides = dict(overrides or {})
+        self._to_litellm: dict[str, str] = {}
+        self._to_slug: dict[str, str] = {}
+        for slug in dict.fromkeys([*slugs, *overrides]):
+            name = overrides.get(slug) or default_litellm_server_name(slug)
+            if "-" in name or KEY_SEPARATOR in name or not name:
+                raise ValueError(f"LiteLLM server name {name!r} (for server {slug!r}) may not contain '-' or '/'")
+            if name in self._to_slug and self._to_slug[name] != slug:
+                raise ValueError(
+                    f"servers {self._to_slug[name]!r} and {slug!r} both map to LiteLLM server name {name!r}; "
+                    "give one of them an explicit name"
+                )
+            self._to_litellm[slug] = name
+            self._to_slug[name] = slug
+
+    def litellm_name(self, server: str) -> str:
+        """The LiteLLM server name of ``server`` (the default translation for an unknown slug)."""
+        return self._to_litellm.get(server) or default_litellm_server_name(server)
+
+    def server(self, litellm_name: str) -> str | None:
+        """The slug behind a LiteLLM server name, or ``None`` when no configured slug maps to it."""
+        return self._to_slug.get(litellm_name)
+
+    def credential_header(self, server: str) -> str:
+        """The header LiteLLM forwards to ``server`` as its ``Authorization``."""
+        return f"x-mcp-{self.litellm_name(server)}-authorization"

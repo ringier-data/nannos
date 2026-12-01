@@ -897,7 +897,7 @@ def test_annotate_turns_a_litellm_error_into_the_nannos_envelope(monkeypatch):
 
     monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
     monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
-    monkeypatch.delenv("LITELLM_MCP_CONNECTIONS_HOLDER", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
     annotated = annotate_need_credentials(ToolException(_LITELLM_AUTH_ERROR), "github-get_me", "github")
     assert isinstance(annotated, ToolException)
     # Read back by the outer middleware even though `eval` is all it sees, and

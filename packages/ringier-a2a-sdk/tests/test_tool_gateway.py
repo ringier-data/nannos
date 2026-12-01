@@ -10,11 +10,14 @@ from ringier_a2a_sdk.tools import (
     GatewayConfigError,
     GatewayRegistry,
     GatewayServer,
+    GatewaySpec,
     McpEndpoint,
     ToolGateway,
     ToolRef,
     build_gateways,
+    gateway_spec_from_env,
     no_upstream_headers,
+    parse_tool_gateways,
 )
 
 
@@ -209,6 +212,76 @@ class TestBuild:
     def test_gatana_without_url(self):
         with pytest.raises(GatewayConfigError):
             build_gateways(names="gatana", gatana_url="")
+
+    def test_litellm_is_configurable_but_not_buildable_yet(self):
+        with pytest.raises(GatewayConfigError, match="not implemented yet"):
+            build_gateways(names="litellm")
+
+
+DIRECT = '[{"slug":"fn","url":"http://fn/mcp"},{"slug":"web","url":"http://web/mcp"}]'
+
+
+class TestConnectionsHolder:
+    def test_defaults_keep_todays_configuration(self):
+        reg = build_gateways(gatana_url="https://gw/mcp", direct_servers=DIRECT)
+        assert [(g.name, g.connections_holder) for g in reg] == [("gatana", "gateway"), ("direct", "gateway")]
+        assert reg.connections_holder_for("fn") == "gateway"
+        assert not reg.uses_nannos_connections
+
+    def test_comma_names_get_default_holders(self):
+        assert parse_tool_gateways("gatana, direct, litellm") == [
+            GatewaySpec("gatana", "gateway"),
+            GatewaySpec("direct", "gateway"),
+            GatewaySpec("litellm", "nannos"),
+        ]
+
+    def test_json_entries_with_per_server_override(self):
+        raw = (
+            '[{"name": "direct", "connections_holder": "nannos",'
+            ' "servers": {"web": {"connections_holder": "gateway"}}}, "gatana"]'
+        )
+        reg = build_gateways(names=raw, gatana_url="https://gw/mcp", direct_servers=DIRECT)
+        assert reg.uses_nannos_connections
+        assert reg.connections_holder_for("fn") == "nannos"
+        assert reg.connections_holder_for("web") == "gateway"
+        # Gatana is the one dynamic gateway: it owns every other slug.
+        assert reg.connections_holder_for("github") == "gateway"
+
+    def test_override_alone_turns_nannos_on(self):
+        reg = build_gateways(names='[{"name": "direct", "servers": {"fn": "nannos"}}]', direct_servers=DIRECT)
+        assert reg.uses_nannos_connections
+        assert (reg.connections_holder_for("fn"), reg.connections_holder_for("web")) == ("nannos", "gateway")
+
+    @pytest.mark.parametrize(
+        "raw,match",
+        [
+            ('[{"name": "gatana", "connections_holder": "nannos"}]', "cannot forward"),
+            ('[{"name": "gatana", "servers": {"github": "nannos"}}]', "cannot forward"),
+            ('[{"name": "direct", "connections_holder": "vault"}]', "connections_holder must be"),
+            ('[{"name": "direct", "servers": ["fn"]}]', "servers must map"),
+            ('[{"connections_holder": "nannos"}]', "needs a gateway name"),
+            ("[not json", "not valid JSON"),
+            ("direct,direct", "listed twice"),
+        ],
+    )
+    def test_misconfiguration_fails_loudly(self, raw, match):
+        with pytest.raises(GatewayConfigError, match=match):
+            build_gateways(names=raw, gatana_url="https://gw/mcp", direct_servers=DIRECT)
+
+    def test_spec_from_env(self, monkeypatch):
+        monkeypatch.setenv("TOOL_GATEWAYS", '[{"name": "litellm", "servers": {"a": "gateway"}}]')
+        spec = gateway_spec_from_env("litellm")
+        assert (spec.holder_for("a"), spec.holder_for("b")) == ("gateway", "nannos")
+        assert gateway_spec_from_env("gatana") == GatewaySpec("gatana", "gateway")
+        monkeypatch.delenv("TOOL_GATEWAYS")
+        assert gateway_spec_from_env("litellm").connections_holder == "nannos"
+
+    def test_direct_forwards_as_authorization(self):
+        gw = DirectGateway([{"slug": "fn", "url": "http://fn/mcp"}])
+        assert gw.forwards_upstream_credentials
+        assert gw.upstream_credential_headers("fn", "up") == {"Authorization": "Bearer up"}
+        with pytest.raises(NotImplementedError):
+            GatanaGateway(url="https://gw/mcp").upstream_credential_headers("github", "up")
 
 
 class TestUpstreamHeaders:

@@ -739,7 +739,7 @@ async def test_gatana_interrupt_value_is_unchanged(middleware):
 async def test_litellm_upstream_auth_error_parks_with_a_console_connect_link(middleware, monkeypatch):
     monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
     monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
-    monkeypatch.delenv("LITELLM_MCP_CONNECTIONS_HOLDER", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
     from langchain_core.tools import ToolException
 
     request = _request_on_server("github-get_me", "github")

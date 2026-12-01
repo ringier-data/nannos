@@ -3,7 +3,9 @@
 import pytest
 
 from ringier_a2a_sdk.tools import (
+    LiteLLMServerNames,
     ToolRef,
+    default_litellm_server_name,
     entry_matches,
     is_tool_key,
     normalize_tool_entry,
@@ -89,3 +91,26 @@ class TestSplitPrefixedName:
         assert split_prefixed_name("mystery_tool", ["github"]) is None
         # The slug alone, with nothing after it, is not a tool.
         assert split_prefixed_name("github_", ["github"]) is None
+
+
+class TestLiteLLMServerNames:
+    def test_dash_folds_to_underscore_and_back(self):
+        names = LiteLLMServerNames(["alloy-riad-stg", "github"])
+        assert names.litellm_name("alloy-riad-stg") == "alloy_riad_stg"
+        assert names.server("alloy_riad_stg") == "alloy-riad-stg"
+        assert names.server("github") == "github"
+        assert names.server("unknown") is None
+        assert names.credential_header("alloy-riad-stg") == "x-mcp-alloy_riad_stg-authorization"
+
+    def test_unknown_slug_gets_the_default(self):
+        assert LiteLLMServerNames([]).litellm_name("a-b") == default_litellm_server_name("a-b") == "a_b"
+
+    def test_collision_needs_an_explicit_name(self):
+        with pytest.raises(ValueError, match="both map"):
+            LiteLLMServerNames(["a-b", "a_b"])
+        names = LiteLLMServerNames(["a-b", "a_b"], overrides={"a-b": "a_dash_b"})
+        assert (names.server("a_dash_b"), names.server("a_b")) == ("a-b", "a_b")
+
+    def test_override_may_not_contain_a_dash(self):
+        with pytest.raises(ValueError, match="may not contain"):
+            LiteLLMServerNames(["x"], overrides={"x": "x-y"})

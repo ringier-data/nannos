@@ -20,8 +20,8 @@ is not carried over. The server comes from the caller (the
 tool-gateway layer knows which server it routed to); the URL is built from configuration,
 pointing at console-backend's connect route (ADR-0018 Contract 3).
 
-**Reason of LiteLLM's own phrase.** ``rejected`` when Nannos holds the connection, ``not_connected`` when the
-gateway does. With Nannos-held connections the per-call credential provider checks the
+**Reason of LiteLLM's own phrase.** ``rejected`` when Nannos holds the connection,
+``not_connected`` when the gateway does. With Nannos-held connections the per-call credential provider checks the
 connection BEFORE the call and raises ``need-credentials`` (``not_connected`` /
 ``expired``) itself when there is none, so an upstream 401 that still reaches LiteLLM means
 a token WAS forwarded and the upstream refused it. With the gateway holding logins (not a
@@ -40,19 +40,25 @@ Configuration (read at call time):
 - ``NEED_CREDENTIALS_CONNECT_URL_TEMPLATE`` — optional override of the connect link;
   ``{console_url}`` and ``{server}`` are substituted. Default
   ``{console_url}/api/v1/connections/{server}/authorize``.
-- ``LITELLM_MCP_CONNECTIONS_HOLDER`` — ``nannos`` (default) or ``gateway``.
+- ``TOOL_GATEWAYS`` — who holds the connection is the ``connections_holder`` of the
+  ``litellm`` entry, with its per-server overrides (``ringier_a2a_sdk.tools.parse_tool_gateways``);
+  ``nannos`` when LiteLLM is not listed or the list cannot be read.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
-from .model import HOLDER_GATEWAY, HOLDER_NANNOS, NeedCredentials, NeedCredentialsReason
+from .model import HOLDER_NANNOS, NeedCredentials, NeedCredentialsReason
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CONNECT_URL_TEMPLATE = "{console_url}/api/v1/connections/{server}/authorize"
 
@@ -75,14 +81,27 @@ class LiteLLMNeedCredentialsConfig:
     holder: str = HOLDER_NANNOS
     console_url: str = ""
     connect_url_template: str = DEFAULT_CONNECT_URL_TEMPLATE
+    #: server slug -> holder, for servers whose holder differs from :attr:`holder`.
+    holder_overrides: Mapping[str, str] = field(default_factory=dict)
+
+    def holder_for(self, server: str | None) -> str:
+        return self.holder_overrides.get(server or "", self.holder)
 
     @classmethod
     def from_env(cls) -> LiteLLMNeedCredentialsConfig:
-        holder = (os.environ.get("LITELLM_MCP_CONNECTIONS_HOLDER") or HOLDER_NANNOS).strip().lower()
-        if holder not in (HOLDER_NANNOS, HOLDER_GATEWAY):
-            holder = HOLDER_NANNOS
+        # Imported here: the tools package imports this one's model module.
+        from ringier_a2a_sdk.tools.gateway import GatewayConfigError, gateway_spec_from_env
+
+        try:
+            spec = gateway_spec_from_env("litellm")
+            holder, overrides = spec.connections_holder, dict(spec.holder_overrides)
+        except GatewayConfigError as e:
+            # Discovery refuses the same list loudly; detection must still answer.
+            logger.warning("TOOL_GATEWAYS unreadable (%s); LiteLLM connections assumed Nannos-held", e)
+            holder, overrides = HOLDER_NANNOS, {}
         return cls(
             holder=holder,
+            holder_overrides=overrides,
             console_url=(os.environ.get("CONSOLE_FRONTEND_URL") or "").strip().rstrip("/"),
             connect_url_template=(os.environ.get("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE") or "").strip()
             or DEFAULT_CONNECT_URL_TEMPLATE,
@@ -114,7 +133,7 @@ def _build(
         tool=tool or None,
         reason=reason,
         connect_url=cfg.connect_url(server),
-        holder=cfg.holder,
+        holder=cfg.holder_for(server),
     )
 
 
@@ -163,5 +182,6 @@ def from_text(
     if not is_error or not _UPSTREAM_AUTH_RE.search(text):
         return None
     cfg = config or LiteLLMNeedCredentialsConfig.from_env()
-    reason = NeedCredentialsReason.REJECTED if cfg.holder == HOLDER_NANNOS else NeedCredentialsReason.NOT_CONNECTED
+    holder = cfg.holder_for(server)
+    reason = NeedCredentialsReason.REJECTED if holder == HOLDER_NANNOS else NeedCredentialsReason.NOT_CONNECTED
     return _build(reason, server, tool, cfg)
