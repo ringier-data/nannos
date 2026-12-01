@@ -165,8 +165,7 @@ the `litellm_enterprise` wrapper, which is commercially licensed. This design us
 `custom_auth` at all: console-backend (holding the master key) mints one LiteLLM virtual key per
 Nannos user, carrying that user's MCP grant, and Nannos calls the MCP routes with it. Measured on a
 throwaway proxy (stock image, its own Postgres database, same fixtures as above, config with no
-`custom_auth`), on v1.103.0 only: pulling v1.111.1 did not finish within 30 minutes, so it is
-untested.
+`custom_auth`), on v1.103.0; v1.111.1 is covered in the next section.
 
 ### 1. The key's grant filters `tools/list` and refuses ungranted calls — yes
 
@@ -278,3 +277,64 @@ One thing to know for the licence question: the stock image calls
 installed (`user_api_key_auth.py`, the `if enterprise_custom_auth is not None` branch), with or
 without `custom_auth` configured; without a hook it returns at once. The per-user-key design does
 not depend on it.
+
+## v1.111.1
+
+Items 1–6 above repeated on `ghcr.io/berriai/litellm:v1.111.1` (stable, 2026-11-29) with the same
+request bodies, on a fresh database of its own. Unless listed here, every response, `tools/list`
+and error string was identical to v1.103.0, including the `oauth_delegate` forwarding table, the
+`upstream authentication required (HTTP 401)` strings, the plain-mode strings
+(`HTTPStatusError: Client error '401 Unauthorized' for url '…'`, `Error: upstream returned HTTP 401`),
+`Error: Tool '<tool>' not found` before a first successful listing, and the 403 for
+`no-default-models`.
+
+What changed:
+
+- **`/key/update` is immediate.** A changed `object_permission` was in force on the next request
+  (0.1 s, widening and narrowing), where v1.103.0 needed the key-cache TTL (60 s). The update
+  invalidates the cached key and its object permission, and broadcasts the invalidation to the
+  other workers over Redis pub/sub (`publish_auth_cache_invalidation`), so with several replicas it
+  is immediate only where they share a Redis. The `/key/update` response now echoes
+  `object_permission`; `/key/generate` still returns it as `null`.
+- **The route check runs before the model check.** A key with both `models: ["no-default-models"]`
+  and `allowed_routes: ["mcp_inference_routes"]` now gets
+  `403 Virtual key is not allowed to call this route. Only allowed to call routes: ['mcp_inference_routes']. Tried to call route: /chat/completions`
+  on `/chat/completions` (v1.103.0 answered with the model 403). Either way the call is refused.
+- **A deleted or unknown key** now gets `Authentication Error, Invalid API key provided.` with no
+  key hash (v1.103.0: `Authentication Error, Invalid proxy server token passed. … Key Hash (Token)
+  =… Unable to find token in cache or LiteLLM_VerificationTokenTable`).
+- **The OpenAPI name-prefix bug is fixed.** OpenAPI tools are now looked up by
+  `<server name>` plus the separator. With `openapi_locked` and `openapi_locked_delegate` both
+  registered, a key granted only `openapi_locked` lists only `openapi_locked-whoami` and is refused
+  (`Error: User not allowed to call this tool.`) on `openapi_locked_delegate-whoami`; a key granted
+  only the second lists and calls it normally.
+- **`-` in server names is still refused** at startup, with the same message
+  (`Server name cannot contain '-'. …`).
+- **Package layout:** the MCP server moved from `litellm/proxy/_experimental/mcp_server/` to
+  `litellm/proxy/mcp_server/`. The image's entrypoint is now `/app/docker-entrypoint.sh
+  [component] [args]`; arguments starting with `-` (the proxy image's
+  `--config … --port 4000`) still run the monolithic proxy. The config keys used here
+  (`mcp_servers`, `auth_type: oauth_delegate`, `spec_path`, `user_url_allowed_hosts`, key
+  `object_permission`, `models`, `allowed_routes`) are unchanged.
+
+**Database migration from v1.103.0.** A database that v1.103.0 had migrated and used (keys,
+users, object permissions, a deleted key) was copied (`CREATE DATABASE … TEMPLATE …`) and v1.111.1
+started on the copy: 184 applied migrations became 252, none failed or rolled back, and the proxy
+was serving after 11 s. A key minted by v1.103.0 kept its grant (`alpha-whoami` only on alpha,
+`alpha_secret` refused) and its model block, and the key deleted under v1.103.0 stayed rejected.
+As with every LiteLLM bump, rolling back needs a database snapshot.
+
+**Licence checks (item 6).** None was hit. Authentication now runs through a Rust core
+(`litellm/rust/crates/gateway-auth-core`, bound into Python as `litellm.rust_bridge`): its plan
+picks one of `Public`, `OAuth2Introspection`, `OAuth2Proxy`, `JwtWithOperatorCode`, `Jwt`,
+`PassThroughOpen` or `Key`, and only OAuth2 introspection and the two JWT plans require a licence
+(`PremiumRequired::OAuth2` / `::Jwt`); a JWT-shaped token is treated as an opaque key when JWT auth
+is off. Operator-configured `public_routes` are honoured only with a licence. `gateway-mcp`
+contains no licence checks. On the Python side the gated features are the same as in v1.103.0
+(key `tags` and the premium metadata fields, now also `denied_passthrough_routes`;
+`model_max_budget`; a model access group on a wildcard model; `/key/regenerate`, still a 500 without
+a licence; proxy-wide `allowed_routes` / `admin_only_routes`; the MCP JWT bridge and OAuth2
+introspection), and `/user/new` still checks a user count only against an installed licence. The
+stock image still calls `litellm_enterprise`'s `enterprise_custom_auth` on every request when the
+package is installed (it is, `litellm_enterprise 0.1.86.post1`), returning at once when no
+`custom_auth` is configured.
