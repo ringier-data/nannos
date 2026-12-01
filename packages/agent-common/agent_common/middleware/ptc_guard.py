@@ -48,6 +48,8 @@ from langgraph.prebuilt import ToolRuntime
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError, detect_need_credentials
 from ringier_a2a_sdk.auth.need_credentials import gatana as gatana_need_credentials
 
+from agent_common.core.tool_gateways import tool_ref_of
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
@@ -212,8 +214,14 @@ def repeated_call_payload(tool_name: str, message: str) -> dict[str, str]:
 _ENVELOPE_PROVIDERS = ("nannos", "litellm")
 
 
-def annotate_need_credentials(exc: BaseException, tool_name: str, server_slug: str | None) -> BaseException:
+def annotate_need_credentials(
+    exc: BaseException, tool_name: str, server_slug: str | None, tool: BaseTool | None = None
+) -> BaseException:
     """Name the tool (and its server) inside a ``need-credentials`` answer.
+
+    The Nannos envelope names the tool by its upstream name and the server by its slug
+    (Contract 2), taken from the inner tool's ``ToolRef`` when it has one; the Gatana
+    payload keeps the model-facing name it always carried.
 
     Returns ``exc`` untouched for anything else, and for a Gatana payload that is
     not a plain JSON object — a best-effort annotation must never swallow the
@@ -222,8 +230,10 @@ def annotate_need_credentials(exc: BaseException, tool_name: str, server_slug: s
     stamped = gatana_need_credentials.annotate(str(exc), tool=tool_name, server=server_slug)
     if stamped is not None:
         return ToolException(stamped)
-    server = server_slug if server_slug and server_slug != "_self" else None
-    found = detect_need_credentials(exc, server=server, tool=tool_name, providers=_ENVELOPE_PROVIDERS)
+    ref = tool_ref_of(tool) if tool is not None else None
+    server = ref.server if ref is not None else (server_slug if server_slug and server_slug != "_self" else None)
+    upstream = ref.tool if ref is not None else tool_name
+    found = detect_need_credentials(exc, server=server, tool=upstream, providers=_ENVELOPE_PROVIDERS)
     if found is None:
         return exc
     return ToolException(found.to_error_text())
@@ -730,7 +740,7 @@ def wrap_tool_for_ptc(
                 return rate_limited_payload(tool_name, str(exc))
             # Stamp the inner tool onto a secondary-authorization error before it
             # escapes into ``eval`` and loses that fact (see annotate_need_credentials).
-            raise annotate_need_credentials(exc, tool_name, server_slug) from None
+            raise annotate_need_credentials(exc, tool_name, server_slug, inner) from None
 
     async def _guarded(runtime: ToolRuntime = None, **kwargs: Any) -> Any:  # type: ignore[assignment]
         context: Any = getattr(runtime, "context", None)

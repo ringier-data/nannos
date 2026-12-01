@@ -72,6 +72,7 @@ from ringier_a2a_sdk.auth.need_credentials import (
     content_to_text,
     detect_need_credentials,
 )
+from ringier_a2a_sdk.tools import ToolRef
 from typing_extensions import NotRequired
 
 from agent_common.core.hitl_resume import (
@@ -92,10 +93,12 @@ logger = logging.getLogger(__name__)
 # in `awrap_tool_call` and a still-unauthorized call asks once more.
 _RETRY = object()
 
-# The adapters tried before the caller's server is known, and the one tried after.
-# The Gatana payload names its own server (or deliberately none), so it is never
-# completed with a slug resolved here: that would change what Gatana mode shows.
-_SELF_DESCRIBING_PROVIDERS = ("nannos", "gatana")
+# The adapters, in the order tried. A Nannos envelope and a LiteLLM refusal are
+# completed with the call's server and upstream tool (Contract 2); the Gatana payload
+# names its own server (or deliberately none), so it is never completed with a slug
+# resolved here: that would change what Gatana mode shows.
+_NANNOS_PROVIDERS = ("nannos",)
+_GATANA_PROVIDERS = ("gatana",)
 _SERVER_NEEDING_PROVIDERS = ("litellm",)
 
 
@@ -271,7 +274,13 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
             # Auth-related ToolExceptions become an interrupt before
             # ToolRetryMiddleware can turn them into a ToolMessage.
             logger.info(f"[AUTH MIDDLEWARE] Caught {type(e).__name__} from {tool_name}")
-            auth_metadata = self._detect_auth_error(e, is_error=True, server=self._server_of(request, tool_name))
+            ref = self._tool_ref_of(request)
+            auth_metadata = self._detect_auth_error(
+                e,
+                is_error=True,
+                server=self._server_of(request, tool_name),
+                tool=ref.tool if ref is not None else None,
+            )
             if auth_metadata:
                 logger.info(f"[AUTH MIDDLEWARE] ToolException carries an auth requirement: {tool_name}")
                 return None, self._auth_requirement(auth_metadata, request, tool_name)
@@ -302,6 +311,7 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
             message.content,
             is_error=getattr(message, "status", None) == "error",
             server=self._server_of(request, tool_name),
+            tool=ref.tool if (ref := self._tool_ref_of(request)) is not None else None,
         )
         if not auth_metadata:
             return result, None
@@ -567,14 +577,26 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
         return content_to_text(content)
 
     @staticmethod
-    def _server_of(request: ToolCallRequest, tool_name: str) -> str | None:
+    def _tool_ref_of(request: ToolCallRequest) -> ToolRef | None:
+        """The ``(server, tool)`` identity MCP discovery stamps on a gateway tool."""
+        metadata = getattr(getattr(request, "tool", None), "metadata", None)
+        if isinstance(metadata, dict) and isinstance(metadata.get("tool_ref"), str):
+            return ToolRef.try_parse(metadata["tool_ref"])
+        return None
+
+    @classmethod
+    def _server_of(cls, request: ToolCallRequest, tool_name: str) -> str | None:
         """The MCP server slug behind the call, when the request can tell.
 
         Needed only by adapters whose error names no server (LiteLLM), to build the
-        connect link. Same sources, in the same order, as the PTC guard's resolution:
-        the run context's ``tool_server_map``, then the slug MCP discovery stamps on
-        the tool's metadata.
+        connect link and to name the ``service`` a parked run is released by. The
+        tool's ``ToolRef`` first; then the same sources, in the same order, as the PTC
+        guard's resolution: the run context's ``tool_server_map``, then the slug MCP
+        discovery stamps on the tool's metadata.
         """
+        ref = cls._tool_ref_of(request)
+        if ref is not None:
+            return ref.server
         context = getattr(getattr(request, "runtime", None), "context", None)
         server_map = getattr(context, "tool_server_map", None)
         if isinstance(server_map, dict) and isinstance(server_map.get(tool_name), str):
@@ -585,17 +607,28 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
         return None
 
     @staticmethod
-    def _need_credentials(content: Any, *, is_error: bool = False, server: str | None = None) -> NeedCredentials | None:
-        """The ``NeedCredentials`` a tool result or error amounts to, or None."""
-        found = detect_need_credentials(content, is_error=is_error, providers=_SELF_DESCRIBING_PROVIDERS)
-        if found is None:
-            found = detect_need_credentials(
-                content, is_error=is_error, server=server, providers=_SERVER_NEEDING_PROVIDERS
+    def _need_credentials(
+        content: Any, *, is_error: bool = False, server: str | None = None, tool: str | None = None
+    ) -> NeedCredentials | None:
+        """The ``NeedCredentials`` a tool result or error amounts to, or None.
+
+        ``server`` / ``tool`` (the call's slug and upstream tool name) complete a Nannos
+        envelope or a LiteLLM refusal that leaves them out. A Gatana payload is never
+        completed: it names its own server (or deliberately none), and filling it would
+        change what Gatana mode shows.
+        """
+        return (
+            detect_need_credentials(
+                content, is_error=is_error, server=server, tool=tool, providers=_NANNOS_PROVIDERS
             )
-        return found
+            or detect_need_credentials(content, is_error=is_error, providers=_GATANA_PROVIDERS)
+            or detect_need_credentials(
+                content, is_error=is_error, server=server, tool=tool, providers=_SERVER_NEEDING_PROVIDERS
+            )
+        )
 
     def _detect_auth_error(
-        self, content: Any, *, is_error: bool = False, server: str | None = None
+        self, content: Any, *, is_error: bool = False, server: str | None = None, tool: str | None = None
     ) -> dict[str, Any] | None:
         """Detect a ``need-credentials`` answer in a tool result, deterministically.
 
@@ -617,7 +650,7 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
 
         Returns auth error metadata dict if auth error detected, None otherwise.
         """
-        found = self._need_credentials(content, is_error=is_error, server=server)
+        found = self._need_credentials(content, is_error=is_error, server=server, tool=tool)
         if found is None:
             return None
         logger.info(

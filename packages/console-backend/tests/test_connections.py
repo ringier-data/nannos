@@ -856,6 +856,27 @@ class TestParkedRunsResumeOnConnect:
         assert resumed.scalar() == 2
 
 
+    @pytest.mark.asyncio
+    async def test_a_litellm_path_park_is_released_by_its_server(self, service, pg_session, monkeypatch):
+        """A watch check behind LiteLLM refuses with a bare upstream-auth error. The ask it
+        parks on names the server slug as its service (from the stored ``<server>/<tool>``
+        key), so connecting that server releases it, whatever its link says."""
+        from console_backend.services.watch_evaluator import need_credentials_ask
+
+        monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
+        monkeypatch.setenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", "{console_url}/elsewhere/{server}")
+        refusal = {"output": "Error: upstream authentication required (HTTP 401)"}
+        ask = need_credentials_ask("github/search_issues", refusal, is_error=True)
+        assert ask["auth_requirement"]["service"] == "github"
+        job_id = await seed_job(pg_session, "parked")
+        parked = await self._park(pg_session, job_id, ask)
+        await self._park(pg_session, job_id, need_credentials_ask("slack/post", refusal, is_error=True))
+        await pg_session.commit()
+
+        waiting = await service.parked_runs_for(pg_session, "sched-user-parked", "github")
+        assert [r["run_id"] for r in waiting] == [parked]
+
+
 # ------------------------------------------------------------------ HTTP layer
 
 

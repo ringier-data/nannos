@@ -853,3 +853,47 @@ async def test_function_runtime_marker_parks_the_call(middleware, monkeypatch):
     assert value["auth_url"] == "https://console.example/api/v1/connections/salesforce/authorize"
     assert value["service"] == "salesforce"
     assert value["message"] == "Connect your salesforce account to continue."
+
+
+@pytest.mark.asyncio
+async def test_a_tool_ref_names_the_server_and_the_upstream_tool(middleware, monkeypatch):
+    """A discovered gateway tool carries its (server, tool) identity: the LiteLLM refusal is
+    completed with the slug (what a parked run is released by) and the upstream name."""
+    monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
+    monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
+    from langchain_core.tools import ToolException
+
+    request = _request_on_server("alloy-riad_getHealth", "stale-name")
+    request.tool.metadata["tool_ref"] = "alloy-riad/getHealth"
+    handler = AsyncMock(side_effect=ToolException(_LITELLM_AUTH_ERROR))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    value = captured[0]
+    assert (value["service"], value["tool"]) == ("alloy-riad", "getHealth")
+    assert value["auth_url"] == "https://console.example/api/v1/connections/alloy-riad/authorize"
+
+
+@pytest.mark.asyncio
+async def test_a_tool_ref_never_completes_a_gatana_payload(middleware):
+    request = _request_on_server("github_get_me", "github")
+    request.tool.metadata["tool_ref"] = "github/get_me"
+    handler = AsyncMock(return_value=ToolMessage(content=NEED_CREDENTIALS, tool_call_id="tc-resume"))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    # Gatana mode shows exactly what it showed before ToolRef existed.
+    assert (captured[0]["service"], captured[0]["tool"]) == ("", "github_get_me")

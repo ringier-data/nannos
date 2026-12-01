@@ -30,14 +30,21 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from ringier_a2a_sdk.auth.need_credentials import HOLDER_GATEWAY, detect_need_credentials
+from ringier_a2a_sdk.auth.need_credentials import (
+    HOLDER_GATEWAY,
+    LiteLLMNeedCredentialsConfig,
+    NeedCredentials,
+    detect_need_credentials,
+)
+from ringier_a2a_sdk.tools import ToolRef
 from sqlalchemy.ext.asyncio import AsyncSession
 from .cel_condition import CelEvaluationError, CelSyntaxError, evaluate_arg_exprs, evaluate_cel
 
+from ..config import config
 from ..models.scheduled_job import ConditionEvaluation, ScheduledJob
 from ..repositories.model_defaults_repository import ModelDefaultsRepository
 from ..services.llm_gateway import gateway_chat_json
@@ -129,6 +136,30 @@ class WatchOutcome:
     auth_ask: dict[str, Any] | None = None
 
 
+def _need_credentials(content: Any, tool_name: str, is_error: bool) -> NeedCredentials | None:
+    """The check result as a ``NeedCredentials``, or None.
+
+    A stored check tool is a ``"<server>/<tool>"`` key (migration 116), so a refusal that
+    names no server — the LiteLLM proxy's, the function runtime's — is completed with the
+    server slug and the upstream tool: the slug is the ``service`` a parked run is released
+    by when the owner connects (``ConnectionService.parked_runs_for``), and the connect link
+    points at this console (``FRONTEND_URL``). A Gatana payload is read as before: it names
+    its own server, or none.
+    """
+    ref = ToolRef.try_parse(tool_name)
+    server, tool = (ref.server, ref.tool) if ref is not None else (None, tool_name)
+    litellm = LiteLLMNeedCredentialsConfig.from_env()
+    if not litellm.console_url:
+        litellm = replace(litellm, console_url=config.frontend_url)
+    return (
+        detect_need_credentials(content, server=server, tool=tool, is_error=is_error, providers=("nannos",))
+        or detect_need_credentials(content, tool=tool_name, is_error=is_error, providers=("gatana",))
+        or detect_need_credentials(
+            content, server=server, tool=tool, is_error=is_error, providers=("litellm",), litellm_config=litellm
+        )
+    )
+
+
 def need_credentials_ask(
     tool_name: str, check_result: dict[str, Any] | None, *, is_error: bool = False
 ) -> dict[str, Any] | None:
@@ -152,14 +183,14 @@ def need_credentials_ask(
     """
     if not isinstance(check_result, dict):
         return None
-    found = detect_need_credentials(check_result, tool=tool_name, is_error=is_error)
+    found = _need_credentials(check_result, tool_name, is_error)
     if found is None:
         # The refusal wrapped in prose, or one of several content blocks: the tool client
         # folds anything that is not a single JSON object under ``output``.
         output = check_result.get("output")
         if not isinstance(output, str):
             return None
-        found = detect_need_credentials(output, tool=tool_name, is_error=is_error)
+        found = _need_credentials(output, tool_name, is_error)
     if found is None:
         return None
     if found.message:

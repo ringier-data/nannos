@@ -153,6 +153,28 @@ class TestOtherProvidersRefusalsAreAsksToo:
         assert outcome.auth_ask is None
 
     @pytest.mark.asyncio
+    async def test_a_tool_key_names_the_server_and_the_connect_link(self, monkeypatch):
+        """A stored key tells the server: the ask names it as its service (what a parked run
+        is released by) and links to this console's connect route."""
+        monkeypatch.delenv("CONSOLE_FRONTEND_URL", raising=False)
+        monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
+        monkeypatch.setattr("console_backend.services.watch_evaluator.config.frontend_url", "https://console.test")
+        _gateway(monkeypatch, {"output": "Error: upstream authentication required (HTTP 401)"}, is_error=True)
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(check_tool="alloy-riad/getHealth"), "token")
+        requirement = outcome.auth_ask["auth_requirement"]
+        assert requirement["service"] == "alloy-riad"
+        assert requirement["resource"] == "alloy-riad/getHealth"
+        url = requirement["auth_methods"][0]["auth_url"]
+        assert url == "https://console.test/api/v1/connections/alloy-riad/authorize"
+
+    @pytest.mark.asyncio
+    async def test_a_gatana_payload_is_not_completed_from_the_key(self, monkeypatch):
+        payload = {"errorCode": "need-credentials", "authorizeUrl": "https://gw.example/begin"}
+        _gateway(monkeypatch, payload)
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(check_tool="github/get_me"), "token")
+        assert outcome.auth_ask["auth_requirement"]["service"] == ""
+
+    @pytest.mark.asyncio
     async def test_function_runtime_marker_is_an_ask(self, monkeypatch):
         _gateway(monkeypatch, {"errorCode": "credentials-missing", "message": "tool text"}, is_error=True)
         outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(), "token")

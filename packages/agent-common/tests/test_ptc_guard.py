@@ -921,3 +921,18 @@ def test_annotate_carries_a_nannos_need_credentials_error():
     annotated = annotate_need_credentials(NeedCredentialsError(nc), "github_get_me", "github")
     found = detect_need_credentials(str(annotated))
     assert (found.server, found.tool, found.reason.value) == ("github", "github_get_me", "not_connected")
+
+
+def test_annotate_names_the_upstream_tool_from_the_inner_tool_ref(monkeypatch):
+    from ringier_a2a_sdk.auth.need_credentials import detect_need_credentials
+
+    monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
+    monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
+    inner = StructuredTool.from_function(
+        func=lambda: "x", name="alloy-riad_getHealth", description="d", metadata={"tool_ref": "alloy-riad/getHealth"}
+    )
+    annotated = annotate_need_credentials(ToolException(_LITELLM_AUTH_ERROR), inner.name, "stale", inner)
+    nc = detect_need_credentials(str(annotated), tool="eval")
+    assert (nc.server, nc.tool) == ("alloy-riad", "getHealth")
+    assert nc.connect_url == "https://console.example/api/v1/connections/alloy-riad/authorize"

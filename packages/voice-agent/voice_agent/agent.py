@@ -31,6 +31,9 @@ import logging.handlers
 import os
 import pathlib
 import time
+from collections.abc import Iterable
+from datetime import timedelta
+from typing import Any
 
 from fastmcp import Client
 from google import genai
@@ -39,7 +42,7 @@ from ringier_a2a_sdk.utils.mcp_client import mcp_client
 from langsmith import trace, traceable
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
-from ringier_a2a_sdk.auth.need_credentials import detect_need_credentials
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, detect_need_credentials
 from ringier_a2a_sdk.tools import ToolRef, entry_matches, split_prefixed_name
 
 logger = logging.getLogger(__name__)
@@ -632,6 +635,23 @@ def resolve_tool_filter(entries: list[str], available: list[str]) -> tuple[set[s
     return selected, unknown
 
 
+def call_need_credentials(content: Any, listed_name: str, servers: Iterable[str]) -> NeedCredentials | None:
+    """The ``NeedCredentials`` a failed tool call amounts to, or None.
+
+    The call's ``(server, tool)`` is recovered from the gateway's listed name with the
+    servers the call's ``mcp_tools`` name, so a refusal that names no server (the LiteLLM
+    proxy's, the function runtime's) still gets a connect link and the upstream tool name.
+    A Gatana payload is read exactly as before: it names its own server, or none.
+    """
+    ref = split_prefixed_name(listed_name, servers)
+    server, tool = (ref.server, ref.tool) if ref is not None else (None, listed_name)
+    return (
+        detect_need_credentials(content, server=server, tool=tool, is_error=True, providers=("nannos",))
+        or detect_need_credentials(content, tool=listed_name, is_error=True, providers=("gatana",))
+        or detect_need_credentials(content, server=server, tool=tool, is_error=True, providers=("litellm",))
+    )
+
+
 def build_live_config(
     voice_name: str = VOICE_NAME,
     system_prompt: str | None = None,
@@ -910,6 +930,11 @@ class GeminiLiveAgent:
                 return_exceptions=True,
             )
 
+        # The servers the call's mcp_tools name: what a listed name's server is read against.
+        _filter_servers = {
+            ref.server for e in self.mcp_tool_filter or [] if (ref := ToolRef.try_parse(e)) is not None
+        }
+
         # Flag to ensure we only emit one mcp_auth_failed event (and thus
         # one SMS) per session, regardless of how many tools need credentials.
         # Wrapped in a list so closures can mutate it.
@@ -990,7 +1015,7 @@ class GeminiLiveAgent:
                     # Did the gateway answer need-credentials? Whatever its wire format
                     # (Gatana's errorCode payload, the LiteLLM proxy's upstream-auth error),
                     # the Nannos contract reads it (ADR-0018).
-                    need = detect_need_credentials(result.content, tool=_name, is_error=True)
+                    need = call_need_credentials(result.content, _name, _filter_servers)
                     if need is not None:
                         authorize_url = need.connect_url or ""
                         logger.warning(
