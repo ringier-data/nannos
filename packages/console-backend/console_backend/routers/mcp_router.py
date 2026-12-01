@@ -33,7 +33,7 @@ from ..services.mcp_tool_client import (
     ToolNotFound,
     call_tool,
     parse_envelope,
-    token_for,
+    prepare_call,
 )
 from ..services.tool_gateways import memoized_token_source, registry
 from ..utils.user_token import exchange_for_audience, get_user_subject_token
@@ -57,7 +57,9 @@ class MCPTool(BaseModel):
     description: str | None = None
     input_schema: dict | None = None  # JSON Schema for tool parameters
     output_schema: dict | None = None  # JSON Schema for tool output validation
-    server: str | None = Field(default=None, description="Server slug the tool belongs to ('console' for console tools).")
+    server: str | None = Field(
+        default=None, description="Server slug the tool belongs to ('console' for console tools)."
+    )
     tool: str | None = Field(default=None, description="The tool's own name on its server (for display).")
 
 
@@ -736,14 +738,16 @@ async def invoke_mcp_tool(
     # a gateway token, and vice versa; the gateway serving a key names its own audience.
     subject_token = await get_user_subject_token(request, user)
     try:
-        token = await token_for(tool_name, subject_token)
+        prepared = await prepare_call(tool_name, subject_token, user_id=user.id)
     except ValueError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
 
     try:
         # The same call the scheduler makes when it evaluates a watch, so the payload
         # previewed here is the one a condition will actually be evaluated against.
-        call = await call_tool(token, tool_name, body.arguments, timeout=30.0, user_ctx=user)
+        call = await call_tool(
+            prepared.token, tool_name, body.arguments, timeout=30.0, user_ctx=user, target=prepared.target
+        )
     except NeedCredentialsError as exc:
         # The user must connect the tool's server (Nannos-held, ADR-0018): shown as the
         # tool's own refusal would be, with the connect link, so the dialog needs nothing new.

@@ -308,6 +308,22 @@ class TestKeys:
         assert proxy.keys[access.api_key]["op"]["mcp_servers"] == [NO_MCP_SERVERS]
 
     @pytest.mark.asyncio
+    async def test_servers_for_user_reads_the_grant_without_minting(
+        self, service, proxy, pg_session, test_admin_user_db, alice
+    ):
+        # Which gateway serves a server for a user with no token at hand (the pre-flight
+        # next to Gatana): the servers the key would be handed out with, no key involved.
+        gid = await _group(pg_session, "g", [alice])
+        await service.put_grant(pg_session, test_admin_user_db, gid, "beta-tools", None)
+        await service.put_grant(pg_session, test_admin_user_db, gid, "not-served", None)
+        await pg_session.commit()
+        assert await service.servers_for_user(alice.id) == ("beta-tools",)
+        assert not proxy.of("generate") and not proxy.of("update")
+        proxy.fail.add("served")
+        with pytest.raises(LiteLLMKeyError):
+            await service.servers_for_user(alice.id)
+
+    @pytest.mark.asyncio
     async def test_inactive_users_get_no_key(self, service, pg_session):
         suspended = await _add_user(pg_session, "sus", status="suspended")
         with pytest.raises(Exception) as err:

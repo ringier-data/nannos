@@ -256,6 +256,21 @@ class ToolAccessService:
                 await self._keys.set_projected(db, row["id"], projection.digest)
         return LiteLLMKeyResponse(api_key=key, servers=projection.servers, cache_seconds=self._cache_seconds)
 
+    async def servers_for_user(self, user_id: str) -> tuple[str, ...]:
+        """The LiteLLM servers (slugs) ``user_id`` may reach: their grant as the proxy serves
+        it, exactly the ``servers`` their key is handed out with, but read without minting or
+        re-projecting a key. For console-backend's callers that hold no token for the user
+        (the scheduled-job pre-flight), deciding which gateway serves a server."""
+        if not self.enabled:
+            return ()
+        async with self._session() as db:
+            union = await self._grants.union_for_user(db, user_id)
+        try:
+            projection = await self._projection(union)
+        except ToolAccessError as e:
+            raise LiteLLMKeyError(str(e)) from None
+        return tuple(projection.servers)
+
     async def access_by_sub(self, sub: str) -> LiteLLMUserAccess:
         """:meth:`access_for` in a session of its own, for console-backend's own tool calls
         (watch checks, the console's tool listing), whose user is named by a validated token."""

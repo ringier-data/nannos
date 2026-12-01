@@ -245,7 +245,7 @@ class TestRoutingByKey:
             '[{"slug": "host", "url": "http://host/mcp", "headers": {"X-Api-Key": "static"}}]',
         )
         client = _reply(monkeypatch, {"result": {"content": []}})
-        assert await tc.token_for("host/get_thing", "subject") == ""
+        assert (await tc.prepare_call("host/get_thing", "subject")).token == ""
         await call_tool("", "host/get_thing")
         assert client.post.await_args.args[0] == "http://host/mcp"
         headers = client.post.await_args.kwargs["headers"]

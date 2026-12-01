@@ -538,6 +538,7 @@ def fresh_process_wide_clients():
         client.reset()
     mcp_tool_client.set_upstream_credentials(None)
     tool_gateways.set_litellm_key_source(None)
+    tool_gateways.set_litellm_user_servers(None)
 
 
 @pytest.fixture(autouse=True)

@@ -13,7 +13,8 @@ so a scheduled job is checked up front instead of failing (or parking) on its fi
 A job's tools are its watch's ``check_tool`` and its sub-agent's ``mcp_tools``. Only
 servers whose gateway entry gives them the ``nannos`` holder AND that are registered (and
 enabled) as connection servers count: Nannos holds no login for anything else. An expired
-connection is not connected.
+connection is not connected. Which gateway serves a server can depend on the user (Gatana
+next to LiteLLM); it is then asked for the job's subscriber (``tool_gateways.ServerOwners``).
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import config
 from ..repositories.connection_repository import UserConnectionRepository
 from .connection_service import ConnectionService
+from .tool_gateways import ServerOwners, ToolRoutingError
+from .tool_gateways import owners as default_owners
 from .tool_gateways import registry as default_registry
 
 logger = logging.getLogger(__name__)
@@ -62,9 +65,11 @@ class ConnectionPreflight:
         *,
         connection_repo: UserConnectionRepository | None = None,
         registry: Callable[[], GatewayRegistry] = default_registry,
+        owners: ServerOwners = default_owners,
     ) -> None:
         self._connections = connection_repo or UserConnectionRepository()
         self._registry = registry
+        self._owners = owners
 
     def enabled(self) -> bool:
         """Whether anything can be Nannos-held here at all; otherwise every check is free."""
@@ -75,8 +80,19 @@ class ConnectionPreflight:
         except ValueError:  # a misconfigured TOOL_GATEWAYS is refused loudly elsewhere
             return False
 
-    def _nannos_held(self, server: str) -> bool:
-        return self._registry().connections_holder_for(server) == HOLDER_NANNOS
+    async def _nannos_held(self, server: str, user_id: str) -> bool:
+        gateway = self._registry().gateway_for(server)
+        if gateway is None:
+            try:
+                gateway = await self._owners.gateway_for(server, user_id=user_id)
+            except ToolRoutingError as e:
+                # Registered as a Nannos-held server and nobody can say otherwise right now:
+                # the job needs the connection (a connected user is never refused for it).
+                logger.warning(
+                    "Pre-flight cannot place %s for user %s (%s); treating it as Nannos-held", server, user_id, e
+                )
+                return True
+        return gateway is not None and gateway.connections_holder_for(server) == HOLDER_NANNOS
 
     async def missing(self, db: AsyncSession, user_id: str, tools: Iterable[str | None]) -> list[str]:
         """The Nannos-held servers ``tools`` use that ``user_id`` has not connected
@@ -85,7 +101,7 @@ class ConnectionPreflight:
         if not entries or not self.enabled():
             return []
         rows = await self._connections.list_for_user(db, user_id)
-        registered = {row["server"]: row["state"] for row in rows if self._nannos_held(row["server"])}
+        registered = {row["server"]: row["state"] for row in rows if await self._nannos_held(row["server"], user_id)}
         if not registered:
             return []
         needed: set[str] = set()

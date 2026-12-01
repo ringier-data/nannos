@@ -13,7 +13,8 @@ import pytest
 
 from console_backend.models.scheduled_job import JobType, ScheduledJob, ScheduleKind
 from console_backend.models.scheduled_job import ConditionEvaluation
-from console_backend.services.mcp_tool_client import GatewayError, ToolCallResult
+from console_backend.services.mcp_tool_client import GatewayError, PreparedCall, ToolCallResult
+from console_backend.services.tool_gateways import ToolTarget
 from console_backend.services.watch_evaluator import WatchEvaluator
 
 NOW = datetime.now(timezone.utc)
@@ -41,10 +42,13 @@ def _job(**overrides) -> ScheduledJob:
     return ScheduledJob(**fields)
 
 
+_PREPARED = PreparedCall(target=ToolTarget(gateway=None, server=None, call_name="x"), token="gw-token")
+
+
 def _gateway(monkeypatch, result: dict, *, is_error: bool = False):
     monkeypatch.setattr(
-        "console_backend.services.watch_evaluator.token_for",
-        AsyncMock(return_value="gw-token"),
+        "console_backend.services.watch_evaluator.prepare_call",
+        AsyncMock(return_value=_PREPARED),
     )
     monkeypatch.setattr(
         "console_backend.services.watch_evaluator.call_tool",
@@ -189,8 +193,8 @@ class TestFailuresAreNotQuietOutcomes:
     @pytest.mark.asyncio
     async def test_an_unreachable_gateway_is_an_error(self, monkeypatch):
         monkeypatch.setattr(
-            "console_backend.services.watch_evaluator.token_for",
-            AsyncMock(return_value="gw-token"),
+            "console_backend.services.watch_evaluator.prepare_call",
+            AsyncMock(return_value=_PREPARED),
         )
         monkeypatch.setattr(
             "console_backend.services.watch_evaluator.call_tool",
@@ -203,7 +207,7 @@ class TestFailuresAreNotQuietOutcomes:
     @pytest.mark.asyncio
     async def test_a_refused_token_exchange_is_an_error(self, monkeypatch):
         monkeypatch.setattr(
-            "console_backend.services.watch_evaluator.token_for",
+            "console_backend.services.watch_evaluator.prepare_call",
             AsyncMock(side_effect=ValueError("Failed to exchange token")),
         )
         outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(), "tok")
@@ -245,7 +249,7 @@ class TestFailuresAreNotQuietOutcomes:
         # Nothing was decided, so there is nothing to explain — distinct from a decision
         # that came out false.
         monkeypatch.setattr(
-            "console_backend.services.watch_evaluator.token_for",
+            "console_backend.services.watch_evaluator.prepare_call",
             AsyncMock(side_effect=ValueError("exchange refused")),
         )
         outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(), "tok")
@@ -416,8 +420,8 @@ class TestDynamicCheckArgs:
         # Calling with half-built arguments would produce a payload the condition then
         # judges as if it were real.
         monkeypatch.setattr(
-            "console_backend.services.watch_evaluator.token_for",
-            AsyncMock(return_value="gw-token"),
+            "console_backend.services.watch_evaluator.prepare_call",
+            AsyncMock(return_value=_PREPARED),
         )
         call_tool = AsyncMock()
         monkeypatch.setattr("console_backend.services.watch_evaluator.call_tool", call_tool)

@@ -152,6 +152,16 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   answered by the connections service in process (audited with console-backend's client id
   as the caller), installed with `mcp_tool_client.set_upstream_credentials`. `user_ctx` is
   the user (or user id) the call runs as: the watch's subscriber, the invoking user.
+- **Which gateway serves a key, in console-backend** (`tool_gateways.ServerOwners`). Configuration
+  places a server when a gateway names it statically or only one gateway lists dynamically. With
+  two dynamic gateways (Gatana next to LiteLLM, the mixed mode servers migrate through) it is asked
+  per user, the way the agents ask: with the user's token (a watch check, the console's tool
+  invoke, `mcp_tool_client.prepare_call`) every gateway is listed for the user, LiteLLM's listing
+  being the user's key listing, and a slug two gateways serve is refused; without one (the
+  scheduled-job pre-flight, `InProcessConnectionsProvider`) LiteLLM is asked in process which
+  servers the user may reach (`ToolAccessService.servers_for_user`: the key's `servers`, no key
+  minted), and the rest belong to the other gateway. Answers are cached per user for
+  `min(LITELLM_KEY_CACHE_SECONDS, 60)` s; a listing with a failed gateway is not cached.
 - **Retry** (`ringier_a2a_sdk.tools.upstream_retry.call_with_upstream_retry`). A call that
   carried a Nannos-held credential and was rejected — the function runtime's
   `credentials-rejected`, LiteLLM's `upstream authentication required (HTTP 401)` on an

@@ -77,7 +77,7 @@ from .services.mcp_gateway_server_access_service import McpGatewayServerAccessSe
 from .services.litellm_key_client import LiteLLMKeyClient
 from .services.sub_agent_service import SubAgentService
 from .services.tool_access_service import ToolAccessService
-from .services.tool_gateways import LocalLiteLLMKeySource, set_litellm_key_source
+from .services.tool_gateways import LocalLiteLLMKeySource, set_litellm_key_source, set_litellm_user_servers
 from .services.tool_risk_service import ToolRiskService
 from .services.usage_service import UsageService
 from .services.voice_session_service import VoiceSessionService
@@ -465,6 +465,9 @@ async def initialize_services(app: "FastAPI") -> None:
                 cache_seconds=config.mcp_gateway.litellm_key_cache_seconds,
             )
         )
+        # Gatana next to LiteLLM: which gateway serves a server for a user with no token at
+        # hand (the scheduled-job pre-flight) is answered here, in process.
+        set_litellm_user_servers(app.state.tool_access_service.servers_for_user)
 
     # The MCP front door for outside chat clients (ADR-0018 point 9): per-client profiles
     # (routers/admin_front_door_router.py) and the calls (routers/front_door_mcp.py).

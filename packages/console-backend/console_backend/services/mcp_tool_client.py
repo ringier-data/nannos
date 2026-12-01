@@ -58,8 +58,18 @@ def _console_mcp_url() -> str:
     return f"http://127.0.0.1:{port}/mcp/"
 
 
-async def token_for(tool_name: str, user_access_token: str) -> str:
-    """Mint the credential the server hosting `tool_name` will accept.
+@dataclass(frozen=True, slots=True)
+class PreparedCall:
+    """Where a stored tool name is called for one user, and the credential to call it with."""
+
+    target: ToolTarget
+    #: The token the server hosting the tool accepts ("" for a gateway that identifies
+    #: no user, such as a direct server with static headers).
+    token: str
+
+
+async def prepare_call(tool_name: str, user_access_token: str, *, user_id: str | None = None) -> PreparedCall:
+    """Route `tool_name` for the user and mint the credential its server accepts.
 
     Each audience validates its own: the gateway rejects a token minted for this backend
     and vice versa, so which server a tool lives on decides which exchange to perform. For
@@ -67,25 +77,36 @@ async def token_for(tool_name: str, user_access_token: str) -> str:
     that identifies no user (a direct server's static headers) asks for none, and the
     credential is then empty.
 
+    Which gateway serves a key can depend on the user (Gatana next to LiteLLM): the
+    gateways are then listed as the user, with tokens exchanged from the same subject
+    token, and the answer cached per ``user_id`` (``tool_gateways.ServerOwners``).
+
     Raises:
         ValueError: the exchange was refused, or no gateway serves the tool.
     """
+    exchanged: dict[str, str] = {}
+
+    async def source(audience: str) -> str:
+        if audience not in exchanged:
+            exchanged[audience] = await exchange_for_audience(user_access_token, audience)
+        return exchanged[audience]
+
     try:
-        target = resolve_tool(tool_name)
+        target = await resolve_tool(tool_name, user_id=user_id, token_for=source)
     except ToolRoutingError as exc:
         raise ValueError(str(exc)) from exc
     if target.is_console:
-        return await exchange_for_audience(user_access_token, config.oidc.client_id)
+        return PreparedCall(target=target, token=await source(config.oidc.client_id))
     minted: list[str] = []
 
-    async def source(audience: str) -> str:
-        token = await exchange_for_audience(user_access_token, audience)
+    async def identity(audience: str) -> str:
+        token = await source(audience)
         minted.append(token)
         return token
 
     assert target.gateway is not None
-    await target.gateway.auth_headers(target.server, source)
-    return minted[-1] if minted else ""
+    await target.gateway.auth_headers(target.server, identity)
+    return PreparedCall(target=target, token=minted[-1] if minted else "")
 
 
 async def _headers_for(target: ToolTarget, token: str) -> tuple[str, dict[str, str]]:
@@ -283,12 +304,15 @@ async def call_tool(
     *,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     user_ctx: Any = None,
+    target: ToolTarget | None = None,
 ) -> ToolCallResult:
     """Call one MCP tool and return its response.
 
     The server is chosen from the tool's stored name — console tools are served here, a
     `"<server>/<tool>"` key by the gateway serving that server (see
-    `services/tool_gateways.py`) — and `token` must come from `token_for`.
+    `services/tool_gateways.py`) — and `token` must come from `prepare_call`, whose
+    `target` is passed on. Without a `target` the name is routed again for `user_ctx`
+    without listing (enough wherever one gateway lists dynamically).
 
     `user_ctx` is the user the call runs as (a `User` or a user id). With it, a server
     whose logins Nannos holds is called with the user's upstream token, refreshed and
@@ -300,10 +324,11 @@ async def call_tool(
         GatewayTimeout: the tool did not answer within `timeout`.
         GatewayError: the server was unreachable or errored.
     """
-    try:
-        target = resolve_tool(tool_name)
-    except ToolRoutingError as exc:
-        raise ToolNotFound(str(exc)) from exc
+    if target is None:
+        try:
+            target = await resolve_tool(tool_name, user_id=_user_id_of(user_ctx))
+        except ToolRoutingError as exc:
+            raise ToolNotFound(str(exc)) from exc
     url, auth = await _headers_for(target, token)
     body = {
         "jsonrpc": "2.0",
@@ -368,6 +393,14 @@ async def call_tool(
         elapsed_ms=elapsed_ms,
         is_error=bool(rpc_result.get("isError")),
     )
+
+
+def _user_id_of(user_ctx: Any) -> str | None:
+    """The user id a call's ``user_ctx`` names (a ``User`` or the id itself)."""
+    if isinstance(user_ctx, str):
+        return user_ctx or None
+    user_id = getattr(user_ctx, "id", None)
+    return user_id if isinstance(user_id, str) and user_id else None
 
 
 def _rpc_outcome(data: dict[str, Any]) -> tuple[Any, bool]:

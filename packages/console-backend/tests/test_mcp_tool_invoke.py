@@ -14,7 +14,8 @@ from fastapi import HTTPException
 
 from console_backend.routers import mcp_router
 from console_backend.routers.mcp_router import MCPToolInvokeRequest, invoke_mcp_tool
-from console_backend.services.mcp_tool_client import GatewayError, GatewayTimeout, ToolCallResult
+from console_backend.services.mcp_tool_client import GatewayError, GatewayTimeout, PreparedCall, ToolCallResult
+from console_backend.services.tool_gateways import ToolTarget
 
 @pytest.fixture
 def user():
@@ -42,7 +43,11 @@ def _describes_a_read(monkeypatch, value: bool) -> None:
 def _gateway(monkeypatch, result: dict, *, is_error: bool = False) -> AsyncMock:
     """Stub token resolution and the tool call at the client boundary."""
     monkeypatch.setattr(mcp_router, "get_user_subject_token", AsyncMock(return_value="subject"))
-    monkeypatch.setattr(mcp_router, "token_for", AsyncMock(return_value="tok"))
+    monkeypatch.setattr(
+        mcp_router,
+        "prepare_call",
+        AsyncMock(return_value=PreparedCall(target=ToolTarget(gateway=None, server=None, call_name="x"), token="tok")),
+    )
     stub = AsyncMock(return_value=ToolCallResult(result=result, elapsed_ms=7, is_error=is_error))
     monkeypatch.setattr(mcp_router, "call_tool", stub)
     return stub

@@ -49,7 +49,7 @@ from ..config import config
 from ..models.scheduled_job import ConditionEvaluation, ScheduledJob
 from ..repositories.model_defaults_repository import ModelDefaultsRepository
 from ..services.llm_gateway import gateway_chat_json
-from ..services.mcp_tool_client import GatewayError, call_tool, token_for
+from ..services.mcp_tool_client import GatewayError, call_tool, prepare_call
 from ..utils.timezones import resolve_timezone
 
 logger = logging.getLogger(__name__)
@@ -249,7 +249,7 @@ class WatchEvaluator:
         """
         tool_name = job.check_tool or ""
         try:
-            token = await token_for(tool_name, access_token)
+            prepared = await prepare_call(tool_name, access_token, user_id=job.user_id)
         except ValueError as exc:
             return WatchOutcome(condition_met=False, error=str(exc))
 
@@ -274,7 +274,7 @@ class WatchEvaluator:
             # As the subscriber: a server whose logins Nannos holds is called with their
             # upstream token (ADR-0018 point 4). Without it a watch on such a server parked
             # ``not_connected``, was released on connect and parked again on the next poll.
-            call = await call_tool(token, tool_name, check_args, user_ctx=job.user_id)
+            call = await call_tool(prepared.token, tool_name, check_args, user_ctx=job.user_id, target=prepared.target)
         except NeedCredentialsError as exc:
             # Not connected, expired, or rejected even after one refresh: the subscriber
             # must connect, so the run parks on it like any other sign-in ask.
@@ -424,10 +424,8 @@ class WatchEvaluator:
         )
         prompt = (
             "You are evaluating whether a condition is met, for a scheduling system. "
-            "Answer only with a JSON object: {\"condition_met\": true|false, \"reasoning\": \"…\"}.\n\n"
-            f"The current time is {now.isoformat()}"
-            + (f" ({job.timezone})" if job.timezone else "")
-            + ".\n\n"
+            'Answer only with a JSON object: {"condition_met": true|false, "reasoning": "…"}.\n\n'
+            f"The current time is {now.isoformat()}" + (f" ({job.timezone})" if job.timezone else "") + ".\n\n"
             f"Condition:\n{job.llm_condition}\n\n"
             + extracted_section
             + f"Full tool response:\n{json.dumps(check_result, indent=2, default=str)[:8000]}"

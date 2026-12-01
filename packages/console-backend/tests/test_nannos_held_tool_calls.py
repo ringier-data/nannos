@@ -25,7 +25,8 @@ from console_backend.config import config
 from console_backend.models.connection import ConnectionServerCreate
 from console_backend.models.scheduled_job import JobType, ScheduledJob, ScheduleKind
 from console_backend.services import mcp_tool_client
-from console_backend.services.mcp_tool_client import call_tool
+from console_backend.services.mcp_tool_client import PreparedCall, call_tool
+from console_backend.services.tool_gateways import resolve_tool
 from console_backend.services.upstream_credentials import InProcessConnectionsProvider
 from console_backend.services.watch_evaluator import WatchEvaluator
 from tests.test_connections import AS, CONSOLE, TOKENS, _add_user, _connect, _make_service
@@ -43,13 +44,14 @@ def nannos_held_github(monkeypatch):
     monkeypatch.setattr(config.mcp_gateway, "url", "")
     monkeypatch.setattr(config.mcp_gateway, "direct_servers", json.dumps([{"slug": "github", "url": TOOL_URL}]))
     monkeypatch.setattr(config.mcp_gateway, "gateways", '[{"name": "direct", "connections_holder": "nannos"}]')
-    monkeypatch.setattr("console_backend.services.watch_evaluator.token_for", _no_identity)
+    monkeypatch.setattr("console_backend.services.watch_evaluator.prepare_call", _no_identity)
     yield
     mcp_tool_client.set_upstream_credentials(None)
 
 
-async def _no_identity(tool_name: str, access_token: str) -> str:
-    return ""  # a direct server identifies no user
+async def _no_identity(tool_name: str, access_token: str, *, user_id: str | None = None) -> PreparedCall:
+    # A direct server identifies no user.
+    return PreparedCall(target=await resolve_tool(tool_name, user_id=user_id), token="")
 
 
 @pytest.fixture
@@ -301,5 +303,6 @@ class TestOnLiteLLM:
             return "console-token"
 
         monkeypatch.setattr(client, "exchange_for_audience", exchange)
-        assert await client.token_for("github/search_issues", "user-token") == "console-token"
+        prepared = await client.prepare_call("github/search_issues", "user-token")
+        assert prepared.token == "console-token" and prepared.target.gateway.name == "litellm"
         assert audiences == [config.oidc.client_id]

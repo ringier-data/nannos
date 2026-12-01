@@ -18,7 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 from console_backend.config import config
-from console_backend.services.mcp_tool_client import token_for
+from console_backend.services.mcp_tool_client import prepare_call
 from console_backend.utils import user_token
 from console_backend.utils.gatana_auth import get_gatana_token
 from console_backend.utils.user_token import get_user_subject_token
@@ -114,7 +114,7 @@ class TestTheAudienceFollowsTheTool:
     async def test_a_gateway_tool_gets_the_gateway_audience(self):
         spy, client_cls = _exchange_spy()
         with patch.object(user_token, "OidcOAuth2Client", client_cls):
-            await token_for("naonous/get_campaign", "subject")
+            await prepare_call("naonous/get_campaign", "subject")
         assert spy.await_args.kwargs["target_client_id"] == gateway_audience()
 
     @pytest.mark.asyncio
@@ -122,14 +122,14 @@ class TestTheAudienceFollowsTheTool:
         # A name migration 116 could not split keeps working, by name, on the gateway.
         spy, client_cls = _exchange_spy()
         with patch.object(user_token, "OidcOAuth2Client", client_cls):
-            await token_for("naonous_get_campaign", "subject")
+            await prepare_call("naonous_get_campaign", "subject")
         assert spy.await_args.kwargs["target_client_id"] == gateway_audience()
 
     @pytest.mark.asyncio
     async def test_a_scheduler_tool_is_this_backend_s_too(self):
         spy, client_cls = _exchange_spy()
         with patch.object(user_token, "OidcOAuth2Client", client_cls):
-            await token_for("scheduler_list_jobs", "subject")
+            await prepare_call("scheduler_list_jobs", "subject")
         assert spy.await_args.kwargs["target_client_id"] == console_audience()
 
     @pytest.mark.asyncio
@@ -138,5 +138,5 @@ class TestTheAudienceFollowsTheTool:
         # one blanket "exchange for gatana" could not stay.
         spy, client_cls = _exchange_spy()
         with patch.object(user_token, "OidcOAuth2Client", client_cls):
-            await token_for("console_list_mcp_servers", "subject")
+            await prepare_call("console_list_mcp_servers", "subject")
         assert spy.await_args.kwargs["target_client_id"] == console_audience()
