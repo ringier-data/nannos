@@ -757,6 +757,9 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
         # the BaseTool instances must come from the runtime context instead.
         self._expose_context_registry = expose_context_registry
         self._ptc_swap_lock = threading.Lock()
+        # Rendered ``tools.*`` body keyed by the rendered names (see ``_prepare_for_call``).
+        # Ours, not upstream's: langchain-quickjs 0.4 dropped its own ``_ptc_prompt_cache``.
+        self._ptc_prompt_cache: tuple[frozenset[str], str] | None = None
 
     @staticmethod
     def _basetool_only(request: Any) -> Any:
@@ -1034,12 +1037,12 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
             # the ``tools.*`` namespace.
             return self._base_prompt(ptc_attached=False) + _TOP_LEVEL_RETURN_RULE
         exposed = [t for t in self._ptc if isinstance(t, BaseTool) and t.name != self._tool_name]
-        # langchain-quickjs >= 0.3.7 keys REPLs by a private per-state slot id (written by
-        # its ``before_agent``), not by thread id. In ``mode="call"`` each ``eval`` installs
-        # ``_ptc_tools_by_slot[slot]`` on a fresh REPL, so the cache below is what counts.
+        # langchain-quickjs keys interpreters by a private per-state slot id (written by its
+        # ``before_agent``), not by thread id. Since 0.4 a slot is leased from a process-wide
+        # LRU per ``eval`` and the tools are bound at eval time from ``_ptc_tools_by_slot``
+        # (see ``_tools_for_eval``), so this cache is the only place the exposed set lives.
         slot_id = _quickjs_slot_of(getattr(request, "state", None))
         if slot_id is not None:
-            self._registry.get(slot_id).install_tools(exposed)
             self._ptc_tools_by_slot[slot_id] = tuple(exposed)
         render_set, discovery_note = self._render_partition(exposed)
         # Cache the rendered body by the set of *rendered* names (+ a discovery marker).
@@ -1050,6 +1053,19 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
             body = render_tools_namespace(render_set, tool_name=self._tool_name, discovery_note=discovery_note)
             self._ptc_prompt_cache = (cache_key, body)
         return self._base_prompt(ptc_attached=bool(exposed)) + _TOP_LEVEL_RETURN_RULE + self._ptc_prompt_cache[1]
+
+    def _tools_for_eval(self, slot_id: str) -> tuple[BaseTool, ...] | None:
+        """The tools to bind for one ``eval`` on ``slot_id``.
+
+        Upstream binds nothing unless the constructor's ``ptc`` is set; ours is usually
+        empty because the exposed set is computed per turn (``_ptc_prompt_and_hidden``)
+        and cached per slot. Before langchain-quickjs 0.4 a slot's REPL kept the bridges
+        ``_prepare_for_call`` installed on it; since 0.4 the slot is leased per ``eval``
+        and gets its tools only from here.
+        """
+        if not self._ptc_enabled and self._ptc is None:
+            return None
+        return self._ptc_tools_by_slot.get(slot_id, ())
 
     def _ptc_prompt_and_hidden(self, request: Any) -> tuple[str, set[str]]:
         """Build the PTC prompt and the set of tool names exposed this turn.

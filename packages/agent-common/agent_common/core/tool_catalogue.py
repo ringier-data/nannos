@@ -340,6 +340,11 @@ class LazyMcpTool(BaseTool):
                 callbacks=self._callbacks,
                 tool_interceptors=self._interceptors,
                 server_name=self.server_name,
+                # langchain-mcp-adapters >= 0.3 turns an MCP ``isError`` result into an
+                # error ToolMessage by default. Keep it raising ``ToolException``: inside a
+                # PTC ``eval`` a handled error comes back as a plain return value, which the
+                # auth-park and need-credentials detection there (ptc_guard) would not see.
+                handle_tool_errors=False,
             )
             self._delegate = cast(StructuredTool, delegate)
         return self._delegate

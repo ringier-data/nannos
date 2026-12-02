@@ -153,7 +153,10 @@ class McpToolResolver:
         it asks the provider for one — the only place discovery touches a token.
         """
         bearer = await self.token_provider.get(self.audience_for(server_name))
-        client = MultiServerMCPClient({server_name: self._connection(server_name, bearer=bearer)})
+        client = MultiServerMCPClient(
+            {server_name: self._connection(server_name, bearer=bearer)},
+            handle_tool_errors=False,  # see agent_common tool_catalogue: isError must raise ToolException
+        )
         catalogue = await fetch_catalogue(
             server_slug=server_name,
             url=self._urls[server_name],

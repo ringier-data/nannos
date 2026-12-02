@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 2
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -249,9 +249,9 @@ name = "aiologic"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "sniffio" },
-    { name = "typing-extensions" },
-    { name = "wrapt" },
+    { name = "sniffio", marker = "python_full_version < '3.13'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "wrapt", marker = "python_full_version < '3.13'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/53/a7/809482759f40079f4c4328c7318bf569ae25d457f5017aad30a1b9aafedc/aiologic-0.17.0.tar.gz", hash = "sha256:65aa058e858c94cd208badb188e7f00b54dcabb3ba85b34f794db98074d108b9", size = 251625, upload-time = "2026-06-14T12:24:35.367Z" }
 wheels = [
@@ -348,8 +348,8 @@ resolution-markers = [
     "python_full_version < '3.13'",
 ]
 dependencies = [
-    { name = "idna" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or python_full_version >= '3.15'" },
+    { name = "idna", marker = "python_full_version < '3.15'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/61/cc/a381afa6efea9f496eff839d4a6a1aed3bfafc7b3ab4b0d1b243a12573dd/anyio-4.14.2.tar.gz", hash = "sha256:cfa139f3ed1a23ee8f88a145ddb5ac7605b8bbfd8592baacd7ce3d8bb4313c7f", size = 260176, upload-time = "2026-07-12T20:29:07.082Z" }
 wheels = [
@@ -364,7 +364,7 @@ resolution-markers = [
     "python_full_version >= '3.15'",
 ]
 dependencies = [
-    { name = "idna" },
+    { name = "idna", marker = "python_full_version >= '3.15'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a1/98/7e457a3b014976887a050561955c0b76e1e7e2d6e27b78ecef2ef80518f2/anyio-4.16.0.tar.gz", hash = "sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb", size = 310971, upload-time = "2026-11-01T11:20:07.282Z" }
 wheels = [
@@ -1016,8 +1016,8 @@ name = "culsans"
 version = "0.11.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "aiologic" },
-    { name = "typing-extensions" },
+    { name = "aiologic", marker = "python_full_version < '3.13'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d9/e3/49afa1bc180e0d28008ec6bcdf82a4072d1c7a41032b5b759b60814ca4b0/culsans-0.11.0.tar.gz", hash = "sha256:0b43d0d05dce6106293d114c86e3fb4bfc63088cfe8ff08ed3fe36891447fe33", size = 107546, upload-time = "2025-12-31T23:15:38.196Z" }
 wheels = [
@@ -3368,20 +3368,20 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'langgraph'", specifier = ">=1.35.0" },
     { name = "boto3", marker = "extra == 'langgraph-google'", specifier = ">=1.35.0" },
     { name = "cryptography", specifier = ">=43.0.0" },
-    { name = "deepagents", extras = ["quickjs"], marker = "extra == 'langgraph'", specifier = ">=0.7.25,<0.8.0" },
-    { name = "deepagents", extras = ["quickjs"], marker = "extra == 'langgraph-google'", specifier = ">=0.7.25,<0.8.0" },
+    { name = "deepagents", extras = ["quickjs"], marker = "extra == 'langgraph'", specifier = ">=0.7.44,<0.8.0" },
+    { name = "deepagents", extras = ["quickjs"], marker = "extra == 'langgraph-google'", specifier = ">=0.7.44,<0.8.0" },
     { name = "google-auth", marker = "extra == 'google-embeddings'", specifier = ">=2.25.0" },
     { name = "google-genai", marker = "extra == 'google-embeddings'", specifier = ">=1.0.0" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "langchain", marker = "extra == 'langgraph'", specifier = ">=1.4.5" },
-    { name = "langchain", marker = "extra == 'langgraph-google'", specifier = ">=1.4.5" },
+    { name = "langchain", marker = "extra == 'langgraph'", specifier = ">=1.5.2" },
+    { name = "langchain", marker = "extra == 'langgraph-google'", specifier = ">=1.5.2" },
     { name = "langchain-aws", marker = "extra == 'langgraph'", specifier = ">=1.4.3" },
     { name = "langchain-core", marker = "extra == 'google-embeddings'", specifier = ">=0.3.0" },
     { name = "langchain-google-genai", marker = "extra == 'langgraph-google'", specifier = ">=0.1.0" },
-    { name = "langchain-mcp-adapters", marker = "extra == 'langgraph'", specifier = ">=0.0.6" },
-    { name = "langchain-mcp-adapters", marker = "extra == 'langgraph-google'", specifier = ">=0.0.6" },
-    { name = "langchain-quickjs", marker = "extra == 'langgraph'", specifier = ">=0.3.8,<0.4" },
-    { name = "langchain-quickjs", marker = "extra == 'langgraph-google'", specifier = ">=0.3.8,<0.4" },
+    { name = "langchain-mcp-adapters", marker = "extra == 'langgraph'", specifier = ">=0.3.2,<0.4" },
+    { name = "langchain-mcp-adapters", marker = "extra == 'langgraph-google'", specifier = ">=0.3.2,<0.4" },
+    { name = "langchain-quickjs", marker = "extra == 'langgraph'", specifier = ">=0.4.0,<0.5" },
+    { name = "langchain-quickjs", marker = "extra == 'langgraph-google'", specifier = ">=0.4.0,<0.5" },
     { name = "langgraph", marker = "extra == 'langgraph'", specifier = ">=1.1.0" },
     { name = "langgraph", marker = "extra == 'langgraph-google'", specifier = ">=1.1.0" },
     { name = "langgraph-checkpoint-aws", marker = "extra == 'langgraph'", specifier = ">=0.1.4" },
@@ -3399,11 +3399,11 @@ provides-extras = ["langgraph", "langgraph-google", "google-embeddings"]
 [package.metadata.requires-dev]
 dev = [
     { name = "boto3", specifier = ">=1.35.0" },
-    { name = "deepagents", extras = ["quickjs"], specifier = ">=0.7.25,<0.8.0" },
-    { name = "langchain", specifier = ">=1.4.5" },
+    { name = "deepagents", extras = ["quickjs"], specifier = ">=0.7.44,<0.8.0" },
+    { name = "langchain", specifier = ">=1.5.2" },
     { name = "langchain-aws", specifier = ">=1.4.3" },
-    { name = "langchain-mcp-adapters", specifier = ">=0.0.6" },
-    { name = "langchain-quickjs", specifier = ">=0.3.8,<0.4" },
+    { name = "langchain-mcp-adapters", specifier = ">=0.3.2,<0.4" },
+    { name = "langchain-quickjs", specifier = ">=0.4.0,<0.5" },
     { name = "langgraph", specifier = ">=1.1.0" },
     { name = "langgraph-checkpoint-aws", specifier = ">=0.1.4" },
     { name = "opentelemetry-sdk", specifier = ">=1.27.0" },
