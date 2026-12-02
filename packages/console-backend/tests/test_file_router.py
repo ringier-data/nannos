@@ -1,12 +1,11 @@
 """Unit tests for file router - upload and URL regeneration endpoints."""
 
-import uuid
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from console_backend.models.user import User
+from console_backend.services.file_storage_service import UploadedFile
 
 
 @pytest.mark.asyncio
@@ -156,41 +155,33 @@ class TestFileRouter:
         assert all("X-Amz-Expires" in f["url"] for f in data["files"])
 
 
-def _stored(conversation_id: str) -> SimpleNamespace:
-    key = f"uploads/u/{conversation_id}/a.txt"
-    return SimpleNamespace(
-        id="f1", bucket="b", key=key, name="a.txt", mime_type="text/plain", size=3, download_uri="https://dl"
+def _stored(conversation_id: str) -> UploadedFile:
+    return UploadedFile(
+        id="f1",
+        bucket="b",
+        key=f"uploads/u/{conversation_id}/a.txt",
+        name="a.txt",
+        mime_type="text/plain",
+        size=3,
+        uri="https://dl",
+        download_uri="https://dl",
     )
 
 
 @pytest.mark.asyncio
 class TestUpload:
-    """``POST /api/v1/files/upload``: an upload without a conversation id starts one."""
+    """``POST /api/v1/files/upload``: the files belong to the conversation the caller names."""
 
     @pytest.fixture
-    def services(self, app, monkeypatch):
-        conversations = MagicMock()
-        conversations.get_or_create_conversation = AsyncMock()
+    def storage(self, client_with_db, app, monkeypatch):
+        # After client_with_db: the app's startup assigns file_storage_service, which would
+        # replace a mock set earlier.
         storage = MagicMock()
         storage.upload_file = AsyncMock(side_effect=lambda _f, user_id, conversation_id: _stored(conversation_id))
-        monkeypatch.setattr(app.state, "conversation_service", conversations, raising=False)
-        monkeypatch.setattr(app.state, "file_storage_service", storage, raising=False)
-        return SimpleNamespace(conversations=conversations, storage=storage)
+        monkeypatch.setattr(app.state, "file_storage_service", storage)
+        return storage
 
-    async def test_without_a_conversation_id_one_is_created_for_the_user(
-        self, aws_mock, client_with_db, test_user: User, services
-    ):
-        # This path raised NameError (uuid4, conversation_service were never imported) → 500.
-        response = await client_with_db.post("/api/v1/files/upload", files={"files": ("a.txt", b"abc", "text/plain")})
-
-        assert response.status_code == 200, response.text
-        created = services.conversations.get_or_create_conversation.await_args.kwargs
-        assert created["user_id"] == test_user.id
-        assert str(uuid.UUID(created["conversation_id"])) == created["conversation_id"]
-        # The files are stored under the conversation that was just created.
-        assert services.storage.upload_file.await_args.kwargs["conversation_id"] == created["conversation_id"]
-
-    async def test_with_a_conversation_id_none_is_created(self, aws_mock, client_with_db, services):
+    async def test_files_are_stored_under_the_given_conversation(self, client_with_db, storage):
         response = await client_with_db.post(
             "/api/v1/files/upload",
             data={"conversation_id": "conv-1"},
@@ -198,13 +189,16 @@ class TestUpload:
         )
 
         assert response.status_code == 200, response.text
-        services.conversations.get_or_create_conversation.assert_not_awaited()
-        assert services.storage.upload_file.await_args.kwargs["conversation_id"] == "conv-1"
+        assert storage.upload_file.await_args.kwargs["conversation_id"] == "conv-1"
+        assert response.json()["files"][0]["key"] == "uploads/u/conv-1/a.txt"
 
-    async def test_a_failed_conversation_create_is_a_500_and_stores_nothing(self, aws_mock, client_with_db, services):
-        services.conversations.get_or_create_conversation.side_effect = RuntimeError("db down")
+    @pytest.mark.parametrize("form", [{}, {"conversation_id": ""}], ids=["missing", "empty"])
+    async def test_a_conversation_id_is_required(self, client_with_db, storage, form):
+        # Without one this used to hit undefined names (500). Creating a conversation here
+        # instead would leave one the caller cannot learn about: the response has no id.
+        response = await client_with_db.post(
+            "/api/v1/files/upload", data=form, files={"files": ("a.txt", b"abc", "text/plain")}
+        )
 
-        response = await client_with_db.post("/api/v1/files/upload", files={"files": ("a.txt", b"abc", "text/plain")})
-
-        assert response.status_code == 500
-        services.storage.upload_file.assert_not_awaited()
+        assert response.status_code == 422
+        storage.upload_file.assert_not_awaited()

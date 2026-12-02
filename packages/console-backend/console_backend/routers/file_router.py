@@ -3,7 +3,6 @@
 import json
 import os
 from typing import Annotated
-from uuid import uuid4
 
 from console_backend.dependencies import require_auth, require_auth_or_bearer_token
 from console_backend.models.user import User
@@ -53,7 +52,7 @@ class RegeneratedFileResponse(BaseModel):
 async def upload_files(
     request: Request,
     files: Annotated[list[UploadFile], File(...)],
-    conversation_id: Annotated[str | None, Form()] = None,
+    conversation_id: Annotated[str, Form(min_length=1)],
     # Bearer accepted: the embed SDK (ADR-0004) uploads chat attachments
     # cross-origin with the user's access token — no console session cookie exists.
     user: User = Depends(require_auth_or_bearer_token),
@@ -61,7 +60,9 @@ async def upload_files(
     """Upload one or more files (including audio recordings) for a chat message.
 
     Args:
-        conversation_id: Optional conversation ID. If not provided, a new conversation will be created.
+        conversation_id: The conversation the files belong to; the client mints it (the first
+            message on it creates the conversation). Required: a conversation created here could
+            not be returned to the caller, and would lack the fields only the first message sets.
         files: List of files to upload
         user: Authenticated user
 
@@ -73,17 +74,6 @@ async def upload_files(
 
     if not files:
         raise HTTPException(status_code=400, detail="At least one file must be provided")
-
-    # Create a new conversation if conversation_id is not provided
-    if not conversation_id:
-        conversation_id = str(uuid4())
-        try:
-            await request.app.state.conversation_service.get_or_create_conversation(
-                conversation_id=conversation_id,
-                user_id=user.id,
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Failed to create conversation: {str(exc)}") from exc
 
     storage: FileStorageService | None = getattr(request.app.state, "file_storage_service", None)
     if storage is None:
