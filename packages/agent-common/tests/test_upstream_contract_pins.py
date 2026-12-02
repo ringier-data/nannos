@@ -190,22 +190,24 @@ async def test_an_mcp_is_error_result_raises_only_when_asked():
 
 
 @pytest.mark.asyncio
-async def test_catalogue_tools_keep_mcp_errors_raising():
-    from unittest.mock import Mock, patch
+async def test_catalogue_tools_raise_on_an_mcp_is_error_result():
+    """Catalogue tools must raise ``ToolException`` on ``isError`` (see
+    test_an_mcp_is_error_result_raises_only_when_asked for why). ``LazyMcpTool`` builds its
+    adapter tool lazily and awaits its coroutine directly, so pin the outcome end to end."""
+    from contextlib import asynccontextmanager
+    from unittest.mock import patch
+
+    from langchain_core.tools import ToolException
 
     from agent_common.core.tool_catalogue import build_lazy_tools, build_server_catalogue, make_catalogue_tool
 
-    seen: dict[str, Any] = {}
+    class _Session(_ErroringSession):
+        async def initialize(self):
+            return None
 
-    def fake_convert(_session, _tool, **kwargs):
-        seen.update(kwargs)
-        delegate = Mock()
-
-        async def _coroutine(runtime=None, **_arguments):
-            return ("ok", None)
-
-        delegate.coroutine = _coroutine
-        return delegate
+    @asynccontextmanager
+    async def fake_create_session(*_args, **_kwargs):
+        yield _Session()
 
     catalogue = build_server_catalogue(
         "srv",
@@ -213,10 +215,12 @@ async def test_catalogue_tools_keep_mcp_errors_raising():
         source="mcp",
     )
     (tool,) = build_lazy_tools(catalogue, connection={"transport": "streamable_http", "url": "http://x"})
-    with patch("langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool", side_effect=fake_convert):
-        await tool.ainvoke({})
-
-    assert seen["handle_tool_errors"] is False
+    with patch("langchain_mcp_adapters.tools.create_session", fake_create_session):
+        with pytest.raises(ToolException, match="needs credentials"):
+            await tool.ainvoke({})
+        # The path the orchestrator's and DynamicLocalAgentRunnable's wrappers take.
+        with pytest.raises(ToolException, match="needs credentials"):
+            await tool.coroutine()
 
 
 def test_per_turn_ptc_tools_reach_eval_without_constructor_tools():
