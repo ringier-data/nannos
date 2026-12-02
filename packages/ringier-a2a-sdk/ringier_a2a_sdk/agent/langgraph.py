@@ -446,11 +446,7 @@ class LangGraphAgent(BaseAgent):
 
             connections: dict[str, StreamableHttpConnection] = await self._get_mcp_connections()
             callbacks: Callbacks = Callbacks(on_progress=on_mcp_progress)
-            # isError results raise ToolException (adapters < 0.3 behaviour); the auth and
-            # retry middleware classify on the exception, not on an error ToolMessage.
-            self._mcp_client = MultiServerMCPClient(  # type: ignore
-                connections=connections, callbacks=callbacks, handle_tool_errors=False
-            )
+            self._mcp_client = MultiServerMCPClient(connections=connections, callbacks=callbacks)  # type: ignore
 
             # Track MCP servers for refresh detection
             await self._extract_mcp_server_info()
@@ -537,6 +533,9 @@ class LangGraphAgent(BaseAgent):
                     tool_interceptors=interceptors,
                     server_name=server_name,
                     callbacks=callbacks,
+                    # adapters >= 0.3 default to True, which turns an MCP ``isError`` result into an
+                    # error ToolMessage. These tools run through ``BaseTool.arun``, where the flag is
+                    # applied, and the auth and retry middleware classify on the raised ToolException.
                     handle_tool_errors=False,
                 )
                 if attempt > 0:

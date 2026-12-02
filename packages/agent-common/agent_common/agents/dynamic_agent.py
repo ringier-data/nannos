@@ -890,7 +890,6 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                 client = MultiServerMCPClient(
                     connections=connections,
                     callbacks=Callbacks(on_progress=on_mcp_progress),
-                    handle_tool_errors=False,  # see tool_catalogue: isError must raise ToolException
                 )
 
                 tools = await self._resolve_catalogue_tools(client, connections, mcp_tool_names)
@@ -1215,7 +1214,6 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             client = MultiServerMCPClient(
                 connections=connections,
                 callbacks=Callbacks(on_progress=on_mcp_progress),
-                handle_tool_errors=False,  # see tool_catalogue: isError must raise ToolException
             )
 
             tools = await self._resolve_catalogue_tools(client, connections, missing)

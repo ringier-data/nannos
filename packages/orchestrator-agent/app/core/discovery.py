@@ -550,7 +550,6 @@ class ToolDiscoveryService:
             client = MultiServerMCPClient(
                 connections=connections,
                 callbacks=Callbacks(on_progress=on_mcp_progress),
-                handle_tool_errors=False,  # see agent_common tool_catalogue: isError must raise ToolException
             )
             # Per-call interceptors for the tools: a fresh bearer for the server's audience, then
             # x-nannos-context (conversation_id, …) on console tool calls so console-backend tools
