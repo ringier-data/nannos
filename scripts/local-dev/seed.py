@@ -79,6 +79,19 @@ def _cookie(slot: int, stack: dict) -> tuple[str, str]:
     if explicit:
         return name, explicit
     database = stack["databases"]["console"]
+    # Local dev makes every user an administrator (migrate.sh), but only users that exist when
+    # the migration step runs: whoever signs in to a fresh slot afterwards would not be one
+    # until the next restart. Apply the same local rule here first.
+    subprocess.run(
+        [
+            "docker", "exec", "-i", PG_CONSOLE, "psql", "-U", "postgres", "-d", database, "-Atc",
+            "UPDATE users SET is_administrator = true WHERE is_administrator = false AND deleted_at IS NULL",
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
     query = (
         "SELECT s.session_id FROM sessions s JOIN users u ON u.id = s.user_id "
         "WHERE s.expires_at > NOW() AND u.is_administrator AND u.deleted_at IS NULL "

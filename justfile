@@ -1262,16 +1262,19 @@ db-reset *ARGS:
 # Sign in to the stack's console once first; idempotent; --slot N. What it seeds: the connection
 # server, tool grants and front-door profile the stack's providers need.
 # Seed the stack for its providers through the console API
+[positional-arguments]
 seed *ARGS:
-  uv run --project packages/console-backend --quiet python scripts/local-dev/seed.py seed {{ARGS}}
+  uv run --project packages/console-backend --quiet python scripts/local-dev/seed.py seed "$@"
 
 # Call the console API as the stack's signed-in administrator: just api GET /api/v1/connections
+[positional-arguments]
 api *ARGS:
-  uv run --project packages/console-backend --quiet python scripts/local-dev/seed.py api {{ARGS}}
+  uv run --project packages/console-backend --quiet python scripts/local-dev/seed.py api "$@"
 
 # Connect a Nannos-held server whose authorization server asks nothing (the fake one), browser-free
+[positional-arguments]
 connect *ARGS:
-  uv run --project packages/console-backend --quiet python scripts/local-dev/seed.py connect {{ARGS}}
+  uv run --project packages/console-backend --quiet python scripts/local-dev/seed.py connect "$@"
 
 recon: # Reconcile local Kubernetes cluster with Flux (for testing manifests)
   #!/usr/bin/env bash
