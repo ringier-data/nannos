@@ -71,16 +71,28 @@ class TestExtractResult:
     def test_structured_content_wins(self):
         assert extract_result({"structuredContent": {"a": 1}, "content": []}) == {"a": 1}
 
-    def test_array_structured_content_falls_back_to_the_text_content(self):
-        # Spec-invalid but seen in the wild: an array in structuredContent, the same data
-        # as text. Read as content blocks the array has no text and folded to {}.
+    def test_array_structured_content_is_kept_under_output(self):
+        # Spec-invalid but seen in the wild: an array in structuredContent. Read as content
+        # blocks the array had no text and folded to {}.
         items = [{"id": "1", "reason": "mention"}]
         reply = {"structuredContent": items, "content": [{"type": "text", "text": json.dumps(items)}]}
         assert extract_result(reply) == {"output": items}
 
+    def test_array_structured_content_wins_over_a_summary_text(self):
+        items = [{"id": 1}, {"id": 2}, {"id": 3}]
+        reply = {"structuredContent": items, "content": [{"type": "text", "text": "Found 3 campaigns"}]}
+        assert extract_result(reply) == {"output": items}
+
+    def test_array_structured_content_without_content_is_not_lost(self):
+        assert extract_result({"structuredContent": [{"id": 1}], "isError": False}) == {"output": [{"id": 1}]}
+
     def test_null_structured_content_falls_back_to_the_content(self):
         reply = {"structuredContent": None, "content": [{"type": "text", "text": '{"a": 1}'}]}
         assert extract_result(reply) == {"a": 1}
+
+    def test_null_structured_content_without_content_folds_to_empty(self):
+        # Never the raw JSON-RPC envelope (the docstring's key-presence rule).
+        assert extract_result({"structuredContent": None, "isError": False}) == {}
 
 
 class TestEnvelopeParsing:

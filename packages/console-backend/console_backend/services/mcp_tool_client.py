@@ -179,16 +179,19 @@ def extract_result(rpc_result: dict[str, Any]) -> dict[str, Any]:
     Key presence, not truthiness: a tool that legitimately returns no content blocks
     must fold to {} rather than falling through to the raw JSON-RPC result.
 
-    Structured content is used only when it is a JSON object, as the MCP spec requires.
-    Some servers send a bare array there (with the same data as text in `content`);
-    `content_to_result` would read that array as content blocks, find no text, and fold
-    the tool's whole answer to {}. The text content is used instead.
+    Structured content is the payload when it is a JSON object, as the MCP spec requires.
+    Some servers send a bare array there instead; it is kept under ``output``, the same
+    convention a text array gets (``_from_text``), because conditions here are evaluated
+    against structured data and the array may be richer than the text (a reply whose text
+    only summarises it, or that has no text at all).
     """
     structured = rpc_result.get("structuredContent")
     if isinstance(structured, dict):
         return structured
-    if "content" in rpc_result:
-        return content_to_result(rpc_result["content"])
+    if isinstance(structured, list):
+        return {"output": structured}
+    if "content" in rpc_result or "structuredContent" in rpc_result:
+        return content_to_result(rpc_result.get("content") or [])
     return content_to_result(rpc_result)
 
 
