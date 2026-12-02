@@ -43,7 +43,7 @@ from agent_common.middleware.ptc_guard import PTC_CODE_INTERPRETER_TOOL_NAME
 from agent_common.middleware.tool_status import RISK_ASSESSMENT_STATUS_TOOL, TOOL_STATUS_EVENT
 from agent_common.models.base import DEFAULT_THINKING_LEVEL, ModelType, ThinkingLevel
 from langchain.messages import HumanMessage
-from langchain_core.exceptions import ContextOverflowError
+from langchain_core.exceptions import ContextOverflowError, ModelRefusalError
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
@@ -643,6 +643,20 @@ def _adopted_sub_agent_ids_from_tracking(a2a_tracking: dict[str, Any]) -> set[in
 # **Agent Roster:**
 
 # * Available Agents:
+
+
+def _refusal_category(error: Exception) -> str | None:
+    """The provider's refusal category (e.g. a safety category), never the refusal text."""
+    raw = getattr(error, "raw_message", None)
+    try:
+        blocks = raw.content_blocks if raw is not None else []
+    except Exception:  # noqa: BLE001 — best effort, for the log line only
+        return None
+    for block in blocks:
+        if block.get("type") == "refusal":
+            category = (block.get("extras") or {}).get("category")
+            return str(category) if category else None
+    return None
 
 
 class OrchestratorDeepAgent:
@@ -1497,6 +1511,20 @@ class OrchestratorDeepAgent:
                     "This conversation has grown too long for the model to handle, even after I "
                     "condensed the earlier parts. Please start a new conversation — you can paste "
                     "in anything from this one that I should keep in mind."
+                ),
+            )
+
+        except ModelRefusalError as e:
+            # deepagents >= 0.7.33 ends the main graph with ``ModelRefusalError`` when the
+            # model answers with a refusal block (Anthropic ``stop_reason="refusal"``, OpenAI
+            # ``refusal``, Gemini safety blocks). Retrying the same request will not help.
+            category = _refusal_category(e)
+            logger.warning("Model refused the request (category=%s)", category or "unspecified")
+            yield AgentStreamResponse(
+                state=TaskState.TASK_STATE_FAILED,
+                content=(
+                    "The model declined to answer this request, so I have no reply for it. "
+                    "Rephrasing it, or asking for a narrower part of the task, may help."
                 ),
             )
 

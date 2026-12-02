@@ -58,3 +58,33 @@ async def test_any_other_failure_keeps_the_generic_reply():
 
     assert replies[-1].state == TaskState.TASK_STATE_FAILED
     assert "unexpected error" in replies[-1].content
+
+
+async def test_a_model_refusal_says_the_model_declined():
+    """deepagents >= 0.7.33 raises ``ModelRefusalError`` on a refusal block instead of
+    returning the refusal as the answer; it must not read as an outage."""
+    from langchain_core.exceptions import ModelRefusalError
+    from langchain_core.messages import AIMessage
+
+    refused = AIMessage(
+        content=[{"type": "refusal", "refusal": "I can't help with that.", "extras": {"category": "cyber"}}]
+    )
+    agent = _agent_whose_graph_raises(ModelRefusalError("refused", raw_message=refused))
+
+    replies = await _replies(agent)
+
+    assert replies[-1].state == TaskState.TASK_STATE_FAILED
+    assert "declined" in replies[-1].content
+    assert "unexpected error" not in replies[-1].content
+
+
+def test_the_refusal_category_is_read_without_the_refusal_text():
+    from langchain_core.exceptions import ModelRefusalError
+    from langchain_core.messages import AIMessage
+
+    from app.core.agent import _refusal_category
+
+    refused = AIMessage(content=[{"type": "refusal", "refusal": "secret words", "extras": {"category": "cyber"}}])
+
+    assert _refusal_category(ModelRefusalError("x", raw_message=refused)) == "cyber"
+    assert _refusal_category(ModelRefusalError("x")) is None
