@@ -30,7 +30,9 @@ RUN npm run build --workspace=@nannos/embed-sdk
 COPY . packages/console-frontend/
 RUN npm run build --workspace=console-frontend
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+# nginx 1.31.10 (mainline): includes the fixes for CVE-2026-123007 and CVE-2026-123633 (fixed in 1.31.9).
+# ghcr.io/nginx carries current unprivileged builds; Docker Hub's nginxinc/nginx-unprivileged lags behind.
+FROM ghcr.io/nginx/nginx-unprivileged:1.31.10-alpine@sha256:2f67b750ab262c5821e067286dd0dc1adaee0ee8418fbe4956e751ac614b668a
 LABEL org.opencontainers.image.source=https://github.com/ringier-data/nannos
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf

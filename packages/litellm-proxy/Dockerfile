@@ -24,7 +24,11 @@
 # capability flags `supports_forced_tool_use` / `thinking_always_on` that the Claude 5.5
 # generation needs (forced tool_choice and `thinking: disabled` are a 400 there). The LiteLLM
 # database migrates on boot (128 -> 185 migrations), so a rollback needs a database snapshot.
-FROM ghcr.io/berriai/litellm:v1.103.0@sha256:bd089afdcd35b894b14a93f9743cdc8b591f82da1a38dd43a010a7b0c9de5fd7
+# v1.103.0 -> v1.103.11, same line: CVE-2026-114612 (privilege escalation to proxy admin via
+# cross-domain reuse of the salt key; fixed in 1.103.1) plus the patched aiohttp, pyjwt, urllib3,
+# certifi, tornado, fsspec and ddtrace the newer image bundles. Same migration set (184), so no
+# database change.
+FROM ghcr.io/berriai/litellm:v1.103.11@sha256:d92b1ac78d39048cb22385e4adf0cd70ee150a325fe244def2e7c8c96700c208
 
 WORKDIR /app
 

@@ -699,7 +699,7 @@ export LITELLM_MASTER_KEY="${LITELLM_MASTER_KEY:-sk-nannos-local}"
 export GATEWAY_INGEST_TOKEN="${GATEWAY_INGEST_TOKEN:-sk-nannos-local-ingest}"
 # Pinned to match the prod base image (packages/litellm-proxy/Dockerfile) so local reproduces
 # prod's Vertex region-resolution behavior. Override with LITELLM_IMAGE.
-export NANNOS_LITELLM_IMAGE="${LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.103.0@sha256:bd089afdcd35b894b14a93f9743cdc8b591f82da1a38dd43a010a7b0c9de5fd7}"
+export NANNOS_LITELLM_IMAGE="${LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.103.11@sha256:d92b1ac78d39048cb22385e4adf0cd70ee150a325fe244def2e7c8c96700c208}"
 # Local gateway DB: the stack's console database, `litellm` schema (created by migrate-console;
 # mirrors the prod shared-RDS pattern). store_model_in_db lets the console register models at
 # runtime — without it /model/new returns "No DB Connected". The container reaches the host
