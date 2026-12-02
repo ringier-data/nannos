@@ -180,18 +180,21 @@ def extract_result(rpc_result: dict[str, Any]) -> dict[str, Any]:
     must fold to {} rather than falling through to the raw JSON-RPC result.
 
     Structured content is the payload when it is a JSON object, as the MCP spec requires.
-    Some servers send a bare array there instead; it is kept under ``output``, the same
-    convention a text array gets (``_from_text``), because conditions here are evaluated
-    against structured data and the array may be richer than the text (a reply whose text
-    only summarises it, or that has no text at all).
+    Some servers send a non-object value there instead (an array, a scalar); it is kept
+    under ``output``, the same convention a text array gets (``_from_text``), because
+    conditions here are evaluated against structured data and the value may be richer than
+    the text (a reply whose text only summarises it, or that has no text at all). An error
+    reply that has text keeps the text: the reason (and a need-credentials refusal, which
+    must still park the run) lives there, not in the structured value.
     """
     structured = rpc_result.get("structuredContent")
     if isinstance(structured, dict):
         return structured
-    if isinstance(structured, list):
+    content = rpc_result.get("content") or []
+    if structured is not None and not (rpc_result.get("isError") and content):
         return {"output": structured}
     if "content" in rpc_result or "structuredContent" in rpc_result:
-        return content_to_result(rpc_result.get("content") or [])
+        return content_to_result(content)
     return content_to_result(rpc_result)
 
 

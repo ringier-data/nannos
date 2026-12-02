@@ -90,6 +90,22 @@ class TestExtractResult:
         reply = {"structuredContent": None, "content": [{"type": "text", "text": '{"a": 1}'}]}
         assert extract_result(reply) == {"a": 1}
 
+    def test_scalar_structured_content_is_kept_under_output(self):
+        assert extract_result({"structuredContent": 42}) == {"output": 42}
+
+    def test_error_reply_keeps_its_text_over_a_non_object_structured_content(self):
+        # The reason (and a need-credentials refusal, which must still park the run)
+        # lives in the text, not in the structured value.
+        reply = {
+            "isError": True,
+            "structuredContent": [],
+            "content": [{"type": "text", "text": "rate limited: retry in 60s"}],
+        }
+        assert extract_result(reply) == {"output": "rate limited: retry in 60s"}
+
+    def test_error_reply_without_text_keeps_the_structured_value(self):
+        assert extract_result({"isError": True, "structuredContent": ["boom"]}) == {"output": ["boom"]}
+
     def test_null_structured_content_without_content_folds_to_empty(self):
         # Never the raw JSON-RPC envelope (the docstring's key-presence rule).
         assert extract_result({"structuredContent": None, "isError": False}) == {}

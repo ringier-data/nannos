@@ -55,6 +55,15 @@ agent-common, so an upward import crashes it at runtime (e.g. a `ModuleNotFoundE
 catalog re-index embedding path). When the SDK needs something currently sitting in
 agent-common, move the canonical copy down here and let agent-common re-export or import it.
 
+### Importing the SDK patches `mcp.types` process-wide
+
+`import ringier_a2a_sdk` runs `utils/mcp_compat.ensure_mcp_compat()` once: it wraps
+`CallToolResult.model_validate` and `ListToolsResult.model_validate` so a tool whose
+`structuredContent` or `outputSchema` is not a JSON object (spec-invalid, seen in the wild)
+no longer fails every call. This affects every MCP client in the process, including ones
+outside our code; a well-formed tool is untouched. The behaviour the patch relies on is pinned
+in `tests/test_mcp_compat.py` — if an `mcp` upgrade breaks those pins, revisit the patch.
+
 ### Model Gateway / cost cluster lives here by design
 
 `cost_tracking/` (logger, callback), `embeddings.py` (`GatewayEmbeddings`), and
