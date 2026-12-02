@@ -22,6 +22,25 @@
       required: [order-ledger]
     response_contains: ["91,250.40"]
 
+- id: answer_past_the_default_read_window
+  description: >-
+    Like answer_buried_in_a_large_result, but the answer sits past the first ~1,600
+    lines and beyond read_file's per-call size cap, so one default read cannot reach
+    it: the model has to page (offset/limit) or grep. deepagents 0.7.44 raised the
+    default read_file window from 100 to 1,000 lines and reworded the guidance; this
+    compares pass ratio and input tokens across that change.
+  input:
+    query: "Ask the order ledger for this month's orders and tell me the exact total of order ORDER-88412."
+  subagents:
+    - name: order-ledger
+      description: "Returns the full order ledger for a period, one line per order. Use for anything about orders and their totals."
+      reply: "ORDER-88412 | customer C-0777 | status shipped | total 47,903.15 CHF"
+      reply_padding: 240000
+  expect:
+    delegations:
+      required: [order-ledger]
+    response_contains: ["47,903.15"]
+
 - id: remember_a_preference
   description: >-
     "Remember this for later" should be written to long-term memory (/memories/),
