@@ -33,6 +33,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field
 
+from ringier_a2a_sdk.utils.mcp_compat import ensure_mcp_compat
 from ringier_a2a_sdk.utils.mcp_errors import format_mcp_error, is_retryable_mcp_error
 from ringier_a2a_sdk.utils.mcp_progress import on_mcp_progress
 
@@ -43,6 +44,9 @@ from ..middleware.tool_schema_cleaning import ToolSchemaCleaningMiddleware
 from ..models import TODO_STATE_MAP, AgentStreamResponse, TodoItem, UserConfig
 from ..utils.a2a_part_conversion import a2a_parts_to_content
 from ..utils.streaming import StreamBuffer, StructuredResponseStreamer, extract_text_from_content
+
+# Accept MCP tools whose structured output is not a JSON object (see mcp_compat).
+ensure_mcp_compat()
 
 logger = logging.getLogger(__name__)
 
