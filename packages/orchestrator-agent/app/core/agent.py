@@ -50,6 +50,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from object_storage import get_object_storage_service
 from ringier_a2a_sdk.oauth import OidcOAuth2Client
+from ringier_a2a_sdk.utils.model_refusal import MODEL_REFUSAL_REPLY, refusal_category
 from ringier_a2a_sdk.utils.streaming import (
     StreamBuffer,
     StructuredResponseStreamer,
@@ -643,20 +644,6 @@ def _adopted_sub_agent_ids_from_tracking(a2a_tracking: dict[str, Any]) -> set[in
 # **Agent Roster:**
 
 # * Available Agents:
-
-
-def _refusal_category(error: Exception) -> str | None:
-    """The provider's refusal category (e.g. a safety category), never the refusal text."""
-    raw = getattr(error, "raw_message", None)
-    try:
-        blocks = raw.content_blocks if raw is not None else []
-    except Exception:  # noqa: BLE001 — best effort, for the log line only
-        return None
-    for block in blocks:
-        if block.get("type") == "refusal":
-            category = (block.get("extras") or {}).get("category")
-            return str(category) if category else None
-    return None
 
 
 class OrchestratorDeepAgent:
@@ -1518,15 +1505,8 @@ class OrchestratorDeepAgent:
             # deepagents >= 0.7.33 ends the main graph with ``ModelRefusalError`` when the
             # model answers with a refusal block (Anthropic ``stop_reason="refusal"``, OpenAI
             # ``refusal``, Gemini safety blocks). Retrying the same request will not help.
-            category = _refusal_category(e)
-            logger.warning("Model refused the request (category=%s)", category or "unspecified")
-            yield AgentStreamResponse(
-                state=TaskState.TASK_STATE_FAILED,
-                content=(
-                    "The model declined to answer this request, so I have no reply for it. "
-                    "Rephrasing it, or asking for a narrower part of the task, may help."
-                ),
-            )
+            logger.warning("Model refused the request (category=%s)", refusal_category(e) or "unspecified")
+            yield AgentStreamResponse(state=TaskState.TASK_STATE_FAILED, content=MODEL_REFUSAL_REPLY)
 
         except Exception as e:
             # We are handling here unexpected exceptions during streaming, not handled by middlewares

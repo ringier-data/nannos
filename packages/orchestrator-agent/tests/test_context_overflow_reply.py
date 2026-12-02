@@ -76,15 +76,3 @@ async def test_a_model_refusal_says_the_model_declined():
     assert replies[-1].state == TaskState.TASK_STATE_FAILED
     assert "declined" in replies[-1].content
     assert "unexpected error" not in replies[-1].content
-
-
-def test_the_refusal_category_is_read_without_the_refusal_text():
-    from langchain_core.exceptions import ModelRefusalError
-    from langchain_core.messages import AIMessage
-
-    from app.core.agent import _refusal_category
-
-    refused = AIMessage(content=[{"type": "refusal", "refusal": "secret words", "extras": {"category": "cyber"}}])
-
-    assert _refusal_category(ModelRefusalError("x", raw_message=refused)) == "cyber"
-    assert _refusal_category(ModelRefusalError("x")) is None
