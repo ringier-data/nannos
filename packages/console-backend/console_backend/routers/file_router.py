@@ -3,6 +3,7 @@
 import json
 import os
 from typing import Annotated
+from uuid import uuid4
 
 from console_backend.dependencies import require_auth, require_auth_or_bearer_token
 from console_backend.models.user import User
@@ -77,7 +78,7 @@ async def upload_files(
     if not conversation_id:
         conversation_id = str(uuid4())
         try:
-            await conversation_service.get_or_create_conversation(
+            await request.app.state.conversation_service.get_or_create_conversation(
                 conversation_id=conversation_id,
                 user_id=user.id,
             )

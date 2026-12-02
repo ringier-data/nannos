@@ -1,6 +1,8 @@
 """Unit tests for file router - upload and URL regeneration endpoints."""
 
-from unittest.mock import AsyncMock, patch
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -152,3 +154,57 @@ class TestFileRouter:
         assert data["files"][0]["name"] == "file1.pdf"
         assert data["files"][1]["name"] == "file2.png"
         assert all("X-Amz-Expires" in f["url"] for f in data["files"])
+
+
+def _stored(conversation_id: str) -> SimpleNamespace:
+    key = f"uploads/u/{conversation_id}/a.txt"
+    return SimpleNamespace(
+        id="f1", bucket="b", key=key, name="a.txt", mime_type="text/plain", size=3, download_uri="https://dl"
+    )
+
+
+@pytest.mark.asyncio
+class TestUpload:
+    """``POST /api/v1/files/upload``: an upload without a conversation id starts one."""
+
+    @pytest.fixture
+    def services(self, app, monkeypatch):
+        conversations = MagicMock()
+        conversations.get_or_create_conversation = AsyncMock()
+        storage = MagicMock()
+        storage.upload_file = AsyncMock(side_effect=lambda _f, user_id, conversation_id: _stored(conversation_id))
+        monkeypatch.setattr(app.state, "conversation_service", conversations, raising=False)
+        monkeypatch.setattr(app.state, "file_storage_service", storage, raising=False)
+        return SimpleNamespace(conversations=conversations, storage=storage)
+
+    async def test_without_a_conversation_id_one_is_created_for_the_user(
+        self, aws_mock, client_with_db, test_user: User, services
+    ):
+        # This path raised NameError (uuid4, conversation_service were never imported) → 500.
+        response = await client_with_db.post("/api/v1/files/upload", files={"files": ("a.txt", b"abc", "text/plain")})
+
+        assert response.status_code == 200, response.text
+        created = services.conversations.get_or_create_conversation.await_args.kwargs
+        assert created["user_id"] == test_user.id
+        assert str(uuid.UUID(created["conversation_id"])) == created["conversation_id"]
+        # The files are stored under the conversation that was just created.
+        assert services.storage.upload_file.await_args.kwargs["conversation_id"] == created["conversation_id"]
+
+    async def test_with_a_conversation_id_none_is_created(self, aws_mock, client_with_db, services):
+        response = await client_with_db.post(
+            "/api/v1/files/upload",
+            data={"conversation_id": "conv-1"},
+            files={"files": ("a.txt", b"abc", "text/plain")},
+        )
+
+        assert response.status_code == 200, response.text
+        services.conversations.get_or_create_conversation.assert_not_awaited()
+        assert services.storage.upload_file.await_args.kwargs["conversation_id"] == "conv-1"
+
+    async def test_a_failed_conversation_create_is_a_500_and_stores_nothing(self, aws_mock, client_with_db, services):
+        services.conversations.get_or_create_conversation.side_effect = RuntimeError("db down")
+
+        response = await client_with_db.post("/api/v1/files/upload", files={"files": ("a.txt", b"abc", "text/plain")})
+
+        assert response.status_code == 500
+        services.storage.upload_file.assert_not_awaited()
