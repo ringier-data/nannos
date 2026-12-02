@@ -181,7 +181,7 @@ class TestUpload:
         monkeypatch.setattr(app.state, "file_storage_service", storage)
         return storage
 
-    async def test_files_are_stored_under_the_given_conversation(self, client_with_db, storage):
+    async def test_files_are_stored_under_the_given_conversation(self, client_with_db, storage, test_user: User):
         response = await client_with_db.post(
             "/api/v1/files/upload",
             data={"conversation_id": "conv-1"},
@@ -190,10 +190,15 @@ class TestUpload:
 
         assert response.status_code == 200, response.text
         assert storage.upload_file.await_args.kwargs["conversation_id"] == "conv-1"
+        assert storage.upload_file.await_args.kwargs["user_id"] == test_user.id
         assert response.json()["files"][0]["key"] == "uploads/u/conv-1/a.txt"
 
-    @pytest.mark.parametrize("form", [{}, {"conversation_id": ""}], ids=["missing", "empty"])
-    async def test_a_conversation_id_is_required(self, client_with_db, storage, form):
+    @pytest.mark.parametrize(
+        "form",
+        [{}, {"conversation_id": ""}, {"conversation_id": " "}, {"conversation_id": "a/../b"}],
+        ids=["missing", "empty", "blank", "path"],
+    )
+    async def test_a_valid_conversation_id_is_required(self, client_with_db, storage, form):
         # Without one this used to hit undefined names (500). Creating a conversation here
         # instead would leave one the caller cannot learn about: the response has no id.
         response = await client_with_db.post(

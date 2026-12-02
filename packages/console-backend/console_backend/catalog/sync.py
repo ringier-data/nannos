@@ -1387,8 +1387,9 @@ class CatalogSyncPipeline:
         )
 
         # Free the bulk thumbnail dict — individual bytes are still
-        # referenced in upload_results tuples for vector indexing.
-        del all_thumbnails
+        # referenced in upload_results tuples for vector indexing. clear(), not del: the
+        # upload closure above reads the name, and a del makes it an undefined name (F821).
+        all_thumbnails.clear()
         _log_memory("after_s3_upload", file.name)
 
         # --- Batch DB upserts (single multi-row INSERT) ---

@@ -109,6 +109,20 @@ changed:
       fi
     done
 
+# Fail on undefined names in every Python package. A NameError surfaces only when the line
+# runs, so tests that never reach it stay green (an upload route shipped one for months).
+# Pinned so a ruff release cannot change what blocks a release.
+lint:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    status=0
+    for pyproject in packages/*/pyproject.toml; do
+      dir=$(dirname "$pyproject")
+      (cd "$dir" && uvx ruff@0.17.6 check --quiet --select F821,F822,F823,F811 .) || { echo "❌ $dir"; status=1; }
+    done
+    [[ $status -eq 0 ]] && echo "✅ no undefined names"
+    exit $status
+
 # Detect changed packages, bump versions, commit, tag, docker(build&push)
 release bump="":
     #!/usr/bin/env bash
@@ -117,6 +131,7 @@ release bump="":
     set -Eeuo pipefail
     source scripts/release-helpers.sh
     source scripts/host-helpers.sh
+    just lint
 
     CYAN='\033[1;36m' GREEN='\033[1;32m' RED='\033[1;31m' DIM='\033[2m' YELLOW='\033[1;33m' RESET='\033[0m'
 
@@ -273,6 +288,7 @@ release-pkg pkg bump="":
     set -Eeuo pipefail
     source scripts/release-helpers.sh
     source scripts/host-helpers.sh
+    just lint
 
     CYAN='\033[1;36m' GREEN='\033[1;32m' RED='\033[1;31m' DIM='\033[2m' YELLOW='\033[1;33m' RESET='\033[0m'
     PKG="{{ pkg }}"
