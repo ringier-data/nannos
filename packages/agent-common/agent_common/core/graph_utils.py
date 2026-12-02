@@ -391,7 +391,7 @@ _UNREADABLE_DECISION = {
 
 # When the number of MCP catalog tools (those carrying ``server_name`` metadata)
 # exposed via PTC exceeds this threshold, the middleware switches to *core-only*
-# rendering: it still exposes (installs bridges for) every tool, but renders only the
+# rendering: it still exposes (makes callable in ``eval``) every tool, but renders only the
 # stable, user-invariant core into the system prompt (filesystem/base tools plus the
 # ``search``/``describe`` discovery tools) and instructs the model to find the rest at
 # runtime. This keeps the prompt invariant across turns (restoring prompt caching) for
@@ -1020,15 +1020,18 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
         return set(names)
 
     def _prepare_for_call(self, request: Any) -> str:
-        """Install the full exposed set as bridges, but render only the core.
+        """Cache the full exposed set for this slot, but render only the core.
 
         Overrides the upstream ``_prepare_for_call`` (which renders *every* exposed
-        tool) to decouple **exposing** a tool (installing its callable
-        ``globalThis.tools`` bridge) from **rendering** its signature into the prompt.
-        Every tool in ``self._ptc`` (set by ``_ptc_prompt_and_hidden`` to this turn's
-        exposed set) is installed so it is callable; only ``_render_partition``'s core
-        subset is written into the prompt, with ``$ref``-resolved signatures via our
-        own renderer (also fixing nested-arg type hints on the sub-agent inline path).
+        tool) to decouple **exposing** a tool (making it callable as ``tools.<name>``
+        inside ``eval``) from **rendering** its signature into the prompt. Since
+        langchain-quickjs 0.4 this method binds nothing: it caches every tool in
+        ``self._ptc`` (set by ``_ptc_prompt_and_hidden`` to this turn's exposed set)
+        under the request's slot in ``_ptc_tools_by_slot`` and returns the prompt;
+        ``_tools_for_eval`` binds that tuple when an ``eval`` runs on the slot. Only
+        ``_render_partition``'s core subset is written into the prompt, with
+        ``$ref``-resolved signatures via our own renderer (also fixing nested-arg type
+        hints on the sub-agent inline path).
         """
         if self._ptc is None:
             # ``_base_system_prompt`` (an ``__init__`` attribute in langchain-quickjs
@@ -1090,9 +1093,10 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
         # so it is neither PTC-exposed (above) nor left visible to the model.
         if not self._supports_execution:
             hidden |= _PTC_SANDBOX_TOOLS
-        # _prepare_for_call reads self._ptc synchronously (no awaits) and installs
-        # the exposed tools onto the thread-local REPL. Swap in this turn's set,
-        # then restore so the shared instance never retains per-user tools.
+        # _prepare_for_call reads self._ptc synchronously (no awaits), caches the
+        # exposed tuple under the request's slot (``_ptc_tools_by_slot``, bound at
+        # eval time by ``_tools_for_eval``) and renders the prompt. Swap in this
+        # turn's set, then restore so the shared instance never retains per-user tools.
         with self._ptc_swap_lock:
             saved = self._ptc
             self._ptc = exposed or None
