@@ -36,7 +36,6 @@ from contextlib import AbstractAsyncContextManager
 from typing import Any, TypeVar
 
 import httpx
-from ringier_a2a_sdk.utils.mcp_compat import ensure_mcp_compat
 from ringier_a2a_sdk.utils.mcp_errors import format_mcp_error, is_retryable_mcp_error
 
 from agent_common.core.tool_catalogue import (
@@ -47,9 +46,6 @@ from agent_common.core.tool_catalogue import (
 )
 
 T = TypeVar("T")
-
-# Accept MCP tools whose structured output is not a JSON object (see mcp_compat).
-ensure_mcp_compat()
 
 logger = logging.getLogger(__name__)
 

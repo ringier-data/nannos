@@ -37,10 +37,6 @@ from agent_common.core.tool_catalogue import ServerCatalogue, make_lazy_tool
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import StreamableHttpConnection
-from ringier_a2a_sdk.utils.mcp_compat import ensure_mcp_compat
-
-# Accept MCP tools whose structured output is not a JSON object (see mcp_compat).
-ensure_mcp_compat()
 
 logger = logging.getLogger(__name__)
 

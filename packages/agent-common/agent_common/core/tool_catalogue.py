@@ -52,12 +52,8 @@ from typing import Any, Literal, cast
 
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import PrivateAttr
-from ringier_a2a_sdk.utils.mcp_compat import ensure_mcp_compat
 
 from agent_common.core.tool_search import first_line
-
-# Accept MCP tools whose structured output is not a JSON object (see mcp_compat).
-ensure_mcp_compat()
 
 logger = logging.getLogger(__name__)
 

@@ -195,11 +195,11 @@ async def test_ignored_schema_is_logged_once_per_tool_without_payload(caplog: py
     assert sorted(schema_lines) == sorted(
         [
             (
-                "MCP tool 'list_notifications' declares a non-object outputSchema (type=['null', 'array']); "
+                "MCP tool 'list_notifications': outputSchema is not a plain \"type\": \"object\" schema (type=['null', 'array']); "
                 "ignoring it for result validation"
             ),
             (
-                "MCP tool 'list_bare' declares a non-object outputSchema (type=['null', 'array']); "
+                "MCP tool 'list_bare': outputSchema is not a plain \"type\": \"object\" schema (type=['null', 'array']); "
                 "ignoring it for result validation"
             ),
         ]
@@ -219,10 +219,13 @@ def test_install_is_idempotent():
     assert is_mcp_compat_installed()
 
 
-def test_importing_the_langgraph_agent_installs_the_hooks():
-    """In a fresh interpreter, so this module's own install cannot mask a missing call."""
+def test_importing_the_sdk_installs_the_hooks():
+    """In a fresh interpreter, so this module's own install cannot mask a missing one.
+
+    The package import is the single install point every service goes through.
+    """
     check = (
-        "import ringier_a2a_sdk.agent.langgraph\n"
+        "import ringier_a2a_sdk\n"
         "from ringier_a2a_sdk.utils.mcp_compat import is_mcp_compat_installed\n"
         "raise SystemExit(0 if is_mcp_compat_installed() else 1)\n"
     )

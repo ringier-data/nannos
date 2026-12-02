@@ -16,7 +16,13 @@ from ringier_a2a_sdk.cost_tracking.logger import (
 )
 
 from .models import AgentStreamResponse, BaseAgentStreamResponse, TodoItem, UserConfig
+from .utils.mcp_compat import ensure_mcp_compat as _ensure_mcp_compat
 from .utils.schema_cleaning import CleanupLevel, clean_schema_properties, validate_and_clean_tool_dict
+
+# Accept MCP tools whose structured output is not a JSON object (see utils/mcp_compat).
+# Installed once here, so every MCP client in every service that uses the SDK is covered
+# without a per-module call; a no-op when the optional ``mcp`` package is absent.
+_ensure_mcp_compat()
 
 
 # Lazy import for CostTrackingCallback (requires langchain_core)

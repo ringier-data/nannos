@@ -38,10 +38,6 @@ from google.genai import types
 from langsmith import trace, traceable
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
-from ringier_a2a_sdk.utils.mcp_compat import ensure_mcp_compat
-
-# Accept MCP tools whose structured output is not a JSON object (see mcp_compat).
-ensure_mcp_compat()
 
 logger = logging.getLogger(__name__)
 

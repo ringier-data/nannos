@@ -28,8 +28,10 @@ content from ``content`` alone and puts ``structuredContent`` only in the messag
   ``outputSchema=None`` in the parsed ``tools/list`` result. The session then caches
   "no schema" for it and skips result validation. Logged once per tool name.
 
-A well-formed tool is untouched: object structured content is still validated
-against an object output schema, and an invalid one still raises.
+A tool with a plain ``"type": "object"`` output schema is untouched: its object
+structured content is still validated, and an invalid one still raises. A schema that
+describes an object without a literal root ``"type": "object"`` (``["object", "null"]``,
+a root ``$ref``, ``anyOf``) is cleared too, as the spec requires the literal form.
 
 Both hooks wrap the public pydantic ``model_validate`` classmethod of the public
 ``mcp.types`` result models; no private SDK attribute is touched. They rely on the
@@ -37,8 +39,9 @@ SDK parsing replies through ``result_type.model_validate`` and filling its schem
 cache from the parsed ``ListToolsResult`` — both pinned end-to-end through a real
 ``ClientSession`` in ``tests/test_mcp_compat.py``.
 
-Call :func:`ensure_mcp_compat` at import of every module that opens MCP client
-sessions. It is idempotent, process-wide, and a no-op without the ``mcp`` package.
+``import ringier_a2a_sdk`` calls :func:`ensure_mcp_compat` once, so every service that
+uses the SDK is covered without per-module calls. It is idempotent, process-wide, and a
+no-op without the ``mcp`` package.
 Never log tool results or arguments here: only tool names and JSON type names.
 """
 
@@ -79,8 +82,8 @@ def _json_type(value: Any) -> str:
     return type(value).__name__
 
 
-def is_object_schema(schema: Any) -> bool:
-    """Whether ``schema`` is an object schema as the MCP spec requires for ``outputSchema``."""
+def _is_object_schema(schema: Any) -> bool:
+    """Whether ``schema`` is a plain ``"type": "object"`` schema, as the MCP spec requires for ``outputSchema``."""
     return isinstance(schema, dict) and schema.get("type") == "object"
 
 
@@ -103,7 +106,7 @@ def lenient_call_tool_result(raw: Any) -> Any:
         fixed["content"] = [{"type": "text", "text": json.dumps(structured, ensure_ascii=False, default=str)}]
 
     json_type = _json_type(structured)
-    if json_type not in _logged_content_types and len(_logged_content_types) < _MAX_LOGGED:
+    if json_type not in _logged_content_types:
         _logged_content_types.add(json_type)
         logger.warning(
             "MCP tool result carried non-object structuredContent (JSON %s); dropped it, the text content is used",
@@ -128,7 +131,7 @@ def lenient_list_tools_result(raw: Any) -> Any:
         if not isinstance(tool, dict):
             continue
         schema = tool.get("outputSchema")
-        if schema is None or is_object_schema(schema):
+        if schema is None or _is_object_schema(schema):
             continue
         if fixed_tools is None:
             fixed_tools = list(tools)
@@ -147,15 +150,19 @@ def _log_ignored_schema(name: Any, schema: Any) -> None:
     _logged_tools.add(tool_name)
     declared = schema.get("type") if isinstance(schema, dict) else _json_type(schema)
     logger.warning(
-        "MCP tool %r declares a non-object outputSchema (type=%s); ignoring it for result validation",
+        'MCP tool %r: outputSchema is not a plain "type": "object" schema (type=%s); ignoring it for result validation',
         tool_name,
         declared,
     )
 
 
+def _is_wrapped(model: type) -> bool:
+    """Whether ``model.model_validate`` is the wrapper :func:`_wrap_model_validate` installed."""
+    return getattr(getattr(model.__dict__.get("model_validate"), "__func__", None), _MARKER, False)
+
+
 def _wrap_model_validate(model: type, preprocess: Any) -> None:
-    current = model.__dict__.get("model_validate")
-    if current is not None and getattr(getattr(current, "__func__", None), _MARKER, False):
+    if _is_wrapped(model):
         return
     original = model.model_validate.__func__  # type: ignore[attr-defined]
 
@@ -189,7 +196,4 @@ def is_mcp_compat_installed() -> bool:
         from mcp.types import CallToolResult, ListToolsResult
     except ImportError:  # pragma: no cover
         return False
-    return all(
-        getattr(getattr(model.__dict__.get("model_validate"), "__func__", None), _MARKER, False)
-        for model in (CallToolResult, ListToolsResult)
-    )
+    return all(_is_wrapped(model) for model in (CallToolResult, ListToolsResult))
