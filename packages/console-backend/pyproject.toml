@@ -42,6 +42,9 @@ dependencies = [
     "python-pptx>=1.0.0",
     "pypdf>=4.0.0",
     "pdf2image>=1.17.0",
+    # Security floor: pdf2image hands back Pillow images of users' synced documents, and
+    # Pillow < 13 has Critical heap-overflow advisories. Not otherwise a direct dependency.
+    "pillow>=13.0.0",
     "langchain-core>=0.3.0",
     "langchain-aws",
     "langsmith>=0.4.37",
