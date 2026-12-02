@@ -535,7 +535,8 @@ class LangGraphAgent(BaseAgent):
                     callbacks=callbacks,
                     # adapters >= 0.3 default to True, which turns an MCP ``isError`` result into an
                     # error ToolMessage. These tools run through ``BaseTool.arun``, where the flag is
-                    # applied, and the auth and retry middleware classify on the raised ToolException.
+                    # applied, and agent-common's auth and retry middleware classify on the raised
+                    # ToolException.
                     handle_tool_errors=False,
                 )
                 if attempt > 0:
@@ -1200,6 +1201,8 @@ class LangGraphAgent(BaseAgent):
         except ModelRefusalError as e:
             # deepagents >= 0.7.33 ends the graph with ``ModelRefusalError`` on a refusal block.
             # ``str(e)`` carries the provider's refusal text: log the category only and reply with
-            # a fixed message, so the text never reaches the logs, the caller or the user.
+            # a fixed message, so the main model's refusal text never reaches the logs, the caller
+            # or the user. (A refusal inside deepagents' ``task`` sub-agent is not this path: it
+            # comes back to the main model as a tool result.)
             logger.warning("Model refused the request (category=%s)", refusal_category(e) or "unspecified")
             yield AgentStreamResponse(state=TaskState.TASK_STATE_FAILED, content=MODEL_REFUSAL_REPLY)

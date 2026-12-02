@@ -1505,6 +1505,8 @@ class OrchestratorDeepAgent:
             # deepagents >= 0.7.33 ends the main graph with ``ModelRefusalError`` when the
             # model answers with a refusal block (Anthropic ``stop_reason="refusal"``, OpenAI
             # ``refusal``, Gemini safety blocks). Retrying the same request will not help.
+            # Not reached through the streaming gateway ChatOpenAI, which never produces a
+            # refusal block; kept as a guard for clients that do.
             logger.warning("Model refused the request (category=%s)", refusal_category(e) or "unspecified")
             yield AgentStreamResponse(state=TaskState.TASK_STATE_FAILED, content=MODEL_REFUSAL_REPLY)
 
