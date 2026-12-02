@@ -28,12 +28,16 @@ from ringier_a2a_sdk.utils.mcp_errors import (
     log_mcp_gateway_error,
 )
 from ringier_a2a_sdk.utils.mcp_progress import on_mcp_progress
+from ringier_a2a_sdk.utils.mcp_compat import ensure_mcp_compat
 
 from ..models.config import AgentSettings
 from agent_common.core.catalogue_ingest import STATELESS_TIMEOUT_S, fetch_catalogue
 from agent_common.core.token_provider import UserTokenProvider, bearer_interceptor
 from agent_common.core.catalogue_ingest import fetch_with_retry
 from agent_common.core.tool_catalogue import ServerCatalogue, build_lazy_tools
+
+# Accept MCP tools whose structured output is not a JSON object (see mcp_compat).
+ensure_mcp_compat()
 
 logger = logging.getLogger(__name__)
 

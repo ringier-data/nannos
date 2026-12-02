@@ -55,6 +55,7 @@ from ringier_a2a_sdk.utils.mcp_errors import (
     log_mcp_gateway_error,
 )
 from ringier_a2a_sdk.utils.mcp_progress import on_mcp_progress
+from ringier_a2a_sdk.utils.mcp_compat import ensure_mcp_compat
 from ringier_a2a_sdk.utils.streaming import (
     StreamBuffer,
     StructuredResponseStreamer,
@@ -120,6 +121,9 @@ if TYPE_CHECKING:
     from agent_common.core.sandbox_pool import SandboxPool
     from agent_common.core.tool_risk_cache import ToolRiskCache
     from agent_common.middleware.conditional_hitl import RiskScorerFn
+
+# Accept MCP tools whose structured output is not a JSON object (see mcp_compat).
+ensure_mcp_compat()
 
 logger = logging.getLogger(__name__)
 
