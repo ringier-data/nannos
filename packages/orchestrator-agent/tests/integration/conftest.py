@@ -283,7 +283,7 @@ _SESSION_LOOP = pytest.mark.asyncio(loop_scope="session")
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip this directory unless it was asked for *and* a gateway is reachable.
+    """Skip this directory unless it was asked for *and* a gateway is reachable; run what stays on one session loop.
 
     Two independent guards, both applied at collection rather than in a fixture
     so the skip lands before the langsmith plugin's per-test setup, which
