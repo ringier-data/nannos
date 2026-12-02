@@ -1,0 +1,8 @@
+# The build runs `npm ci` and `npm run build` itself: a local node_modules or dist copied
+# over them breaks the build (esbuild host/binary version mismatch) or ships stale output.
+node_modules
+dist
+.env
+.env.*
+*.log
+.DS_Store
