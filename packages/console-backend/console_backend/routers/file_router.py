@@ -53,8 +53,9 @@ async def upload_files(
     request: Request,
     files: Annotated[list[UploadFile], File(...)],
     # The id becomes a segment of the storage key, so only id characters: no "/", no "..",
-    # no whitespace. (An empty value never gets here: FastAPI treats it as missing.)
-    conversation_id: Annotated[str, Form(pattern=r"^[A-Za-z0-9_-]+$")],
+    # no whitespace; bounded, since storage keys are (S3: 1024 bytes). (An empty value never
+    # gets here: FastAPI treats it as missing.)
+    conversation_id: Annotated[str, Form(pattern=r"^[A-Za-z0-9_-]+$", max_length=128)],
     # Bearer accepted: the embed SDK (ADR-0004) uploads chat attachments
     # cross-origin with the user's access token — no console session cookie exists.
     user: User = Depends(require_auth_or_bearer_token),

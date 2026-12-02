@@ -109,9 +109,10 @@ changed:
       fi
     done
 
-# Fail on undefined names in every Python package. A NameError surfaces only when the line
-# runs, so tests that never reach it stay green (an upload route shipped one for months).
-# Pinned so a ruff release cannot change what blocks a release.
+# A NameError surfaces only when its line runs, so tests that never reach it stay green (an
+# upload route shipped one for months). ruff is pinned so a ruff release cannot change what
+# blocks a release. F811 also catches a later def silently replacing an earlier one.
+# Fail on undefined or shadowed names in any Python package (run by release and release-pkg)
 lint:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -120,7 +121,7 @@ lint:
       dir=$(dirname "$pyproject")
       (cd "$dir" && uvx ruff@0.17.6 check --quiet --select F821,F822,F823,F811 .) || { echo "❌ $dir"; status=1; }
     done
-    [[ $status -eq 0 ]] && echo "✅ no undefined names"
+    [[ $status -eq 0 ]] && echo "✅ no undefined or shadowed names"
     exit $status
 
 # Detect changed packages, bump versions, commit, tag, docker(build&push)
