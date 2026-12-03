@@ -10,9 +10,11 @@ Two paths, one representation (see :mod:`tool_catalogue`):
   ``raw_decode`` walk, so at no point is the catalogue materialised as Python objects and
   pydantic is never involved. Because it is the MCP listing itself, made with the
   caller's own token, the gateway applies overrides, disabled flags and per-user
-  entitlements exactly as it does for the SDK path. A server that refuses a stateless
-  request (a JSON-RPC error or 4xx on the probe) marks the path unsupported for that URL
-  and everything falls back; any other failure falls back for that server only.
+  entitlements exactly as it does for the SDK path. A 401/403 rejects the caller, not the
+  request shape: it is raised as ``httpx.HTTPStatusError``, with no fallback. A server that
+  otherwise refuses a stateless request (a JSON-RPC error or 4xx on the probe) marks the
+  path unsupported for that URL and everything falls back; any other failure falls back
+  for that server only.
   This is the same pattern console-backend uses in production for its own tool
   listing and tool calls (``console_backend.services.mcp_tool_client``).
 * :func:`fetch_catalogue_mcp` — **universal fallback**: the MCP ``tools/list`` through

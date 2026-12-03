@@ -137,7 +137,8 @@ class McpToolResolver:
         alone: ``fetch_catalogue`` already answers a failed stateless attempt by falling
         back to the SDK session and only raises once both have failed. So a gateway 503
         reaches the policy as the SDK path's error, and one attempt is one full
-        stateless-then-SDK cycle.
+        stateless-then-SDK cycle. The exception is a 401/403 on the stateless POST: it is
+        raised at once as ``httpx.HTTPStatusError``, with no SDK attempt and no retry.
         """
         return await fetch_with_retry(
             lambda: self._list_server(server_name, http_client),

@@ -386,8 +386,8 @@ class TestMcpIngest:
     ["http://console:8080", "http://console:8080/", "http://console:8080/mcp", "http://console:8080/mcp/"],
 )
 def test_the_console_mcp_url_is_the_mount_itself_however_it_is_configured(configured):
-    """``/mcp`` answers ``307 → /mcp/``: a second round trip per request, on a request the HTTP
-    client builds itself. Both CONSOLE_BACKEND_URL and CONSOLE_BACKEND_MCP_URL come through here."""
+    """``/mcp`` answers ``307 → /mcp/``: a second round trip per request. CONSOLE_BACKEND_URL
+    comes through here; an explicit CONSOLE_BACKEND_MCP_URL is used as given."""
     from agent_common.core.catalogue_ingest import console_mcp_url
 
     assert console_mcp_url(configured) == "http://console:8080/mcp/"

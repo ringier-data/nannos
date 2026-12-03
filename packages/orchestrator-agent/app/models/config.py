@@ -408,8 +408,9 @@ class AgentSettings:
     # SDK path, so the gateway applies per-user entitlements/overrides exactly as usual —
     # but without the SDK handshake or its pydantic parse (~0.5 s instead of ~3 s for ~30
     # servers). Whether an endpoint accepts a stateless request is probed once per URL;
-    # refusal or any other failure falls back to the SDK session. Set false to force the
-    # SDK session everywhere (bisecting lever).
+    # refusal or any other failure falls back to the SDK session, except a 401/403, which
+    # is raised without a fallback. Set false to force the SDK session everywhere
+    # (bisecting lever).
     MCP_CATALOGUE_STATELESS_LIST = os.getenv("MCP_CATALOGUE_STATELESS_LIST", "true").strip().lower() in {"1", "true", "yes"}
 
     # MCP bearer tokens are minted at call time by a per-user provider and reused only while at
