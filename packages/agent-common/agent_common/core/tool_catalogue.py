@@ -33,10 +33,10 @@ tool name, and the config boundary where a stored whitelist enters a process (or
 everything in between — binding, PTC exposure, whitelist filtering, catalogue lookups —
 compares exposed names and nothing else.
 
-Dispatch delegates to ``langchain_mcp_adapters`` on first invocation: the one tool
-being called is rebuilt as an ``mcp.types.Tool`` (a single small pydantic object) and
-converted with ``convert_mcp_tool_to_langchain_tool`` so interceptors, progress
-callbacks and result conversion behave exactly as before.
+Dispatch goes through ``ringier_a2a_sdk.utils.mcp_client.call_mcp_tool``: the one tool
+being called is rebuilt as an ``mcp.types.Tool`` (a single small pydantic object, built
+once per tool) and called on the run's client for its server, with ``langchain.mcp``
+converting the result.
 """
 
 from __future__ import annotations
@@ -256,11 +256,10 @@ class LazyMcpTool(BaseTool):
     * ``args_schema`` is a normal pydantic field, populated from ``schema_bytes`` the
       first time it is read (``__getattribute__`` hook), so ``convert_to_openai_tool``,
       ``tool.args``, ``tool_call_schema`` and direct ``tool.args_schema`` reads all see a
-      plain JSON-schema dict exactly like a ``langchain_mcp_adapters`` tool — but only the
+      plain JSON-schema dict exactly like a ``langchain.mcp`` tool — but only the
       tools that are bound, described or invoked ever decode.
-    * Invocation goes through ``ringier_a2a_sdk.utils.mcp_client.call_mcp_tool`` (the run's
-      client, ``langchain.mcp`` result
-      conversion are byte-for-byte the upstream behaviour.
+    * Invocation goes through ``ringier_a2a_sdk.utils.mcp_client.call_mcp_tool``: the run's
+      client for the tool's server, with ``langchain.mcp`` converting the result.
 
     The MCP connection and its auth slot (which mints the user's bearer for
     each call — see ``agent_common.core.token_provider``) are private attributes on the
@@ -274,8 +273,7 @@ class LazyMcpTool(BaseTool):
 
     _entry: CatalogueTool = PrivateAttr()
     _connection: Any = PrivateAttr(default=None)
-    _callbacks: Any = PrivateAttr(default=None)
-    _delegate: Any = PrivateAttr(default=None)
+    _mcp_definition: Any = PrivateAttr(default=None)
 
     def __getattribute__(self, item: str) -> Any:
         if item == "args_schema":
@@ -317,11 +315,11 @@ class LazyMcpTool(BaseTool):
 
     def _definition(self) -> Any:
         """The ``mcp.types.Tool`` this entry is called as (no network; built once per tool)."""
-        if self._delegate is None:
+        if self._mcp_definition is None:
             from mcp.types import Tool as MCPTool
 
             entry = self._entry
-            self._delegate = MCPTool(
+            self._mcp_definition = MCPTool(
                 # The server's own name for the tool; ``self.name`` may be the sanitised one.
                 name=entry.call_name,
                 description=entry.card.description or None,
@@ -329,7 +327,7 @@ class LazyMcpTool(BaseTool):
                 annotations=entry.annotations,  # type: ignore[arg-type]
                 _meta=entry.meta,
             )
-        return self._delegate
+        return self._mcp_definition
 
     def _run(self, *args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError("MCP tools are async-only; use ainvoke()")
@@ -341,11 +339,7 @@ class LazyMcpTool(BaseTool):
         from ringier_a2a_sdk.utils.mcp_client import call_mcp_tool
 
         return await call_mcp_tool(
-            self._definition(),
-            kwargs,
-            connection=self._connection,
-            server_name=self.server_name,
-            on_progress=self._callbacks,
+            self._definition(), kwargs, connection=self._connection, server_name=self.server_name
         )
 
 
@@ -353,20 +347,17 @@ def build_lazy_tools(
     catalogue: ServerCatalogue,
     *,
     connection: Any,
-    callbacks: Any = None,
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> list[LazyMcpTool]:
     """Wrap every catalogue entry as a :class:`LazyMcpTool` bound to ``connection``.
 
-    Metadata mirrors ``langchain_mcp_adapters`` (``annotations`` flattened + ``_meta``)
-    and always carries ``server_name`` (discovery previously stamped it after the fact).
+    Metadata is the tool's ``annotations`` flattened plus ``_meta``, and always carries ``server_name`` (discovery previously stamped it after the fact).
     """
     return [
         make_lazy_tool(
             entry,
             server_name=catalogue.server_name,
             connection=connection,
-            callbacks=callbacks,
             extra_metadata=extra_metadata,
         )
         for entry in catalogue.tools.values()
@@ -378,7 +369,6 @@ def make_lazy_tool(
     *,
     server_name: str,
     connection: Any,
-    callbacks: Any = None,
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> LazyMcpTool:
     """Wrap one catalogue entry as a :class:`LazyMcpTool` bound to ``connection``."""
@@ -396,5 +386,4 @@ def make_lazy_tool(
     )
     tool._entry = entry
     tool._connection = connection
-    tool._callbacks = callbacks
     return tool

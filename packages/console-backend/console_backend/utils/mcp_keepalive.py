@@ -11,12 +11,12 @@ streams are consumed by that internal client and never reach the outer ``/mcp``
 SSE connection the ALB sees. The connection-keeping signal that *does* reach the
 ALB is an MCP **progress/log notification**: the SDK writes it as an SSE event on
 the per-request stream, flushing bytes through the proxy and resetting its idle
-timer. (The orchestrator-side ``ringier_a2a_sdk.utils.mcp_progress`` consumes the
-matching ``on_progress`` callback; note the SDK's ``sse_read_timeout`` is now
+timer. (On the orchestrator side the MCP client's default progress handler consumes
+it; note the SDK's ``sse_read_timeout`` is now
 deprecated, so the keepalive's effect is on the proxy idle timer, not that param.)
 
 The orchestrator already injects a ``progressToken`` on every console tool call
-(it registers an ``on_progress`` callback). We still always send a log-level
+(its MCP client always has a progress handler). We still always send a log-level
 notification too: ``progress`` notifications are silently dropped by the SDK when
 the client supplied no ``progressToken``, whereas ``notifications/message`` are
 unconditional, so the log message is the keepalive that always reaches the wire.

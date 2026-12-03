@@ -14,7 +14,6 @@ import os
 import re
 from abc import abstractmethod
 from collections.abc import AsyncIterable
-from types import SimpleNamespace
 from typing import Any, Literal
 
 from a2a.types import Message, Task, TaskState
@@ -33,7 +32,6 @@ from pydantic import BaseModel, Field
 
 from ringier_a2a_sdk.utils.mcp_errors import format_mcp_error, is_retryable_mcp_error
 from ringier_a2a_sdk.utils.mcp_client import McpAuth, StreamableHttpConnection, load_mcp_tools, mcp_run
-from ringier_a2a_sdk.utils.mcp_progress import on_mcp_progress
 from ringier_a2a_sdk.utils.model_refusal import MODEL_REFUSAL_REPLY, refusal_category
 
 from ..agent.base import BaseAgent
@@ -163,7 +161,7 @@ class LangGraphAgent(BaseAgent):
 
         # Graph and MCP client
         self._graph: CompiledStateGraph | None = None
-        self._mcp_client: Any = None  # holds ``.connections``; clients live per run (``mcp_run``)
+        self._mcp_connections: dict[str, Any] = {}  # per server; the clients live per run (``mcp_run``)
         self.tool_query_regex = re.compile(tool_query_regex) if tool_query_regex else None
         self.recursion_limit = recursion_limit if recursion_limit is not None else _get_default_recursion_limit()
 
@@ -319,28 +317,19 @@ class LangGraphAgent(BaseAgent):
     async def _extract_mcp_server_info(self) -> None:
         """Track available MCP servers for refresh detection.
 
-        Uses only the public API (.connections) to identify servers.
+        Uses only the connection names to identify servers.
         Actual version/capability detection relies on interface hash comparison
         during refresh cycles, which is more reliable than post-hoc inspection.
 
-        Should be called after MultiServerMCPClient is created.
+        Should be called once the MCP connections are known.
         """
-        if not self._mcp_client:
-            return
-
-        try:
-            # Use only the public connections dict (no internal attributes)
-            if hasattr(self._mcp_client, "connections"):
-                connections: dict = self._mcp_client.connections  # type: ignore
-                for server_name in connections.keys():
-                    # Initialize server tracking with minimal info
-                    # Actual detection happens via interface hash comparison in refresh cycles
-                    self._mcp_server_capabilities[server_name] = {
-                        "tracked": True,  # Indicates this server is being monitored
-                    }
-                    logger.debug(f"Tracking MCP server for refresh: {server_name}")
-        except Exception as e:
-            logger.debug(f"Error tracking MCP servers: {e}")
+        for server_name in self._mcp_connections:
+            # Initialize server tracking with minimal info
+            # Actual detection happens via interface hash comparison in refresh cycles
+            self._mcp_server_capabilities[server_name] = {
+                "tracked": True,  # Indicates this server is being monitored
+            }
+            logger.debug(f"Tracking MCP server for refresh: {server_name}")
 
     @staticmethod
     def _compute_interface_hash(tools: list[BaseTool]) -> str:
@@ -383,7 +372,7 @@ class LangGraphAgent(BaseAgent):
         """Check if MCP server interface has changed since last discovery.
 
         Uses tool interface hash (names and schemas) for reliable change detection.
-        This approach works with the public MultiServerMCPClient API and detects:
+        This approach needs nothing but the listed tools and detects:
         - Tools added/removed
         - Tool schemas changed
         - Argument signatures modified
@@ -443,7 +432,7 @@ class LangGraphAgent(BaseAgent):
             logger.info("Discovering MCP tools...")
 
             connections: dict[str, StreamableHttpConnection] = await self._get_mcp_connections()
-            self._mcp_client = SimpleNamespace(connections=connections)
+            self._mcp_connections = connections
 
             # Track MCP servers for refresh detection
             await self._extract_mcp_server_info()
@@ -528,7 +517,6 @@ class LangGraphAgent(BaseAgent):
                     connection,
                     server_name=server_name,
                     auth=McpAuth(injector.token) if injector else None,
-                    on_progress=on_mcp_progress,
                 )
                 if attempt > 0:
                     logger.info(f"Successfully loaded MCP tools from {server_name} on attempt {attempt + 1}")

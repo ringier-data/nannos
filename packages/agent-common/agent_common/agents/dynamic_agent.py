@@ -52,7 +52,6 @@ from ringier_a2a_sdk.utils.mcp_errors import (
     log_mcp_gateway_error,
 )
 from ringier_a2a_sdk.utils.mcp_client import StreamableHttpConnection, mcp_client
-from ringier_a2a_sdk.utils.mcp_progress import on_mcp_progress
 from ringier_a2a_sdk.utils.streaming import (
     StreamBuffer,
     StructuredResponseStreamer,
@@ -832,7 +831,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
 
         for attempt in range(max_retries):
             try:
-                # Build connections dict for MultiServerMCPClient
+                # Build the connections dict, one MCP connection per server
                 connections: dict[str, StreamableHttpConnection] = {}
 
                 # Add Gatana gateway connection if there are non-console tools
@@ -1074,12 +1073,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                     if entry is None:
                         continue  # not offered to this user by this server
                     tools.append(
-                        make_lazy_tool(
-                            entry,
-                            server_name=catalogue.server_name,
-                            connection=call_connection,
-                            callbacks=on_mcp_progress,
-                        )
+                        make_lazy_tool(entry, server_name=catalogue.server_name, connection=call_connection)
                     )
         logger.info("Resolved %d/%d MCP tools for %s via tools/list", len(tools), len(wanted), self.name)
         return tools

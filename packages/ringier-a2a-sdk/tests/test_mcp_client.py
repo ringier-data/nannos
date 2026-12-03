@@ -84,21 +84,12 @@ async def test_an_is_error_result_raises_tool_exception_with_the_servers_text():
     assert '"errorCode": "need-credentials"' in str(raised.value)
 
 
-async def test_progress_reaches_the_callback_with_its_server():
-    seen = []
-
-    async def on_progress(progress, total, message, context):
-        seen.append((progress, total, message, context.server_name))
-
+async def test_every_call_carries_a_progress_token_and_survives_progress_notifications():
+    """The token is what lets a gateway keep a long call alive; FastMCP's default handler sends it."""
     async with modern_stub() as stub:
-        await call_mcp_tool(
-            stub.definition("slow"),
-            {},
-            connection=stub.wire.connection(),
-            server_name="gh",
-            on_progress=on_progress,
-        )
-    assert seen == [(1, 2, "half way", "gh")]
+        content, _ = await _call(stub, "slow")  # the server reports progress before answering
+    assert content[0]["text"] == "ok"
+    assert stub.wire.calls()[0]["params"]["_meta"]["progressToken"] is not None
 
 
 # -- one client per run ----------------------------------------------------------------
@@ -136,6 +127,47 @@ async def test_a_handshake_era_server_is_initialised_once_per_run():
     ]
     (initialize,) = [r["params"] for r in wire.requests if r["method"] == "initialize"]
     assert "elicitation" not in initialize["capabilities"], "no handler, so the capability is not advertised"
+
+
+async def test_a_lost_session_is_replaced_and_the_call_made_once_more():
+    """A stateful server that restarted answers 404 to the old session id; it never ran the tool."""
+    wire = legacy_app(sessions=True)
+    tool = mcp.types.Tool(name="echo", inputSchema={"type": "object"})
+    call = lambda: call_mcp_tool(tool, {}, connection=wire.connection())  # noqa: E731
+    lost = iter([None, 404, None, None, 404, 404])
+    wire.fault = lambda r: next(lost)
+    first, second, third, fourth = await _run(call, call, call, call)
+
+    assert [r[0][0]["text"] for r in (first, second, third)] == ["hi", "hi", "hi"]
+    assert wire.methods().count("initialize") == 3, "one per lost session, and none for the call in between"
+    sessions = [r["headers"].get("mcp-session-id") for r in wire.calls()]
+    assert sessions == ["session-1", "session-1", "session-2", "session-2", "session-2", "session-3"]
+    assert isinstance(fourth, mcp.MCPError) and fourth.message == "Session terminated", "asked once more, not for ever"
+
+
+async def test_a_slow_server_does_not_hold_up_the_runs_calls_to_another():
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_token(stale):
+        waiting.set()
+        await release.wait()
+        return "slow"
+
+    async with modern_stub() as slow, modern_stub() as fast:
+        fast_connection = {**fast.wire.connection(), "url": "http://fast/mcp"}
+
+        @mcp_run
+        async def run() -> None:
+            stuck = asyncio.create_task(_call(slow, "write", auth=McpAuth(slow_token)))
+            await waiting.wait()  # the slow server's first call is minting, before its handshake
+            for _ in range(2):  # a first call (handshake) and a later one, both meanwhile
+                await asyncio.wait_for(call_mcp_tool(fast.definition("write"), {}, connection=fast_connection), 5)
+            assert not stuck.done()
+            release.set()
+            await stuck
+
+        await run()
+    assert len(fast.wire.calls()) == 2 and len(slow.wire.calls()) == 1
 
 
 async def test_call_headers_are_read_in_the_calling_task_for_every_call():
@@ -235,6 +267,25 @@ async def test_a_401_for_the_new_token_too_is_raised_as_a_plain_tool_error():
     assert stub.executed == [] and not is_mcp_connect_failure(raised.value)
     # Plain text, not need-credentials: Nannos minted the rejected token, the user has nothing to authorize.
     assert str(raised.value) == "The MCP server gh rejected the credential (HTTP 401)."
+
+
+async def test_a_401_for_the_new_token_during_the_runs_handshake_is_an_authentication_rejection():
+    """In a run the first request to carry a token is the handshake, not the call."""
+    async with modern_stub() as stub:
+        stub.wire.fault_on = ("server/discover", "initialize", "tools/call")
+        stub.wire.fault = lambda r: 401
+        call = lambda: call_mcp_tool(  # noqa: E731
+            stub.definition("write"), {}, connection=stub.wire.connection(auth=auth), server_name="gh"
+        )
+        auth = McpAuth(Minting("alice"))
+        rejected, again = await _run(call, call)
+        stub.wire.fault = lambda r: 500
+        (failed,) = await _run(call)
+    assert isinstance(rejected, McpAuthRejected) and isinstance(again, McpAuthRejected)
+    assert str(rejected) == "The MCP server gh rejected the credential (HTTP 401)."
+    assert [r["authorization"] for r in stub.wire.requests[:2]] == ["Bearer alice-1", "Bearer alice-2"]
+    assert "tools/call" not in stub.wire.methods(), "rejected by the handshake, before any call"
+    assert not isinstance(failed, McpAuthRejected) and stub.executed == []
 
 
 @pytest.mark.parametrize("status", [403, 500, 502, 503])

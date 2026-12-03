@@ -66,7 +66,7 @@ class ConcreteLangGraphAgent(LangGraphAgent):
         self._mcp_tools = []  # already "loaded"
         self._mcp_tools_lock = False
         self._graph = graph
-        self._mcp_client = None
+        self._mcp_connections = {}
         self.tool_query_regex = None
         self.recursion_limit = 50  # Add recursion_limit attribute
 

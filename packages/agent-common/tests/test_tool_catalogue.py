@@ -180,7 +180,7 @@ class TestLazyMcpTool:
     @pytest.mark.asyncio
     async def test_invoke_calls_that_one_tool_on_its_connection(self):
         connection = {"transport": "streamable_http", "url": "https://gw/mcp"}
-        (tool,) = build_lazy_tools(_catalogue("t"), connection=connection, callbacks="progress")
+        (tool,) = build_lazy_tools(_catalogue("t"), connection=connection)
         seen: dict = {}
 
         async def fake_call(mcp_tool, arguments, **kwargs):
@@ -194,7 +194,7 @@ class TestLazyMcpTool:
         assert out == "result text"
         assert seen["args"] == {"q": "again"}
         assert seen["mcp_tool"].name == "t" and seen["mcp_tool"].input_schema == SCHEMA
-        assert seen["kwargs"] == {"connection": connection, "server_name": "srv", "on_progress": "progress"}
+        assert seen["kwargs"] == {"connection": connection, "server_name": "srv"}
         assert tool._definition() is tool._definition(), "the MCP definition is built once per tool"
 
 

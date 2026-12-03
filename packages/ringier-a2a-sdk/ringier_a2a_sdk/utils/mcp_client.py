@@ -18,7 +18,7 @@ import contextvars
 import functools
 import inspect
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import timedelta
 from typing import Any
 
@@ -28,8 +28,6 @@ from fastmcp.client.transports import StreamableHttpTransport
 from langchain.mcp import as_langchain_tool
 from langchain_core.tools import BaseTool, ToolException
 from mcp import MCPError, types
-
-from .mcp_progress import CallbackContext
 
 logger = logging.getLogger(__name__)
 StreamableHttpConnection = dict  # its keys: see the module docstring
@@ -110,14 +108,23 @@ async def _preflight(client: Client) -> None:
         await auth.bearer()
 
 
-def mcp_client(
-    connection: dict[str, Any],
-    *,
-    headers: dict[str, str] | None = None,
-    on_progress: Callable[..., Awaitable[None]] | None = None,
-    server_name: str | None = None,
-) -> Client:
-    """A FastMCP client for ``connection``, not yet connected: use it as a context manager."""
+@contextlib.contextmanager
+def _rejections(client: Client, server_name: str | None) -> Iterator[None]:
+    """mcp reports every HTTP error status as -32603; the auth flow knows which one was a 401."""
+    try:
+        yield
+    except MCPError as error:
+        if error.code == types.INTERNAL_ERROR and getattr(client.transport.auth, "rejected", False):
+            raise McpAuthRejected(server_name) from error
+        raise
+
+
+def mcp_client(connection: dict[str, Any], *, headers: dict[str, str] | None = None) -> Client:
+    """A FastMCP client for ``connection``, not yet connected: use it as a context manager.
+
+    FastMCP's default progress handler makes every ``tools/call`` carry a ``progressToken``,
+    which is what lets a gateway keep a long call's connection alive.
+    """
     limits = [connection.get("timeout") or 30.0, connection.get("sse_read_timeout") or 300.0]
     connect, read = (v.total_seconds() if isinstance(v, timedelta) else float(v) for v in limits)
     build = connection.get("httpx_client_factory") or httpx2.AsyncClient
@@ -125,19 +132,13 @@ def mcp_client(
     def factory(**kwargs: Any) -> httpx2.AsyncClient:
         return build(**{"follow_redirects": True, **kwargs, "timeout": httpx2.Timeout(connect, read=read)})
 
-    progress_handler = None
-    if on_progress is not None:
-        # Set per client, so it knows the server but not which of the run's calls reported.
-        async def progress_handler(progress: float, total: float | None, message: str | None) -> None:
-            await on_progress(progress, total, message, CallbackContext(server_name=server_name))
-
     transport = StreamableHttpTransport(
         connection["url"],
         headers={**(connection.get("headers") or {}), **(headers or {})},
         auth=_ClientAuth(auth) if isinstance(auth := connection.get("auth"), McpAuth) else auth,
         httpx_client_factory=factory,
     )
-    return Client(transport, progress_handler=progress_handler)
+    return Client(transport)
 
 
 class _Run:
@@ -146,26 +147,31 @@ class _Run:
     def __init__(self) -> None:
         self.closed = False
         self._live: dict[Any, Client] = {}
+        self._locks: dict[Any, asyncio.Lock] = {}
         self._opened: list[Client] = []
-        self._lock = asyncio.Lock()
 
-    async def client(self, key: Any, make: Callable[[], Client]) -> Client:
-        async with self._lock:
+    async def client(self, key: Any, make: Callable[[], Client], server_name: str | None) -> Client:
+        # One lock per key: a slow token exchange or handshake holds up that server's calls only.
+        async with self._locks.setdefault(key, asyncio.Lock()):
             client = self._live.get(key)
             # A transport failure ends a FastMCP session for good: the next call gets a new client.
             if client is None or not client.is_connected():
                 client = make()
                 await _preflight(client)
-                await client.__aenter__()
+                with _rejections(client, server_name):
+                    await client.__aenter__()
                 self._live[key] = client
                 self._opened.append(client)
             return client
 
+    def drop(self, key: Any, client: Client) -> None:
+        if self._live.get(key) is client:
+            del self._live[key]
+
     async def aclose(self) -> None:
         self.closed = True
-        for client in self._opened:
-            with contextlib.suppress(Exception):  # a dead session re-raises what killed it
-                await client.close()
+        # return_exceptions: a dead session re-raises what killed it.
+        await asyncio.gather(*(client.close() for client in self._opened), return_exceptions=True)
         self._live, self._opened = {}, []  # nor do the clients, and the tokens they hold, outlive it
 
 
@@ -209,33 +215,34 @@ def mcp_run(function: Callable[..., Any]) -> Callable[..., Any]:
     return coroutine
 
 
+async def _call(client: Client, tool: types.Tool, arguments: dict[str, Any], server_name: str | None) -> Any:
+    await _preflight(client)
+    with _rejections(client, server_name):
+        return await (await as_langchain_tool(tool, client)).coroutine(**arguments)  # type: ignore[misc]
+
+
 async def call_mcp_tool(
-    tool: types.Tool,
-    arguments: dict[str, Any],
-    *,
-    connection: dict[str, Any],
-    server_name: str | None = None,
-    on_progress: Callable[..., Awaitable[None]] | None = None,
+    tool: types.Tool, arguments: dict[str, Any], *, connection: dict[str, Any], server_name: str | None = None
 ) -> Any:
     """``tools/call`` → ``(content, artifact)``; an ``isError`` result raises ``ToolException``."""
-    auth = connection.get("auth")
     call_headers = connection.get("call_headers")
     headers = call_headers() if call_headers else {}
-    make = functools.partial(mcp_client, connection, headers=headers, on_progress=on_progress, server_name=server_name)
+    make = functools.partial(mcp_client, connection, headers=headers)
     run = _RUN.get()
     if run is None or run.closed:
-        client = make()
-    else:
-        key = (connection["url"], id(auth), *sorted({**(connection.get("headers") or {}), **headers}.items()))
-        client = await run.client(key, make)
-    await _preflight(client)
+        return await _call(make(), tool, arguments, server_name)
+    sent = sorted({**(connection.get("headers") or {}), **headers}.items())
+    key = (connection["url"], id(connection.get("auth")), *sent)
+    client = await run.client(key, make, server_name)
     try:
-        return await (await as_langchain_tool(tool, client)).coroutine(**arguments)  # type: ignore[misc]
+        return await _call(client, tool, arguments, server_name)
     except MCPError as error:
-        # mcp reports every HTTP error status as -32603; the auth flow knows which one was a 401.
-        if error.code == -32603 and getattr(client.transport.auth, "rejected", False):
-            raise McpAuthRejected(server_name) from error
-        raise
+        if (error.code, error.message) != (types.INVALID_REQUEST, "Session terminated"):
+            raise
+        # mcp's reading of a 404 for the session id: the server lost the session (a restart, an
+        # eviction) and never ran the tool. The run replaces its client and asks once more.
+        run.drop(key, client)
+        return await _call(await run.client(key, make, server_name), tool, arguments, server_name)
 
 
 async def load_mcp_tools(
@@ -243,7 +250,6 @@ async def load_mcp_tools(
     *,
     server_name: str,
     auth: httpx2.Auth | None = None,
-    on_progress: Callable[..., Awaitable[None]] | None = None,
 ) -> list[BaseTool]:
     """A server's tools as LangChain tools that call it with ``auth`` (see :func:`call_mcp_tool`)."""
     async with mcp_client(connection) as client:
@@ -253,9 +259,7 @@ async def load_mcp_tools(
 
     def caller(definition: types.Tool) -> Callable[..., Awaitable[Any]]:
         async def call(**arguments: Any) -> Any:
-            return await call_mcp_tool(
-                definition, arguments, connection=calls, server_name=server_name, on_progress=on_progress
-            )
+            return await call_mcp_tool(definition, arguments, connection=calls, server_name=server_name)
 
         return call
 

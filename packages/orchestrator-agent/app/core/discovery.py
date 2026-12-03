@@ -25,7 +25,6 @@ from ringier_a2a_sdk.utils.mcp_errors import (
     log_mcp_gateway_error,
 )
 from ringier_a2a_sdk.utils.mcp_client import StreamableHttpConnection, mcp_client
-from ringier_a2a_sdk.utils.mcp_progress import on_mcp_progress
 
 from ..models.config import AgentSettings
 from agent_common.core.catalogue_ingest import STATELESS_TIMEOUT_S, console_mcp_url, fetch_catalogue
@@ -447,7 +446,7 @@ class ToolDiscoveryService:
                     logger.debug(f"Filtered to {len(servers)} servers: {[s.get('slug') for s in servers]}")
 
                 # Create one connection per MCP server
-                # This allows MultiServerMCPClient to naturally track which tools come from which server.
+                # This keeps track of which tools come from which server.
                 # `connections` carry the bearer for *listing* (this request); `call_connections` are the
                 # same URLs without credentials — the tools built on them mint a bearer per call.
                 for server in servers:
@@ -581,7 +580,6 @@ class ToolDiscoveryService:
                         build_lazy_tools(
                             result,
                             connection=call_connections[slug],
-                            callbacks=on_mcp_progress,
                             extra_metadata=extra_metadata or None,
                         )
                     )
