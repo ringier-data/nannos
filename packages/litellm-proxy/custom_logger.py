@@ -369,10 +369,9 @@ def _billing_unit_breakdown(usage: dict) -> dict[str, int]:
     to the billed input. reasoning is included in completion_tokens.
 
     The token counts arrive in two shapes and we must handle both without double-counting:
-      - LiteLLM-normalized (e.g. Anthropic via calculate_usage): prompt_tokens is
-        cache-INCLUSIVE (= base + cache_creation + cache_read); the true non-cache base is
-        exposed as prompt_tokens_details.text_tokens, and cache_read/cache_creation are
-        mirrored both top-level and under prompt_tokens_details.
+      - LiteLLM-normalized (e.g. Anthropic via calculate_usage, Vertex, OpenAI): prompt_tokens
+        is cache-INCLUSIVE (= base + cache_creation + cache_read), and cache_read/cache_creation
+        are reported under prompt_tokens_details (often mirrored top-level too).
       - Native additive (Bedrock-style): cache_read_input_tokens / cache_creation_input_tokens
         are top-level only and NOT part of prompt_tokens, so prompt_tokens is already the base.
 
@@ -401,29 +400,16 @@ def _billing_unit_breakdown(usage: dict) -> dict[str, int]:
     )
     reasoning = completion_details.get("reasoning_tokens") or 0
 
-    # Base (full-price) input. Trust text_tokens when present — it is LiteLLM's authoritative
-    # non-cache base (and avoids guessing). Otherwise reconstruct it by subtracting ONLY the
-    # inclusive (details-reported) cache portions, since additive top-level tokens were never
-    # part of total_input. This fixes the prior bug where cache_creation was billed twice on
-    # normalized Anthropic usage (folded into base AND charged as cache_creation).
-    #
-    # Except when text_tokens is a modality count rather than the non-cache base: Vertex reports
-    # the whole prompt's text there, cached part included (the cached part again under
-    # cached_tokens_details.text_tokens), so trusting it bills the cached tokens at full price AND
-    # as cache_read. LiteLLM's own cost calc (generic_cost_per_token) detects it the same way:
-    # text_tokens plus the inclusive cache portions overrun the prompt total.
-    text_tokens = prompt_details.get("text_tokens")
-    overlaps_cache = (
-        text_tokens
-        and (inclusive_cache_read or inclusive_cache_creation)
-        and text_tokens + inclusive_cache_read + inclusive_cache_creation > total_input
-    )
-    if text_tokens and not overlaps_cache:
-        base_input = text_tokens
-    else:
-        base_input = total_input - inclusive_cache_read - inclusive_cache_creation
-        if base_input < 0:  # defensive: never under-bill on an unexpected shape
-            base_input = total_input
+    # Base (full-price) input: the prompt minus the inclusive (details-reported) cache portions.
+    # Additive top-level-only cache tokens were never part of total_input, so they are not
+    # subtracted. prompt_tokens_details.text_tokens is deliberately NOT used as the base: it is a
+    # modality count, not the non-cache base. Vertex reports the whole prompt's text there,
+    # cached part included, and leaves image/audio/video tokens out of it, so trusting it bills
+    # an implicit cache hit twice and drops media input. Where text_tokens is the base (Anthropic
+    # text, uncached text-only Gemini) it equals this difference anyway.
+    base_input = total_input - inclusive_cache_read - inclusive_cache_creation
+    if base_input < 0:  # defensive: never under-bill on an unexpected shape
+        base_input = total_input
 
     breakdown: dict[str, int] = {}
     if base_input > 0:
