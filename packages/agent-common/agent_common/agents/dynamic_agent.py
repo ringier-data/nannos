@@ -417,6 +417,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         # tools it discovers itself are built token-free with the provider in the auth slot,
         # exactly like the orchestrator's. Standalone (agent-runner) keeps exchanging directly.
         self.token_provider = token_provider
+        self._mcp_auths: dict[str, Any] = {}  # per audience: a run keys its MCP client on the auth
         self._risk_scorer: RiskScorerFn | None = risk_scorer
         self._tool_risk_cache: ToolRiskCache | None = tool_risk_cache
         self._tool_bypass_rules: dict[str, Any] = tool_bypass_rules if tool_bypass_rules is not None else {}
@@ -1038,7 +1039,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                 return connection
             headers = {k: v for k, v in (connection.get("headers") or {}).items() if k.lower() != "authorization"}
             audience = console_audience if server_name == "console" else gateway_audience
-            return {**connection, "headers": headers, "auth": bearer_auth(provider, audience)}
+            auth = self._mcp_auths.setdefault(audience, bearer_auth(provider, audience))
+            return {**connection, "headers": headers, "auth": auth}
 
         # Console-backend names (console_*/scheduler_*) come from the ``console`` connection,
         # everything else from the gateway connection(s); a connection that can serve none of

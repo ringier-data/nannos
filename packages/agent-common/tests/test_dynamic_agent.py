@@ -928,6 +928,13 @@ class TestDiscoverMcpTools:
         assert tools["tool_a"]._connection is tools["tool_b"]._connection
         assert tools["tool_a"]._connection["auth"] is not tools["console_create_skill"]._connection["auth"]
 
+        # The self-improvement tools are resolved separately: still the same console auth.
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
+            _install_list_tools(mock_client_cls, return_value=[Tool(name="console_x", description="", func=lambda x: x)])
+            connection = {"transport": "streamable_http", "url": runnable.console_backend_mcp_url, "headers": {}}
+            (again,) = await runnable._resolve_catalogue_tools({"console": connection}, ["console_x"])
+        assert again._connection["auth"] is tools["console_create_skill"]._connection["auth"]
+
     @pytest.mark.asyncio
     async def test_listed_tools_bind_to_the_connection_by_key_not_position(self, gateway_config, mock_model):
         """Console names are listed on and bound to 'console'; gateway names to the connection keyed by
