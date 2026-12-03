@@ -225,3 +225,64 @@ async def test_a_server_that_refuses_the_connection_is_tried_again():
         stub.wire.handle_async_request = refuse_twice
         assert await mcp_run(_with_retries)(lambda: tool.ainvoke({}))
     assert len(refused) == 2 and stub.executed == ["write"]
+
+
+async def test_a_tool_slower_than_the_idle_budget_runs_once_under_the_watchdog(monkeypatch):
+    """A sub-agent's graph stream is watched for silence (LLM_INTER_CHUNK_TIMEOUT); a stall is
+    resumed once from the checkpoint, which replays a pending tool call. A tool call yields no
+    stream parts while the server works, so without a keepalive a call slower than the budget
+    tripped the watchdog and ran a second time (seen on dev with a 60 s proposal tool)."""
+    from typing import TypedDict
+
+    from agent_common.core.stream_watchdog import watch_stream_with_resume
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.config import get_stream_writer
+    from langgraph.graph import END, START, StateGraph
+
+    monkeypatch.setenv("LLM_INTER_CHUNK_TIMEOUT", "2")  # keepalive every second
+
+    class State(TypedDict, total=False):
+        out: str
+
+    async with mcp_stub.modern_stub() as stub:
+        tool = _tools(stub, "whoami")["whoami"]
+        stub.gate = asyncio.Event()
+
+        async def call(state: State) -> State:
+            get_stream_writer()(("status", "calling"))  # the model's tokens before the call: the idle budget runs
+            return {"out": str(await tool.ainvoke({}))}
+
+        graph = StateGraph(State)
+        graph.add_node("call", call)
+        graph.add_edge(START, "call")
+        graph.add_edge("call", END)
+        compiled = graph.compile(checkpointer=InMemorySaver())
+        config = {"configurable": {"thread_id": "t"}}
+
+        def make_stream(resuming: bool):
+            return compiled.astream(None if resuming else {}, config, stream_mode=["custom", "updates"])
+
+        @mcp_run
+        async def turn():
+            asyncio.get_running_loop().call_later(3.5, stub.gate.set)  # the server answers after 3.5 s
+            return [part async for part in watch_stream_with_resume(make_stream, first_timeout=10)]
+
+        parts = await turn()
+
+    # Counted on the wire: the stub cancels a handler whose client gave up, a real server may not.
+    assert len(stub.wire.calls()) == 1
+    assert any(mode == "custom" and data[0] == "keepalive" for mode, data in parts)
+    assert any(mode == "updates" and "ok" in data["call"]["out"] for mode, data in parts)
+
+
+async def test_a_call_past_its_deadline_ends_as_a_tool_error_and_is_not_sent_again(monkeypatch):
+    """With the keepalive the idle watchdog no longer bounds a tool call, and the read timeout
+    resets on every byte a server sends, so the call carries its own deadline. Past it the call
+    is an error the model sees (the server may have done the work), never a silent resend."""
+    monkeypatch.setenv("MCP_TOOL_CALL_TIMEOUT_SECONDS", "0.5")
+    async with mcp_stub.modern_stub() as stub:
+        tool = _tools(stub, "whoami")["whoami"]
+        stub.gate = asyncio.Event()  # never set: the server never answers
+        with pytest.raises(ToolException, match="did not finish within 0.5 s"):
+            await mcp_run(lambda: tool.ainvoke({}))()
+    assert len(stub.wire.calls()) == 1
