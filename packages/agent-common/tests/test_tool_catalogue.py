@@ -434,7 +434,12 @@ def test_a_sub_agent_reads_its_console_mcp_url_from_either_variable(monkeypatch)
     assert (
         DynamicLocalAgentRunnable(config=config, model=Mock()).console_backend_mcp_url
         == "https://gw.example/console-mcp?x=1"
-    ), "an explicit MCP URL is used exactly as given"
+    ), "an explicit MCP URL is used as given"
+    monkeypatch.setenv("CONSOLE_BACKEND_MCP_URL", "https://console.example/mcp")
+    assert (
+        DynamicLocalAgentRunnable(config=config, model=Mock()).console_backend_mcp_url
+        == "https://console.example/mcp/"
+    ), "a bare /mcp mount gets its trailing slash, so it is not answered with a 307"
 
 
 def test_stateless_capability_memo_is_per_url():

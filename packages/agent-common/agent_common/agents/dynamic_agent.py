@@ -386,10 +386,13 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         self.console_backend_client_id = console_backend_client_id or os.getenv(
             "CONSOLE_BACKEND_CLIENT_ID", "agent-console"
         )
-        # An explicit MCP URL is used exactly as given.
-        self.console_backend_mcp_url = os.getenv("CONSOLE_BACKEND_MCP_URL") or console_mcp_url(
-            os.getenv("CONSOLE_BACKEND_URL", "")
-        )
+        # An explicit MCP URL is used as given, except that console-backend's own mount path
+        # ``/mcp`` gets its trailing slash: the bare path answers 307, which costs a round trip
+        # per request and which the stateless listing does not follow.
+        explicit = os.getenv("CONSOLE_BACKEND_MCP_URL", "")
+        if explicit.endswith("/mcp"):
+            explicit += "/"
+        self.console_backend_mcp_url = explicit or console_mcp_url(os.getenv("CONSOLE_BACKEND_URL", ""))
         self.sandbox_pool = sandbox_pool
         self.max_model_calls = max_model_calls or _SUB_AGENT_MAX_MODEL_CALLS
         self.extra_middlewares = extra_middlewares
