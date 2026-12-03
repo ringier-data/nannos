@@ -607,7 +607,7 @@ class OrchestratorDeepAgentExecutor(AgentExecutor):
             )
             # Discover ALL tools (without whitelist)
             # The whitelist will be applied later in build_runtime_context for orchestrator binding
-            # Server info is stored in tool.metadata["server_name"] by MultiServerMCPClient
+            # Server info is stored in tool.metadata["server_name"] by build_lazy_tools
             discovery = self.agent.tool_discovery_service
             token_provider = discovery.make_token_provider(user_token_value) if discovery.oauth2_client else None
             tools = await discovery.discover_tools(

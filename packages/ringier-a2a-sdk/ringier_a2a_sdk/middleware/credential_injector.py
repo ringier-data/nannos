@@ -1,7 +1,8 @@
 """MCP credential injection middleware for user authentication.
 
-This module provides interceptors that inject user credentials into MCP tool calls
-via request headers. Different implementations support various authentication strategies:
+This module provides the credential sources for MCP tool calls: an injector's ``token()``
+sits behind ``McpAuth`` in the MCP connection's auth slot and supplies the bearer of each
+request. Different implementations support various authentication strategies:
 - PassThroughCredentialInjector: Pass through pre-exchanged credentials (for agents with pre-exchanged tokens)
 - TokenExchangeCredentialInjector: Perform OIDC token exchange before injection (for agents needing token exchange)
 """

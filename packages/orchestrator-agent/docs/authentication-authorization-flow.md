@@ -300,30 +300,29 @@ request_payload["params"]["metadata"]["user_context"] = {
 
 **Location:** `app/core/discovery.py`
 
-MCP gateway (Gatana) require token exchange to the `mcp-gateway` service:
+The MCP gateway and the console backend each need a token exchanged for their own
+audience. A per-user `UserTokenProvider` (`agent_common.core.token_provider`) mints and
+memoises those tokens. Discovery asks it for a bearer to list tools; the tools themselves
+carry no token:
 
 ```python
-async def discover_tools(self, token: str, white_list: List[str] = None):
-    # Exchange user token for mcp-gateway-specific token
-    mcp_gateway_token = await self.oauth2_client.exchange_token(
-        subject_token=token,
-        target_client_id="mcp-gateway",
-        requested_scopes=["openid", "profile", "offline_access"],
-    )
-    
-    # Use exchanged token for MCP connection
-    client = MultiServerMCPClient(
-        connections={
-            "gatana": StreamableHttpConnection(
-                transport="streamable_http",
-                url="https://nannos.gatana.nannos.ringier.ch/mcp",
-                headers={"Authorization": f"Bearer {mcp_gateway_token}"},
-            )
-        }
-    )
-    
-    return await client.get_tools()
+provider = UserTokenProvider(token, self.oauth2_client.exchange_token)
+
+# Listing: one bearer for the gateway audience
+listing = StreamableHttpConnection(
+    transport="streamable_http",
+    url=server_url,
+    headers={"Authorization": f"Bearer {await provider.get(audience)}"},
+)
+catalogue = await fetch_catalogue(server_slug=slug, url=listing["url"], headers=listing["headers"], ...)
+
+# Calling: the connection's auth slot asks the provider per request (and again after a 401)
+calls = StreamableHttpConnection(transport="streamable_http", url=listing["url"], auth=bearer_auth(provider, audience))
+tools = build_lazy_tools(catalogue, connection=calls)
 ```
+
+Within one turn (`@mcp_run`) every call to a server shares one MCP client; see
+`ringier_a2a_sdk.utils.mcp_client`.
 
 ---
 

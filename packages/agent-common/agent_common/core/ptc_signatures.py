@@ -129,7 +129,7 @@ def _safe_json_schema(tool: BaseTool) -> dict[str, Any] | None:
     Handles both shapes a ``BaseTool`` may carry on ``args_schema``:
 
     * a **Pydantic model** (native tools) — call ``model_json_schema()``;
-    * a **raw JSON-schema dict** (MCP tools, via langchain-mcp-adapters) — use it
+    * a **raw JSON-schema dict** (MCP tools) — use it
       directly. The upstream renderer only handled the model case, so MCP tools
       (e.g. GitHub) degraded to ``Record<string, unknown>``.
 
