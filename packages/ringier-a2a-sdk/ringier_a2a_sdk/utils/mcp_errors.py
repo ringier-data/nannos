@@ -3,9 +3,10 @@
 import logging
 
 import httpx
+import httpx2
 
 try:
-    from mcp.shared.exceptions import McpError
+    from mcp import MCPError as McpError
 except ImportError:  # pragma: no cover - mcp SDK not installed in this environment
     McpError = ()  # isinstance() against an empty tuple never matches; nested tuples flatten fine
 
@@ -24,7 +25,18 @@ def flatten_exceptions(error: BaseException) -> list[BaseException]:
         for sub in error.exceptions:
             leaves.extend(flatten_exceptions(sub))
         return leaves
-    return [error]
+    # FastMCP wraps a failed connect in a RuntimeError; the transport error is its cause.
+    return [error, *flatten_exceptions(error.__cause__)] if error.__cause__ is not None else [error]
+
+
+def is_mcp_connect_failure(error: BaseException) -> bool:
+    """True if the server refused the connection, so it cannot have run the request.
+
+    The only MCP failure a tool call is retried on: mcp 2.x reports every HTTP status as one
+    ``MCPError``, every timeout as another and every failure on an open session as
+    "Connection closed", and none of those says whether the server ran the tool.
+    """
+    return any(isinstance(leaf, httpx2.ConnectError) for leaf in flatten_exceptions(error))
 
 
 def is_mcp_transport_error(error: Exception) -> bool:
@@ -51,7 +63,7 @@ def is_mcp_transport_error(error: Exception) -> bool:
     Returns:
         True if any leaf is one of the above
     """
-    return any(isinstance(leaf, (httpx.HTTPError, McpError)) for leaf in flatten_exceptions(error))
+    return any(isinstance(leaf, (httpx.HTTPError, httpx2.HTTPError, McpError)) for leaf in flatten_exceptions(error))
 
 
 def is_retryable_mcp_error(error: Exception) -> bool:
@@ -81,7 +93,7 @@ def is_retryable_mcp_error(error: Exception) -> bool:
         if isinstance(leaf, httpx.HTTPStatusError):
             if leaf.response.status_code in (502, 503, 504):
                 return True
-        elif isinstance(leaf, httpx.TimeoutException):
+        elif isinstance(leaf, (httpx.TimeoutException, httpx2.TimeoutException)):
             return True
 
     # Don't retry connection errors (service not running)
@@ -196,9 +208,9 @@ def format_mcp_error(error: Exception) -> str:
                 return f"Access denied to MCP server ({url}). You may not have permission to access this service."
             else:
                 return f"MCP server returned HTTP {status_code} for {url}."
-        elif isinstance(leaf, (httpx.ConnectError, httpx.ConnectTimeout)):
+        elif isinstance(leaf, (httpx.ConnectError, httpx.ConnectTimeout, httpx2.ConnectError, httpx2.ConnectTimeout)):
             return "Could not connect to MCP server. The service may be offline or network is unavailable."
-        elif isinstance(leaf, httpx.TimeoutException):
+        elif isinstance(leaf, (httpx.TimeoutException, httpx2.TimeoutException)):
             return "MCP server connection timed out. The service may be slow or overloaded."
 
     # Fallback for other errors

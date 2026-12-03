@@ -14,10 +14,9 @@ exchanged tokens for one user: it memoises them per audience and re-exchanges wh
 memoised one is within ``leeway`` seconds of its ``exp``. Reuse needs a readable ``exp``:
 an opaque (non-JWT) token has no known lifetime and is therefore re-exchanged on every
 ask — correct, just not cached. Tools carry **no** bearer in
-their connection; :func:`bearer_interceptor` asks the provider for a token for the
-tool's server on every call and injects the ``Authorization`` header for that call only
-(the same ``request.override(headers=…)`` hook the console attribution interceptor
-uses). Discovery asks the provider the same way when it needs a token to list.
+their connection; :func:`bearer_auth` sits in the connection's auth slot and asks the
+provider for a token on every request to the tool's server. Discovery asks the provider
+the same way when it needs a token to list.
 
 Scope
 -----
@@ -38,9 +37,10 @@ import base64
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+
+from ringier_a2a_sdk.utils.mcp_client import McpAuth
 
 logger = logging.getLogger(__name__)
 
@@ -116,8 +116,14 @@ class UserTokenProvider:
             return None
         return minted.token
 
-    async def get(self, audience: str) -> str:
-        """Return a bearer token for ``audience``, re-exchanging if none is fresh enough."""
+    async def get(self, audience: str, *, stale: str | None = None) -> str:
+        """Return a bearer token for ``audience``, re-exchanging if none is fresh enough.
+
+        ``stale`` is a token the server rejected: it is dropped, never served again.
+        """
+        minted = self._minted.get(audience)
+        if stale is not None and minted is not None and minted.token == stale:
+            del self._minted[audience]
         token = self._fresh(audience)
         if token is not None:
             return token
@@ -144,21 +150,10 @@ class UserTokenProvider:
             self._minted.pop(audience, None)
 
 
-def bearer_interceptor(
-    provider: UserTokenProvider, audience_for_server: Callable[[str], str]
-) -> Callable[[Any, Any], Awaitable[Any]]:
-    """A ``langchain_mcp_adapters`` tool interceptor that injects a fresh bearer per call.
+def bearer_auth(provider: UserTokenProvider, audience: str) -> McpAuth:
+    """The auth slot of an MCP connection: a bearer for ``audience``, asked on every request.
 
-    ``audience_for_server`` maps the request's ``server_name`` to the OAuth audience
-    (e.g. ``"console"`` → the console client id, anything else → the gateway client id).
-    The header is added to *this call's* headers only; the connection itself stays
-    token-free, so tools can be shared, cached and handed to sub-agents without carrying
-    a credential.
+    The connection and its tools stay token-free, so they can be cached and handed to
+    sub-agents without carrying a credential. A 401 mints a new token once (``stale``).
     """
-
-    async def _inject(request: Any, handler: Any) -> Any:
-        token = await provider.get(audience_for_server(request.server_name))
-        headers: Mapping[str, Any] = request.headers or {}
-        return await handler(request.override(headers={**headers, "Authorization": f"Bearer {token}"}))
-
-    return _inject
+    return McpAuth(lambda stale: provider.get(audience, stale=stale))

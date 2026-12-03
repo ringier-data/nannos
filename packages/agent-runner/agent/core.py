@@ -83,6 +83,7 @@ from ringier_a2a_sdk.agent import BaseAgent
 from ringier_a2a_sdk.models import AgentStreamResponse, UserConfig
 from ringier_a2a_sdk.oauth import OidcOAuth2Client
 from ringier_a2a_sdk.utils.a2a_part_conversion import a2a_parts_to_content
+from ringier_a2a_sdk.utils.mcp_client import mcp_run
 
 logger = logging.getLogger(__name__)
 
@@ -931,6 +932,7 @@ class AgentRunner(BaseAgent):
         """
         pass
 
+    @mcp_run  # one MCP client per server for this run
     async def _stream_impl(
         self,
         messages: list[Message],

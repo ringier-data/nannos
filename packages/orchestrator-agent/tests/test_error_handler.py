@@ -212,3 +212,21 @@ class TestErrorHandlerShouldRetry:
         exception = httpx.TimeoutException("Request timed out")
 
         assert should_retry(exception)
+
+    def test_mcp_failures_are_retried_only_when_the_connection_was_refused(self):
+        """mcp 2.x reports every HTTP status as one MCPError and every failure on an open
+        session as "Connection closed", so only a refused connection is known to be safe."""
+        import httpx2
+        from mcp import MCPError
+
+        refused = RuntimeError("Client failed to connect: All connection attempts failed")
+        refused.__cause__ = httpx2.ConnectError("All connection attempts failed")
+        assert should_retry(refused)
+        assert should_retry(httpx2.ConnectError("All connection attempts failed"))
+        assert not should_retry(MCPError(code=-32603, message="Server returned an error response"))  # any 4xx/5xx
+        assert not should_retry(MCPError(code=-32000, message="Connection closed"))
+        assert not should_retry(MCPError(code=408, message="Timed out while waiting for response."))
+        assert not should_retry(httpx2.ReadTimeout("timed out"))
+        assert handle_tool_failure(MCPError(code=-32603, message="Server returned an error response")) == (
+            "Tool call failed: Server returned an error response"
+        )

@@ -20,28 +20,26 @@ def _mcp_tool(name: str, description: str = "") -> MCPTool:
 
 
 def _mock_mcp_client(tools_by_server=None, on_list=None):
-    """A MultiServerMCPClient stand-in whose ``session(name)`` yields a session with ``list_tools``.
+    """Stands in for ``mcp_client(connection)``: a client whose ``list_tools_mcp`` lists the server's tools.
 
     ``tools_by_server`` maps slug -> list[MCPTool] (default: one tool named after the slug);
     ``on_list(server_name)`` is awaited before each list for instrumentation.
     """
-    client = Mock()
-    client.callbacks = None
-    client.tool_interceptors = []
 
-    def session(server_name: str):
+    def client(connection):
+        server_name = connection["url"].rpartition("includeOnlyServerSlugs=")[2] if "?" in connection["url"] else "console"
+
         @asynccontextmanager
         async def _cm():
             if on_list is not None:
                 await on_list(server_name)
             sess = Mock()
             tools = (tools_by_server or {}).get(server_name, [_mcp_tool(f"tool_{server_name}")])
-            sess.list_tools = AsyncMock(return_value=ListToolsResult(tools=tools, nextCursor=None))
+            sess.list_tools_mcp = AsyncMock(return_value=ListToolsResult(tools=tools, nextCursor=None))
             yield sess
 
         return _cm()
 
-    client.session = session
     return client
 
 
@@ -239,8 +237,8 @@ class TestToolDiscoveryService:
         oauth2_client.exchange_token = AsyncMock(return_value="mcp_token")
         service = ToolDiscoveryService(config, oauth2_client)
 
-        with patch("app.core.discovery.MultiServerMCPClient") as mock_client:
-            mock_client.return_value = _mock_mcp_client()
+        with patch("app.core.discovery.mcp_client") as mock_client:
+            mock_client.side_effect = _mock_mcp_client()
 
             token = "test_token"
             result = await service.discover_tools(token)
@@ -271,8 +269,8 @@ class TestToolDiscoveryService:
         reset_stateless_memo()
         tools = [_mcp_tool("allowed_tool", "This tool is allowed"), _mcp_tool("blocked_tool", "This tool is blocked")]
 
-        with patch("app.core.discovery.MultiServerMCPClient") as mock_client:
-            mock_client.return_value = _mock_mcp_client({"mock-server": tools})
+        with patch("app.core.discovery.mcp_client") as mock_client:
+            mock_client.side_effect = _mock_mcp_client({"mock-server": tools})
 
             # Mock fetch_available_servers so no real HTTP call is made
             service.fetch_available_servers = AsyncMock(return_value=[{"slug": "mock-server"}])
@@ -337,8 +335,8 @@ class TestToolDiscoveryService:
             in_flight -= 1
 
         reset_stateless_memo()
-        with patch("app.core.discovery.MultiServerMCPClient") as mock_client:
-            mock_client.return_value = _mock_mcp_client(on_list=on_list)
+        with patch("app.core.discovery.mcp_client") as mock_client:
+            mock_client.side_effect = _mock_mcp_client(on_list=on_list)
             service.fetch_available_servers = AsyncMock(return_value=servers)
 
             result = await service.discover_tools("test_token")
@@ -391,8 +389,8 @@ class TestDiscoveryIntegration:
 
         token = "test_token"
 
-        with patch("app.core.discovery.MultiServerMCPClient") as mock_mcp_client:
-            mock_mcp_client.return_value = _mock_mcp_client()
+        with patch("app.core.discovery.mcp_client") as mock_mcp_client:
+            mock_mcp_client.side_effect = _mock_mcp_client()
 
             # Run both discoveries concurrently
             import asyncio

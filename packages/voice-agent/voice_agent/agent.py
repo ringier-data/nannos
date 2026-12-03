@@ -31,13 +31,12 @@ import logging.handlers
 import os
 import pathlib
 import time
-from datetime import timedelta
 
+from fastmcp import Client
 from google import genai
 from google.genai import types
+from ringier_a2a_sdk.utils.mcp_client import mcp_client
 from langsmith import trace, traceable
-from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
 
 logger = logging.getLogger(__name__)
 
@@ -705,12 +704,8 @@ async def warm_up_mcp_gateway() -> None:
                     "MCP gateway warm-up: no service token (check OIDC_* env) — "
                     "warming unauthenticated, which may not reach the cold path"
                 )
-            async with streamablehttp_client(
-                gateway_url, headers=headers, timeout=timedelta(seconds=timeout)
-            ) as (read, write, _):
-                async with ClientSession(read, write) as mcp_session:
-                    await mcp_session.initialize()
-                    await mcp_session.list_tools()
+            async with mcp_client({"url": gateway_url, "headers": headers or {}, "timeout": timeout}) as mcp_session:
+                await mcp_session.list_tools_mcp()
         logger.info("MCP gateway warm-up complete (url=%s, authenticated=%s)", gateway_url, token is not None)
     except Exception as exc:
         from ringier_a2a_sdk.utils.mcp_errors import flatten_exceptions  # noqa: PLC0415
@@ -838,7 +833,7 @@ class GeminiLiveAgent:
 
     async def _init_mcp_tools(
         self,
-        mcp_session: ClientSession,
+        mcp_session: Client,
         event_out: asyncio.Queue[dict],
         client: genai.Client,
     ) -> list[types.FunctionDeclaration]:
@@ -848,7 +843,7 @@ class GeminiLiveAgent:
         and returns the list of ``FunctionDeclaration``s for building the
         Gemini Live connect config.
         """
-        tools_result = await mcp_session.list_tools()
+        tools_result = await mcp_session.list_tools_mcp()
         if self.mcp_tool_filter:
             available = [t.name for t in tools_result.tools]
             offered = set(available)
@@ -879,7 +874,7 @@ class GeminiLiveAgent:
             await asyncio.gather(
                 *(
                     _score_tool_risk(
-                        client, t.name, t.description or "", dict(t.inputSchema or {}),
+                        client, t.name, t.description or "", dict(t.input_schema or {}),
                         self.risk_scorer_usage,
                     )
                     for t in to_score
@@ -913,7 +908,7 @@ class GeminiLiveAgent:
                     self.mcp_tool_filter,
                 )
                 continue
-            raw_schema = dict(tool.inputSchema or {})
+            raw_schema = dict(tool.input_schema or {})
             logger.debug("MCP tool schema for %r: %s", tool.name, raw_schema)
             # Normally a cache hit from the pre-scoring gather above; still passes the
             # sink because a tool whose pre-score raised (swallowed by
@@ -962,8 +957,8 @@ class GeminiLiveAgent:
                     del _awaiting_confirmation[_name]
                     logger.info("Tool %r executing after confirmation", _name)
 
-                result = await mcp_session.call_tool(_name, arguments=args)
-                if result.isError:
+                result = await mcp_session.call_tool_mcp(_name, args)
+                if result.is_error:
                     # Check whether the gateway returned a need-credentials error.
                     # Gatana MCP embeds JSON: {"errorCode":"need-credentials","authorizeUrl":"..."}
                     error_texts = [c.text for c in result.content if hasattr(c, "text")]
@@ -1179,39 +1174,35 @@ class GeminiLiveAgent:
             # restart a second tool-less session over the same transport).
             session_started = False
             try:
-                async with streamablehttp_client(
-                    self.mcp_gateway_url,
-                    headers=self.mcp_headers,
-                    timeout=timedelta(seconds=mcp_timeout),
-                ) as (read, write, _):
-                    async with ClientSession(read, write) as mcp_session:
-                        await mcp_session.initialize()
-                        declarations = await self._init_mcp_tools(
-                            mcp_session, event_out, client
+                # One MCP client for the phone call: opened here, closed when the call ends.
+                connection = {"url": self.mcp_gateway_url, "headers": self.mcp_headers or {}, "timeout": mcp_timeout}
+                async with mcp_client(connection) as mcp_session:
+                    declarations = await self._init_mcp_tools(
+                        mcp_session, event_out, client
+                    )
+                    gemini_tools = (
+                        [types.Tool(function_declarations=declarations)]
+                        if declarations
+                        else None
+                    )
+                    config = build_live_config(
+                        self.voice_name, self.system_prompt, tools=gemini_tools,
+                        session_resumption_handle=self.session_resumption_handle,
+                    )
+                    logger.info(
+                        "MCP gateway connected (url=%s), %d tools registered",
+                        self.mcp_gateway_url,
+                        len(declarations),
+                    )
+                    if not self.mcp_status.done():
+                        self.mcp_status.set_result(True)
+                    async with client.aio.live.connect(
+                        model=self.model_id, config=config
+                    ) as session:
+                        session_started = True
+                        await self._run_session(
+                            session, audio_in, event_out, self.tool_map
                         )
-                        gemini_tools = (
-                            [types.Tool(function_declarations=declarations)]
-                            if declarations
-                            else None
-                        )
-                        config = build_live_config(
-                            self.voice_name, self.system_prompt, tools=gemini_tools,
-                            session_resumption_handle=self.session_resumption_handle,
-                        )
-                        logger.info(
-                            "MCP gateway connected (url=%s), %d tools registered",
-                            self.mcp_gateway_url,
-                            len(declarations),
-                        )
-                        if not self.mcp_status.done():
-                            self.mcp_status.set_result(True)
-                        async with client.aio.live.connect(
-                            model=self.model_id, config=config
-                        ) as session:
-                            session_started = True
-                            await self._run_session(
-                                session, audio_in, event_out, self.tool_map
-                            )
                 return
             except Exception as exc:
                 if session_started:

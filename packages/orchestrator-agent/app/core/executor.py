@@ -40,6 +40,7 @@ from agent_common.core.message_formatting import normalize_message_formatting
 from agent_common.models.base import ModelType, ThinkingLevel
 from pydantic import SecretStr
 from ringier_a2a_sdk.cost_tracking.logger import set_request_access_token
+from ringier_a2a_sdk.utils.mcp_client import mcp_run
 from ringier_a2a_sdk.server.executor import (
     MAX_STEERING_QUEUE_DEPTH,
     MAX_STEERING_REINVOCATIONS,
@@ -652,6 +653,7 @@ class OrchestratorDeepAgentExecutor(AgentExecutor):
 
         return user_config
 
+    @mcp_run  # one MCP client per server for this turn, sub-agents included
     async def execute(
         self,
         context: RequestContext,

@@ -8,13 +8,7 @@ via request headers. Different implementations support various authentication st
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable
 from typing import Any
-
-from langchain_core.messages import ToolMessage
-from langchain_mcp_adapters.interceptors import MCPToolCallRequest
-from langgraph.types import Command
-from mcp.types import CallToolResult
 
 from ..cost_tracking.logger import get_request_credentials
 
@@ -44,27 +38,9 @@ class BaseCredentialInjector(ABC):
 
         return user_sub, access_token
 
-    async def __call__(
-        self,
-        request: MCPToolCallRequest,
-        handler: Callable[[MCPToolCallRequest], Awaitable[CallToolResult | ToolMessage | Command]],
-    ) -> CallToolResult | ToolMessage | Command:
-        """Inject user credentials into the request headers.
-
-        Args:
-            request: The MCP tool call request
-            handler: The next handler in the interceptor chain
-
-        Returns:
-            The result from the handler
-        """
-        headers = await self.get_headers(request.headers)
-        # Create modified request with updated headers
-        # The MCP adapter will use these headers to create a new connection
-        modified_request = request.override(headers=headers)
-
-        # Call the handler with modified request
-        return await handler(modified_request)
+    async def token(self, stale: str | None = None) -> str:
+        """The bearer for the current request's user (the ``token`` of an ``McpAuth``)."""
+        return (await self.get_headers())["Authorization"].removeprefix("Bearer ")
 
     @abstractmethod
     async def _get_authorization_header(self, access_token: str, user_sub: str | None = None) -> str:

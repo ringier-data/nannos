@@ -43,17 +43,15 @@ class TestIsMcpTransportError:
         # synthesized "Session terminated" on a 404, or any JSON-RPC error
         # during initialize/tools/list) — never an httpx exception, but
         # unambiguously a remote-side gateway failure.
-        from mcp.shared.exceptions import McpError
-        from mcp.types import ErrorData
+        from mcp import MCPError
 
-        err = McpError(ErrorData(code=-32000, message="Session terminated"))
+        err = MCPError(code=-32000, message="Session terminated")
         assert is_mcp_transport_error(err) is True
 
     def test_nested_mcp_sdk_error_is_transport_error(self):
-        from mcp.shared.exceptions import McpError
-        from mcp.types import ErrorData
+        from mcp import MCPError
 
-        err = McpError(ErrorData(code=-32000, message="Session terminated"))
+        err = MCPError(code=-32000, message="Session terminated")
         assert is_mcp_transport_error(_nested_group(err)) is True
 
     def test_unrelated_error_is_not_transport_error(self):
@@ -172,23 +170,3 @@ class TestFormatMcpError:
     def test_fallback_for_unrelated_error(self):
         msg = format_mcp_error(RuntimeError("weird"))
         assert "RuntimeError" in msg
-
-
-class TestMcpIsErrorStaysAnException:
-    """langchain-mcp-adapters >= 0.3 returns an MCP ``isError`` result as an error
-    ToolMessage unless ``handle_tool_errors=False``. The SDK's auth and retry
-    middleware classify on the raised ``ToolException``, so every load must opt out."""
-
-    @pytest.mark.asyncio
-    async def test_tool_loading_keeps_is_error_raising(self):
-        from unittest.mock import AsyncMock, patch
-
-        from ringier_a2a_sdk.agent.langgraph import LangGraphAgent
-
-        loader = AsyncMock(return_value=[])
-        with patch("ringier_a2a_sdk.agent.langgraph.load_mcp_tools", loader):
-            await LangGraphAgent._load_mcp_tools_with_retry(
-                MagicMock(), connection=MagicMock(), interceptors=[], server_name="srv"
-            )
-
-        assert loader.await_args.kwargs["handle_tool_errors"] is False

@@ -14,7 +14,7 @@ Now a run has the same shape as an orchestrator sub-agent (see ``agent_common``)
 * **Tools** — :class:`LazyMcpTool` per whitelisted name, so only the tools the run binds
   pay for schema decoding.
 * **Credentials** — a per-run :class:`UserTokenProvider`; tool connections carry no
-  ``Authorization`` header, :func:`bearer_interceptor` mints one per call (memoised until
+  ``Authorization`` header, :func:`bearer_auth` mints one per request (memoised until
   ``MCP_TOKEN_LEEWAY_SECONDS`` before ``exp``), so a token expiring mid-run is re-minted.
 
 """
@@ -32,11 +32,10 @@ from typing import Any
 import httpx
 from agent_common.agents.dynamic_agent import is_console_backend_tool
 from agent_common.core.catalogue_ingest import fetch_catalogue, fetch_with_retry
-from agent_common.core.token_provider import UserTokenProvider, bearer_interceptor
+from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalogue import ServerCatalogue, make_lazy_tool
 from langchain_core.tools import BaseTool
-from langchain_mcp_adapters.client import MultiServerMCPClient
-from langchain_mcp_adapters.sessions import StreamableHttpConnection
+from ringier_a2a_sdk.utils.mcp_client import StreamableHttpConnection, mcp_client
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +105,7 @@ class McpToolResolver:
         return self.console_client_id if server_name == CONSOLE_SERVER else self.gateway_client_id
 
     def _connection(self, server_name: str, *, bearer: str | None = None) -> StreamableHttpConnection:
-        """A connection for ``server_name``; token-free unless ``bearer`` is given (listing only)."""
+        """A connection for ``server_name``: the provider in its auth slot, or ``bearer`` (listing only)."""
         connection = StreamableHttpConnection(
             transport="streamable_http",
             url=self._urls[server_name],
@@ -115,6 +114,8 @@ class McpToolResolver:
         )
         if bearer is not None:
             connection["headers"] = {"Authorization": f"Bearer {bearer}"}
+        else:
+            connection["auth"] = bearer_auth(self.token_provider, self.audience_for(server_name))
         return connection
 
     # -- listing -------------------------------------------------------------------------
@@ -153,13 +154,13 @@ class McpToolResolver:
         it asks the provider for one — the only place discovery touches a token.
         """
         bearer = await self.token_provider.get(self.audience_for(server_name))
-        client = MultiServerMCPClient({server_name: self._connection(server_name, bearer=bearer)})
+        listing = self._connection(server_name, bearer=bearer)
         catalogue = await fetch_catalogue(
             server_slug=server_name,
             url=self._urls[server_name],
             headers={"Authorization": f"Bearer {bearer}"},
             http_client=http_client,
-            session_factory=lambda: client.session(server_name),
+            session_factory=lambda: mcp_client(listing),
             stateless=self.stateless_list,
         )
         self.stats["source"][server_name] = catalogue.source
@@ -199,7 +200,6 @@ class McpToolResolver:
         names = wanted if wanted is not None else set()
         list_everything = wanted is None
         self.stats = {"source": {}}
-        interceptors = [bearer_interceptor(self.token_provider, self.audience_for)]
         connections = {
             server: self._connection(server)
             for server, predicate in (
@@ -271,7 +271,6 @@ class McpToolResolver:
                             entry,
                             server_name=server,
                             connection=connection,
-                            tool_interceptors=interceptors,
                         )
                     )
 

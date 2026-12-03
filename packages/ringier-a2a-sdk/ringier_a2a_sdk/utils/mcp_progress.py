@@ -19,8 +19,16 @@ layers:
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
-from langchain_mcp_adapters.callbacks import CallbackContext
+
+@dataclass(frozen=True)
+class CallbackContext:
+    """Where a progress notification came from."""
+
+    server_name: str | None = None
+    tool_name: str | None = None
+
 
 logger = logging.getLogger(__name__)
 

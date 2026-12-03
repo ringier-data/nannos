@@ -317,13 +317,14 @@ async def fetch_catalogue_stateless(
 
 def mcp_tool_to_catalogue_tool(server_name: str, tool: Any) -> CatalogueTool:
     """Flatten an ``mcp.types.Tool`` into bytes + card (the pydantic object is dropped by the caller)."""
-    annotations = tool.annotations.model_dump(exclude_none=True) if getattr(tool, "annotations", None) else None
+    # by_alias: mcp 2.x fields are snake_case; tool metadata keeps the wire names (``readOnlyHint``).
+    annotations = tool.annotations.model_dump(exclude_none=True, by_alias=True) if tool.annotations else None
     return make_catalogue_tool(
         server_name=server_name,
         name=tool.name,
         description=tool.description,
-        input_schema=tool.inputSchema,
-        output_schema=getattr(tool, "outputSchema", None),
+        input_schema=tool.input_schema,
+        output_schema=tool.output_schema,
         annotations=annotations,
         meta=getattr(tool, "meta", None),
     )
@@ -336,17 +337,17 @@ async def fetch_catalogue_mcp(
 ) -> ServerCatalogue:
     """``tools/list`` (all pages) through an MCP SDK session, flattened page by page.
 
-    ``session_factory`` is typically ``lambda: client.session(server_slug)`` on a
-    ``MultiServerMCPClient`` — it owns transport, callbacks and ``initialize()``.
+    ``session_factory`` is typically ``lambda: mcp_client(connection)``: a FastMCP client,
+    which owns the transport and the protocol negotiation.
     """
     tools: list[CatalogueTool] = []
     async with session_factory() as session:
         cursor: str | None = None
         for _ in range(_MAX_LIST_PAGES):
-            page = await session.list_tools(cursor=cursor)
+            page = await session.list_tools_mcp(cursor=cursor)
             for mcp_tool in page.tools or []:
                 tools.append(mcp_tool_to_catalogue_tool(server_slug, mcp_tool))
-            cursor = page.nextCursor
+            cursor = page.next_cursor
             if not cursor:
                 break
         else:

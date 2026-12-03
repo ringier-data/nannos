@@ -21,11 +21,12 @@ dependencies = [
 
 [project.optional-dependencies]
 langgraph = [
-    "langchain>=1.5.2",
     "langchain-aws>=1.4.3",
     "langgraph>=1.1.0",
     "langgraph-checkpoint-aws>=0.1.4",
-    "langchain-mcp-adapters>=0.3.2,<0.4",
+    "langchain[mcp]>=1.5.2",
+    "fastmcp>=4.2.6,<5",
+    "mcp>=2.3.0,<3",
     "deepagents[quickjs]>=0.7.44,<0.8.0",
     "langchain-quickjs>=0.4.0,<0.5",  # wasm line; pre-wasm engine could SIGABRT the pod. 0.4 internals pinned by agent-common
     "boto3>=1.35.0",
@@ -34,11 +35,12 @@ langgraph = [
     "psycopg-pool>=3.1.0",
 ]
 langgraph-google = [
-    "langchain>=1.5.2",
     "langchain-google-genai>=0.1.0",
     "langgraph>=1.1.0",
     "langgraph-checkpoint-aws>=0.1.4",
-    "langchain-mcp-adapters>=0.3.2,<0.4",
+    "langchain[mcp]>=1.5.2",
+    "fastmcp>=4.2.6,<5",
+    "mcp>=2.3.0,<3",
     "deepagents[quickjs]>=0.7.44,<0.8.0",
     "langchain-quickjs>=0.4.0,<0.5",  # wasm line; pre-wasm engine could SIGABRT the pod. 0.4 internals pinned by agent-common
     "boto3>=1.35.0",
@@ -58,11 +60,12 @@ dev = [
     # In-memory span exporter, to assert on recorded spans.
     "opentelemetry-sdk>=1.27.0",
     # Include langgraph dependencies for comprehensive testing
-    "langchain>=1.5.2",
     "langchain-aws>=1.4.3",
     "langgraph>=1.1.0",
     "langgraph-checkpoint-aws>=0.1.4",
-    "langchain-mcp-adapters>=0.3.2,<0.4",
+    "langchain[mcp]>=1.5.2",
+    "fastmcp>=4.2.6,<5",
+    "mcp>=2.3.0,<3",
     "deepagents[quickjs]>=0.7.44,<0.8.0",
     "langchain-quickjs>=0.4.0,<0.5",  # wasm line; pre-wasm engine could SIGABRT the pod. 0.4 internals pinned by agent-common
     "boto3>=1.35.0",

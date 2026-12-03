@@ -39,10 +39,7 @@ from langchain_core.messages import AIMessageChunk
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from langchain_mcp_adapters.callbacks import Callbacks
 import httpx
-from langchain_mcp_adapters.client import MultiServerMCPClient
-from langchain_mcp_adapters.sessions import StreamableHttpConnection
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import GraphInterrupt
 from langgraph.graph.state import CompiledStateGraph
@@ -54,6 +51,7 @@ from ringier_a2a_sdk.utils.mcp_errors import (
     is_retryable_mcp_error,
     log_mcp_gateway_error,
 )
+from ringier_a2a_sdk.utils.mcp_client import StreamableHttpConnection, mcp_client
 from ringier_a2a_sdk.utils.mcp_progress import on_mcp_progress
 from ringier_a2a_sdk.utils.streaming import (
     StreamBuffer,
@@ -102,7 +100,7 @@ from agent_common.core.step_budget import (
     recursion_limit_for,
     resolve_max_model_calls,
 )
-from agent_common.core.token_provider import UserTokenProvider, bearer_interceptor
+from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalog import TOOL_CATALOG_PROMPT_ADDENDUM, ToolCatalogMiddleware
 from agent_common.core.tool_catalogue import make_lazy_tool
 from agent_common.middleware.conversation_context_tools_middleware import ContextGatedTool
@@ -422,7 +420,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         self.pre_resolved_tools: Mapping[str, BaseTool] = pre_resolved_tools or {}
         # The user's per-turn-refreshed provider of exchanged MCP bearers (from the embedding
         # orchestrator). When present, this runnable's own exchanges go through it and the
-        # tools it discovers itself are built token-free with a per-call bearer interceptor,
+        # tools it discovers itself are built token-free with the provider in the auth slot,
         # exactly like the orchestrator's. Standalone (agent-runner) keeps exchanging directly.
         self.token_provider = token_provider
         self._risk_scorer: RiskScorerFn | None = risk_scorer
@@ -887,12 +885,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                     logger.warning(f"No MCP connections to establish for {self.name}")
                     return []
 
-                client = MultiServerMCPClient(
-                    connections=connections,
-                    callbacks=Callbacks(on_progress=on_mcp_progress),
-                )
-
-                tools = await self._resolve_catalogue_tools(client, connections, mcp_tool_names)
+                tools = await self._resolve_catalogue_tools(connections, mcp_tool_names)
                 logger.info(f"Filtered to {len(tools)} tools based on whitelist for {self.name}")
 
                 # Validate tool schemas to prevent OpenAI API errors
@@ -1025,7 +1018,6 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
 
     async def _resolve_catalogue_tools(
         self,
-        client: MultiServerMCPClient,
         connections: Mapping[str, Any],
         wanted: set[str],
     ) -> List[BaseTool]:
@@ -1037,33 +1029,22 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         made on this agent's connection with this user's token and never served from another
         run's listing. Each page is flattened to bytes as it arrives (pydantic objects
         dropped) and every returned tool is a :class:`LazyMcpTool` bound to *this agent's*
-        connection — token-free with a per-call bearer interceptor when a token provider is
+        connection — token-free with the provider in its auth slot when a token provider is
         configured, else carrying this agent's own exchanged token (standalone execution).
         """
-        callbacks = client.callbacks
         tools: list[BaseTool] = []
         # With a provider, tools must not embed the listing bearer: strip it from the connection
-        # they call on and mint per call instead (same as the orchestrator's tools).
-        interceptors: list[Any] | None = None
-        if self.token_provider is not None:
-            provider = self.token_provider
+        # they call on and mint per request instead (same as the orchestrator's tools).
+        provider = self.token_provider
+        console_audience = self.console_backend_client_id or "agent-console"
+        gateway_audience = self.mcp_gateway_client_id or "gatana"
 
-            console_audience = self.console_backend_client_id or "agent-console"
-            gateway_audience = self.mcp_gateway_client_id or "gatana"
-
-            def _audience(server_name: str) -> str:
-                return console_audience if server_name == "console" else gateway_audience
-
-            interceptors = [bearer_interceptor(provider, _audience)]
-
-        def _call_connection(connection: Any) -> Any:
-            if interceptors is None or not isinstance(connection, dict) or not connection.get("headers"):
+        def _call_connection(connection: Any, server_name: str) -> Any:
+            if provider is None or not isinstance(connection, dict):
                 return connection
-            headers = {k: v for k, v in connection["headers"].items() if k.lower() != "authorization"}
-            if headers:
-                return {**connection, "headers": headers}
-            # Drop the key: the adapter merges call headers via {**connection.get("headers", {})}, so None raises.
-            return {k: v for k, v in connection.items() if k != "headers"}
+            headers = {k: v for k, v in (connection.get("headers") or {}).items() if k.lower() != "authorization"}
+            audience = console_audience if server_name == "console" else gateway_audience
+            return {**connection, "headers": headers, "auth": bearer_auth(provider, audience)}
 
         # Console-backend names (console_*/scheduler_*) come from the ``console`` connection,
         # everything else from the gateway connection(s); a connection that can serve none of
@@ -1083,16 +1064,13 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                 if not server_wanted:
                     continue
 
-                def _open_session(name: str = conn_name) -> Any:
-                    return client.session(name)
-
                 conn = connection if isinstance(connection, dict) else {}
                 catalogue = await fetch_catalogue(
                     server_slug=conn_name,
                     url=conn.get("url", ""),
                     headers=conn.get("headers"),
                     http_client=http_client if conn.get("url") else None,
-                    session_factory=_open_session,
+                    session_factory=lambda connection=connection: mcp_client(connection),
                 )
                 for name in server_wanted:
                     entry = catalogue.tools.get(name)
@@ -1102,9 +1080,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                         make_lazy_tool(
                             entry,
                             server_name=catalogue.server_name,
-                            connection=_call_connection(connection),
-                            callbacks=callbacks,
-                            tool_interceptors=interceptors,
+                            connection=_call_connection(connection, conn_name),
+                            callbacks=on_mcp_progress,
                         )
                     )
         logger.info("Resolved %d/%d MCP tools for %s via tools/list", len(tools), len(wanted), self.name)
@@ -1211,12 +1188,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                     headers=console_headers if console_headers else None,
                 ),
             }
-            client = MultiServerMCPClient(
-                connections=connections,
-                callbacks=Callbacks(on_progress=on_mcp_progress),
-            )
-
-            tools = await self._resolve_catalogue_tools(client, connections, missing)
+            tools = await self._resolve_catalogue_tools(connections, missing)
             validated = [_validate_tool_schema(t) for t in tools]
 
             # Wrap tools to auto-inject agent_name so the LLM doesn't need to provide it

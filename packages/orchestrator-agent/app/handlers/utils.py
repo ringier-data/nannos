@@ -5,6 +5,7 @@ from typing import Any, Dict
 import httpx
 from langchain_core.tools import ToolException
 from langgraph.errors import GraphBubbleUp
+from ringier_a2a_sdk.utils.mcp_errors import is_mcp_connect_failure
 
 from ..models import A2AClientError
 
@@ -63,6 +64,8 @@ def should_retry(exception: Exception) -> bool:
         raise exception
 
     logger.warning(f"Evaluating retry for exception: {exception.__class__.__name__}: {exception}")
+    if is_mcp_connect_failure(exception):  # the only MCP failure known not to have reached the server
+        return True
     if isinstance(exception, httpx.HTTPStatusError):
         # Only retry 5xx server errors (transient)
         # 4xx errors (400, 401, 403, 404, 422) are deterministic and should not be retried

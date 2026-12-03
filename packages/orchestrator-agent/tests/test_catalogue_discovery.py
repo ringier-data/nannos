@@ -47,24 +47,23 @@ def _settings(stateless: bool) -> Mock:
     return config
 
 
-def _mcp_client(list_calls: list[str]) -> Mock:
-    client = Mock()
-    client.callbacks = None
-    client.tool_interceptors = []
+def _mcp_client(list_calls: list[str]):
+    """Stands in for ``mcp_client(connection)``: a client whose ``list_tools_mcp`` lists one tool."""
 
-    def session(server_name: str):
+    def client(connection):
+        server_name = connection["url"].rpartition("includeOnlyServerSlugs=")[2] if "?" in connection["url"] else "console"
+
         @asynccontextmanager
         async def _cm():
             list_calls.append(server_name)
             sess = Mock()
-            sess.list_tools = AsyncMock(
+            sess.list_tools_mcp = AsyncMock(
                 return_value=ListToolsResult(tools=[MCPTool(name=f"mcp_{server_name}", inputSchema=SCHEMA)], nextCursor=None)
             )
             yield sess
 
         return _cm()
 
-    client.session = session
     return client
 
 
@@ -74,12 +73,12 @@ def _fast_catalogue(slug: str):
     )
 
 
-async def _discover(config: Mock, client: Mock, servers: list[dict]) -> list[BaseTool]:
+async def _discover(config: Mock, client, servers: list[dict]) -> list[BaseTool]:
     oauth2 = AsyncMock()
     oauth2.exchange_token = AsyncMock(return_value="gw_token")
     service = ToolDiscoveryService(config, oauth2)
     service.fetch_available_servers = AsyncMock(return_value=servers)
-    with patch("app.core.discovery.MultiServerMCPClient", return_value=client):
+    with patch("app.core.discovery.mcp_client", client):
         return await service.discover_tools("user_token")
 
 
@@ -181,3 +180,27 @@ class TestDiscoveryIngestPaths:
         assert console_call.kwargs["url"] == "https://console/mcp"
         assert list_calls == []
         assert sorted(t.name for t in tools) == ["fast_console", "fast_s1"]
+
+    @pytest.mark.asyncio
+    async def test_tools_carry_an_auth_slot_and_no_token(self):
+        """Call connections are token-free: the bearer is asked per request for the server's
+        audience, and only console calls carry the caller's cost attribution."""
+        from ringier_a2a_sdk.cost_tracking.attribution import context_header
+
+        config = _settings(stateless=False)
+        config.CONSOLE_BACKEND_URL = "https://console"
+        config.CONSOLE_BACKEND_CLIENT_ID = "agent-console"
+        config.MCP_GATEWAY_CLIENT_ID = "gatana"
+        oauth2 = AsyncMock()
+        oauth2.exchange_token = AsyncMock(side_effect=lambda **kw: f"token-for-{kw['target_client_id']}")
+        service = ToolDiscoveryService(config, oauth2)
+        service.fetch_available_servers = AsyncMock(return_value=[{"slug": "s1"}])
+        with patch("app.core.discovery.mcp_client", _mcp_client([])):
+            tools = {t.name: t._connection for t in await service.discover_tools("user_token")}
+
+        gateway, console = tools["mcp_s1"], tools["mcp_console"]
+        assert "headers" not in gateway and "headers" not in console
+        assert "token-for" not in repr(tools)
+        assert await gateway["auth"].token(None) == "token-for-gatana"
+        assert await console["auth"].token(None) == "token-for-agent-console"
+        assert console["call_headers"] is context_header and "call_headers" not in gateway

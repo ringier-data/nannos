@@ -11,7 +11,6 @@ import base64
 import json
 import time
 from datetime import timedelta
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -67,11 +66,6 @@ def _tools_list_reply(names: list[str]) -> dict[str, Any]:
             ]
         },
     }
-
-
-class Req(SimpleNamespace):
-    def override(self, **kw: Any) -> Req:
-        return Req(**{**self.__dict__, **kw})
 
 
 @pytest.fixture(autouse=True)
@@ -130,7 +124,7 @@ class TestStatelessListing:
     @pytest.mark.asyncio
     async def test_tools_are_token_free_lazy_and_mint_per_call(self, provider, exchanges):
         """The listing carries the exchanged bearer; the tools it yields carry none and an
-        interceptor mints one per call (memoised until leeway, so one exchange per audience)."""
+        auth slot mints one per request (memoised until leeway, so one exchange per audience)."""
         seen: list[httpx.Request] = []
         transport = _serve({GATEWAY_URL: ["github_search", "jira_list"], CONSOLE_URL: ["console_create_skill"]}, seen)
         with _patch_http(transport):
@@ -145,20 +139,14 @@ class TestStatelessListing:
             assert isinstance(tool, LazyMcpTool)
             assert not tool.schema_decoded, "schemas decode lazily"
             assert not (tool._connection.get("headers") or {}), "no Authorization header on the tool connection"
-            assert tool._interceptors and len(tool._interceptors) == 1
 
-        seen_headers: dict[str, str] = {}
+        def audience(token: str) -> str:
+            payload = token.split(".")[1]
+            return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["aud"]
 
-        async def handler(req: Req) -> str:
-            seen_headers.update(req.headers)
-            return "ok"
-
-        await tools["github_search"]._interceptors[0](Req(server_name="gateway", headers=None), handler)
-        assert seen_headers["Authorization"].startswith("Bearer ") and exchanges == ["gatana", "agent-console"], (
-            "memoised"
-        )
-        await tools["console_create_skill"]._interceptors[0](Req(server_name="console", headers={"X": "1"}), handler)
-        assert seen_headers["X"] == "1" and exchanges == ["gatana", "agent-console"]
+        assert audience(await tools["github_search"]._connection["auth"].token(None)) == "gatana"
+        assert audience(await tools["console_create_skill"]._connection["auth"].token(None)) == "agent-console"
+        assert exchanges == ["gatana", "agent-console"], "memoised: the auth slot asked the provider, no new exchange"
 
         assert stateless_supported(GATEWAY_URL) is True
         assert stateless_supported(CONSOLE_URL) is True
@@ -183,11 +171,8 @@ class TestStatelessListing:
         with _patch_http(_serve({GATEWAY_URL: ["github_search"]}, [])):
             (tool,) = await _resolver(provider).resolve(["github_search"])
 
-        async def handler(req: Req) -> str:
-            return "ok"
-
-        await tool._interceptors[0](Req(server_name="gateway", headers=None), handler)
-        await tool._interceptors[0](Req(server_name="gateway", headers=None), handler)
+        await tool._connection["auth"].token(None)
+        await tool._connection["auth"].token(None)
         assert exchanges == ["gatana"] * 4, "up-front + listing + one exchange per call"
 
     @pytest.mark.asyncio
@@ -260,7 +245,7 @@ class TestSdkFallback:
         with (
             patch("agent_common.core.catalogue_ingest.fetch_catalogue_stateless", side_effect=StatelessListUnsupported("HTTP 400")),
             patch("agent_common.core.catalogue_ingest.fetch_catalogue_mcp", fallback),
-            patch("agent.mcp_tools.MultiServerMCPClient") as client_cls,
+            patch("agent.mcp_tools.mcp_client") as client_cls,
         ):
             from agent_common.core.tool_catalogue import build_server_catalogue, make_catalogue_tool
 
@@ -275,7 +260,8 @@ class TestSdkFallback:
             )
             resolver = _resolver(provider)
             (tool,) = await resolver.resolve(["github_search"])
-            listing_connection = client_cls.call_args.args[0]["gateway"]
+            fallback.call_args.args[0]()  # the session factory the SDK fallback was handed
+            listing_connection = client_cls.call_args.args[0]
 
         assert stateless_supported(GATEWAY_URL) is False
         assert "refuses stateless tools/list" in caplog.text
@@ -299,7 +285,6 @@ class TestSdkFallback:
         with (
             patch("agent_common.core.catalogue_ingest.fetch_catalogue_stateless", side_effect=StatelessListError("502")),
             patch("agent_common.core.catalogue_ingest.fetch_catalogue_mcp", AsyncMock(return_value=cat)),
-            patch("agent.mcp_tools.MultiServerMCPClient"),
         ):
             (tool,) = await _resolver(provider).resolve(["github_search"])
         assert tool.name == "github_search"
@@ -321,7 +306,6 @@ class TestSdkFallback:
         with (
             patch("agent_common.core.catalogue_ingest.fetch_catalogue_stateless", side_effect=AssertionError("must not be called")),
             patch("agent_common.core.catalogue_ingest.fetch_catalogue_mcp", AsyncMock(return_value=cat)),
-            patch("agent.mcp_tools.MultiServerMCPClient"),
         ):
             (tool,) = await _resolver(provider, stateless_list=False).resolve(["github_search"])
         assert tool.name == "github_search"
