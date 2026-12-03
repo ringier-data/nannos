@@ -531,6 +531,23 @@ def _record_kwargs(**overrides):
     return kwargs
 
 
+def test_a_fused_embedding_bills_its_image_once():
+    """gemini-embedding-2 counts the image inside prompt_tokens; the image is billed as an
+    input_images unit, so its tokens must not stay in the base as well."""
+
+    class _Resp:
+        usage = {"prompt_tokens": 270, "prompt_tokens_details": {"text_tokens": 12, "image_tokens": 258}}
+
+    kwargs = _record_kwargs(
+        model="vertex_ai/gemini-embedding-2",
+        custom_llm_provider="vertex_ai",
+        input=["a product page", "data:image/png;base64,AAAA"],
+    )
+    rec = cl._build_record(kwargs, _Resp())
+    assert rec is not None
+    assert rec["billing_unit_breakdown"] == {"base_input_tokens": 12, "input_images": 1}
+
+
 def test_provider_falls_back_to_deployment_prefix_when_unset():
     """No custom_llm_provider → derive it from the deployment id prefix so the record is priceable."""
 

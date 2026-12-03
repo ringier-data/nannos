@@ -537,6 +537,17 @@ def _build_record(kwargs: dict, response_obj) -> dict | None:
     images = _count_image_inputs(kwargs)
     if images:
         breakdown["input_images"] = breakdown.get("input_images", 0) + images
+        # A fused embedding (gemini-embedding-2) does report its media tokens, inside
+        # prompt_tokens and so inside the base. They are billed as input_images now: take them
+        # out of the base so the same part is not billed twice.
+        details = usage.get("prompt_tokens_details") or {}
+        media = sum(details.get(k) or 0 for k in ("image_tokens", "video_tokens", "audio_tokens"))
+        if media and breakdown.get("base_input_tokens"):
+            rest = breakdown["base_input_tokens"] - media
+            if rest > 0:
+                breakdown["base_input_tokens"] = rest
+            else:  # all media: let the text estimate below bill whatever text there was
+                del breakdown["base_input_tokens"]
     # Embedding calls whose provider reported 0 text tokens (Vertex/Gemini): estimate text
     # tokens from input length so they aren't billed $0 (matches the `input_text_tokens`
     # rate-card unit). Only when no token-based input unit was already captured.
