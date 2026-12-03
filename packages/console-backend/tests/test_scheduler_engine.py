@@ -715,6 +715,33 @@ class TestFinalizeJobState:
         call_args = socket_manager.send_notification.call_args
         assert call_args[0][0] == "notify-user"  # correct user_id
 
+    @pytest.mark.asyncio
+    async def test_a_failed_push_leaves_a_successful_run_recorded_once_as_success(self):
+        """The push runs after the outcome is recorded. If it raised into the dispatcher, the
+        failure path would finalize the run again as FAILED: the schedule advanced twice, a
+        failure counted, and the recorded success overwritten."""
+        repo = AsyncMock(spec=ScheduledJobRepository)
+        repo.create_run = AsyncMock(return_value=99)
+        repo.complete_run = AsyncMock()
+        repo.complete_job = AsyncMock(return_value=(True, None))
+        token_service = AsyncMock(spec=SchedulerTokenService)
+        token_service.get_access_token = AsyncMock(return_value="token-xyz")
+        socket_manager = AsyncMock()
+        socket_manager.send_notification = AsyncMock(side_effect=RuntimeError("Set changed size during iteration"))
+        engine = _make_engine(repo=repo, token_service=token_service, socket_manager=socket_manager)
+
+        meta = {"scheduler_status": "success", "agent_message": "done"}
+        result = {"result": {"kind": "task", "contextId": "c", "artifacts": [{"parts": [{"kind": "text", "text": json.dumps(meta)}]}]}}
+        with patch(
+            "console_backend.services.scheduler_engine.dispatch_streaming", new=AsyncMock(return_value=result)
+        ):
+            await engine._dispatch_job(make_job(), run_id=99)
+
+        socket_manager.send_notification.assert_awaited_once()
+        repo.complete_job.assert_awaited_once()
+        repo.complete_run.assert_awaited_once()
+        assert repo.complete_run.await_args.kwargs["status"] == JobRunStatus.SUCCESS
+
 
 class TestDispatchErrorHandling:
     """A dispatch error from agent-runner must finalize the run as FAILED (not leave it stuck).

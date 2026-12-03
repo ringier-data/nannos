@@ -65,7 +65,9 @@ class SocketNotificationManager:
         """
         if user_id not in self._user_connections:
             return False
-        for sid in self._user_connections[user_id]:
+        # A copy: each emit yields, and a tab that disconnects meanwhile is removed from the
+        # live set, which would end the loop with "Set changed size during iteration".
+        for sid in tuple(self._user_connections[user_id]):
             try:
                 await self._sio.emit(event, data, room=sid)
             except Exception as e:
@@ -87,7 +89,8 @@ class SocketNotificationManager:
             logger.debug(f"No active WebSocket connections for user {user_id}")
             return False
 
-        sids = self._user_connections[user_id]
+        # A copy, for the same reason as in emit_to_user.
+        sids = tuple(self._user_connections[user_id])
         logger.info(f"Sending scheduler notification to user {user_id} via {len(sids)} WebSocket connection(s)")
 
         for sid in sids:
