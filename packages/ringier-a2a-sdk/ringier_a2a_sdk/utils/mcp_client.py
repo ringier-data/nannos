@@ -123,8 +123,11 @@ def _rejections(client: Client, server_name: str | None) -> Iterator[None]:
 def mcp_client(connection: dict[str, Any], *, headers: dict[str, str] | None = None) -> Client:
     """A FastMCP client for ``connection``, not yet connected: use it as a context manager.
 
-    FastMCP's default progress handler makes every ``tools/call`` carry a ``progressToken``,
-    which is what lets a gateway keep a long call's connection alive.
+    FastMCP's default progress handler makes every ``tools/call`` carry a ``progressToken``, so a
+    server may report progress while it works, and every message resets the read timeout
+    (``sse_read_timeout``, 300 s between bytes). Console-backend's tools do
+    (``console_backend/utils/mcp_keepalive.py``); a server that sends nothing until its answer
+    is bounded by that read timeout alone.
     """
     limits = [connection.get("timeout") or 30.0, connection.get("sse_read_timeout") or 300.0]
     connect, read = (v.total_seconds() if isinstance(v, timedelta) else float(v) for v in limits)
