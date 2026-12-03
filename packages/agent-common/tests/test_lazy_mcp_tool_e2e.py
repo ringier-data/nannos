@@ -118,6 +118,32 @@ async def test_two_users_calling_concurrently_each_send_their_own_minted_bearer(
     assert all(subject(call) == call["arguments"]["user"] for call in stub.wire.calls())
 
 
+async def test_a_user_token_in_its_last_seconds_does_not_exchange_on_every_request():
+    """The exchanged token is capped at the user token's expiry, so inside the provider's leeway
+    it is never served twice: the run's client keeps it."""
+    exchanges = []
+
+    async def exchange(*, subject_token, target_client_id, requested_scopes):
+        exchanges.append(target_client_id)
+        return _jwt("alice", len(exchanges))
+
+    subject = _jwt("alice", 0).split(".")
+    subject[1] = base64.urlsafe_b64encode(json.dumps({"sub": "alice", "exp": time.time() + 60}).encode()).decode()
+    provider = UserTokenProvider(".".join(subject), exchange)  # 60 s left, the leeway is 90 s
+
+    async with mcp_stub.modern_stub() as stub:
+        tool = _tools(stub, "write", auth=bearer_auth(provider, "gatana"))["write"]
+
+        @mcp_run
+        async def turn() -> None:
+            for _ in range(3):
+                await tool.ainvoke({})
+
+        await turn()
+    assert exchanges == ["gatana"] and len(stub.wire.requests) == 5
+    assert len({r["authorization"] for r in stub.wire.requests}) == 1
+
+
 async def test_an_opaque_token_is_exchanged_once_per_run_and_a_jwt_is_left_to_the_provider():
     exchanges = []
 

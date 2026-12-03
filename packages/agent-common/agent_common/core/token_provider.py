@@ -13,9 +13,9 @@ This module inverts that. A :class:`UserTokenProvider` is the single place that 
 exchanged tokens for one user: it memoises them per audience and re-exchanges when the
 memoised one is within ``leeway`` seconds of its ``exp``. Reuse needs a readable ``exp``:
 an opaque (non-JWT) token has no known lifetime and is therefore re-exchanged on every
-ask — correct, just not cached. Tools carry **no** bearer in
-their connection; :func:`bearer_auth` sits in the connection's auth slot and asks the
-provider for a token on every request to the tool's server. Discovery asks the provider
+ask — correct, just not cached here (an MCP run's client keeps such a token for the run).
+Tools carry **no** bearer in their connection; :func:`bearer_auth` sits in the connection's
+auth slot and asks the provider for a token on every request to the tool's server. Discovery asks the provider
 the same way when it needs a token to list.
 
 Scope
@@ -143,6 +143,10 @@ class UserTokenProvider:
             logger.debug("Minted MCP bearer token for audience %s (exp=%s)", audience, exp)
             return token
 
+    def serves(self, audience: str, token: str) -> bool:
+        """Whether the next ask returns ``token`` again (false inside its leeway window)."""
+        return self._fresh(audience) == token
+
     def invalidate(self, audience: str | None = None) -> None:
         if audience is None:
             self._minted.clear()
@@ -154,7 +158,10 @@ def bearer_auth(provider: UserTokenProvider, audience: str) -> McpAuth:
     """The auth slot of an MCP connection: a bearer for ``audience``, asked on every request.
 
     The connection and its tools stay token-free, so they can be cached and handed to
-    sub-agents without carrying a credential. A 401 mints a new token once (``stale``). An
-    opaque token, which the provider cannot memoise, is kept by the run's client instead.
+    sub-agents without carrying a credential. A 401 mints a new token once (``stale``). A
+    token the provider will not serve again (an opaque one, or one already inside its leeway
+    window) is kept by the run's client instead, so it is not exchanged on every request.
     """
-    return McpAuth(lambda stale: provider.get(audience, stale=stale), memoised=lambda token: jwt_exp(token) is not None)
+    return McpAuth(
+        lambda stale: provider.get(audience, stale=stale), memoised=lambda token: provider.serves(audience, token)
+    )

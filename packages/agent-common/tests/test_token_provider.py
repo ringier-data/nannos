@@ -130,6 +130,22 @@ async def test_bearer_auth_asks_the_provider_for_its_audience_and_drops_a_stale_
     assert calls == ["agent-console", "agent-console"]
 
 
+@pytest.mark.asyncio
+async def test_bearer_auth_calls_memoised_only_what_the_provider_will_serve_again():
+    """Inside the leeway window (and for an opaque token) every ask is an exchange, so the
+    run's MCP client has to keep the token instead."""
+    exchange, _ = _exchange(lifetime=3600)
+    fresh = bearer_auth(UserTokenProvider(_jwt(time.time() + 3600), exchange), "gatana")
+    assert fresh.memoised(await fresh.token(None)) is True
+
+    expiring = bearer_auth(UserTokenProvider(_jwt(time.time() + 80), exchange, leeway_seconds=90), "gatana")
+    assert expiring.memoised(await expiring.token(None)) is False
+
+    opaque = bearer_auth(UserTokenProvider(_jwt(time.time() + 3600), AsyncMock(return_value="opaque")), "gatana")
+    assert opaque.memoised(await opaque.token(None)) is False
+    assert fresh.memoised("some-other-token") is False
+
+
 def _claims(bearer: str) -> dict:
     seg = bearer.removeprefix("Bearer ").split(".")[1]
     return json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))
