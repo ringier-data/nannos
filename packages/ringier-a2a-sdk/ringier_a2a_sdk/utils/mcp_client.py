@@ -66,6 +66,7 @@ class _ClientAuth(httpx2.Auth):
             if self._held is None or self._held == stale:
                 token = await self._source.token(stale)
                 if self._source.memoised(token):
+                    self._held = None  # the source serves it from now on: a token held before is done
                     return token
                 self._held = token
             return self._held
@@ -130,7 +131,7 @@ def mcp_client(connection: dict[str, Any], *, headers: dict[str, str] | None = N
     build = connection.get("httpx_client_factory") or httpx2.AsyncClient
 
     def factory(**kwargs: Any) -> httpx2.AsyncClient:
-        return build(**{"follow_redirects": True, **kwargs, "timeout": httpx2.Timeout(connect, read=read)})
+        return build(**{**kwargs, "timeout": httpx2.Timeout(connect, read=read)})
 
     transport = StreamableHttpTransport(
         connection["url"],
@@ -215,6 +216,15 @@ def mcp_run(function: Callable[..., Any]) -> Callable[..., Any]:
     return coroutine
 
 
+# A 404 for the session id: as mcp words a bare one, and as the MCP SDK servers word their own
+# (Python -32600, TypeScript -32001).
+_SESSION_LOST = {
+    (types.INVALID_REQUEST, "Session terminated"),
+    (types.INVALID_REQUEST, "Session not found"),
+    (-32001, "Session not found"),
+}
+
+
 async def _call(client: Client, tool: types.Tool, arguments: dict[str, Any], server_name: str | None) -> Any:
     await _preflight(client)
     with _rejections(client, server_name):
@@ -237,10 +247,10 @@ async def call_mcp_tool(
     try:
         return await _call(client, tool, arguments, server_name)
     except MCPError as error:
-        if (error.code, error.message) != (types.INVALID_REQUEST, "Session terminated"):
+        if (error.code, error.message) not in _SESSION_LOST:
             raise
-        # mcp's reading of a 404 for the session id: the server lost the session (a restart, an
-        # eviction) and never ran the tool. The run replaces its client and asks once more.
+        # The server lost the session (a restart, an eviction) and refused the request before
+        # dispatching it, so it never ran the tool. The run replaces its client and asks once more.
         run.drop(key, client)
         return await _call(await run.client(key, make, server_name), tool, arguments, server_name)
 

@@ -145,6 +145,24 @@ async def test_a_lost_session_is_replaced_and_the_call_made_once_more():
     assert isinstance(fourth, mcp.MCPError) and fourth.message == "Session terminated", "asked once more, not for ever"
 
 
+@pytest.mark.parametrize("code", [-32600, -32001])  # the Python and the TypeScript SDK servers
+async def test_a_session_the_server_no_longer_knows_is_replaced_too(code):
+    """An SDK-built server says so itself, in a JSON-RPC body mcp passes on as it is."""
+    wire = legacy_app(sessions=True, not_found_code=code)
+    tool = mcp.types.Tool(name="echo", inputSchema={"type": "object"})
+    call = lambda: call_mcp_tool(tool, {}, connection=wire.connection())  # noqa: E731
+
+    async def restart() -> None:
+        wire.sessions.clear()
+
+    first, _, second, third = await _run(call, restart, call, call)
+
+    assert [r[0][0]["text"] for r in (first, second, third)] == ["hi", "hi", "hi"]
+    sessions = [r["headers"].get("mcp-session-id") for r in wire.calls()]
+    assert sessions == ["session-1", "session-1", "session-2", "session-2"], "refused once, then a new session"
+    assert wire.methods().count("initialize") == 2
+
+
 async def test_a_slow_server_does_not_hold_up_the_runs_calls_to_another():
     waiting, release = asyncio.Event(), asyncio.Event()
 
@@ -361,6 +379,36 @@ async def test_a_held_token_is_exchanged_again_only_after_a_401():
         await _run(call, call, call)
     assert [c["authorization"].rsplit("-", 1)[1] for c in stub.wire.calls()] == ["1", "1", "2", "2"]
     assert len(injector.exchanges) == 2
+
+
+async def test_a_held_token_is_dropped_once_the_source_serves_tokens_itself():
+    """Held while the source would not memoise it (a user token in its last seconds); after
+    the user's token is renewed the source memoises again, and the held one must not come back."""
+    memoising = False
+    minted = []
+
+    async def token(stale):
+        if not minted or stale == minted[-1]:
+            minted.append(f"token-{len(minted) + 1}")
+        return minted[-1]
+
+    async with modern_stub() as stub:
+        stub.wire.fault = lambda r: 401 if r["authorization"] == "Bearer token-1" else None
+        call = lambda: _call(stub, "write", auth=auth)  # noqa: E731
+        auth = McpAuth(token, memoised=lambda token: memoising)
+        stub.wire.fault_on = ()
+        await _run(call)  # token-1 is held by the client
+
+        async def renew() -> None:
+            nonlocal memoising
+            memoising = True
+            stub.wire.fault_on = ("tools/call",)  # and token-1 has expired
+
+        stub.wire.requests.clear()
+        results = await _run(call, renew, call, call, call)
+    assert not [r for r in results if isinstance(r, Exception)]
+    sent = [c["authorization"] for c in stub.wire.calls()]
+    assert sent == ["Bearer token-1", "Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-2"]
 
 
 async def test_a_memoising_source_is_asked_on_every_request():

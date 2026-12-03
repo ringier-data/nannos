@@ -125,12 +125,15 @@ async def modern_stub():
         yield stub
 
 
-def legacy_app(sessions: bool = False) -> Wire:
+def legacy_app(sessions: bool = False, not_found_code: int = -32600) -> Wire:
     """A handshake-era (2025-11-25) server: ``initialize``, ``tools/list``, ``tools/call``.
 
-    With ``sessions`` it is stateful: every ``initialize`` issues a new ``mcp-session-id``.
+    With ``sessions`` it is stateful: every ``initialize`` issues a new ``mcp-session-id``, kept
+    in ``wire.sessions``. A request for a session not in there is answered as the MCP SDK
+    servers do, before anything is dispatched: 404 with a JSON-RPC "Session not found".
     """
     issued: list[str] = []
+    known: set[str] = set()
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
@@ -138,6 +141,10 @@ def legacy_app(sessions: bool = False) -> Wire:
     async def endpoint(request: Any) -> Response:
         body = await request.json()
         rid, method = body.get("id"), body.get("method")
+        session = request.headers.get("mcp-session-id")
+        if session is not None and session not in known:
+            error = {"code": not_found_code, "message": "Session not found"}
+            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=404)
         if rid is None:
             return Response(status_code=202)
         if method == "initialize":
@@ -161,7 +168,10 @@ def legacy_app(sessions: bool = False) -> Wire:
         headers = {}
         if sessions and method == "initialize":
             issued.append(f"session-{len(issued) + 1}")
+            known.add(issued[-1])
             headers["mcp-session-id"] = issued[-1]
         return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": result}, headers=headers)
 
-    return Wire(Starlette(routes=[Route("/mcp", endpoint, methods=["POST"])]))
+    wire = Wire(Starlette(routes=[Route("/mcp", endpoint, methods=["POST"])]))
+    wire.sessions = known
+    return wire
