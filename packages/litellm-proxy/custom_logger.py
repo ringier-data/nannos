@@ -406,8 +406,19 @@ def _billing_unit_breakdown(usage: dict) -> dict[str, int]:
     # inclusive (details-reported) cache portions, since additive top-level tokens were never
     # part of total_input. This fixes the prior bug where cache_creation was billed twice on
     # normalized Anthropic usage (folded into base AND charged as cache_creation).
+    #
+    # Except when text_tokens is a modality count rather than the non-cache base: Vertex reports
+    # the whole prompt's text there, cached part included (the cached part again under
+    # cached_tokens_details.text_tokens), so trusting it bills the cached tokens at full price AND
+    # as cache_read. LiteLLM's own cost calc (generic_cost_per_token) detects it the same way:
+    # text_tokens plus the inclusive cache portions overrun the prompt total.
     text_tokens = prompt_details.get("text_tokens")
-    if text_tokens:
+    overlaps_cache = (
+        text_tokens
+        and (inclusive_cache_read or inclusive_cache_creation)
+        and text_tokens + inclusive_cache_read + inclusive_cache_creation > total_input
+    )
+    if text_tokens and not overlaps_cache:
         base_input = text_tokens
     else:
         base_input = total_input - inclusive_cache_read - inclusive_cache_creation
