@@ -5,9 +5,9 @@ server shares one ``fastmcp.Client``, opened by the first call and closed when t
 so the protocol is negotiated once per run. Outside a run a call opens and closes its own.
 Tools hold a connection (a dict), never a client, so they outlive runs. Its keys: ``url``,
 ``headers``, ``timeout`` / ``sse_read_timeout``, ``httpx_client_factory``, ``auth`` (an
-``httpx2.Auth``, normally :class:`McpAuth`: the token is asked for per request and is never in
-the connection, a tool, state or config) and ``call_headers`` (a callable evaluated in the
-calling task, e.g. cost attribution).
+``httpx2.Auth``, normally :class:`McpAuth`: a token source, so the token is never in the
+connection, a tool, state or config) and ``call_headers`` (a callable evaluated in the calling
+task, e.g. cost attribution).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import contextlib
 import contextvars
 import functools
 import inspect
+import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
@@ -26,8 +27,8 @@ import httpx2
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from langchain.mcp import as_langchain_tool
-from langchain_core.tools import BaseTool
-from mcp import types
+from langchain_core.tools import BaseTool, ToolException
+from mcp import MCPError, types
 
 from .mcp_progress import CallbackContext
 
@@ -36,29 +37,78 @@ StreamableHttpConnection = dict  # its keys: see the module docstring
 
 
 class McpAuth(httpx2.Auth):
-    """Bearer from ``token(stale)``, asked per request; on a 401 one new token and one replay.
+    """A bearer source, ``token(stale)``, shared by tools and users' runs: it never holds a token.
 
-    ``stale`` is the token the server just rejected (``None`` otherwise), so a memoising source
-    can drop it. A 403, or a 401 for the new token, is final.
+    ``stale`` is the token the server just rejected with a 401 (``None`` otherwise).
+    ``memoised(token)`` says the source caches that token itself: it is then asked on every
+    request, so its expiry leeway holds through a long run. For any other token the source is
+    asked once per client, and again after a 401.
     """
 
-    def __init__(self, token: Callable[[str | None], Awaitable[str]]) -> None:
-        self.token = token
+    def __init__(
+        self, token: Callable[[str | None], Awaitable[str]], *, memoised: Callable[[str], bool] | None = None
+    ) -> None:
+        self.token, self.memoised = token, memoised or (lambda token: False)
+
+    def async_auth_flow(self, request: httpx2.Request) -> AsyncIterator[httpx2.Request]:
+        return _ClientAuth(self).async_auth_flow(request)
+
+
+class _ClientAuth(httpx2.Auth):
+    """One client's use of an :class:`McpAuth`: the token it holds dies with the client."""
+
+    def __init__(self, source: McpAuth) -> None:
+        self._source, self._held, self._lock = source, None, asyncio.Lock()
+        # The last answer was a 401 that a new token did not cure. The auth flow cannot raise
+        # (that would end the session), so :func:`call_mcp_tool` reads this instead. It is per
+        # client: a sibling call failing with a 500 at that moment may be reported as rejected.
+        self.rejected = False
+
+    async def bearer(self, stale: str | None = None) -> str:
+        async with self._lock:
+            if self._held is None or self._held == stale:
+                token = await self._source.token(stale)
+                if self._source.memoised(token):
+                    return token
+                self._held = token
+            return self._held
 
     async def async_auth_flow(self, request: httpx2.Request) -> AsyncIterator[httpx2.Request]:
-        token = await self.token(None)
-        request.headers["Authorization"] = f"Bearer {token}"
-        response = yield request
-        if response.status_code != 401:
-            return
         try:
-            fresh = await self.token(token)
-        except Exception as error:  # noqa: BLE001 - raising here would end the session; the 401 stands
-            logger.warning("MCP server answered 401 and no new token could be minted (%s)", type(error).__name__)
-            return
-        if fresh != token:
-            request.headers["Authorization"] = f"Bearer {fresh}"
-            yield request
+            token = fresh = await self.bearer()
+            request.headers["Authorization"] = f"Bearer {token}"
+            response = yield request
+            if response.status_code == 401:
+                try:
+                    fresh = await self.bearer(token)
+                except Exception as error:  # noqa: BLE001 - the 401 stands
+                    logger.warning("MCP server answered 401 and no new token was minted (%s)", type(error).__name__)
+                if fresh != token:
+                    request.headers["Authorization"] = f"Bearer {fresh}"
+                    response = yield request
+            self.rejected = response.status_code == 401
+        finally:
+            # httpx2 attaches the request to the errors it raises: they must not carry the token.
+            request.headers.pop("Authorization", None)
+
+
+class McpAuthRejected(ToolException):
+    """The server answered 401 to a newly minted token as well.
+
+    Reads as the gateway's ``need-credentials`` error, which is what the auth middleware and the
+    tool failure handlers recognise as an authentication rejection.
+    """
+
+    def __init__(self, server_name: str | None) -> None:
+        message = " ".join(filter(None, ["The MCP server", server_name, "rejected the credential (HTTP 401)."]))
+        super().__init__(json.dumps({"errorCode": "need-credentials", "authorizeUrl": "", "message": message}))
+
+
+async def _preflight(client: Client) -> None:
+    """Mint in the caller's task: a credential failure is raised there, not inside the session."""
+    auth = getattr(client.transport, "auth", None)
+    if isinstance(auth, _ClientAuth):
+        await auth.bearer()
 
 
 def mcp_client(
@@ -85,7 +135,7 @@ def mcp_client(
     transport = StreamableHttpTransport(
         connection["url"],
         headers={**(connection.get("headers") or {}), **(headers or {})},
-        auth=connection.get("auth"),
+        auth=_ClientAuth(auth) if isinstance(auth := connection.get("auth"), McpAuth) else auth,
         httpx_client_factory=factory,
     )
     return Client(transport, progress_handler=progress_handler)
@@ -106,6 +156,7 @@ class _Run:
             # A transport failure ends a FastMCP session for good: the next call gets a new client.
             if client is None or not client.is_connected():
                 client = make()
+                await _preflight(client)
                 await client.__aenter__()
                 self._live[key] = client
                 self._opened.append(client)
@@ -116,6 +167,7 @@ class _Run:
         for client in self._opened:
             with contextlib.suppress(Exception):  # a dead session re-raises what killed it
                 await client.close()
+        self._live, self._opened = {}, []  # nor do the clients, and the tokens they hold, outlive it
 
 
 _RUN: contextvars.ContextVar[_Run | None] = contextvars.ContextVar("mcp_run", default=None)
@@ -168,8 +220,6 @@ async def call_mcp_tool(
 ) -> Any:
     """``tools/call`` → ``(content, artifact)``; an ``isError`` result raises ``ToolException``."""
     auth = connection.get("auth")
-    if isinstance(auth, McpAuth):
-        await auth.token(None)  # a credential failure is raised here, in the caller's task
     call_headers = connection.get("call_headers")
     headers = call_headers() if call_headers else {}
     make = functools.partial(mcp_client, connection, headers=headers, on_progress=on_progress, server_name=server_name)
@@ -179,7 +229,14 @@ async def call_mcp_tool(
     else:
         key = (connection["url"], id(auth), *sorted({**(connection.get("headers") or {}), **headers}.items()))
         client = await run.client(key, make)
-    return await (await as_langchain_tool(tool, client)).coroutine(**arguments)  # type: ignore[misc]
+    await _preflight(client)
+    try:
+        return await (await as_langchain_tool(tool, client)).coroutine(**arguments)  # type: ignore[misc]
+    except MCPError as error:
+        # mcp reports every HTTP error status as -32603; the auth flow knows which one was a 401.
+        if error.code == -32603 and getattr(client.transport.auth, "rejected", False):
+            raise McpAuthRejected(server_name) from error
+        raise
 
 
 async def load_mcp_tools(

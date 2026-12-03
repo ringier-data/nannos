@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 from typing import Any
 
@@ -16,14 +17,14 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 from mcp_stub import NOTIFICATIONS, ModernStub, legacy_app, modern_stub
-
 from ringier_a2a_sdk.cost_tracking.logger import (
     set_request_access_token,
     set_request_user_sub,
 )
-from ringier_a2a_sdk.middleware.credential_injector import PassThroughCredentialInjector
+from ringier_a2a_sdk.middleware.credential_injector import BaseCredentialInjector, PassThroughCredentialInjector
 from ringier_a2a_sdk.utils.mcp_client import (
     McpAuth,
+    McpAuthRejected,
     call_mcp_tool,
     load_mcp_tools,
     mcp_run,
@@ -221,14 +222,111 @@ async def test_a_401_mints_once_more_and_replays_the_request():
     assert source.stale_seen == ["alice-1"] and stub.executed == ["write"]
 
 
-@pytest.mark.parametrize("status, attempts", [(401, 2), (403, 1)])
-async def test_a_second_401_and_any_403_are_final(status, attempts):
+async def test_a_401_for_the_new_token_too_is_raised_as_an_authentication_rejection():
+    async with modern_stub() as stub:
+        stub.wire.fault = lambda r: 401
+        with pytest.raises(McpAuthRejected) as raised:
+            await call_mcp_tool(
+                stub.definition("write"),
+                {},
+                connection=stub.wire.connection(auth=McpAuth(Minting("alice"))),
+                server_name="gh",
+            )
+    assert [c["authorization"] for c in stub.wire.calls()] == ["Bearer alice-1", "Bearer alice-2"]
+    assert stub.executed == [] and not is_mcp_connect_failure(raised.value)
+    assert json.loads(str(raised.value)) == {
+        "errorCode": "need-credentials",
+        "authorizeUrl": "",
+        "message": "The MCP server gh rejected the credential (HTTP 401).",
+    }
+
+
+@pytest.mark.parametrize("status", [403, 500, 502, 503])
+async def test_any_other_error_status_is_final_and_is_not_an_authentication_rejection(status):
     async with modern_stub() as stub:
         stub.wire.fault = lambda r: status
         with pytest.raises(mcp.MCPError) as raised:
             await _call(stub, "write", auth=McpAuth(Minting("alice")))
-    assert len(stub.wire.calls()) == attempts and stub.executed == []
+    assert len(stub.wire.calls()) == 1 and stub.executed == []
     assert not is_mcp_connect_failure(raised.value)
+
+
+async def test_a_500_after_a_rejected_call_is_not_reported_as_a_rejection():
+    async with modern_stub() as stub:
+        answers = iter([401, 401, 500, None])
+        stub.wire.fault = lambda r: next(answers)
+        call = lambda: _call(stub, "write", auth=auth)
+        auth = McpAuth(Minting("alice"))
+        rejected, failed, content = await _run(call, call, call)
+    assert isinstance(rejected, McpAuthRejected)
+    assert isinstance(failed, mcp.MCPError) and content[0][0]["text"] == "ok"
+
+
+class Exchanging(BaseCredentialInjector):
+    """An injector that does not memoise, like ``TokenExchangeCredentialInjector``."""
+
+    def __init__(self) -> None:
+        self.exchanges: list[str] = []
+
+    async def _get_authorization_header(self, access_token: str, user_sub: str | None = None) -> str:
+        self.exchanges.append(access_token)
+        return f"Bearer {access_token}-exchange-{len(self.exchanges)}"
+
+
+async def test_an_unmemoised_injector_exchanges_once_per_run_per_server():
+    injector = Exchanging()
+    auth = McpAuth(injector.token)
+    async with modern_stub() as github, modern_stub() as jira:
+        jira_connection = {**jira.wire.connection(auth=auth), "url": "http://jira/mcp"}
+
+        @mcp_run
+        async def user_run(user: str) -> None:
+            set_request_user_sub(user)
+            set_request_access_token(user)
+            for _ in range(3):
+                await _call(github, "write", auth=auth)
+                await call_mcp_tool(jira.definition("write"), {}, connection=jira_connection)
+            await asyncio.gather(*[_call(github, "write", auth=auth) for _ in range(3)])
+
+        await asyncio.create_task(user_run("alice"))
+        assert injector.exchanges == ["alice", "alice"]  # one per server, for 9 calls and 13 requests
+        assert {r["authorization"] for r in github.wire.requests} == {"Bearer alice-exchange-1"}
+        assert {r["authorization"] for r in jira.wire.requests} == {"Bearer alice-exchange-2"}
+        assert len(github.wire.requests) == 8 and len(jira.wire.requests) == 5
+
+        # The token lived on the run's client only: the next run, of another user, exchanges anew.
+        github.wire.requests.clear()
+        await asyncio.create_task(user_run("bob"))
+        assert injector.exchanges == ["alice", "alice", "bob", "bob"]
+        assert {r["authorization"] for r in github.wire.requests} == {"Bearer bob-exchange-3"}
+        assert not [value for value in vars(auth).values() if isinstance(value, str)]
+
+
+async def test_a_held_token_is_exchanged_again_only_after_a_401():
+    injector = Exchanging()
+    set_request_user_sub("alice")
+    set_request_access_token("alice")
+    async with modern_stub() as stub:
+        answers = iter([None, 401, None, None])
+        stub.wire.fault = lambda r: next(answers)
+        call = lambda: _call(stub, "write", auth=auth)
+        auth = McpAuth(injector.token)
+        await _run(call, call, call)
+    assert [c["authorization"].rsplit("-", 1)[1] for c in stub.wire.calls()] == ["1", "1", "2", "2"]
+    assert len(injector.exchanges) == 2
+
+
+async def test_a_memoising_source_is_asked_on_every_request():
+    asked = []
+
+    async def token(stale):
+        asked.append(stale)
+        return "memoised"
+
+    async with modern_stub() as stub:
+        auth = McpAuth(token, memoised=lambda token: True)
+        await _run(*[lambda: _call(stub, "write", auth=auth)] * 2)
+    assert len(asked) > len(stub.wire.requests) == 4  # every request, and the pre-flight of each call
 
 
 async def test_a_token_that_cannot_be_minted_fails_the_call_in_the_callers_task():
@@ -239,6 +337,32 @@ async def test_a_token_that_cannot_be_minted_fails_the_call_in_the_callers_task(
         with pytest.raises(PermissionError):
             await _call(stub, "write", auth=McpAuth(no_consent))
     assert stub.wire.requests == []
+
+
+def _everything_on(error: BaseException, seen: set[int] | None = None) -> list[str]:
+    """The text of an error, of its attributes, and of every error chained to or grouped in it.
+
+    A request's headers are read as a dict: their repr masks the authorization value.
+    """
+    seen = set() if seen is None else seen
+    if id(error) in seen:
+        return []
+    seen.add(id(error))
+    texts = [f"{error!s} {error!r} {error.args!r}"]
+    names = {*getattr(error, "__dict__", {}), "request", "response"}
+    for name in names:
+        try:
+            value = getattr(error, name)
+        except (AttributeError, RuntimeError):  # httpx2: no request was attached
+            continue
+        request = getattr(value, "request", value) if name == "response" else value
+        if isinstance(request, httpx2.Request):
+            texts.append(f"{request.url} {dict(request.headers)!r}")
+        texts.append(repr(value))
+    for linked in (error.__cause__, error.__context__, *getattr(error, "exceptions", ())):
+        if linked is not None:
+            texts.extend(_everything_on(linked, seen))
+    return texts
 
 
 async def test_the_token_stays_out_of_tools_checkpoints_logs_and_errors(caplog):
@@ -262,14 +386,11 @@ async def test_the_token_stays_out_of_tools_checkpoints_logs_and_errors(caplog):
         assert stub.wire.calls()[-1]["authorization"] == f"Bearer {secret}"
 
         errors = []
-        for fault in ("refused", "read_timeout", 401, 500):
+        for fault in ("refused", "connect_timeout", "read_timeout", "closed", 401, 500):
             stub.wire.fault = lambda r, fault=fault: fault
             with pytest.raises(Exception) as raised:
                 await next(t for t in tools if t.name == "write").ainvoke({})
-            error: BaseException | None = raised.value
-            while error is not None:
-                errors.append(f"{error!s} {error!r}")
-                error = error.__cause__
+            errors.extend(_everything_on(raised.value))
 
     persisted = repr([c async for c in saver.alist(config)])
     exposed = [
@@ -280,7 +401,8 @@ async def test_the_token_stays_out_of_tools_checkpoints_logs_and_errors(caplog):
         caplog.text,
         *errors,
     ]
-    assert len(errors) >= 4 and "ToolMessage" in persisted
+    assert len(errors) >= 6 and "ToolMessage" in persisted
+    assert any("stub/mcp" in text for text in errors)  # the walk does reach the requests
     assert not [text for text in exposed if secret in text]
 
 
