@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import json
 import logging
 from typing import Any
 
@@ -222,7 +221,7 @@ async def test_a_401_mints_once_more_and_replays_the_request():
     assert source.stale_seen == ["alice-1"] and stub.executed == ["write"]
 
 
-async def test_a_401_for_the_new_token_too_is_raised_as_an_authentication_rejection():
+async def test_a_401_for_the_new_token_too_is_raised_as_a_plain_tool_error():
     async with modern_stub() as stub:
         stub.wire.fault = lambda r: 401
         with pytest.raises(McpAuthRejected) as raised:
@@ -234,11 +233,8 @@ async def test_a_401_for_the_new_token_too_is_raised_as_an_authentication_reject
             )
     assert [c["authorization"] for c in stub.wire.calls()] == ["Bearer alice-1", "Bearer alice-2"]
     assert stub.executed == [] and not is_mcp_connect_failure(raised.value)
-    assert json.loads(str(raised.value)) == {
-        "errorCode": "need-credentials",
-        "authorizeUrl": "",
-        "message": "The MCP server gh rejected the credential (HTTP 401).",
-    }
+    # Plain text, not need-credentials: Nannos minted the rejected token, the user has nothing to authorize.
+    assert str(raised.value) == "The MCP server gh rejected the credential (HTTP 401)."
 
 
 @pytest.mark.parametrize("status", [403, 500, 502, 503])

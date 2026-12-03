@@ -149,16 +149,17 @@ async def _through_the_auth_middleware(tool):
     return await AuthErrorDetectionMiddleware()._call_and_detect(request, handler, tool.name, None)
 
 
-async def test_a_final_401_reaches_the_auth_detection_and_a_500_alone_does_not():
+async def test_a_final_401_is_not_an_auth_requirement_and_is_not_retried():
+    # Nannos minted the rejected token: an auth card would give the user nothing to authorize
+    # and would park a scheduled run for nothing, so the model gets the text instead.
     async with mcp_stub.modern_stub() as stub:
         tool = _tools(stub, "write", auth=bearer_auth(_provider("alice"), "gatana"))["write"]
 
         stub.wire.fault = lambda record: 401
-        result, requirement = await mcp_run(_through_the_auth_middleware)(tool)
-        assert result is None and len(stub.wire.calls()) == 2  # the first token, then the new one
-        assert requirement["error_code"] == "need-credentials" and requirement["tool_call_id"] == "call-1"
-        assert requirement["message"] == "The MCP server gh rejected the credential (HTTP 401)."
-        assert not _should_retry_tool_error(ToolException(json.dumps({"errorCode": "need-credentials"})))
+        with pytest.raises(ToolException, match=r"gh rejected the credential \(HTTP 401\)") as raised:
+            await mcp_run(_through_the_auth_middleware)(tool)
+        assert len(stub.wire.calls()) == 2  # the first token, then the new one
+        assert not _should_retry_tool_error(raised.value)
 
         stub.wire.fault = lambda record: 500
         with pytest.raises(mcp.MCPError):

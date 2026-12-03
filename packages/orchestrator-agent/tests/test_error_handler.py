@@ -76,13 +76,13 @@ class TestErrorHandlerHandleToolFailure:
         assert parsed["errorCode"] == "need-credentials"
         assert parsed["authorizeUrl"] == "https://auth.example.com"
 
-    def test_an_mcp_server_rejecting_the_credential_reads_as_need_credentials(self):
-        """A final 401 from an MCP server takes the auth path and is not retried."""
+    def test_an_mcp_server_rejecting_the_credential_is_an_ordinary_tool_error(self):
+        """A final 401 from an MCP server reaches the model as text, is not need-credentials, and is not retried."""
         exception = McpAuthRejected("gh")
 
-        parsed = json.loads(handle_tool_failure(exception))
+        reply = handle_tool_failure(exception)
 
-        assert parsed["errorCode"] == "need-credentials" and "gh rejected the credential" in parsed["message"]
+        assert "gh rejected the credential (HTTP 401)" in reply and "need-credentials" not in reply
         assert should_retry(exception) is False
 
     def test_handle_http_401_error(self):

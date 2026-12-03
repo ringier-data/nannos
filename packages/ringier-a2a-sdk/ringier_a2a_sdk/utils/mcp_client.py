@@ -17,7 +17,6 @@ import contextlib
 import contextvars
 import functools
 import inspect
-import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
@@ -95,13 +94,13 @@ class _ClientAuth(httpx2.Auth):
 class McpAuthRejected(ToolException):
     """The server answered 401 to a newly minted token as well.
 
-    Reads as the gateway's ``need-credentials`` error, which is what the auth middleware and the
-    tool failure handlers recognise as an authentication rejection.
+    A plain tool error, deliberately not the gateway's ``need-credentials`` shape: the rejected
+    credential is the one Nannos minted, so there is nothing for the user to authorize, and an
+    auth card (or a scheduled run parked on one) would wait for nothing. The model reads the text.
     """
 
     def __init__(self, server_name: str | None) -> None:
-        message = " ".join(filter(None, ["The MCP server", server_name, "rejected the credential (HTTP 401)."]))
-        super().__init__(json.dumps({"errorCode": "need-credentials", "authorizeUrl": "", "message": message}))
+        super().__init__(" ".join(filter(None, ["The MCP server", server_name, "rejected the credential (HTTP 401)."])))
 
 
 async def _preflight(client: Client) -> None:
