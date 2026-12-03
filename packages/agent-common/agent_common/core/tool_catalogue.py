@@ -53,6 +53,7 @@ from typing import Any, Literal
 from langchain_core.tools import BaseTool
 from pydantic import PrivateAttr
 
+from agent_common.core.stream_watchdog import await_with_keepalive
 from agent_common.core.tool_search import first_line
 
 logger = logging.getLogger(__name__)
@@ -338,8 +339,14 @@ class LazyMcpTool(BaseTool):
         # detection (ptc_guard). Pinned by test_catalogue_tools_raise_on_an_mcp_is_error_result.
         from ringier_a2a_sdk.utils.mcp_client import call_mcp_tool
 
-        return await call_mcp_tool(
-            self._definition(), kwargs, connection=self._connection, server_name=self.server_name
+        # A tool call yields no stream parts while the server works, so the sub-agent's idle
+        # watchdog (LLM_INTER_CHUNK_TIMEOUT, 60 s) cannot tell a slow tool from a hung stream.
+        # Without the keepalive it aborts the turn and resumes from the checkpoint, which
+        # replays this call: a write slower than the budget runs twice. The MCP read timeout
+        # still ends a call the server has stopped answering.
+        return await await_with_keepalive(
+            call_mcp_tool(self._definition(), kwargs, connection=self._connection, server_name=self.server_name),
+            source=f"mcp:{self.name}",
         )
 
 
