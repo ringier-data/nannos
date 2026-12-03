@@ -278,8 +278,12 @@ def integration_environment():
         os.environ.update(before)
 
 
+#: The one event loop the integration tier runs on (see pytest_collection_modifyitems).
+_SESSION_LOOP = pytest.mark.asyncio(loop_scope="session")
+
+
 def pytest_collection_modifyitems(config, items):
-    """Skip this directory unless it was asked for *and* a gateway is reachable.
+    """Skip this directory unless it was asked for *and* a gateway is reachable; run what stays on one session loop.
 
     Two independent guards, both applied at collection rather than in a fixture
     so the skip lands before the langsmith plugin's per-test setup, which
@@ -293,6 +297,14 @@ def pytest_collection_modifyitems(config, items):
        See ``tests/support/marker_gate`` for how intent is read.
     2. **Reachable gateway.** Skip with a reason that says so, rather than
        failing mid-call.
+
+    It also runs every async test here on ONE session-scoped event loop
+    (:data:`_SESSION_LOOP`). The model clients share a process-wide
+    ``httpx.AsyncClient`` (``ringier_a2a_sdk.cost_tracking.attribution``), as
+    production does on its single loop; with pytest-asyncio's default
+    per-function loop, its connection pool stays bound to the first test's loop
+    and every later test fails with ``Event loop is closed`` — spurious failures
+    that read like gateway outages.
     """
     here = Path(__file__).parent
     markexpr = getattr(config.option, "markexpr", "")
@@ -321,6 +333,9 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(not_requested)
         elif not GATEWAY_AVAILABLE:
             item.add_marker(no_gateway)
+        if item.get_closest_marker("asyncio") is not None:
+            # Prepended, so it is the closest marker pytest-asyncio reads the loop scope from.
+            item.add_marker(_SESSION_LOOP, append=False)
 
 
 def pytest_itemcollected(item):

@@ -28,7 +28,23 @@
 # cross-domain reuse of the salt key; fixed in 1.103.1) plus the patched aiohttp, pyjwt, urllib3,
 # certifi, tornado, fsspec and ddtrace the newer image bundles. Same migration set (184), so no
 # database change.
-FROM ghcr.io/berriai/litellm:v1.103.11@sha256:d92b1ac78d39048cb22385e4adf0cd70ee150a325fe244def2e7c8c96700c208
+#
+# v1.103.11 -> v1.111.1 (stable, 2026-11-29), a new line and the version the MCP gateway work
+# targets. It keeps the CVE-2026-114612 fix: session tokens are sealed and opened through
+# `encrypt_bearer_token` / `decrypt_bearer_token` in `proxy/auth/auth_checks.py`.
+# Request bodies and billing records are unchanged for the calls we make, with two differences:
+# a Claude model that thinks without being asked (Opus 5.5, `thinking_always_on` in the map) now
+# gets Bedrock's real thinking-token count, so its output splits into `reasoning_output_tokens` +
+# `base_output_tokens` (same total, same cost while reasoning is priced as output); and the
+# bundled map turns on Bedrock's native structured output by default for Opus 4.8, Opus 5 and
+# 5.5, Sonnet 5 and Haiku 5.5, so `response_format` there is sent as `outputConfig` instead of a
+# `json_tool_call` tool. The base image runs as a non-root user (65532) with entrypoint
+# `/app/docker-entrypoint.sh`; arguments starting with `-` (our CMD) still start the
+# single-process proxy. It refuses to start on an unset, empty or publicly known master key, and
+# idles at about twice the memory (~1.0 GiB). The database migrates on boot (184 -> 252
+# migrations); v1.103.11 still starts and serves on a migrated copy, but a rollback should
+# restore a database snapshot.
+FROM ghcr.io/berriai/litellm:v1.111.1@sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c
 
 WORKDIR /app
 

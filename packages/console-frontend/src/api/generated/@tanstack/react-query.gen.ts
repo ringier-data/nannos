@@ -891,7 +891,9 @@ export const getMessagesByConversationApiV1MessagesConversationIdGetInfiniteOpti
  * Upload one or more files (including audio recordings) for a chat message.
  *
  * Args:
- * conversation_id: Optional conversation ID. If not provided, a new conversation will be created.
+ * conversation_id: The conversation the files belong to; the client mints it (the first
+ * message on it creates the conversation). Required: a conversation created here could
+ * not be returned to the caller, and would lack the fields only the first message sets.
  * files: List of files to upload
  * user: Authenticated user
  *

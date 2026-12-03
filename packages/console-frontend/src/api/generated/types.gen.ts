@@ -395,7 +395,7 @@ export type BodyUploadFilesApiV1FilesUploadPost = {
     /**
      * Conversation Id
      */
-    conversation_id?: string | null;
+    conversation_id: string;
 };
 
 /**
