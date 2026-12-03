@@ -8,15 +8,16 @@ import importlib.util
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import mcp
 import pytest
-from langchain_core.tools import ToolException
-from ringier_a2a_sdk.utils.mcp_client import mcp_run
-
 from agent_common.core.graph_utils import _should_retry_tool_error
 from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalogue import build_lazy_tools, build_server_catalogue, make_catalogue_tool
+from agent_common.middleware.auth_error_middleware import AuthErrorDetectionMiddleware
+from langchain_core.tools import ToolException
+from ringier_a2a_sdk.utils.mcp_client import mcp_run
 
 _spec = importlib.util.spec_from_file_location(
     "mcp_stub", Path(__file__).parents[2] / "ringier-a2a-sdk" / "tests" / "mcp_stub.py"
@@ -115,6 +116,54 @@ async def test_two_users_calling_concurrently_each_send_their_own_minted_bearer(
 
     assert len(stub.wire.calls()) == 8
     assert all(subject(call) == call["arguments"]["user"] for call in stub.wire.calls())
+
+
+async def test_an_opaque_token_is_exchanged_once_per_run_and_a_jwt_is_left_to_the_provider():
+    exchanges = []
+
+    async def exchange(*, subject_token, target_client_id, requested_scopes):
+        exchanges.append(target_client_id)
+        return f"opaque-{len(exchanges)}"
+
+    async with mcp_stub.modern_stub() as stub:
+        tool = _tools(stub, "write", auth=bearer_auth(UserTokenProvider(_jwt("alice", 0), exchange), "gatana"))["write"]
+
+        @mcp_run
+        async def turn() -> None:
+            for _ in range(3):
+                await tool.ainvoke({})
+
+        await turn()
+        assert exchanges == ["gatana"] and {r["authorization"] for r in stub.wire.requests} == {"Bearer opaque-1"}
+        await turn()
+    assert exchanges == ["gatana"] * 2
+
+
+async def _through_the_auth_middleware(tool):
+    """What ``AuthErrorDetectionMiddleware`` makes of one call: ``(result, auth_requirement)``."""
+    request = SimpleNamespace(tool_call={"name": tool.name, "args": {}, "id": "call-1"})
+
+    async def handler(_request):
+        return await tool.ainvoke({})
+
+    return await AuthErrorDetectionMiddleware()._call_and_detect(request, handler, tool.name, None)
+
+
+async def test_a_final_401_reaches_the_auth_detection_and_a_500_alone_does_not():
+    async with mcp_stub.modern_stub() as stub:
+        tool = _tools(stub, "write", auth=bearer_auth(_provider("alice"), "gatana"))["write"]
+
+        stub.wire.fault = lambda record: 401
+        result, requirement = await mcp_run(_through_the_auth_middleware)(tool)
+        assert result is None and len(stub.wire.calls()) == 2  # the first token, then the new one
+        assert requirement["error_code"] == "need-credentials" and requirement["tool_call_id"] == "call-1"
+        assert requirement["message"] == "The MCP server gh rejected the credential (HTTP 401)."
+        assert not _should_retry_tool_error(ToolException(json.dumps({"errorCode": "need-credentials"})))
+
+        stub.wire.fault = lambda record: 500
+        with pytest.raises(mcp.MCPError):
+            await mcp_run(_through_the_auth_middleware)(tool)
+    assert stub.executed == []
 
 
 @pytest.mark.parametrize("fault", [500, 502, 503, 504, 401, 403, "read_timeout", "closed", "refused"])

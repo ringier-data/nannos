@@ -5,6 +5,7 @@ import json
 import httpx
 from agent_common.models.exceptions import A2AClientError
 from langchain_core.tools import ToolException
+from ringier_a2a_sdk.utils.mcp_client import McpAuthRejected
 
 from app.handlers.utils import handle_tool_failure, parse_tool_exception, should_retry
 
@@ -74,6 +75,15 @@ class TestErrorHandlerHandleToolFailure:
 
         assert parsed["errorCode"] == "need-credentials"
         assert parsed["authorizeUrl"] == "https://auth.example.com"
+
+    def test_an_mcp_server_rejecting_the_credential_reads_as_need_credentials(self):
+        """A final 401 from an MCP server takes the auth path and is not retried."""
+        exception = McpAuthRejected("gh")
+
+        parsed = json.loads(handle_tool_failure(exception))
+
+        assert parsed["errorCode"] == "need-credentials" and "gh rejected the credential" in parsed["message"]
+        assert should_retry(exception) is False
 
     def test_handle_http_401_error(self):
         """Test handling HTTP 401 Unauthorized error."""

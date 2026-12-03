@@ -154,6 +154,7 @@ def bearer_auth(provider: UserTokenProvider, audience: str) -> McpAuth:
     """The auth slot of an MCP connection: a bearer for ``audience``, asked on every request.
 
     The connection and its tools stay token-free, so they can be cached and handed to
-    sub-agents without carrying a credential. A 401 mints a new token once (``stale``).
+    sub-agents without carrying a credential. A 401 mints a new token once (``stale``). An
+    opaque token, which the provider cannot memoise, is kept by the run's client instead.
     """
-    return McpAuth(lambda stale: provider.get(audience, stale=stale))
+    return McpAuth(lambda stale: provider.get(audience, stale=stale), memoised=lambda token: jwt_exp(token) is not None)
