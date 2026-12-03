@@ -21,6 +21,7 @@ from deepagents import create_deep_agent
 from langchain.agents.middleware import TodoListMiddleware
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain.agents.structured_output import AutoStrategy
+from langchain_core.exceptions import ModelRefusalError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.tools import BaseTool, StructuredTool
@@ -35,6 +36,7 @@ from pydantic import BaseModel, Field
 
 from ringier_a2a_sdk.utils.mcp_errors import format_mcp_error, is_retryable_mcp_error
 from ringier_a2a_sdk.utils.mcp_progress import on_mcp_progress
+from ringier_a2a_sdk.utils.model_refusal import MODEL_REFUSAL_REPLY, refusal_category
 
 from ..agent.base import BaseAgent
 from ..middleware.credential_injector import BaseCredentialInjector
@@ -531,6 +533,11 @@ class LangGraphAgent(BaseAgent):
                     tool_interceptors=interceptors,
                     server_name=server_name,
                     callbacks=callbacks,
+                    # adapters >= 0.3 default to True, which turns an MCP ``isError`` result into an
+                    # error ToolMessage. These tools run through ``BaseTool.arun``, where the flag is
+                    # applied, and agent-common's auth and retry middleware classify on the raised
+                    # ToolException.
+                    handle_tool_errors=False,
                 )
                 if attempt > 0:
                     logger.info(f"Successfully loaded MCP tools from {server_name} on attempt {attempt + 1}")
@@ -1191,3 +1198,11 @@ class LangGraphAgent(BaseAgent):
                 "I've made some progress, but the task requires more steps than I can complete in one go. "
                 "Would you like me to continue from where I left off, or would you prefer to break this down into smaller tasks?",
             )
+        except ModelRefusalError as e:
+            # deepagents >= 0.7.33 ends the graph with ``ModelRefusalError`` on a refusal block.
+            # ``str(e)`` carries the provider's refusal text: log the category only and reply with
+            # a fixed message, so the main model's refusal text never reaches the logs, the caller
+            # or the user. (A refusal inside deepagents' ``task`` sub-agent is not this path: it
+            # comes back to the main model as a tool result.)
+            logger.warning("Model refused the request (category=%s)", refusal_category(e) or "unspecified")
+            yield AgentStreamResponse(state=TaskState.TASK_STATE_FAILED, content=MODEL_REFUSAL_REPLY)

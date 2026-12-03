@@ -43,13 +43,14 @@ from agent_common.middleware.ptc_guard import PTC_CODE_INTERPRETER_TOOL_NAME
 from agent_common.middleware.tool_status import RISK_ASSESSMENT_STATUS_TOOL, TOOL_STATUS_EVENT
 from agent_common.models.base import DEFAULT_THINKING_LEVEL, ModelType, ThinkingLevel
 from langchain.messages import HumanMessage
-from langchain_core.exceptions import ContextOverflowError
+from langchain_core.exceptions import ContextOverflowError, ModelRefusalError
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from object_storage import get_object_storage_service
 from ringier_a2a_sdk.oauth import OidcOAuth2Client
+from ringier_a2a_sdk.utils.model_refusal import MODEL_REFUSAL_REPLY, refusal_category
 from ringier_a2a_sdk.utils.streaming import (
     StreamBuffer,
     StructuredResponseStreamer,
@@ -1499,6 +1500,15 @@ class OrchestratorDeepAgent:
                     "in anything from this one that I should keep in mind."
                 ),
             )
+
+        except ModelRefusalError as e:
+            # deepagents >= 0.7.33 ends the main graph with ``ModelRefusalError`` when the
+            # model answers with a refusal block (Anthropic ``stop_reason="refusal"``, OpenAI
+            # ``refusal``, Gemini safety blocks). Retrying the same request will not help.
+            # Not reached through the streaming gateway ChatOpenAI, which never produces a
+            # refusal block; kept as a guard for clients that do.
+            logger.warning("Model refused the request (category=%s)", refusal_category(e) or "unspecified")
+            yield AgentStreamResponse(state=TaskState.TASK_STATE_FAILED, content=MODEL_REFUSAL_REPLY)
 
         except Exception as e:
             # We are handling here unexpected exceptions during streaming, not handled by middlewares

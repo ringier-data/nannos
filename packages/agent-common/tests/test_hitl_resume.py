@@ -476,7 +476,7 @@ def test_the_counter_probe_matches_the_real_langgraph_scratchpad():
         parent_scratchpad=None,
         pending_writes=[],
         task_id="task-1",
-        namespace_hash="ns-1",
+        task_checkpoint_ns="ns-1",  # langgraph >= 1.2.20 (was namespace_hash)
         resume_map=None,
         step=1,
         stop=10,

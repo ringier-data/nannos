@@ -219,6 +219,7 @@ class TestLazyMcpTool:
         assert seen["kwargs"]["connection"] is connection
         assert seen["kwargs"]["tool_interceptors"] == ["icpt"]
         assert seen["kwargs"]["server_name"] == "srv"
+        assert seen["kwargs"]["handle_tool_errors"] is False  # defence in depth, see LazyMcpTool._get_delegate
         assert tool._get_delegate() is tool._get_delegate(), "delegate is built once per tool"
 
 

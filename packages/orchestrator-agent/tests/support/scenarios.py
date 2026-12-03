@@ -375,4 +375,19 @@ def describe_outcome(state: Any) -> dict[str, Any]:
         "tools": tool_names(state),
         "task_state": task_state(state),
         "response": final_text(state)[:300],
+        "input_tokens": input_tokens(state),
     }
+
+
+def input_tokens(state: Any) -> int:
+    """Input tokens the turn's main-graph model calls reported (sub-agents not included).
+
+    A prompt-prose A/B compares cost as well as pass ratio: e.g. a larger default
+    ``read_file`` window answers in fewer calls but each call carries more context.
+    """
+    messages = (state or {}).get("messages", []) if isinstance(state, dict) else []
+    total = 0
+    for message in messages:
+        usage = getattr(message, "usage_metadata", None) or {}
+        total += int(usage.get("input_tokens") or 0)
+    return total

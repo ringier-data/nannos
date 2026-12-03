@@ -1,5 +1,6 @@
 """Tests for LangGraphAgent._stream_impl streaming logic."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -538,6 +539,38 @@ class TestStreamImplErrorHandling:
         assert final.content == "Clean result"
         # Raw JSON should NOT appear in any response
         assert '{"task_state"' not in "".join(r.content for r in responses)
+
+    @pytest.mark.asyncio
+    async def test_model_refusal_fails_with_fixed_reply_and_never_leaks_the_refusal_text(self, caplog):
+        """A refusal block makes deepagents' ModelRefusalMiddleware raise ``ModelRefusalError``,
+        whose ``str()`` carries the refusal text. The agent must fail with the fixed reply and
+        log only the category: the text must not reach the logs, the reply or its metadata."""
+        from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        from ringier_a2a_sdk.utils.model_refusal import MODEL_REFUSAL_REPLY
+
+        class RefusingModel(FakeMessagesListChatModel):
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+        refusal_text = "REFUSAL-TEXT-MUST-NOT-LEAK"
+        refused = AIMessage(content=[{"type": "refusal", "refusal": refusal_text, "extras": {"category": "cyber"}}])
+
+        agent = ConcreteLangGraphAgent()
+        agent._model = RefusingModel(responses=[refused])
+        agent._checkpointer = InMemorySaver()
+        agent.get_pending_messages = lambda *a, **kw: []
+        agent._graph = agent._create_graph([])  # the real deep-agent graph, refusal middleware included
+
+        caplog.set_level(logging.DEBUG)
+        responses = [r async for r in agent.stream([_make_message("hi")], _make_user_config(), _make_task())]
+
+        assert responses[-1].state == TaskState.TASK_STATE_FAILED
+        assert responses[-1].content == MODEL_REFUSAL_REPLY
+        assert "category=cyber" in caplog.text
+        assert refusal_text not in caplog.text
+        assert all(refusal_text not in f"{r.content} {r.metadata}" for r in responses)
 
 
 class TestStreamImplBufferFlush:

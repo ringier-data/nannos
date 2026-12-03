@@ -151,12 +151,16 @@ async def _run(*, isolate: bool) -> tuple[list[str], list[str]]:
     return leak, inner_seen
 
 
-async def test_subagent_stream_leaks_into_parent_without_isolation():
-    """REGRESSION baseline: without isolation the sub-agent's tool-call + content
-    chunks leak into the parent's ``messages`` stream (the production symptom)."""
+async def test_subagent_stream_no_longer_leaks_into_parent_without_isolation():
+    """Upstream pin. Up to langgraph 1.2.21 a sub-agent graph streamed on its own
+    thread inside a parent node leaked its tool-call + content chunks into the
+    parent's ``messages`` stream (the production symptom ``isolate_parent_stream_context``
+    was written for). langgraph 1.2.22 (#9698) streams such a child graph only to a
+    caller that streams subgraphs, which the orchestrator does not. The isolation
+    stays as defence in depth; if this starts failing, upstream regressed and the
+    isolation is load-bearing again."""
     leak, inner_seen = await _run(isolate=False)
-    assert "tc:eval" in leak, f"expected the eval tool-call leak; got {leak!r}"
-    assert any(s.startswith("content:") for s in leak), f"expected content leak; got {leak!r}"
+    assert leak == [], f"sub-agent events reached the parent stream: {leak!r}"
     # The sub-agent's own stream still captures its events either way.
     assert "tc:eval" in inner_seen
 

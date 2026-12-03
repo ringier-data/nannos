@@ -58,3 +58,26 @@ async def test_any_other_failure_keeps_the_generic_reply():
 
     assert replies[-1].state == TaskState.TASK_STATE_FAILED
     assert "unexpected error" in replies[-1].content
+
+
+async def test_a_model_refusal_says_the_model_declined(caplog):
+    """deepagents >= 0.7.33 raises ``ModelRefusalError`` on a refusal block instead of
+    returning the refusal as the answer; it must not read as an outage."""
+    from langchain_core.exceptions import ModelRefusalError
+    from langchain_core.messages import AIMessage
+
+    refused = AIMessage(
+        content=[{"type": "refusal", "refusal": "I can't help with that.", "extras": {"category": "cyber"}}]
+    )
+    agent = _agent_whose_graph_raises(ModelRefusalError("I can't help with that.", raw_message=refused))
+
+    with caplog.at_level("DEBUG"):
+        replies = await _replies(agent)
+
+    assert replies[-1].state == TaskState.TASK_STATE_FAILED
+    assert "declined" in replies[-1].content
+    assert "unexpected error" not in replies[-1].content
+    # The provider's refusal text stays out of the reply and the logs; the category is logged.
+    assert all("can't help" not in (r.content or "") for r in replies)
+    assert "can't help" not in caplog.text
+    assert "category=cyber" in caplog.text
