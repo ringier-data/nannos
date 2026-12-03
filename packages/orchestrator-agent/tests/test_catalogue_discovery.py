@@ -177,7 +177,7 @@ class TestDiscoveryIngestPaths:
             tools = await _discover(config, _mcp_client(list_calls), [{"slug": "s1"}])
         assert sorted(c.kwargs["server_slug"] for c in fast.await_args_list) == ["console", "s1"]
         console_call = next(c for c in fast.await_args_list if c.kwargs["server_slug"] == "console")
-        assert console_call.kwargs["url"] == "https://console/mcp"
+        assert console_call.kwargs["url"] == "https://console/mcp/", "the mount itself: /mcp answers 307"
         assert list_calls == []
         assert sorted(t.name for t in tools) == ["fast_console", "fast_s1"]
 

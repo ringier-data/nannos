@@ -71,6 +71,17 @@ _UNSUPPORTED_RPC_CODES = {-32600, -32601, -32602}
 _stateless_supported: dict[str, bool] = {}
 
 
+def console_mcp_url(url: str) -> str:
+    """The console-backend MCP endpoint, from the console's base URL or its MCP URL.
+
+    Always ``…/mcp/``: console-backend mounts its MCP app there and answers ``/mcp`` with a
+    307. Following that costs a second round trip on every request, the redirected request is
+    built by the HTTP client (so nothing strips its bearer from an error), and the stateless
+    ``tools/list`` POST does not follow it at all.
+    """
+    return f"{url.rstrip('/').removesuffix('/mcp')}/mcp/" if url else ""
+
+
 def stateless_supported(url: str) -> bool | None:
     """``True``/``False`` once ``url`` has been probed, ``None`` before."""
     return _stateless_supported.get(url)

@@ -91,7 +91,7 @@ from agent_common.core.graph_utils import (
     isolate_parent_stream_context,
 )
 from agent_common.core.model_factory import get_model_input_capabilities
-from agent_common.core.catalogue_ingest import fetch_catalogue
+from agent_common.core.catalogue_ingest import console_mcp_url, fetch_catalogue
 from agent_common.core.hitl_resume import HITL_DECISION_EVENT
 from agent_common.core.notify_user_tool import NOTE_KIND, USER_NOTE_EVENT
 from agent_common.core.stream_watchdog import watch_stream_with_resume
@@ -387,13 +387,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         self.console_backend_client_id = console_backend_client_id or os.getenv(
             "CONSOLE_BACKEND_CLIENT_ID", "agent-console"
         )
-        # Trailing slash deliberate: console-backend mounts its MCP app at "/mcp/" and
-        # answers "/mcp" with a 307. The SDK session follows that; the stateless
-        # tools/list POST does not (by design — it will not chase a redirect it cannot
-        # vouch for), so every listing fell back to a session and logged a warning for a
-        # URL that was one character short.
-        self.console_backend_mcp_url = os.getenv("CONSOLE_BACKEND_MCP_URL", "") or (
-            f"{os.getenv('CONSOLE_BACKEND_URL', '').rstrip('/')}/mcp/" if os.getenv("CONSOLE_BACKEND_URL") else ""
+        self.console_backend_mcp_url = console_mcp_url(
+            os.getenv("CONSOLE_BACKEND_MCP_URL", "") or os.getenv("CONSOLE_BACKEND_URL", "")
         )
         self.sandbox_pool = sandbox_pool
         self.max_model_calls = max_model_calls or _SUB_AGENT_MAX_MODEL_CALLS

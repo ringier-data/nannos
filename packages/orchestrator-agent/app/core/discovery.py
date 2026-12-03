@@ -28,7 +28,7 @@ from ringier_a2a_sdk.utils.mcp_client import StreamableHttpConnection, mcp_clien
 from ringier_a2a_sdk.utils.mcp_progress import on_mcp_progress
 
 from ..models.config import AgentSettings
-from agent_common.core.catalogue_ingest import STATELESS_TIMEOUT_S, fetch_catalogue
+from agent_common.core.catalogue_ingest import STATELESS_TIMEOUT_S, console_mcp_url, fetch_catalogue
 from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.catalogue_ingest import fetch_with_retry
 from agent_common.core.tool_catalogue import ServerCatalogue, build_lazy_tools
@@ -503,22 +503,22 @@ class ToolDiscoveryService:
             # Add agent-console backend as an additional MCP server
             # Exchange token for agent-console audience (separate from gatana)
             if self.config.CONSOLE_BACKEND_URL:
-                console_mcp_url = f"{self.config.CONSOLE_BACKEND_URL}/mcp"
+                console_url = console_mcp_url(self.config.CONSOLE_BACKEND_URL)
                 console_token = await provider.get(self.config.CONSOLE_BACKEND_CLIENT_ID)
                 connections["console"] = StreamableHttpConnection(
                     transport="streamable_http",
-                    url=console_mcp_url,
+                    url=console_url,
                     headers={"Authorization": f"Bearer {console_token}"},
                 )
                 # ``call_headers``: the cost attribution (conversation, sub-agent) of the calling task,
                 # read per call because these tools outlive the conversation that discovered them.
                 call_connections["console"] = StreamableHttpConnection(
                     transport="streamable_http",
-                    url=console_mcp_url,
+                    url=console_url,
                     auth=bearer_auth(provider, self._audience_for_server("console")),
                     call_headers=context_header,
                 )
-                logger.debug(f"Added agent-console MCP connection: {console_mcp_url}")
+                logger.debug(f"Added agent-console MCP connection: {console_url}")
 
             if not connections:
                 logger.warning("No MCP server connections available, returning empty tool list")

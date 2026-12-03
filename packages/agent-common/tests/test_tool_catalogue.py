@@ -381,6 +381,34 @@ class TestMcpIngest:
 # --------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "configured",
+    ["http://console:8080", "http://console:8080/", "http://console:8080/mcp", "http://console:8080/mcp/"],
+)
+def test_the_console_mcp_url_is_the_mount_itself_however_it_is_configured(configured):
+    """``/mcp`` answers ``307 → /mcp/``: a second round trip per request, on a request the HTTP
+    client builds itself. Both CONSOLE_BACKEND_URL and CONSOLE_BACKEND_MCP_URL come through here."""
+    from agent_common.core.catalogue_ingest import console_mcp_url
+
+    assert console_mcp_url(configured) == "http://console:8080/mcp/"
+    assert console_mcp_url("") == ""
+
+
+def test_a_sub_agent_reads_its_console_mcp_url_from_either_variable(monkeypatch):
+    from agent_common.agents.dynamic_agent import DynamicLocalAgentRunnable
+    from agent_common.a2a.models import LocalLangGraphSubAgentConfig
+
+    config = LocalLangGraphSubAgentConfig(type="langgraph", name="g", description="x", system_prompt="x")
+    monkeypatch.setenv("CONSOLE_BACKEND_URL", "http://console:8080")
+    monkeypatch.delenv("CONSOLE_BACKEND_MCP_URL", raising=False)
+    assert DynamicLocalAgentRunnable(config=config, model=Mock()).console_backend_mcp_url == "http://console:8080/mcp/"
+    monkeypatch.setenv("CONSOLE_BACKEND_MCP_URL", "https://console.example/mcp")
+    assert (
+        DynamicLocalAgentRunnable(config=config, model=Mock()).console_backend_mcp_url
+        == "https://console.example/mcp/"
+    )
+
+
 def test_stateless_capability_memo_is_per_url():
     from agent_common.core.catalogue_ingest import reset_stateless_memo, set_stateless_supported, stateless_supported
 

@@ -45,6 +45,7 @@ from agent_common.a2a.structured_response import A2A_PROTOCOL_ADDENDUM
 from agent_common.a2a.threads import local_sub_agent_thread_id
 from agent_common.agents.dynamic_agent import DynamicLocalAgentRunnable
 from agent_common.agents.foundry_agent import create_foundry_local_subagent
+from agent_common.core.catalogue_ingest import console_mcp_url
 from agent_common.core.document_store_tools import create_document_store_tools
 from agent_common.core.graph_utils import create_indexing_backend_factory
 from agent_common.core.message_formatting import (
@@ -1606,7 +1607,7 @@ class AgentRunner(BaseAgent):
                 token_provider=token_provider,
                 gateway_url=_MCP_GATEWAY_URL,
                 gateway_client_id=_MCP_GATEWAY_CLIENT_ID,
-                console_mcp_url=f"{_CONSOLE_BACKEND_URL}/mcp",
+                console_mcp_url=console_mcp_url(_CONSOLE_BACKEND_URL),
                 console_client_id=_CONSOLE_BACKEND_CLIENT_ID,
                 timeout=timedelta(seconds=_MCP_TIMEOUT_SECONDS),
                 stateless_list=_MCP_CATALOGUE_STATELESS_LIST,
