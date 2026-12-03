@@ -41,21 +41,45 @@ converting the result.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from pydantic import PrivateAttr
 
+from agent_common.core.stream_watchdog import await_with_keepalive
 from agent_common.core.tool_search import first_line
 
 logger = logging.getLogger(__name__)
+
+_MCP_TOOL_CALL_TIMEOUT_DEFAULT = 300.0
+
+
+def mcp_tool_call_timeout() -> float:
+    """Seconds one MCP tool call may take, end to end (``MCP_TOOL_CALL_TIMEOUT_SECONDS``).
+
+    300 s by default: the cap a delegated sub-agent already lives under
+    (``SUBAGENT_STREAM_STALL_TIMEOUT_SECONDS``), so a call ends as its own tool error rather
+    than as the whole sub-agent stalling out. An unparsable or non-positive value keeps the default.
+    """
+    raw = os.getenv("MCP_TOOL_CALL_TIMEOUT_SECONDS")
+    try:
+        value = float(raw) if raw is not None else _MCP_TOOL_CALL_TIMEOUT_DEFAULT
+    except ValueError:
+        value = 0.0
+    if value > 0:
+        return value
+    logger.warning("MCP_TOOL_CALL_TIMEOUT_SECONDS=%r is not a positive number; using the default", raw)
+    return _MCP_TOOL_CALL_TIMEOUT_DEFAULT
+
 
 CatalogueSource = Literal["stateless", "mcp"]
 
@@ -338,9 +362,29 @@ class LazyMcpTool(BaseTool):
         # detection (ptc_guard). Pinned by test_catalogue_tools_raise_on_an_mcp_is_error_result.
         from ringier_a2a_sdk.utils.mcp_client import call_mcp_tool
 
-        return await call_mcp_tool(
-            self._definition(), kwargs, connection=self._connection, server_name=self.server_name
-        )
+        # A tool call yields no stream parts while the server works, so the sub-agent's idle
+        # watchdog (LLM_INTER_CHUNK_TIMEOUT, 60 s) cannot tell a slow tool from a hung stream.
+        # Without the keepalive it aborts the turn and resumes from the checkpoint, which
+        # replays this call: a write slower than the budget runs twice. With the keepalive the
+        # watchdog no longer bounds the call, and the MCP read timeout resets on every byte (a
+        # server that keeps pinging never trips it), so the call carries its own deadline. Past
+        # it the call ends as a tool error, never a replay: the server may have done the work.
+        deadline = mcp_tool_call_timeout()
+        try:
+            async with asyncio.timeout(deadline) as scope:
+                return await await_with_keepalive(
+                    call_mcp_tool(
+                        self._definition(), kwargs, connection=self._connection, server_name=self.server_name
+                    ),
+                    source=f"mcp:{self.name}",
+                )
+        except TimeoutError:
+            if not scope.expired():
+                raise
+            raise ToolException(
+                f"{self.name} did not finish within {deadline:g} s and was stopped. The server may "
+                "still have carried it out: check its effect before calling it again."
+            ) from None
 
 
 def build_lazy_tools(
