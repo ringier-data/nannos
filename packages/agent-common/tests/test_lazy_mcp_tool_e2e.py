@@ -265,7 +265,7 @@ async def test_a_tool_slower_than_the_idle_budget_runs_once_under_the_watchdog(m
         @mcp_run
         async def turn():
             asyncio.get_running_loop().call_later(3.5, stub.gate.set)  # the server answers after 3.5 s
-            return [part async for part in watch_stream_with_resume(make_stream, first_timeout=10, chunk_timeout=2)]
+            return [part async for part in watch_stream_with_resume(make_stream, first_timeout=10)]
 
         parts = await turn()
 
@@ -273,3 +273,16 @@ async def test_a_tool_slower_than_the_idle_budget_runs_once_under_the_watchdog(m
     assert len(stub.wire.calls()) == 1
     assert any(mode == "custom" and data[0] == "keepalive" for mode, data in parts)
     assert any(mode == "updates" and "ok" in data["call"]["out"] for mode, data in parts)
+
+
+async def test_a_call_past_its_deadline_ends_as_a_tool_error_and_is_not_sent_again(monkeypatch):
+    """With the keepalive the idle watchdog no longer bounds a tool call, and the read timeout
+    resets on every byte a server sends, so the call carries its own deadline. Past it the call
+    is an error the model sees (the server may have done the work), never a silent resend."""
+    monkeypatch.setenv("MCP_TOOL_CALL_TIMEOUT_SECONDS", "0.5")
+    async with mcp_stub.modern_stub() as stub:
+        tool = _tools(stub, "whoami")["whoami"]
+        stub.gate = asyncio.Event()  # never set: the server never answers
+        with pytest.raises(ToolException, match="did not finish within 0.5 s"):
+            await mcp_run(lambda: tool.ainvoke({}))()
+    assert len(stub.wire.calls()) == 1
