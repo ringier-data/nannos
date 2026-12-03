@@ -89,21 +89,11 @@ class SocketNotificationManager:
             logger.debug(f"No active WebSocket connections for user {user_id}")
             return False
 
-        # A copy, for the same reason as in emit_to_user.
-        sids = tuple(self._user_connections[user_id])
-        logger.info(f"Sending scheduler notification to user {user_id} via {len(sids)} WebSocket connection(s)")
-
-        for sid in sids:
-            try:
-                await self._sio.emit(
-                    SocketEvents.SCHEDULER_NOTIFICATION,
-                    notification,
-                    room=sid,
-                )
-            except Exception as e:
-                logger.error(f"Failed to send notification to session {sid}: {e}")
-
-        return True
+        logger.info(
+            f"Sending scheduler notification to user {user_id} via "
+            f"{len(self._user_connections[user_id])} WebSocket connection(s)"
+        )
+        return await self.emit_to_user(user_id, SocketEvents.SCHEDULER_NOTIFICATION, notification)
 
     def has_active_connections(self, user_id: str) -> bool:
         """Check if a user has any active WebSocket connections.

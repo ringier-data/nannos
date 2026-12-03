@@ -1770,13 +1770,13 @@ class SchedulerEngine:
         )
 
         # Send WebSocket notification to user if they have active connections. Best-effort:
-        # the outcome is recorded above, and an error escaping from here would reach the
-        # dispatcher's failure path, which finalizes the run a second time as FAILED.
+        # the job's advance is committed above, and an error escaping from here would reach
+        # the dispatcher's failure path, which finalizes the run a second time as FAILED.
         if self._socket_notification_manager:
             try:
                 await self._push_run_notification(job, run_id, status, result_summary, error_message, parked_task_id)
             except Exception:
-                logger.exception("Job %d: run %d is recorded, but its WebSocket notification failed", job.id, run_id)
+                logger.exception("Job %d: run %d finished, but its WebSocket notification failed", job.id, run_id)
 
     async def _push_run_notification(
         self,

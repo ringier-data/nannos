@@ -718,8 +718,9 @@ class TestFinalizeJobState:
     @pytest.mark.asyncio
     async def test_a_failed_push_leaves_a_successful_run_recorded_once_as_success(self):
         """The push runs after the outcome is recorded. If it raised into the dispatcher, the
-        failure path would finalize the run again as FAILED: the schedule advanced twice, a
-        failure counted, and the recorded success overwritten."""
+        failure path would finalize the run again as FAILED: the job advanced a second time
+        with a failure counted, and the console was pushed FAILED (the run row itself stays
+        SUCCESS under complete_run's status='running' guard)."""
         repo = AsyncMock(spec=ScheduledJobRepository)
         repo.create_run = AsyncMock(return_value=99)
         repo.complete_run = AsyncMock()
