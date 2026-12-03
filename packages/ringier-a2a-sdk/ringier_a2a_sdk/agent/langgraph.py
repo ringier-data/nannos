@@ -488,8 +488,10 @@ class LangGraphAgent(BaseAgent):
     ) -> list[BaseTool]:
         """Load MCP tools with exponential backoff retry for transient errors.
 
-        Retries on HTTP 502, 503, 504 errors with exponential backoff.
-        Non-retryable errors (4xx, connection refused, etc.) fail immediately.
+        Retries what ``is_retryable_mcp_error`` accepts, with exponential backoff: a timeout,
+        or the MCP client's error for an HTTP error status or a lost connection. The client
+        does not say which status it got, so a 4xx is retried like a 502/503/504; a refused
+        connection fails immediately.
 
         Args:
             connection: MCP server connection

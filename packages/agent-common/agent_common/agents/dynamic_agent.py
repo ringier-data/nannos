@@ -386,8 +386,9 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         self.console_backend_client_id = console_backend_client_id or os.getenv(
             "CONSOLE_BACKEND_CLIENT_ID", "agent-console"
         )
-        self.console_backend_mcp_url = console_mcp_url(
-            os.getenv("CONSOLE_BACKEND_MCP_URL", "") or os.getenv("CONSOLE_BACKEND_URL", "")
+        # An explicit MCP URL is used exactly as given.
+        self.console_backend_mcp_url = os.getenv("CONSOLE_BACKEND_MCP_URL") or console_mcp_url(
+            os.getenv("CONSOLE_BACKEND_URL", "")
         )
         self.sandbox_pool = sandbox_pool
         self.max_model_calls = max_model_calls or _SUB_AGENT_MAX_MODEL_CALLS

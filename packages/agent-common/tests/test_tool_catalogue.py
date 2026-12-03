@@ -323,7 +323,7 @@ class TestStatelessIngest:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             for slug, exc in (
                 ("refuses", StatelessListUnsupported),
-                ("denied", StatelessListError),
+                ("denied", httpx.HTTPStatusError),  # a rejected caller: no fallback, and not retried
                 ("flaky", StatelessListError),
                 ("moved", StatelessListError),  # redirect not followed → per-server fallback, not a refusal
                 ("garbage", StatelessListError),
@@ -394,6 +394,34 @@ def test_the_console_mcp_url_is_the_mount_itself_however_it_is_configured(config
     assert console_mcp_url("") == ""
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_listing_the_server_rejects_fails_at_once_without_the_bearer(status):
+    """No SDK-session fallback (it would be rejected too, and mcp 2.x would hide the status
+    behind an error that listing retries), and the raised error carries no token."""
+    from ringier_a2a_sdk.utils.mcp_errors import format_mcp_error, is_retryable_mcp_error
+
+    from agent_common.core.catalogue_ingest import fetch_catalogue, reset_stateless_memo
+
+    reset_stateless_memo()
+    sessions: list[str] = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(status, text="no"))) as client:
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            await fetch_catalogue(
+                server_slug="srv",
+                url="https://gw/mcp",
+                headers={"Authorization": "Bearer s3cr3t"},
+                http_client=client,
+                session_factory=lambda: sessions.append("opened"),
+            )
+    error = raised.value
+    assert sessions == [] and error.response.status_code == status
+    assert is_retryable_mcp_error(error) is False
+    assert "authorization" not in error.request.headers and "authorization" not in error.response.request.headers
+    assert "s3cr3t" not in f"{error} {format_mcp_error(error)}"
+    reset_stateless_memo()
+
+
 def test_a_sub_agent_reads_its_console_mcp_url_from_either_variable(monkeypatch):
     from agent_common.agents.dynamic_agent import DynamicLocalAgentRunnable
     from agent_common.a2a.models import LocalLangGraphSubAgentConfig
@@ -402,11 +430,11 @@ def test_a_sub_agent_reads_its_console_mcp_url_from_either_variable(monkeypatch)
     monkeypatch.setenv("CONSOLE_BACKEND_URL", "http://console:8080")
     monkeypatch.delenv("CONSOLE_BACKEND_MCP_URL", raising=False)
     assert DynamicLocalAgentRunnable(config=config, model=Mock()).console_backend_mcp_url == "http://console:8080/mcp/"
-    monkeypatch.setenv("CONSOLE_BACKEND_MCP_URL", "https://console.example/mcp")
+    monkeypatch.setenv("CONSOLE_BACKEND_MCP_URL", "https://gw.example/console-mcp?x=1")
     assert (
         DynamicLocalAgentRunnable(config=config, model=Mock()).console_backend_mcp_url
-        == "https://console.example/mcp/"
-    )
+        == "https://gw.example/console-mcp?x=1"
+    ), "an explicit MCP URL is used exactly as given"
 
 
 def test_stateless_capability_memo_is_per_url():

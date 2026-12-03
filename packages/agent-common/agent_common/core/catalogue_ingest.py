@@ -75,9 +75,9 @@ def console_mcp_url(url: str) -> str:
     """The console-backend MCP endpoint, from the console's base URL or its MCP URL.
 
     Always ``…/mcp/``: console-backend mounts its MCP app there and answers ``/mcp`` with a
-    307. Following that costs a second round trip on every request, the redirected request is
-    built by the HTTP client (so nothing strips its bearer from an error), and the stateless
-    ``tools/list`` POST does not follow it at all.
+    307. The MCP client follows that, at the cost of a second round trip on every request,
+    and a stateless ``tools/list`` POST whose client does not follow redirects falls back to
+    a session.
     """
     return f"{url.rstrip('/').removesuffix('/mcp')}/mcp/" if url else ""
 
@@ -299,6 +299,16 @@ async def fetch_catalogue_stateless(
             raise StatelessListError(
                 f"{url} -> HTTP {response.status_code} redirect to {response.headers.get('location')!r} not followed"
             )
+        if response.status_code in (401, 403):
+            # The server rejects the caller: the SDK session would be rejected the same way, and
+            # would only hide the status (mcp 2.x reports every HTTP error alike, which listing
+            # retries). Raised without the request, which carries the bearer.
+            clean = httpx.Request("POST", url)
+            raise httpx.HTTPStatusError(
+                f"{url} -> HTTP {response.status_code}",
+                request=clean,
+                response=httpx.Response(response.status_code, text=response.text[:300], request=clean),
+            )
         if response.status_code in (400, 404, 405, 406):
             # The endpoint rejects the request shape itself (no session, wrong method,
             # unacceptable media) — a property of the endpoint, not of this fetch.
@@ -387,7 +397,7 @@ async def fetch_catalogue(
     handshake and the pydantic parse. Whether an endpoint serves a stateless request is
     probed once per URL (see :func:`stateless_supported`): a refusal marks it unsupported
     for the process lifetime, any other failure falls back for this fetch only, and every
-    fallback is logged. ``stateless=False`` (or no ``http_client``) forces the SDK path.
+    fallback is logged. A 401/403 does not fall back: it is raised as ``httpx.HTTPStatusError``. ``stateless=False`` (or no ``http_client``) forces the SDK path.
     The returned catalogue's ``source`` says which path was taken.
     """
     if http_client is not None and stateless and stateless_supported(url) is not False:
@@ -457,10 +467,11 @@ async def fetch_with_retry(
     runner its ``fetch_catalogue`` call, and neither has to be reshaped to share the
     policy.
 
-    Retryable means :func:`is_retryable_mcp_error`: a 502/503/504 or a timeout, unwrapped
-    from the anyio ``ExceptionGroup`` the MCP client raises. A 4xx or a refused connection
-    fails immediately — retrying a rejected token only delays the auth error the caller
-    needs to report.
+    Retryable means :func:`is_retryable_mcp_error`: a timeout, or the MCP client's error for
+    an HTTP error status or a lost connection. A refused connection fails immediately, and so
+    does a 401/403 met by the stateless listing — retrying a rejected token only delays the
+    auth error the caller needs to report. The MCP client does not say which status it got,
+    so on its session path (stateless listing off or unsupported) any HTTP error is retried.
 
     The semaphore slot covers the fetch alone and is released across the backoff sleep:
     holding it while waiting would let a few flaky servers idle away the whole budget
