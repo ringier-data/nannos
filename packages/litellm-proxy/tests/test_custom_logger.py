@@ -353,6 +353,174 @@ def test_no_web_search_unit_when_call_did_not_ground():
     assert "web_search" not in bd
 
 
+# --- Billing breakdown: usage exactly as LiteLLM v1.111.1 returned it on dev (2026-12-03) ---
+# Each expected split is the one LiteLLM's own spend log priced for the same request.
+
+_SONNET_CACHE_WRITE = {
+    "prompt_tokens": 8344,
+    "completion_tokens": 5,
+    "completion_tokens_details": {"reasoning_tokens": 0, "text_tokens": 5},
+    "prompt_tokens_details": {"cached_tokens": 0, "text_tokens": 12, "cache_creation_tokens": 8332},
+    "cache_creation_input_tokens": 8332,
+    "cache_read_input_tokens": 0,
+}
+_SONNET_CACHE_READ = {
+    "prompt_tokens": 8344,
+    "completion_tokens": 5,
+    "completion_tokens_details": {"reasoning_tokens": 0, "text_tokens": 5},
+    "prompt_tokens_details": {"cached_tokens": 8332, "text_tokens": 12, "cache_creation_tokens": 0},
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 8332,
+}
+_OPUS_REASONING = {
+    "prompt_tokens": 84,
+    "completion_tokens": 60,
+    "completion_tokens_details": {"reasoning_tokens": 57, "text_tokens": 3},
+    "prompt_tokens_details": {"cached_tokens": 0, "text_tokens": 84, "cache_creation_tokens": 0},
+}
+_GEMINI_UNCACHED = {
+    "prompt_tokens": 7712,
+    "completion_tokens": 49,
+    "completion_tokens_details": {"reasoning_tokens": 48, "text_tokens": 1},
+    "prompt_tokens_details": {"text_tokens": 7712},
+}
+# Vertex: text_tokens is the whole prompt's text, cached part included.
+_GEMINI_IMPLICIT_CACHE_HIT = {
+    "prompt_tokens": 7712,
+    "completion_tokens": 58,
+    "completion_tokens_details": {"reasoning_tokens": 57, "text_tokens": 1},
+    "prompt_tokens_details": {
+        "cached_tokens": 5664,
+        "text_tokens": 7712,
+        "cached_tokens_details": {"text_tokens": 5664},
+    },
+    "cache_read_input_tokens": 5664,
+}
+_GPT_CACHE_WRITE = {
+    "prompt_tokens": 7566,
+    "completion_tokens": 4,
+    "completion_tokens_details": {"reasoning_tokens": 0},
+    "prompt_tokens_details": {"cached_tokens": 0, "cache_creation_tokens": 7563},
+}
+_GPT_CACHE_READ = {
+    "prompt_tokens": 7566,
+    "completion_tokens": 4,
+    "completion_tokens_details": {"reasoning_tokens": 0},
+    "prompt_tokens_details": {"cached_tokens": 7563, "cache_creation_tokens": 0},
+}
+
+
+# --- Shapes not captured on dev, built from LiteLLM v1.111.1's Vertex usage mapping ---
+
+# Cache creation reported only under prompt_tokens_details (no top-level mirror).
+_CACHE_CREATION_DETAILS_ONLY = {
+    "prompt_tokens": 1000,
+    "completion_tokens": 5,
+    "prompt_tokens_details": {"text_tokens": 1000, "cache_creation_tokens": 600},
+}
+# Gemini with an image part: image tokens sit outside text_tokens but inside prompt_tokens.
+_GEMINI_IMAGE_UNCACHED = {
+    "prompt_tokens": 9002,
+    "completion_tokens": 5,
+    "prompt_tokens_details": {"text_tokens": 7712, "image_tokens": 1290},
+}
+# Same, with an implicit cache hit smaller than the image: text_tokens + cache stays under the
+# prompt total, so no overrun check can see that the cached part is inside text_tokens.
+_GEMINI_IMAGE_IMPLICIT_CACHE_HIT = {
+    "prompt_tokens": 4290,
+    "completion_tokens": 5,
+    "prompt_tokens_details": {
+        "text_tokens": 3000,
+        "image_tokens": 1290,
+        "cached_tokens": 1024,
+        "cached_tokens_details": {"text_tokens": 1024},
+    },
+    "cache_read_input_tokens": 1024,
+}
+# No cacheTokensDetails and a mostly-media cached prefix: LiteLLM nets the whole cache out of
+# the text count, which goes negative.
+_GEMINI_NEGATIVE_TEXT_TOKENS = {
+    "prompt_tokens": 2056,
+    "completion_tokens": 5,
+    "prompt_tokens_details": {"text_tokens": -1000, "image_tokens": 2032, "cached_tokens": 1024},
+    "cache_read_input_tokens": 1024,
+}
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        pytest.param(
+            _SONNET_CACHE_WRITE,
+            {"base_input_tokens": 12, "cache_creation_input_tokens": 8332, "base_output_tokens": 5},
+            id="sonnet-cache-write",
+        ),
+        pytest.param(
+            _SONNET_CACHE_READ,
+            {"base_input_tokens": 12, "cache_read_input_tokens": 8332, "base_output_tokens": 5},
+            id="sonnet-cache-read",
+        ),
+        pytest.param(
+            _OPUS_REASONING,
+            {"base_input_tokens": 84, "base_output_tokens": 3, "reasoning_output_tokens": 57},
+            id="opus-reasoning",
+        ),
+        pytest.param(
+            _GEMINI_UNCACHED,
+            {"base_input_tokens": 7712, "base_output_tokens": 1, "reasoning_output_tokens": 48},
+            id="gemini",
+        ),
+        pytest.param(
+            _GEMINI_IMPLICIT_CACHE_HIT,
+            {
+                "base_input_tokens": 2048,
+                "cache_read_input_tokens": 5664,
+                "base_output_tokens": 1,
+                "reasoning_output_tokens": 57,
+            },
+            id="gemini-implicit-cache",
+        ),
+        pytest.param(
+            _GPT_CACHE_WRITE,
+            {"base_input_tokens": 3, "cache_creation_input_tokens": 7563, "base_output_tokens": 4},
+            id="gpt-cache-write",
+        ),
+        pytest.param(
+            _GPT_CACHE_READ,
+            {"base_input_tokens": 3, "cache_read_input_tokens": 7563, "base_output_tokens": 4},
+            id="gpt-cache-read",
+        ),
+        pytest.param(
+            _CACHE_CREATION_DETAILS_ONLY,
+            {"base_input_tokens": 400, "cache_creation_input_tokens": 600, "base_output_tokens": 5},
+            id="cache-creation-details-only",
+        ),
+        pytest.param(
+            _GEMINI_IMAGE_UNCACHED,
+            {"base_input_tokens": 9002, "base_output_tokens": 5},
+            id="gemini-image",
+        ),
+        pytest.param(
+            _GEMINI_IMAGE_IMPLICIT_CACHE_HIT,
+            {"base_input_tokens": 3266, "cache_read_input_tokens": 1024, "base_output_tokens": 5},
+            id="gemini-image-implicit-cache",
+        ),
+        pytest.param(
+            _GEMINI_NEGATIVE_TEXT_TOKENS,
+            {"base_input_tokens": 1032, "cache_read_input_tokens": 1024, "base_output_tokens": 5},
+            id="gemini-negative-text-tokens",
+        ),
+    ],
+)
+def test_billing_units_match_what_the_gateway_priced(usage, expected):
+    """Every input token is billed once: base + cache_read + cache_creation = prompt_tokens."""
+    bd = cl._billing_unit_breakdown(usage)
+    assert bd == expected
+    input_units = ("base_input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    billed_input = sum(bd.get(k, 0) for k in input_units)
+    assert billed_input == usage["prompt_tokens"]
+
+
 def _record_kwargs(**overrides):
     """Minimal kwargs for _build_record with a billable usage + user attribution."""
     kwargs = {
@@ -361,6 +529,23 @@ def _record_kwargs(**overrides):
     }
     kwargs.update(overrides)
     return kwargs
+
+
+def test_a_fused_embedding_bills_its_image_once():
+    """gemini-embedding-2 counts the image inside prompt_tokens; the image is billed as an
+    input_images unit, so its tokens must not stay in the base as well."""
+
+    class _Resp:
+        usage = {"prompt_tokens": 270, "prompt_tokens_details": {"text_tokens": 12, "image_tokens": 258}}
+
+    kwargs = _record_kwargs(
+        model="vertex_ai/gemini-embedding-2",
+        custom_llm_provider="vertex_ai",
+        input=["a product page", "data:image/png;base64,AAAA"],
+    )
+    rec = cl._build_record(kwargs, _Resp())
+    assert rec is not None
+    assert rec["billing_unit_breakdown"] == {"base_input_tokens": 12, "input_images": 1}
 
 
 def test_provider_falls_back_to_deployment_prefix_when_unset():
