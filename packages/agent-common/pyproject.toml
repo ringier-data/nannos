@@ -7,7 +7,6 @@ dependencies = [
     # A2A protocol
     "a2a-sdk[http-server]>=1.1.0,<2.0.0",
     # LangChain core
-    "langchain>=1.5.2",
     "langchain-core>=0.3.0",
     "langchain-aws>=1.4.3",
     # LangGraph
@@ -19,8 +18,9 @@ dependencies = [
     # engine could SIGABRT the whole pod on a GC fault; transitive via the
     # uncapped deepagents extra, so pin explicitly to prevent regression.
     "langchain-quickjs>=0.4.0,<0.5",  # 0.4 leases slots per eval (LRU) and binds tools via `_tools_for_eval`; agent_common.core.graph_utils relies on both
-    # MCP adapters
-    "langchain-mcp-adapters>=0.3.2,<0.4",
+    "langchain[mcp]>=1.5.2",
+    "fastmcp>=4.2.6,<5",
+    "mcp>=2.3.0,<3",
     # HTTP client
     "httpx>=0.28.1",
     # Data models

@@ -113,7 +113,7 @@ LangGraph-based agents support two credential injection strategies for MCP tool 
 - Example: an agent exchanges the user token for a gatana token at tool-call time
 
 Both injectors:
-- Automatically handle credential injection at tool-call time via interceptor pipeline
+- Supply the bearer on every MCP request through the client's auth slot (`McpAuth`); a 401 asks once more and replays
 - Extract credentials from thread-safe context variables set by `BaseAgent.stream()`
 - Can be applied to initial MCP handshake by accessing credentials in `_get_mcp_connections()`
 

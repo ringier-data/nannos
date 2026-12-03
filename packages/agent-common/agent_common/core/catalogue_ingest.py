@@ -10,9 +10,11 @@ Two paths, one representation (see :mod:`tool_catalogue`):
   ``raw_decode`` walk, so at no point is the catalogue materialised as Python objects and
   pydantic is never involved. Because it is the MCP listing itself, made with the
   caller's own token, the gateway applies overrides, disabled flags and per-user
-  entitlements exactly as it does for the SDK path. A server that refuses a stateless
-  request (a JSON-RPC error or 4xx on the probe) marks the path unsupported for that URL
-  and everything falls back; any other failure falls back for that server only.
+  entitlements exactly as it does for the SDK path. A 401/403 rejects the caller, not the
+  request shape: it is raised as ``httpx.HTTPStatusError``, with no fallback. A server that
+  otherwise refuses a stateless request (a JSON-RPC error or 4xx on the probe) marks the
+  path unsupported for that URL and everything falls back; any other failure falls back
+  for that server only.
   This is the same pattern console-backend uses in production for its own tool
   listing and tool calls (``console_backend.services.mcp_tool_client``).
 * :func:`fetch_catalogue_mcp` — **universal fallback**: the MCP ``tools/list`` through
@@ -69,6 +71,17 @@ _UNSUPPORTED_RPC_CODES = {-32600, -32601, -32602}
 # process lifetime. A property of the endpoint, not of any user — the only thing about a
 # catalogue fetch that is legitimately process-wide.
 _stateless_supported: dict[str, bool] = {}
+
+
+def console_mcp_url(url: str) -> str:
+    """The console-backend MCP endpoint, from the console's base URL or its MCP URL.
+
+    Always ``…/mcp/``: console-backend mounts its MCP app there and answers ``/mcp`` with a
+    307. The MCP client follows that, at the cost of a second round trip on every request,
+    and a stateless ``tools/list`` POST whose client does not follow redirects falls back to
+    a session.
+    """
+    return f"{url.rstrip('/').removesuffix('/mcp')}/mcp/" if url else ""
 
 
 def stateless_supported(url: str) -> bool | None:
@@ -288,6 +301,16 @@ async def fetch_catalogue_stateless(
             raise StatelessListError(
                 f"{url} -> HTTP {response.status_code} redirect to {response.headers.get('location')!r} not followed"
             )
+        if response.status_code in (401, 403):
+            # The server rejects the caller: the SDK session would be rejected the same way, and
+            # would only hide the status (mcp 2.x reports every HTTP error alike, which listing
+            # retries). Raised without the request, which carries the bearer.
+            clean = httpx.Request("POST", url)
+            raise httpx.HTTPStatusError(
+                f"{url} -> HTTP {response.status_code}",
+                request=clean,
+                response=httpx.Response(response.status_code, text=response.text[:300], request=clean),
+            )
         if response.status_code in (400, 404, 405, 406):
             # The endpoint rejects the request shape itself (no session, wrong method,
             # unacceptable media) — a property of the endpoint, not of this fetch.
@@ -317,13 +340,14 @@ async def fetch_catalogue_stateless(
 
 def mcp_tool_to_catalogue_tool(server_name: str, tool: Any) -> CatalogueTool:
     """Flatten an ``mcp.types.Tool`` into bytes + card (the pydantic object is dropped by the caller)."""
-    annotations = tool.annotations.model_dump(exclude_none=True) if getattr(tool, "annotations", None) else None
+    # by_alias: mcp 2.x fields are snake_case; tool metadata keeps the wire names (``readOnlyHint``).
+    annotations = tool.annotations.model_dump(exclude_none=True, by_alias=True) if tool.annotations else None
     return make_catalogue_tool(
         server_name=server_name,
         name=tool.name,
         description=tool.description,
-        input_schema=tool.inputSchema,
-        output_schema=getattr(tool, "outputSchema", None),
+        input_schema=tool.input_schema,
+        output_schema=tool.output_schema,
         annotations=annotations,
         meta=getattr(tool, "meta", None),
     )
@@ -336,17 +360,17 @@ async def fetch_catalogue_mcp(
 ) -> ServerCatalogue:
     """``tools/list`` (all pages) through an MCP SDK session, flattened page by page.
 
-    ``session_factory`` is typically ``lambda: client.session(server_slug)`` on a
-    ``MultiServerMCPClient`` — it owns transport, callbacks and ``initialize()``.
+    ``session_factory`` is typically ``lambda: mcp_client(connection)``: a FastMCP client,
+    which owns the transport and the protocol negotiation.
     """
     tools: list[CatalogueTool] = []
     async with session_factory() as session:
         cursor: str | None = None
         for _ in range(_MAX_LIST_PAGES):
-            page = await session.list_tools(cursor=cursor)
+            page = await session.list_tools_mcp(cursor=cursor)
             for mcp_tool in page.tools or []:
                 tools.append(mcp_tool_to_catalogue_tool(server_slug, mcp_tool))
-            cursor = page.nextCursor
+            cursor = page.next_cursor
             if not cursor:
                 break
         else:
@@ -375,7 +399,7 @@ async def fetch_catalogue(
     handshake and the pydantic parse. Whether an endpoint serves a stateless request is
     probed once per URL (see :func:`stateless_supported`): a refusal marks it unsupported
     for the process lifetime, any other failure falls back for this fetch only, and every
-    fallback is logged. ``stateless=False`` (or no ``http_client``) forces the SDK path.
+    fallback is logged. A 401/403 does not fall back: it is raised as ``httpx.HTTPStatusError``. ``stateless=False`` (or no ``http_client``) forces the SDK path.
     The returned catalogue's ``source`` says which path was taken.
     """
     if http_client is not None and stateless and stateless_supported(url) is not False:
@@ -445,10 +469,11 @@ async def fetch_with_retry(
     runner its ``fetch_catalogue`` call, and neither has to be reshaped to share the
     policy.
 
-    Retryable means :func:`is_retryable_mcp_error`: a 502/503/504 or a timeout, unwrapped
-    from the anyio ``ExceptionGroup`` the MCP client raises. A 4xx or a refused connection
-    fails immediately — retrying a rejected token only delays the auth error the caller
-    needs to report.
+    Retryable means :func:`is_retryable_mcp_error`: a timeout, or the MCP client's error for
+    an HTTP error status or a lost connection. A refused connection fails immediately, and so
+    does a 401/403 met by the stateless listing — retrying a rejected token only delays the
+    auth error the caller needs to report. The MCP client does not say which status it got,
+    so on its session path (stateless listing off or unsupported) any HTTP error is retried.
 
     The semaphore slot covers the fetch alone and is released across the backoff sleep:
     holding it while waiting would let a few flaky servers idle away the whole budget

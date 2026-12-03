@@ -5,6 +5,7 @@ import json
 import httpx
 from agent_common.models.exceptions import A2AClientError
 from langchain_core.tools import ToolException
+from ringier_a2a_sdk.utils.mcp_client import McpAuthRejected
 
 from app.handlers.utils import handle_tool_failure, parse_tool_exception, should_retry
 
@@ -74,6 +75,15 @@ class TestErrorHandlerHandleToolFailure:
 
         assert parsed["errorCode"] == "need-credentials"
         assert parsed["authorizeUrl"] == "https://auth.example.com"
+
+    def test_an_mcp_server_rejecting_the_credential_is_an_ordinary_tool_error(self):
+        """A final 401 from an MCP server reaches the model as text, is not need-credentials, and is not retried."""
+        exception = McpAuthRejected("gh")
+
+        reply = handle_tool_failure(exception)
+
+        assert "gh rejected the credential (HTTP 401)" in reply and "need-credentials" not in reply
+        assert should_retry(exception) is False
 
     def test_handle_http_401_error(self):
         """Test handling HTTP 401 Unauthorized error."""
@@ -212,3 +222,21 @@ class TestErrorHandlerShouldRetry:
         exception = httpx.TimeoutException("Request timed out")
 
         assert should_retry(exception)
+
+    def test_mcp_failures_are_retried_only_when_the_connection_was_refused(self):
+        """mcp 2.x reports every HTTP status as one MCPError and every failure on an open
+        session as "Connection closed", so only a refused connection is known to be safe."""
+        import httpx2
+        from mcp import MCPError
+
+        refused = RuntimeError("Client failed to connect: All connection attempts failed")
+        refused.__cause__ = httpx2.ConnectError("All connection attempts failed")
+        assert should_retry(refused)
+        assert should_retry(httpx2.ConnectError("All connection attempts failed"))
+        assert not should_retry(MCPError(code=-32603, message="Server returned an error response"))  # any 4xx/5xx
+        assert not should_retry(MCPError(code=-32000, message="Connection closed"))
+        assert not should_retry(MCPError(code=408, message="Timed out while waiting for response."))
+        assert not should_retry(httpx2.ReadTimeout("timed out"))
+        assert handle_tool_failure(MCPError(code=-32603, message="Server returned an error response")) == (
+            "Tool call failed: Server returned an error response"
+        )

@@ -33,29 +33,53 @@ tool name, and the config boundary where a stored whitelist enters a process (or
 everything in between — binding, PTC exposure, whitelist filtering, catalogue lookups —
 compares exposed names and nothing else.
 
-Dispatch delegates to ``langchain_mcp_adapters`` on first invocation: the one tool
-being called is rebuilt as an ``mcp.types.Tool`` (a single small pydantic object) and
-converted with ``convert_mcp_tool_to_langchain_tool`` so interceptors, progress
-callbacks and result conversion behave exactly as before.
+Dispatch goes through ``ringier_a2a_sdk.utils.mcp_client.call_mcp_tool``: the one tool
+being called is rebuilt as an ``mcp.types.Tool`` (a single small pydantic object, built
+once per tool) and called on the run's client for its server, with ``langchain.mcp``
+converting the result.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
-from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.tools import BaseTool, ToolException
 from pydantic import PrivateAttr
 
+from agent_common.core.stream_watchdog import await_with_keepalive
 from agent_common.core.tool_search import first_line
 
 logger = logging.getLogger(__name__)
+
+_MCP_TOOL_CALL_TIMEOUT_DEFAULT = 300.0
+
+
+def mcp_tool_call_timeout() -> float:
+    """Seconds one MCP tool call may take, end to end (``MCP_TOOL_CALL_TIMEOUT_SECONDS``).
+
+    300 s by default: the cap a delegated sub-agent already lives under
+    (``SUBAGENT_STREAM_STALL_TIMEOUT_SECONDS``), so a call ends as its own tool error rather
+    than as the whole sub-agent stalling out. An unparsable or non-positive value keeps the default.
+    """
+    raw = os.getenv("MCP_TOOL_CALL_TIMEOUT_SECONDS")
+    try:
+        value = float(raw) if raw is not None else _MCP_TOOL_CALL_TIMEOUT_DEFAULT
+    except ValueError:
+        value = 0.0
+    if value > 0:
+        return value
+    logger.warning("MCP_TOOL_CALL_TIMEOUT_SECONDS=%r is not a positive number; using the default", raw)
+    return _MCP_TOOL_CALL_TIMEOUT_DEFAULT
+
 
 CatalogueSource = Literal["stateless", "mcp"]
 
@@ -256,13 +280,12 @@ class LazyMcpTool(BaseTool):
     * ``args_schema`` is a normal pydantic field, populated from ``schema_bytes`` the
       first time it is read (``__getattribute__`` hook), so ``convert_to_openai_tool``,
       ``tool.args``, ``tool_call_schema`` and direct ``tool.args_schema`` reads all see a
-      plain JSON-schema dict exactly like a ``langchain_mcp_adapters`` tool — but only the
+      plain JSON-schema dict exactly like a ``langchain.mcp`` tool — but only the
       tools that are bound, described or invoked ever decode.
-    * Invocation builds the adapter's ``StructuredTool`` for this one tool on first call
-      and delegates to its coroutine, so interceptors / progress callbacks / result
-      conversion are byte-for-byte the upstream behaviour.
+    * Invocation goes through ``ringier_a2a_sdk.utils.mcp_client.call_mcp_tool``: the run's
+      client for the tool's server, with ``langchain.mcp`` converting the result.
 
-    The MCP connection and the per-call interceptors (which mint the user's bearer for
+    The MCP connection and its auth slot (which mints the user's bearer for
     each call — see ``agent_common.core.token_provider``) are private attributes on the
     tool, never on the shared catalogue: catalogue bytes are shared across users,
     connections and credentials are not. A connection may still carry a static bearer
@@ -274,9 +297,7 @@ class LazyMcpTool(BaseTool):
 
     _entry: CatalogueTool = PrivateAttr()
     _connection: Any = PrivateAttr(default=None)
-    _callbacks: Any = PrivateAttr(default=None)
-    _interceptors: list[Any] | None = PrivateAttr(default=None)
-    _delegate: StructuredTool | None = PrivateAttr(default=None)
+    _mcp_definition: Any = PrivateAttr(default=None)
 
     def __getattribute__(self, item: str) -> Any:
         if item == "args_schema":
@@ -316,75 +337,71 @@ class LazyMcpTool(BaseTool):
         """True once ``args_schema`` has been materialised (test/diagnostic hook)."""
         return object.__getattribute__(self, "__dict__").get("args_schema") is not None
 
-    def _get_delegate(self) -> StructuredTool:
-        if self._delegate is None:
-            from langchain_mcp_adapters.tools import convert_mcp_tool_to_langchain_tool
+    def _definition(self) -> Any:
+        """The ``mcp.types.Tool`` this entry is called as (no network; built once per tool)."""
+        if self._mcp_definition is None:
             from mcp.types import Tool as MCPTool
 
             entry = self._entry
-            input_schema = self.args_schema
-            if not isinstance(input_schema, dict):  # pragma: no cover — always a dict for catalogue tools
-                input_schema = entry.decode_schema()
-            mcp_tool = MCPTool(
+            self._mcp_definition = MCPTool(
                 # The server's own name for the tool; ``self.name`` may be the sanitised one.
                 name=entry.call_name,
                 description=entry.card.description or None,
-                inputSchema=input_schema,
+                inputSchema=self.args_schema if isinstance(self.args_schema, dict) else entry.decode_schema(),
                 annotations=entry.annotations,  # type: ignore[arg-type]
                 _meta=entry.meta,
             )
-            delegate = convert_mcp_tool_to_langchain_tool(
-                None,
-                mcp_tool,
-                connection=self._connection,
-                callbacks=self._callbacks,
-                tool_interceptors=self._interceptors,
-                server_name=self.server_name,
-                # Defence in depth only. ``_arun`` awaits ``delegate.coroutine`` directly, which
-                # in adapters 0.3.2 raises on an MCP ``isError`` result whatever this flag says;
-                # the flag is applied in ``BaseTool.arun``. Were ``_arun`` to go through
-                # ``delegate.ainvoke``, a handled error would come back as a plain value inside a
-                # PTC ``eval``, where the auth-park and need-credentials detection (ptc_guard)
-                # would not see it. Pinned by test_catalogue_tools_raise_on_an_mcp_is_error_result.
-                handle_tool_errors=False,
-            )
-            self._delegate = cast(StructuredTool, delegate)
-        return self._delegate
+        return self._mcp_definition
 
     def _run(self, *args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError("MCP tools are async-only; use ainvoke()")
 
     async def _arun(self, *args: Any, **kwargs: Any) -> Any:
-        delegate = self._get_delegate()
-        # The adapter coroutine takes ``runtime`` as an injected arg; the ToolNode only
-        # injects it when it can see it on ``tool.func``/``tool.coroutine``, which this
-        # class does not expose. Nothing on our call path reads it (the console
-        # attribution interceptor uses ContextVars; the progress callback only logs).
-        if delegate.coroutine is None:  # pragma: no cover — the adapter always sets a coroutine
-            raise RuntimeError(f"MCP tool '{self.name}' has no async implementation")
-        return await delegate.coroutine(runtime=None, **kwargs)
+        # Raises ``ToolException`` on an MCP ``isError`` result rather than returning it: inside a
+        # PTC ``eval`` a returned error would hide from the auth-park and need-credentials
+        # detection (ptc_guard). Pinned by test_catalogue_tools_raise_on_an_mcp_is_error_result.
+        from ringier_a2a_sdk.utils.mcp_client import call_mcp_tool
+
+        # A tool call yields no stream parts while the server works, so the sub-agent's idle
+        # watchdog (LLM_INTER_CHUNK_TIMEOUT, 60 s) cannot tell a slow tool from a hung stream.
+        # Without the keepalive it aborts the turn and resumes from the checkpoint, which
+        # replays this call: a write slower than the budget runs twice. With the keepalive the
+        # watchdog no longer bounds the call, and the MCP read timeout resets on every byte (a
+        # server that keeps pinging never trips it), so the call carries its own deadline. Past
+        # it the call ends as a tool error, never a replay: the server may have done the work.
+        deadline = mcp_tool_call_timeout()
+        try:
+            async with asyncio.timeout(deadline) as scope:
+                return await await_with_keepalive(
+                    call_mcp_tool(
+                        self._definition(), kwargs, connection=self._connection, server_name=self.server_name
+                    ),
+                    source=f"mcp:{self.name}",
+                )
+        except TimeoutError:
+            if not scope.expired():
+                raise
+            raise ToolException(
+                f"{self.name} did not finish within {deadline:g} s and was stopped. The server may "
+                "still have carried it out: check its effect before calling it again."
+            ) from None
 
 
 def build_lazy_tools(
     catalogue: ServerCatalogue,
     *,
     connection: Any,
-    callbacks: Any = None,
-    tool_interceptors: list[Any] | None = None,
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> list[LazyMcpTool]:
     """Wrap every catalogue entry as a :class:`LazyMcpTool` bound to ``connection``.
 
-    Metadata mirrors ``langchain_mcp_adapters`` (``annotations`` flattened + ``_meta``)
-    and always carries ``server_name`` (discovery previously stamped it after the fact).
+    Metadata is the tool's ``annotations`` flattened plus ``_meta``, and always carries ``server_name`` (discovery previously stamped it after the fact).
     """
     return [
         make_lazy_tool(
             entry,
             server_name=catalogue.server_name,
             connection=connection,
-            callbacks=callbacks,
-            tool_interceptors=tool_interceptors,
             extra_metadata=extra_metadata,
         )
         for entry in catalogue.tools.values()
@@ -396,8 +413,6 @@ def make_lazy_tool(
     *,
     server_name: str,
     connection: Any,
-    callbacks: Any = None,
-    tool_interceptors: list[Any] | None = None,
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> LazyMcpTool:
     """Wrap one catalogue entry as a :class:`LazyMcpTool` bound to ``connection``."""
@@ -415,6 +430,4 @@ def make_lazy_tool(
     )
     tool._entry = entry
     tool._connection = connection
-    tool._callbacks = callbacks
-    tool._interceptors = tool_interceptors
     return tool

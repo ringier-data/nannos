@@ -5,8 +5,8 @@ response logging, and user-facing message formatting."""
 from unittest.mock import MagicMock
 
 import httpx
+import mcp
 import pytest
-
 from ringier_a2a_sdk.utils.mcp_errors import (
     format_mcp_error,
     get_mcp_error_body,
@@ -43,17 +43,15 @@ class TestIsMcpTransportError:
         # synthesized "Session terminated" on a 404, or any JSON-RPC error
         # during initialize/tools/list) — never an httpx exception, but
         # unambiguously a remote-side gateway failure.
-        from mcp.shared.exceptions import McpError
-        from mcp.types import ErrorData
+        from mcp import MCPError
 
-        err = McpError(ErrorData(code=-32000, message="Session terminated"))
+        err = MCPError(code=-32000, message="Session terminated")
         assert is_mcp_transport_error(err) is True
 
     def test_nested_mcp_sdk_error_is_transport_error(self):
-        from mcp.shared.exceptions import McpError
-        from mcp.types import ErrorData
+        from mcp import MCPError
 
-        err = McpError(ErrorData(code=-32000, message="Session terminated"))
+        err = MCPError(code=-32000, message="Session terminated")
         assert is_mcp_transport_error(_nested_group(err)) is True
 
     def test_unrelated_error_is_not_transport_error(self):
@@ -93,6 +91,28 @@ class TestIsRetryableMcpError:
 
     def test_unrelated_error_is_not_retryable(self):
         assert is_retryable_mcp_error(RuntimeError("boom")) is False
+
+    def test_the_mcp_clients_http_error_status_and_lost_connection_are_retryable(self):
+        """mcp 2.x: what a gateway 502/503/504 on ``tools/list`` arrives as (listing only)."""
+        assert is_retryable_mcp_error(mcp.MCPError(-32603, "Server returned an error response")) is True
+        assert is_retryable_mcp_error(mcp.MCPError(-32000, "Connection closed")) is True
+        assert is_retryable_mcp_error(mcp.MCPError(-32601, "Not Found")) is False
+        assert is_retryable_mcp_error(mcp.MCPError(-32602, "Invalid params")) is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [502, 503, 504])
+    async def test_a_gateway_error_on_a_real_listing_is_retryable_and_says_so(self, status):
+        from mcp_stub import modern_stub
+        from ringier_a2a_sdk.utils.mcp_client import mcp_client
+
+        async with modern_stub() as stub:
+            stub.wire.fault_on = ("tools/list",)
+            stub.wire.fault = lambda r: status
+            with pytest.raises(Exception) as raised:  # noqa: PT011
+                async with mcp_client(stub.wire.connection()) as client:
+                    await client.list_tools()
+        assert is_retryable_mcp_error(raised.value) is True
+        assert format_mcp_error(raised.value).startswith("MCP server answered with an HTTP error.")
 
 
 class TestGetMcpHttpStatusError:
@@ -172,23 +192,3 @@ class TestFormatMcpError:
     def test_fallback_for_unrelated_error(self):
         msg = format_mcp_error(RuntimeError("weird"))
         assert "RuntimeError" in msg
-
-
-class TestMcpIsErrorStaysAnException:
-    """langchain-mcp-adapters >= 0.3 returns an MCP ``isError`` result as an error
-    ToolMessage unless ``handle_tool_errors=False``. The SDK's auth and retry
-    middleware classify on the raised ``ToolException``, so every load must opt out."""
-
-    @pytest.mark.asyncio
-    async def test_tool_loading_keeps_is_error_raising(self):
-        from unittest.mock import AsyncMock, patch
-
-        from ringier_a2a_sdk.agent.langgraph import LangGraphAgent
-
-        loader = AsyncMock(return_value=[])
-        with patch("ringier_a2a_sdk.agent.langgraph.load_mcp_tools", loader):
-            await LangGraphAgent._load_mcp_tools_with_retry(
-                MagicMock(), connection=MagicMock(), interceptors=[], server_name="srv"
-            )
-
-        assert loader.await_args.kwargs["handle_tool_errors"] is False

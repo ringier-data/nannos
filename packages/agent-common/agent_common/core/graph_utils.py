@@ -67,6 +67,7 @@ from langgraph.store.postgres.aio import AsyncPostgresStore
 from langgraph.types import Command, interrupt
 from ringier_a2a_sdk.cost_tracking import CostLogger
 from ringier_a2a_sdk.middleware.tool_schema_cleaning import ToolSchemaCleaningMiddleware
+from ringier_a2a_sdk.utils.mcp_errors import is_mcp_connect_failure
 from typing_extensions import NotRequired
 
 from agent_common.backends.attachments_store import ContextScopedAttachmentsBackend
@@ -259,7 +260,7 @@ def isolate_parent_stream_context() -> Iterator[None]:
         var_child_runnable_config.reset(token)
 
 
-def _should_retry_tool_error(exc: Exception) -> bool:
+def should_retry_tool_error(exc: Exception) -> bool:
     """Determine if a tool exception is transient and worth retrying.
 
     Only retries errors that may succeed on a subsequent attempt:
@@ -279,6 +280,9 @@ def _should_retry_tool_error(exc: Exception) -> bool:
 
     if isinstance(exc, ToolException):
         return False
+
+    if is_mcp_connect_failure(exc):  # the only MCP failure known not to have reached the server
+        return True
 
     if isinstance(exc, httpx.HTTPStatusError):
         # Only retry 5xx server errors (transient)
@@ -2009,7 +2013,7 @@ def build_common_middleware_stack(
             FailureHandlingToolRetryMiddleware(
                 max_retries=5,
                 backoff_factor=2.0,
-                retry_on=_should_retry_tool_error,
+                retry_on=should_retry_tool_error,
             ),
         ]
     else:

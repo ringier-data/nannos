@@ -2,13 +2,17 @@
 Pytest configuration and fixtures for ringier-a2a-sdk tests.
 """
 
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import jwt as pyjwt
 import pytest
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+
+sys.path.insert(0, str(Path(__file__).parent))  # test helpers (mcp_stub) import by name
 
 
 @pytest.fixture

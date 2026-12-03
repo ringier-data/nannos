@@ -1769,29 +1769,46 @@ class SchedulerEngine:
             delivered,
         )
 
-        # Send WebSocket notification to user if they have active connections
+        # Send WebSocket notification to user if they have active connections. Best-effort:
+        # the job's advance is committed above, and an error escaping from here would reach
+        # the dispatcher's failure path, which finalizes the run a second time as FAILED.
         if self._socket_notification_manager:
-            notification_payload = {
-                "job_id": job.id,
-                "job_name": job.name,
-                "run_id": run_id,
-                "status": status.value,
-                "result_summary": result_summary,
-                "error_message": error_message,
-                # The badge cannot be derived from the status alone: a run keeps
-                # 'auth_required' after it is answered, so "still waiting" is the task
-                # id. Without it here a parked run-now renders in the past tense
-                # ("Stopped for authorization") until the polled table corrects it.
-                "parked_task_id": parked_task_id,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
+            try:
+                await self._push_run_notification(job, run_id, status, result_summary, error_message, parked_task_id)
+            except Exception:
+                logger.exception("Job %d: run %d finished, but its WebSocket notification failed", job.id, run_id)
 
-            sent = await self._socket_notification_manager.send_notification(
-                job.user_id,
-                notification_payload,
-            )
+    async def _push_run_notification(
+        self,
+        job: ScheduledJob,
+        run_id: int,
+        status: JobRunStatus,
+        result_summary: str | None,
+        error_message: str | None,
+        parked_task_id: str | None,
+    ) -> None:
+        """Push a finished run to the owner's open console tabs, if any."""
+        notification_payload = {
+            "job_id": job.id,
+            "job_name": job.name,
+            "run_id": run_id,
+            "status": status.value,
+            "result_summary": result_summary,
+            "error_message": error_message,
+            # The badge cannot be derived from the status alone: a run keeps
+            # 'auth_required' after it is answered, so "still waiting" is the task
+            # id. Without it here a parked run-now renders in the past tense
+            # ("Stopped for authorization") until the polled table corrects it.
+            "parked_task_id": parked_task_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
-            if sent:
-                logger.info(f"Sent WebSocket notification for job {job.id} to user {job.user_id}")
-            else:
-                logger.debug(f"User {job.user_id} has no active WebSocket connections for job {job.id} notification")
+        sent = await self._socket_notification_manager.send_notification(
+            job.user_id,
+            notification_payload,
+        )
+
+        if sent:
+            logger.info(f"Sent WebSocket notification for job {job.id} to user {job.user_id}")
+        else:
+            logger.debug(f"User {job.user_id} has no active WebSocket connections for job {job.id} notification")

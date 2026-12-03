@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from agent_common.core.token_provider import UserTokenProvider, bearer_interceptor, jwt_exp
+from agent_common.core.token_provider import UserTokenProvider, bearer_auth, jwt_exp
 
 
 def _jwt(exp: float, **claims) -> str:
@@ -117,26 +117,33 @@ async def test_concurrent_callers_share_one_exchange():
 
 
 @pytest.mark.asyncio
-async def test_interceptor_injects_a_bearer_for_the_servers_audience():
+async def test_bearer_auth_asks_the_provider_for_its_audience_and_drops_a_stale_token():
     exchange, calls = _exchange()
     p = UserTokenProvider(_jwt(time.time() + 3600), exchange)
-    intercept = bearer_interceptor(p, lambda server: "agent-console" if server == "console" else "gatana")
-    seen = {}
+    auth = bearer_auth(p, "agent-console")
 
-    class Req(SimpleNamespace):
-        def override(self, **kw):
-            return Req(**{**self.__dict__, **kw})
+    first = await auth.token(None)
+    assert await auth.token(None) == first and len(calls) == 1, "memoised"
+    assert await auth.token("some-other-token") == first and len(calls) == 1, "only the memoised token can be stale"
+    await auth.token(first)
+    assert len(calls) == 2, "the rejected token is exchanged again, once"
+    assert calls == ["agent-console", "agent-console"]
 
-    async def handler(req):
-        seen[req.server_name] = req.headers
-        return "ok"
 
-    await intercept(Req(server_name="github", headers={"x-nannos-context": "c1"}), handler)
-    await intercept(Req(server_name="console", headers=None), handler)
-    assert seen["github"]["x-nannos-context"] == "c1"  # existing headers preserved
-    assert seen["github"]["Authorization"].startswith("Bearer ") and "gatana" in _claims(seen["github"]["Authorization"])["aud"]
-    assert _claims(seen["console"]["Authorization"])["aud"] == "agent-console"
-    assert calls == ["gatana", "agent-console"]
+@pytest.mark.asyncio
+async def test_bearer_auth_calls_memoised_only_what_the_provider_will_serve_again():
+    """Inside the leeway window (and for an opaque token) every ask is an exchange, so the
+    run's MCP client has to keep the token instead."""
+    exchange, _ = _exchange(lifetime=3600)
+    fresh = bearer_auth(UserTokenProvider(_jwt(time.time() + 3600), exchange), "gatana")
+    assert fresh.memoised(await fresh.token(None)) is True
+
+    expiring = bearer_auth(UserTokenProvider(_jwt(time.time() + 80), exchange, leeway_seconds=90), "gatana")
+    assert expiring.memoised(await expiring.token(None)) is False
+
+    opaque = bearer_auth(UserTokenProvider(_jwt(time.time() + 3600), AsyncMock(return_value="opaque")), "gatana")
+    assert opaque.memoised(await opaque.token(None)) is False
+    assert fresh.memoised("some-other-token") is False
 
 
 def _claims(bearer: str) -> dict:

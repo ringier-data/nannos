@@ -232,7 +232,7 @@ class TestSearchNotReady:
 
 def test_a_sandbox_still_starting_is_retried():
     """The wrapper raises it so the tool-retry middleware backs off and tries again."""
-    from agent_common.core.graph_utils import _should_retry_tool_error
+    from agent_common.core.graph_utils import should_retry_tool_error
 
-    assert _should_retry_tool_error(SandboxNotReadyError("Sandbox is not ready")) is True
-    assert _should_retry_tool_error(RuntimeError("boom")) is False
+    assert should_retry_tool_error(SandboxNotReadyError("Sandbox is not ready")) is True
+    assert should_retry_tool_error(RuntimeError("boom")) is False

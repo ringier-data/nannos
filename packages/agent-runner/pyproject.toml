@@ -15,9 +15,8 @@ dependencies = [
     # engine could SIGABRT the whole pod on a GC fault; transitive via the
     # uncapped deepagents extra, so pin explicitly to prevent regression.
     "langchain-quickjs>=0.4.0,<0.5",  # 0.4 leases slots per eval (LRU) and binds tools via `_tools_for_eval`; agent_common.core.graph_utils relies on both
-    "langchain>=1.5.2",
+    "langchain[mcp]>=1.5.2",
     "langchain-aws>=1.4.3",
-    "langchain-mcp-adapters>=0.3.2,<0.4",
     # LangGraph with AWS checkpointing
     "langgraph>=1.1.0",
     "langgraph-checkpoint-aws>=1.0.1",

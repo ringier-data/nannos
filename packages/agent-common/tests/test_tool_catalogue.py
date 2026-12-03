@@ -130,19 +130,11 @@ class TestNameSanitisation:
         (tool,) = build_lazy_tools(_catalogue("okrs.v1.search_okrs"), connection={})
         seen: dict = {}
 
-        async def fake_coroutine(runtime=None, **arguments):
+        async def fake_call(mcp_tool, arguments, **kwargs):
+            seen["mcp_tool"] = mcp_tool
             return ("ok", None)
 
-        def fake_convert(session, mcp_tool, **kwargs):
-            seen["mcp_tool"] = mcp_tool
-            delegate = Mock()
-            delegate.coroutine = fake_coroutine
-            return delegate
-
-        with patch(
-            "langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool",
-            side_effect=fake_convert,
-        ):
+        with patch("ringier_a2a_sdk.utils.mcp_client.call_mcp_tool", side_effect=fake_call):
             await tool.ainvoke({"q": "hi"})
 
         assert tool.name == "okrs_v1_search_okrs", "the model sees the sanitised name"
@@ -186,41 +178,24 @@ class TestLazyMcpTool:
         }
 
     @pytest.mark.asyncio
-    async def test_invoke_delegates_to_adapter_tool_for_that_one_tool(self):
-        connection = {
-            "transport": "streamable_http",
-            "url": "https://gw/mcp",
-            "headers": {"Authorization": "Bearer x"},
-        }
-        (tool,) = build_lazy_tools(_catalogue("t"), connection=connection, tool_interceptors=["icpt"])
+    async def test_invoke_calls_that_one_tool_on_its_connection(self):
+        connection = {"transport": "streamable_http", "url": "https://gw/mcp"}
+        (tool,) = build_lazy_tools(_catalogue("t"), connection=connection)
         seen: dict = {}
 
-        async def fake_coroutine(runtime=None, **arguments):
-            seen["args"] = arguments
+        async def fake_call(mcp_tool, arguments, **kwargs):
+            seen.update(mcp_tool=mcp_tool, args=arguments, kwargs=kwargs)
             return ("result text", None)
 
-        def fake_convert(session, mcp_tool, **kwargs):
-            seen["mcp_tool"] = mcp_tool
-            seen["kwargs"] = kwargs
-            delegate = Mock()
-            delegate.coroutine = fake_coroutine
-            return delegate
-
-        with patch(
-            "langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool",
-            side_effect=fake_convert,
-        ):
+        with patch("ringier_a2a_sdk.utils.mcp_client.call_mcp_tool", side_effect=fake_call):
             out = await tool.ainvoke({"q": "hi"})
             await tool.ainvoke({"q": "again"})
 
         assert out == "result text"
         assert seen["args"] == {"q": "again"}
-        assert seen["mcp_tool"].name == "t" and seen["mcp_tool"].inputSchema == SCHEMA
-        assert seen["kwargs"]["connection"] is connection
-        assert seen["kwargs"]["tool_interceptors"] == ["icpt"]
-        assert seen["kwargs"]["server_name"] == "srv"
-        assert seen["kwargs"]["handle_tool_errors"] is False  # defence in depth, see LazyMcpTool._get_delegate
-        assert tool._get_delegate() is tool._get_delegate(), "delegate is built once per tool"
+        assert seen["mcp_tool"].name == "t" and seen["mcp_tool"].input_schema == SCHEMA
+        assert seen["kwargs"] == {"connection": connection, "server_name": "srv"}
+        assert tool._definition() is tool._definition(), "the MCP definition is built once per tool"
 
 
 # --------------------------------------------------------------------------------------
@@ -348,7 +323,7 @@ class TestStatelessIngest:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             for slug, exc in (
                 ("refuses", StatelessListUnsupported),
-                ("denied", StatelessListError),
+                ("denied", httpx.HTTPStatusError),  # a rejected caller: no fallback, and not retried
                 ("flaky", StatelessListError),
                 ("moved", StatelessListError),  # redirect not followed → per-server fallback, not a refusal
                 ("garbage", StatelessListError),
@@ -386,7 +361,7 @@ class TestMcpIngest:
             ),
         ]
         session = Mock()
-        session.list_tools = AsyncMock(side_effect=pages)
+        session.list_tools_mcp = AsyncMock(side_effect=pages)
 
         @asynccontextmanager
         async def factory():
@@ -398,12 +373,73 @@ class TestMcpIngest:
         assert cat.tools["a"].annotations == {"readOnlyHint": True}
         assert cat.tools["a"].meta == {"x": 1}
         assert cat.tools["b"].card.description == ""
-        assert session.list_tools.await_args_list[1].kwargs == {"cursor": "p2"}
+        assert session.list_tools_mcp.await_args_list[1].kwargs == {"cursor": "p2"}
 
 
 # --------------------------------------------------------------------------------------
 # Endpoint capability memo
 # --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "configured",
+    ["http://console:8080", "http://console:8080/", "http://console:8080/mcp", "http://console:8080/mcp/"],
+)
+def test_the_console_mcp_url_is_the_mount_itself_however_it_is_configured(configured):
+    """``/mcp`` answers ``307 → /mcp/``: a second round trip per request. CONSOLE_BACKEND_URL
+    comes through here; an explicit CONSOLE_BACKEND_MCP_URL is used as given."""
+    from agent_common.core.catalogue_ingest import console_mcp_url
+
+    assert console_mcp_url(configured) == "http://console:8080/mcp/"
+    assert console_mcp_url("") == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_listing_the_server_rejects_fails_at_once_without_the_bearer(status):
+    """No SDK-session fallback (it would be rejected too, and mcp 2.x would hide the status
+    behind an error that listing retries), and the raised error carries no token."""
+    from ringier_a2a_sdk.utils.mcp_errors import format_mcp_error, is_retryable_mcp_error
+
+    from agent_common.core.catalogue_ingest import fetch_catalogue, reset_stateless_memo
+
+    reset_stateless_memo()
+    sessions: list[str] = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(status, text="no"))) as client:
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            await fetch_catalogue(
+                server_slug="srv",
+                url="https://gw/mcp",
+                headers={"Authorization": "Bearer s3cr3t"},
+                http_client=client,
+                session_factory=lambda: sessions.append("opened"),
+            )
+    error = raised.value
+    assert sessions == [] and error.response.status_code == status
+    assert is_retryable_mcp_error(error) is False
+    assert "authorization" not in error.request.headers and "authorization" not in error.response.request.headers
+    assert "s3cr3t" not in f"{error} {format_mcp_error(error)}"
+    reset_stateless_memo()
+
+
+def test_a_sub_agent_reads_its_console_mcp_url_from_either_variable(monkeypatch):
+    from agent_common.agents.dynamic_agent import DynamicLocalAgentRunnable
+    from agent_common.a2a.models import LocalLangGraphSubAgentConfig
+
+    config = LocalLangGraphSubAgentConfig(type="langgraph", name="g", description="x", system_prompt="x")
+    monkeypatch.setenv("CONSOLE_BACKEND_URL", "http://console:8080")
+    monkeypatch.delenv("CONSOLE_BACKEND_MCP_URL", raising=False)
+    assert DynamicLocalAgentRunnable(config=config, model=Mock()).console_backend_mcp_url == "http://console:8080/mcp/"
+    monkeypatch.setenv("CONSOLE_BACKEND_MCP_URL", "https://gw.example/console-mcp?x=1")
+    assert (
+        DynamicLocalAgentRunnable(config=config, model=Mock()).console_backend_mcp_url
+        == "https://gw.example/console-mcp?x=1"
+    ), "an explicit MCP URL is used as given"
+    monkeypatch.setenv("CONSOLE_BACKEND_MCP_URL", "https://console.example/mcp")
+    assert (
+        DynamicLocalAgentRunnable(config=config, model=Mock()).console_backend_mcp_url
+        == "https://console.example/mcp/"
+    ), "a bare /mcp mount gets its trailing slash, so it is not answered with a 307"
 
 
 def test_stateless_capability_memo_is_per_url():
@@ -434,7 +470,7 @@ class TestFetchCatalogueStrategy:
         from mcp.types import ListToolsResult, Tool as MCPTool
 
         session = MagicMock()
-        session.list_tools = AsyncMock(
+        session.list_tools_mcp = AsyncMock(
             return_value=ListToolsResult(tools=[MCPTool(name=n, inputSchema=SCHEMA) for n in names], nextCursor=None)
         )
 
@@ -458,7 +494,7 @@ class TestFetchCatalogueStrategy:
         assert cat.tools.keys() == {"fast"}
         assert fast.await_args.kwargs == {"url": "https://gw/mcp", "headers": {"Authorization": "Bearer t"}, "server_slug": "srv"}
         assert stateless_supported("https://gw/mcp") is True
-        session.list_tools.assert_not_awaited()
+        session.list_tools_mcp.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_refusal_marks_url_and_falls_back_for_good(self):
@@ -475,7 +511,7 @@ class TestFetchCatalogueStrategy:
         assert first.source == second.source == "mcp" and first.tools.keys() == {"via_sdk"}
         assert fast.await_count == 1, "never probed again once refused"
         assert stateless_supported("https://gw/mcp") is False
-        assert session.list_tools.await_count == 2
+        assert session.list_tools_mcp.await_count == 2
 
     @pytest.mark.asyncio
     async def test_transient_error_falls_back_without_marking_the_url(self):

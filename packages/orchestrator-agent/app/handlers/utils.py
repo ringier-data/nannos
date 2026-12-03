@@ -3,8 +3,8 @@ import logging
 from typing import Any, Dict
 
 import httpx
+from agent_common.core.graph_utils import should_retry_tool_error
 from langchain_core.tools import ToolException
-from langgraph.errors import GraphBubbleUp
 
 from ..models import A2AClientError
 
@@ -45,32 +45,12 @@ def handle_tool_failure(exception: Exception) -> str:
 def should_retry(exception: Exception) -> bool:
     """Determine if an exception should trigger a retry.
 
-    Only retries transient errors that may succeed on a subsequent attempt:
-    - HTTP 5xx server errors (temporary server issues)
-    - Network errors: connection failures, timeouts (httpx.HTTPError excluding HTTPStatusError)
-    - A2A client errors (agent communication issues)
-
-    Does NOT retry:
-    - GraphBubbleUp (LangGraph interrupt mechanism — must propagate)
-    - HTTP 4xx client errors (deterministic: bad request, forbidden, not found)
-    - ToolException (deterministic: validation errors, permission issues — the LLM
-      should see the error message and adapt its approach)
-    - Any other exception type
+    The tool retry rule every agent shares (``agent_common``'s ``should_retry_tool_error``:
+    transient HTTP and network errors and a refused MCP connection are retried; a
+    ``ToolException`` and HTTP 4xx are not; ``GraphBubbleUp`` is re-raised so an interrupt
+    escapes ToolRetryMiddleware's ``except Exception``), plus A2A client errors (agent
+    communication issues).
     """
-    # GraphBubbleUp is raised by interrupt() — it MUST propagate to pause the graph.
-    # Re-raising here escapes ToolRetryMiddleware's `except Exception` block.
-    if isinstance(exception, GraphBubbleUp):
-        raise exception
-
-    logger.warning(f"Evaluating retry for exception: {exception.__class__.__name__}: {exception}")
-    if isinstance(exception, httpx.HTTPStatusError):
-        # Only retry 5xx server errors (transient)
-        # 4xx errors (400, 401, 403, 404, 422) are deterministic and should not be retried
-        return exception.response.status_code >= 500
-    if isinstance(exception, httpx.HTTPError):
-        # Network-level errors (ConnectError, TimeoutException, etc.) are transient
-        return True
-    if isinstance(exception, A2AClientError):
-        return True
-    # ToolException and all other exceptions are not retried — let the LLM see the error
-    return False
+    retry = should_retry_tool_error(exception) or isinstance(exception, A2AClientError)
+    logger.warning(f"Evaluated retry for exception: {exception.__class__.__name__}: {exception} -> {retry}")
+    return retry

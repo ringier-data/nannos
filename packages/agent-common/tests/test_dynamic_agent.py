@@ -19,10 +19,9 @@ from agent_common.agents.dynamic_agent import (
 
 
 def _install_list_tools(mock_client_cls, **list_tools_kwargs):
-    """Make the patched MultiServerMCPClient's ``session(name)`` yield a session whose
-    ``list_tools`` behaves per ``list_tools_kwargs`` (AsyncMock kwargs). A ``return_value``
+    """Make the patched ``mcp_client(connection)`` yield a client whose
+    ``list_tools_mcp`` behaves per ``list_tools_kwargs`` (AsyncMock kwargs). A ``return_value``
     given as a list of LangChain tools is converted into an MCP ``ListToolsResult``."""
-    from contextlib import asynccontextmanager
     from mcp.types import ListToolsResult, Tool as MCPTool
 
     rv = list_tools_kwargs.get("return_value")
@@ -34,22 +33,9 @@ def _install_list_tools(mock_client_cls, **list_tools_kwargs):
             ],
             nextCursor=None,
         )
-    client = mock_client_cls.return_value
-    client.callbacks = None
-    client.tool_interceptors = []
-
-    def session(name):
-        @asynccontextmanager
-        async def _cm():
-            sess = MagicMock()
-            sess.list_tools = AsyncMock(**list_tools_kwargs)
-            yield sess
-
-        return _cm()
-
-    client.session = session
-
-
+    session = MagicMock()
+    session.list_tools_mcp = AsyncMock(**list_tools_kwargs)
+    mock_client_cls.return_value.__aenter__.return_value = session
 
 
 class TestDynamicLocalAgentRunnable:
@@ -766,7 +752,7 @@ class TestDiscoverMcpTools:
         """A bug in our own code (not an httpx/gateway error) raised from
         inside the discovery try block must propagate, not be silently
         reported to the user as "temporarily unavailable" forever."""
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(mock_client_cls, side_effect=ValueError("schema bug"))
 
             with pytest.raises(ValueError, match="schema bug"):
@@ -776,7 +762,7 @@ class TestDiscoverMcpTools:
 
     @pytest.mark.asyncio
     async def test_non_retryable_gateway_error_degrades_to_empty_list(self, runnable):
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(mock_client_cls, 
                 side_effect=ExceptionGroup("boom", [_http_error(400)])
             )
@@ -790,7 +776,7 @@ class TestDiscoverMcpTools:
     async def test_nested_exception_group_also_degrades(self, runnable):
         # The exact shape the pre-fix single-level unwrap missed.
         nested = ExceptionGroup("outer", [ExceptionGroup("inner", [_http_error(403)])])
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(mock_client_cls, side_effect=nested)
             tools = await runnable._discover_mcp_tools()
 
@@ -831,14 +817,14 @@ class TestDiscoverMcpTools:
 
     @pytest.mark.asyncio
     async def test_stale_discovery_error_cleared_on_next_call(self, runnable):
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(mock_client_cls, 
                 side_effect=ExceptionGroup("boom", [_http_error(400)])
             )
             await runnable._discover_mcp_tools()
         assert runnable._mcp_discovery_error is not None
 
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(mock_client_cls, return_value=[])
             await runnable._discover_mcp_tools()
         assert runnable._mcp_discovery_error is None
@@ -852,7 +838,7 @@ class TestDiscoverMcpTools:
         treat the instance as resolved, permanently skipping the retry it's
         meant to allow (this is the within-turn "stale pin" the reset-at-entry
         version of this method was vulnerable to)."""
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(mock_client_cls, 
                 side_effect=ExceptionGroup("boom", [_http_error(400)])
             )
@@ -878,7 +864,7 @@ class TestDiscoverMcpTools:
 
         with (
             patch("agent_common.agents.dynamic_agent.build_sub_agent_graph", return_value=mock_graph),
-            patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls,
+            patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls,
         ):
             _install_list_tools(mock_client_cls, 
                 side_effect=ExceptionGroup("boom", [_http_error(400)])
@@ -902,7 +888,7 @@ class TestDiscoverMcpTools:
         connection with this user's token — a listing is a per-user view, never reused."""
         from agent_common.core.tool_catalogue import LazyMcpTool
 
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(
                 mock_client_cls,
                 return_value=[Tool(name="some_gateway_tool", description="fetched", func=lambda x: x)],
@@ -912,6 +898,42 @@ class TestDiscoverMcpTools:
         assert isinstance(tools[0], LazyMcpTool) and tools[0].catalogue_entry.card.description == "fetched"
         assert tools[0]._connection["headers"]["Authorization"] == "Bearer gateway-token"
         assert runnable._mcp_discovery_error is None
+
+    @pytest.mark.asyncio
+    async def test_the_tools_of_one_server_share_one_call_connection(self, mock_model):
+        """A run keys its MCP client on the connection's auth: one per server, not one per tool."""
+        from agent_common.core.token_provider import UserTokenProvider
+
+        config = LocalLangGraphSubAgentConfig(
+            type="langgraph", name="g", description="x", system_prompt="x", mcp_tools=["tool_a", "tool_b", "console_create_skill"]
+        )
+        provider = UserTokenProvider("user-token", AsyncMock(side_effect=lambda **kw: f"tok-{kw['target_client_id']}"))
+        runnable = DynamicLocalAgentRunnable(
+            config=config,
+            model=mock_model,
+            oauth2_client=MagicMock(),
+            user_token="user-token",
+            mcp_gateway_url="https://gateway.example/mcp",
+            mcp_gateway_client_id="gatana",
+            token_provider=provider,
+        )
+        runnable.console_backend_mcp_url = "https://console.example/mcp/"
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
+            _install_list_tools(
+                mock_client_cls,
+                return_value=[Tool(name=n, description="", func=lambda x: x) for n in config.mcp_tools],
+            )
+            tools = {t.name: t for t in await runnable._discover_mcp_tools()}
+
+        assert tools["tool_a"]._connection is tools["tool_b"]._connection
+        assert tools["tool_a"]._connection["auth"] is not tools["console_create_skill"]._connection["auth"]
+
+        # The self-improvement tools are resolved separately: still the same console auth.
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
+            _install_list_tools(mock_client_cls, return_value=[Tool(name="console_x", description="", func=lambda x: x)])
+            connection = {"transport": "streamable_http", "url": runnable.console_backend_mcp_url, "headers": {}}
+            (again,) = await runnable._resolve_catalogue_tools({"console": connection}, ["console_x"])
+        assert again._connection["auth"] is tools["console_create_skill"]._connection["auth"]
 
     @pytest.mark.asyncio
     async def test_listed_tools_bind_to_the_connection_by_key_not_position(self, gateway_config, mock_model):
@@ -931,7 +953,7 @@ class TestDiscoverMcpTools:
             mcp_gateway_client_id="gatana",
         )
         runnable.console_backend_mcp_url = "https://console.example/mcp"
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(
                 mock_client_cls,
                 return_value=[
@@ -978,27 +1000,16 @@ class TestDiscoverMcpTools:
             mcp_gateway_client_id="gatana",
             token_provider=provider,
         )
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(mock_client_cls, return_value=[Tool(name="some_gateway_tool", description="d", func=lambda x: x)])
             (tool,) = await runnable._discover_mcp_tools()
-            listing_connection = mock_client_cls.call_args.kwargs["connections"]["gatana"]
+            listing_connection = mock_client_cls.call_args.args[0]
 
         assert exchanges == ["gatana"], "one exchange, via the provider"
         assert listing_connection["headers"] == {"Authorization": f"Bearer {minted['gatana']}"}, "listing used the bearer"
-        assert "headers" not in tool._connection, "no credential, and no headers=None for the adapter to unpack"
-        assert tool._interceptors and len(tool._interceptors) == 1
-        seen = {}
-
-        class Req(SimpleNamespace):
-            def override(self, **kw):
-                return Req(**{**self.__dict__, **kw})
-
-        async def handler(req):
-            seen.update(req.headers)
-            return "ok"
-
-        await tool._interceptors[0](Req(server_name="gatana", headers=None), handler)
-        assert seen == {"Authorization": f"Bearer {minted['gatana']}"} and exchanges == ["gatana"], "memoised: no second exchange"
+        assert tool._connection["headers"] == {}, "the tool's connection carries no credential"
+        assert await tool._connection["auth"].token(None) == minted["gatana"], "its auth slot asks the provider"
+        assert exchanges == ["gatana"], "memoised: no second exchange"
 
     @pytest.mark.asyncio
     async def test_pre_resolved_tools_skip_exchange_and_discovery_entirely(self, gateway_config, mock_model):
@@ -1033,7 +1044,7 @@ class TestDiscoverMcpTools:
             pre_resolved_tools={"some_gateway_tool": orch_tool},
         )
         with patch(
-            "agent_common.agents.dynamic_agent.MultiServerMCPClient", side_effect=AssertionError("no MCP client")
+            "agent_common.agents.dynamic_agent.mcp_client", side_effect=AssertionError("no MCP client")
         ):
             tools = await runnable._discover_mcp_tools()
 
@@ -1065,7 +1076,7 @@ class TestDiscoverMcpTools:
             mcp_gateway_client_id="gatana",
             pre_resolved_tools={"have_this": Tool(name="have_this", description="d", func=lambda x: x)},
         )
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as mock_client_cls:
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(
                 mock_client_cls,
                 return_value=[
