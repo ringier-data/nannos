@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import mcp
 import pytest
-from agent_common.core.graph_utils import _should_retry_tool_error
+from agent_common.core.graph_utils import should_retry_tool_error
 from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalogue import build_lazy_tools, build_server_catalogue, make_catalogue_tool
 from agent_common.middleware.auth_error_middleware import AuthErrorDetectionMiddleware
@@ -60,12 +60,12 @@ def _provider(user: str) -> UserTokenProvider:
 
 
 async def _with_retries(call, attempts: int = 3):
-    """What the tool-retry middleware does with ``_should_retry_tool_error``."""
+    """What the tool-retry middleware does with ``should_retry_tool_error``."""
     for attempt in range(attempts):
         try:
             return await call()
         except Exception as error:
-            if attempt == attempts - 1 or not _should_retry_tool_error(error):
+            if attempt == attempts - 1 or not should_retry_tool_error(error):
                 raise
 
 
@@ -159,7 +159,7 @@ async def test_a_final_401_is_not_an_auth_requirement_and_is_not_retried():
         with pytest.raises(ToolException, match=r"gh rejected the credential \(HTTP 401\)") as raised:
             await mcp_run(_through_the_auth_middleware)(tool)
         assert len(stub.wire.calls()) == 2  # the first token, then the new one
-        assert not _should_retry_tool_error(raised.value)
+        assert not should_retry_tool_error(raised.value)
 
         stub.wire.fault = lambda record: 500
         with pytest.raises(mcp.MCPError):

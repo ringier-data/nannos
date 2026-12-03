@@ -260,7 +260,7 @@ def isolate_parent_stream_context() -> Iterator[None]:
         var_child_runnable_config.reset(token)
 
 
-def _should_retry_tool_error(exc: Exception) -> bool:
+def should_retry_tool_error(exc: Exception) -> bool:
     """Determine if a tool exception is transient and worth retrying.
 
     Only retries errors that may succeed on a subsequent attempt:
@@ -2013,7 +2013,7 @@ def build_common_middleware_stack(
             FailureHandlingToolRetryMiddleware(
                 max_retries=5,
                 backoff_factor=2.0,
-                retry_on=_should_retry_tool_error,
+                retry_on=should_retry_tool_error,
             ),
         ]
     else:
