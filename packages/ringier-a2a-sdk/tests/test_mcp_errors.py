@@ -5,8 +5,8 @@ response logging, and user-facing message formatting."""
 from unittest.mock import MagicMock
 
 import httpx
+import mcp
 import pytest
-
 from ringier_a2a_sdk.utils.mcp_errors import (
     format_mcp_error,
     get_mcp_error_body,
@@ -91,6 +91,28 @@ class TestIsRetryableMcpError:
 
     def test_unrelated_error_is_not_retryable(self):
         assert is_retryable_mcp_error(RuntimeError("boom")) is False
+
+    def test_the_mcp_clients_http_error_status_and_lost_connection_are_retryable(self):
+        """mcp 2.x: what a gateway 502/503/504 on ``tools/list`` arrives as (listing only)."""
+        assert is_retryable_mcp_error(mcp.MCPError(-32603, "Server returned an error response")) is True
+        assert is_retryable_mcp_error(mcp.MCPError(-32000, "Connection closed")) is True
+        assert is_retryable_mcp_error(mcp.MCPError(-32601, "Not Found")) is False
+        assert is_retryable_mcp_error(mcp.MCPError(-32602, "Invalid params")) is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [502, 503, 504])
+    async def test_a_gateway_error_on_a_real_listing_is_retryable_and_says_so(self, status):
+        from mcp_stub import modern_stub
+        from ringier_a2a_sdk.utils.mcp_client import mcp_client
+
+        async with modern_stub() as stub:
+            stub.wire.fault_on = ("tools/list",)
+            stub.wire.fault = lambda r: status
+            with pytest.raises(Exception) as raised:  # noqa: PT011
+                async with mcp_client(stub.wire.connection()) as client:
+                    await client.list_tools()
+        assert is_retryable_mcp_error(raised.value) is True
+        assert format_mcp_error(raised.value).startswith("MCP server answered with an HTTP error.")
 
 
 class TestGetMcpHttpStatusError:

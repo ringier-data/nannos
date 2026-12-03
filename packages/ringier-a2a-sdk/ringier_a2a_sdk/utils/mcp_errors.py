@@ -10,6 +10,9 @@ try:
 except ImportError:  # pragma: no cover - mcp SDK not installed in this environment
     McpError = ()  # isinstance() against an empty tuple never matches; nested tuples flatten fine
 
+# mcp 2.x: INTERNAL_ERROR stands for any HTTP error status but a 404; -32000 for a lost connection.
+_HTTP_ERROR_STATUS, _CONNECTION_CLOSED = -32603, -32000
+
 
 def flatten_exceptions(error: BaseException) -> list[BaseException]:
     """Recursively flatten ExceptionGroups into their leaf exceptions.
@@ -67,13 +70,18 @@ def is_mcp_transport_error(error: Exception) -> bool:
 
 
 def is_retryable_mcp_error(error: Exception) -> bool:
-    """Determine if an MCP error is retryable (transient).
+    """Determine if an MCP *listing* error is retryable (transient).
+
+    For connecting and ``tools/list`` only, which are safe to repeat. A ``tools/call`` is
+    retried on :func:`is_mcp_connect_failure` alone.
 
     Retryable errors:
     - HTTP 502 Bad Gateway (gateway/backend unavailable)
     - HTTP 503 Service Unavailable
     - HTTP 504 Gateway Timeout
     - Network timeout errors
+    - mcp 2.x's ``MCPError`` for an HTTP error status (-32603) or a connection lost mid-session
+      (-32000). mcp does not pass the status on, so a 4xx without a JSON-RPC body is retried too.
 
     Non-retryable errors:
     - HTTP 4xx (client errors, authentication failures)
@@ -94,6 +102,8 @@ def is_retryable_mcp_error(error: Exception) -> bool:
             if leaf.response.status_code in (502, 503, 504):
                 return True
         elif isinstance(leaf, (httpx.TimeoutException, httpx2.TimeoutException)):
+            return True
+        elif isinstance(leaf, McpError) and leaf.code in (_HTTP_ERROR_STATUS, _CONNECTION_CLOSED):
             return True
 
     # Don't retry connection errors (service not running)
@@ -152,7 +162,9 @@ def log_mcp_gateway_error(logger: logging.Logger, error: Exception, context: str
     """Log an MCP gateway's actual HTTP response (status + body) for a connection error.
 
     No-op if `error` doesn't wrap an httpx.HTTPStatusError — there's nothing to
-    add beyond what the caller already logged. Redacts the body for 401/403:
+    add beyond what the caller already logged. That includes every error of the MCP
+    client (mcp 2.x), which keeps neither the status nor the body: this logs the plain
+    HTTP calls made beside it. Redacts the body for 401/403:
     an auth-rejection body can echo back token/session details that shouldn't
     land in log storage (unlike other 4xx/5xx bodies, which are safe to log —
     see get_mcp_error_body).
@@ -188,7 +200,7 @@ def format_mcp_error(error: Exception) -> str:
         User-friendly error message
     """
     for leaf in flatten_exceptions(error):
-        if isinstance(leaf, httpx.HTTPStatusError):
+        if isinstance(leaf, httpx.HTTPStatusError):  # plain HTTP calls (httpx 1.x); never the MCP client
             status_code = leaf.response.status_code
             url = leaf.request.url
 
@@ -201,9 +213,7 @@ def format_mcp_error(error: Exception) -> str:
             elif 500 <= status_code < 600:
                 return f"MCP server error ({status_code} for {url}). The backend service encountered an error."
             elif status_code == 401:
-                return (
-                    f"Authentication failed when connecting to MCP server ({url}). Please check your credentials."
-                )
+                return f"Authentication failed when connecting to MCP server ({url}). Please check your credentials."
             elif status_code == 403:
                 return f"Access denied to MCP server ({url}). You may not have permission to access this service."
             else:
@@ -212,6 +222,14 @@ def format_mcp_error(error: Exception) -> str:
             return "Could not connect to MCP server. The service may be offline or network is unavailable."
         elif isinstance(leaf, (httpx.TimeoutException, httpx2.TimeoutException)):
             return "MCP server connection timed out. The service may be slow or overloaded."
+        elif isinstance(leaf, McpError):
+            # The MCP client's errors. It reports any HTTP error status as one code, without the status.
+            if leaf.code == _HTTP_ERROR_STATUS:
+                return (
+                    "MCP server answered with an HTTP error. The gateway or the service behind it may be "
+                    "unavailable, or it refused the credentials."
+                )
+            return f"MCP server reported an error: {leaf.message}"
 
     # Fallback for other errors
     return f"Failed to connect to MCP server: {type(error).__name__}: {str(error)}"

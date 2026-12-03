@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import mcp
 import pytest
 from agent_common.core.catalogue_ingest import (
     StatelessListError,
@@ -348,12 +349,9 @@ class TestListingSurvivesATransientGateway:
 
     @staticmethod
     def _transient() -> Exception:
-        """What a 503 looks like by the time the MCP client is done with it."""
-        response = httpx.Response(503, request=httpx.Request("POST", GATEWAY_URL))
-        return ExceptionGroup(
-            "unhandled errors in a TaskGroup",
-            [httpx.HTTPStatusError("503", request=response.request, response=response)],
-        )
+        """What a 503 looks like by the time the MCP client (mcp 2.x) is done with it: the SDK
+        test ``test_a_gateway_error_on_a_real_listing_is_retryable_and_says_so`` pins the shape."""
+        return mcp.MCPError(-32603, "Server returned an error response")
 
     @pytest.mark.asyncio
     async def test_a_transient_failure_is_retried_and_then_succeeds(self, provider, monkeypatch):
@@ -406,7 +404,7 @@ class TestListingSurvivesATransientGateway:
             raise TestListingSurvivesATransientGateway._transient()
 
         monkeypatch.setattr("agent.mcp_tools.fetch_catalogue", down)
-        with pytest.raises(ExceptionGroup):
+        with pytest.raises(mcp.MCPError):
             await _resolver(provider).resolve(["github_search"])
 
         assert len(calls) == 3, "bounded: a gateway that is down is not a gateway that is blipping"

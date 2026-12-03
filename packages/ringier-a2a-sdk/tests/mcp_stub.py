@@ -21,7 +21,8 @@ TOOLS = ["whoami", "write", "fail", "slow", "list_notifications"]
 
 
 class Wire(httpx2.AsyncBaseTransport):
-    """Records ``(rpc method, tool, authorization, headers)`` per request; ``fault`` fails ``tools/call``.
+    """Records ``(rpc method, tool, authorization, headers)`` per request; ``fault`` fails the
+    requests whose rpc method is in ``fault_on`` (``tools/call`` unless set).
 
     ``fault(record)`` returns ``None`` (pass through), an HTTP status to answer with, or one of
     ``"refused"``, ``"connect_timeout"`` (the request never leaves), ``"read_timeout"``,
@@ -32,6 +33,7 @@ class Wire(httpx2.AsyncBaseTransport):
         self.inner = httpx2.ASGITransport(app=app)
         self.requests: list[dict[str, Any]] = []
         self.fault: Any = None
+        self.fault_on: tuple[str, ...] = ("tools/call",)
 
     def factory(self, **kwargs: Any) -> httpx2.AsyncClient:
         return httpx2.AsyncClient(transport=self, **kwargs)
@@ -64,7 +66,7 @@ class Wire(httpx2.AsyncBaseTransport):
             "headers": dict(request.headers),
         }
         self.requests.append(record)
-        fault = self.fault(record) if self.fault and record["method"] == "tools/call" else None
+        fault = self.fault(record) if self.fault and record["method"] in self.fault_on else None
         if fault == "refused":
             raise httpx2.ConnectError("All connection attempts failed", request=request)
         if fault == "connect_timeout":
@@ -123,8 +125,12 @@ async def modern_stub():
         yield stub
 
 
-def legacy_app() -> Wire:
-    """A handshake-era (2025-11-25) server: ``initialize``, ``tools/list``, ``tools/call``."""
+def legacy_app(sessions: bool = False) -> Wire:
+    """A handshake-era (2025-11-25) server: ``initialize``, ``tools/list``, ``tools/call``.
+
+    With ``sessions`` it is stateful: every ``initialize`` issues a new ``mcp-session-id``.
+    """
+    issued: list[str] = []
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
@@ -152,6 +158,10 @@ def legacy_app() -> Wire:
                     "error": {"code": -32601, "message": "not found"},
                 }
             )
-        return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": result})
+        headers = {}
+        if sessions and method == "initialize":
+            issued.append(f"session-{len(issued) + 1}")
+            headers["mcp-session-id"] = issued[-1]
+        return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": result}, headers=headers)
 
     return Wire(Starlette(routes=[Route("/mcp", endpoint, methods=["POST"])]))
