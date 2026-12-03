@@ -1067,6 +1067,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                     http_client=http_client if conn.get("url") else None,
                     session_factory=lambda connection=connection: mcp_client(connection),
                 )
+                # One connection, so one auth, per server: a run's client is keyed on it.
+                call_connection = _call_connection(connection, conn_name)
                 for name in server_wanted:
                     entry = catalogue.tools.get(name)
                     if entry is None:
@@ -1075,7 +1077,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                         make_lazy_tool(
                             entry,
                             server_name=catalogue.server_name,
-                            connection=_call_connection(connection, conn_name),
+                            connection=call_connection,
                             callbacks=on_mcp_progress,
                         )
                     )

@@ -900,6 +900,35 @@ class TestDiscoverMcpTools:
         assert runnable._mcp_discovery_error is None
 
     @pytest.mark.asyncio
+    async def test_the_tools_of_one_server_share_one_call_connection(self, mock_model):
+        """A run keys its MCP client on the connection's auth: one per server, not one per tool."""
+        from agent_common.core.token_provider import UserTokenProvider
+
+        config = LocalLangGraphSubAgentConfig(
+            type="langgraph", name="g", description="x", system_prompt="x", mcp_tools=["tool_a", "tool_b", "console_create_skill"]
+        )
+        provider = UserTokenProvider("user-token", AsyncMock(side_effect=lambda **kw: f"tok-{kw['target_client_id']}"))
+        runnable = DynamicLocalAgentRunnable(
+            config=config,
+            model=mock_model,
+            oauth2_client=MagicMock(),
+            user_token="user-token",
+            mcp_gateway_url="https://gateway.example/mcp",
+            mcp_gateway_client_id="gatana",
+            token_provider=provider,
+        )
+        runnable.console_backend_mcp_url = "https://console.example/mcp/"
+        with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
+            _install_list_tools(
+                mock_client_cls,
+                return_value=[Tool(name=n, description="", func=lambda x: x) for n in config.mcp_tools],
+            )
+            tools = {t.name: t for t in await runnable._discover_mcp_tools()}
+
+        assert tools["tool_a"]._connection is tools["tool_b"]._connection
+        assert tools["tool_a"]._connection["auth"] is not tools["console_create_skill"]._connection["auth"]
+
+    @pytest.mark.asyncio
     async def test_listed_tools_bind_to_the_connection_by_key_not_position(self, gateway_config, mock_model):
         """Console names are listed on and bound to 'console'; gateway names to the connection keyed by
         mcp_gateway_client_id. Dict order must not matter (regression for a positional gateway[0] pick)."""
