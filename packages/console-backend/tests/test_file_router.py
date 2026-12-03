@@ -1,10 +1,11 @@
 """Unit tests for file router - upload and URL regeneration endpoints."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from console_backend.models.user import User
+from console_backend.services.file_storage_service import UploadedFile
 
 
 @pytest.mark.asyncio
@@ -152,3 +153,64 @@ class TestFileRouter:
         assert data["files"][0]["name"] == "file1.pdf"
         assert data["files"][1]["name"] == "file2.png"
         assert all("X-Amz-Expires" in f["url"] for f in data["files"])
+
+
+def _stored(conversation_id: str) -> UploadedFile:
+    return UploadedFile(
+        id="f1",
+        bucket="b",
+        key=f"uploads/u/{conversation_id}/a.txt",
+        name="a.txt",
+        mime_type="text/plain",
+        size=3,
+        uri="https://dl",
+        download_uri="https://dl",
+    )
+
+
+@pytest.mark.asyncio
+class TestUpload:
+    """``POST /api/v1/files/upload``: the files belong to the conversation the caller names."""
+
+    @pytest.fixture
+    def storage(self, client_with_db, app, monkeypatch):
+        # After client_with_db: the app's startup assigns file_storage_service, which would
+        # replace a mock set earlier.
+        storage = MagicMock()
+        storage.upload_file = AsyncMock(side_effect=lambda _f, user_id, conversation_id: _stored(conversation_id))
+        monkeypatch.setattr(app.state, "file_storage_service", storage)
+        return storage
+
+    async def test_files_are_stored_under_the_given_conversation(self, client_with_db, storage, test_user_model):
+        response = await client_with_db.post(
+            "/api/v1/files/upload",
+            data={"conversation_id": "conv-1"},
+            files={"files": ("a.txt", b"abc", "text/plain")},
+        )
+
+        assert response.status_code == 200, response.text
+        assert storage.upload_file.await_args.kwargs["conversation_id"] == "conv-1"
+        # The user the request is authenticated as (app_with_db's auth override).
+        assert storage.upload_file.await_args.kwargs["user_id"] == test_user_model.id
+        assert response.json()["files"][0]["key"] == "uploads/u/conv-1/a.txt"
+
+    @pytest.mark.parametrize(
+        "form",
+        [
+            {},
+            {"conversation_id": ""},
+            {"conversation_id": " "},
+            {"conversation_id": "a/../b"},
+            {"conversation_id": "a" * 129},
+        ],
+        ids=["missing", "empty", "blank", "path", "too-long"],
+    )
+    async def test_a_valid_conversation_id_is_required(self, client_with_db, storage, form):
+        # Without one this used to hit undefined names (500). Creating a conversation here
+        # instead would leave one the caller cannot learn about: the response has no id.
+        response = await client_with_db.post(
+            "/api/v1/files/upload", data=form, files={"files": ("a.txt", b"abc", "text/plain")}
+        )
+
+        assert response.status_code == 422
+        storage.upload_file.assert_not_awaited()
