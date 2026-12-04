@@ -97,8 +97,8 @@ already route to console-backend, and is registered ahead of the `/mcp` mount.
      the prefix; the longest matching prefix wins.
 
    No match means no tools.
-4. **`tools/list`.** The user's own tools, listed through the tool-gateway seam as the
-   console lists them (so the gateway's per-user view, and with it the user's access
+4. **`tools/list`.** The user's own tools (and, when the profile selects them, the console's
+   own tools, below), listed through the tool-gateway seam as the console lists them (so the gateway's per-user view, and with it the user's access
    policy, applies), narrowed to the profile's selectors and to the tools whose risk is
    below the profile's ceiling. A tool is named `<server>_<tool>` in exposed form; its
    schema and annotations pass through. Listings are cached per user and profile for
@@ -115,6 +115,29 @@ already route to console-backend, and is registered ahead of the `/mcp` mount.
      connect link and the Connections page, with the `need_credentials` model as
      `structuredContent`. A gateway's own `need-credentials` answer is translated the same
      way.
+
+### The console's own tools
+
+A profile can also offer the console's own MCP tools (`console_*`, `scheduler_*`: the
+routes the console serves on `/mcp` to Nannos's agents), under the server name `console`.
+They are off unless a profile selects them.
+
+- **`console/*` gives the read-only ones:** GET routes, plus web search, web query, web fetch
+  and skill search, which read through a POST. They are listed with `readOnlyHint`.
+- **Writes only when named.** A console tool that creates, changes or deletes something
+  (sub-agents, skills, playbooks, scheduled jobs, group default jobs, bug reports) is listed
+  only when the profile names it, for example `console/scheduler_create_job`. It is still
+  subject to the risk ceiling: unscored writes estimate at 0.6 or more, so they need a
+  ceiling above that and a reason.
+- **Never under `console/*`:** `console_grep_mcp_tools` and `console_list_mcp_servers`. They
+  list the user's gateway tools, which the client already has through the front door, and
+  they need the user's own gateway identity.
+- **Names.** Server-prefixed like gateway tools, without doubling a prefix:
+  `console_list_models`, `console_scheduler_list_jobs`.
+- **How a call runs.** In process, as the user the front door resolved. The client's token
+  never reaches the console's bearer validation. The route runs through the same executor as
+  `/mcp`, so its own permission checks apply to exactly that user. Calls are audited and
+  logged as `front_door` usage like gateway calls, with argument names only.
 
 ### Safe default for risk
 

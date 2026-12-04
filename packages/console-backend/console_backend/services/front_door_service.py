@@ -66,6 +66,7 @@ from ..models.front_door import (
 from ..models.user import User
 from ..repositories.front_door_repository import FrontDoorClientRepository, FrontDoorProfileRepository
 from .audit_service import AuditService
+from .front_door_console import CONSOLE_SERVER, front_door_console_name
 from .mcp_tool_client import GatewayError, parse_envelope
 
 logger = logging.getLogger(__name__)
@@ -127,12 +128,15 @@ class ListedTool:
 
     name: str
     ref: ToolRef
-    gateway: ToolGateway
+    #: None for a console tool (it runs in process, not through a gateway).
+    gateway: ToolGateway | None
     raw: dict[str, Any]
     risk: float
     risk_known: bool
     #: Set for a connect stand-in: the server the user must connect first (no real tool).
     connect_first: NeedCredentials | None = None
+    #: A console tool (``services.front_door_console``), run in process as the user.
+    console: bool = False
 
     def as_mcp(self) -> mcp_types.Tool:
         annotations = self.raw.get("annotations")
@@ -295,6 +299,7 @@ class FrontDoorService:
         keycloak_admin_service: Any,
         registry: Callable[[], GatewayRegistry],
         raw_lister: RawLister,
+        console_tools: Any = None,
     ) -> None:
         self._profiles = profile_repo
         self._clients = client_repo
@@ -305,6 +310,9 @@ class FrontDoorService:
         self._keycloak = keycloak_admin_service
         self._registry = registry
         self._raw_lister = raw_lister
+        #: The console's own MCP tools (``services.front_door_console.ConsoleTools``); None
+        #: serves gateway tools only.
+        self._console_tools = console_tools
         self._redirect_uris = _TtlCache()
         self._gateway_tokens = _TtlCache()
         self._listings = _TtlCache(max_entries=512)
@@ -549,7 +557,10 @@ class FrontDoorService:
                     continue  # the user must connect it first: its stand-in, below
                 candidates.append((gateway, raw, ref))
 
-        recorded = await self._recorded_risks(db, {ref.server for _, _, ref in candidates})
+        console_candidates = self._console_candidates(user, client)
+        recorded = await self._recorded_risks(
+            db, {ref.server for _, _, ref in candidates} | ({CONSOLE_SERVER} if console_candidates else set())
+        )
         listed: list[ListedTool] = []
         seen: set[str] = set()
         for gateway, raw, ref in candidates:
@@ -562,6 +573,17 @@ class FrontDoorService:
                 continue
             seen.add(name)
             listed.append(ListedTool(name=name, ref=ref, gateway=gateway, raw=raw, risk=risk, risk_known=known))
+        for raw, ref in console_candidates:
+            name = front_door_console_name(ref.tool)
+            if name in seen:
+                continue
+            risk, known = estimate_risk(ref, raw, recorded.get((ref.server, sanitize_tool_name(ref.tool))))
+            if risk >= client.risk_ceiling:
+                continue
+            seen.add(name)
+            listed.append(
+                ListedTool(name=name, ref=ref, gateway=None, raw=raw, risk=risk, risk_known=known, console=True)
+            )
         # A server the profile offers that the user must connect first: one stand-in, so the
         # outside client can tell the user to connect (it never reaches the server).
         for server, need in sorted(needs.items()):
@@ -587,6 +609,30 @@ class FrontDoorService:
                 )
             )
         return listed
+
+    def _console_candidates(self, user: User, client: ResolvedClient) -> list[tuple[dict[str, Any], ToolRef]]:
+        """The console tools the client's profile selects for this user: under ``console/*``
+        the read-only ones; any other only when the profile names it (see
+        ``services.front_door_console``)."""
+        if self._console_tools is None:
+            return []
+        selectors = list(client.tools)
+        if not any(sel.partition("/")[0] == CONSOLE_SERVER for sel in selectors):
+            return []
+        named = {sel.partition("/")[2] for sel in selectors if sel.partition("/")[0] == CONSOLE_SERVER}
+        picked: list[tuple[dict[str, Any], ToolRef]] = []
+        for tool in self._console_tools.tools(user):
+            if not selector_matches(selectors, CONSOLE_SERVER, tool.name):
+                continue
+            if not self._console_tools.read_only(tool.name) and tool.name not in named:
+                continue  # writes are offered only when the profile names them
+            raw = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+            if self._console_tools.read_only(tool.name):
+                # A GET route (or a search) changes nothing: say so to the client and to the
+                # risk estimate, as a gateway tool's own readOnlyHint would.
+                raw["annotations"] = {**(raw.get("annotations") or {}), "readOnlyHint": True}
+            picked.append((raw, ToolRef(server=CONSOLE_SERVER, tool=tool.name)))
+        return picked
 
     @staticmethod
     async def _recorded_risks(db: AsyncSession, servers: set[str]) -> dict[tuple[str, str], dict[str, Any]]:
@@ -675,6 +721,11 @@ class FrontDoorService:
                     "from this client. Use it from Nannos itself, where you can approve the call."
                 ),
             )
+
+        if tool.console:
+            # In process, as the user the front door resolved — never with the client's token.
+            result = await self._console_tools.call(caller.user, tool.ref.tool, arguments)
+            return await finish("tool_error" if result.isError else "ok", result, forwarded=True)
 
         try:
             url, identity = await self._call_target(db, caller, tool)

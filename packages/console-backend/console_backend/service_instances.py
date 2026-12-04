@@ -520,6 +520,7 @@ async def initialize_services(app: "FastAPI") -> None:
     # The MCP front door for outside chat clients (ADR-0018 point 9): per-client profiles
     # (routers/admin_front_door_router.py) and the calls (routers/front_door_mcp.py).
     from .routers.mcp_router import list_gateway_raw_tools
+    from .services.front_door_console import ConsoleTools
     from .services.front_door_service import FrontDoorService
     from .services.tool_gateways import registry as tool_gateway_registry
 
@@ -537,6 +538,8 @@ async def initialize_services(app: "FastAPI") -> None:
         keycloak_admin_service=app.state.keycloak_admin_service,
         registry=tool_gateway_registry,
         raw_lister=list_gateway_raw_tools,
+        # The console's own MCP tools too, run in process as the user (front_door_console).
+        console_tools=ConsoleTools(lambda: getattr(app.state, "console_mcp", None), lambda: app),
     )
 
     app.state.scheduler_engine = SchedulerEngine(
