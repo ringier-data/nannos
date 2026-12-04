@@ -444,15 +444,24 @@ class ConnectionService:
     async def delete_server(self, db: AsyncSession, actor: User, server_pk: int) -> bool:
         """Stop holding a server's connections: every user's connection is revoked upstream
         (best effort) and deleted with it. False when the server does not exist."""
+        return (await self.delete_server_counted(db, actor, server_pk)) is not None
+
+    async def delete_server_counted(self, db: AsyncSession, actor: User, server_pk: int) -> tuple[int, int] | None:
+        """:meth:`delete_server`, saying how many connections were deleted and how many of
+        them the provider revoked. None when the server does not exist."""
         row = await self._servers.get_by_id(db, server_pk)
         if row is None:
-            return False
+            return None
         connections = await self._connections.list_for_server(db, server_pk)
+        revoked = 0
         for connection in connections:
-            await self._revoke(db, row, connection)
+            if await self._revoke(db, row, connection):
+                revoked += 1
         await self._servers.delete_server(db, actor, server_pk)
+        for connection in connections:
+            self._forget_handed(connection["user_id"], row["server"])
         logger.info("Connection server %s deleted with %d connection(s)", row["server"], len(connections))
-        return True
+        return len(connections), revoked
 
     async def reset_registration(self, db: AsyncSession, actor: User, server_pk: int) -> bool | None:
         """Drop the cached discovery and dynamic registration of a server; the next connect

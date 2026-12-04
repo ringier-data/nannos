@@ -195,6 +195,25 @@ class GatewayMcpServerTool(BaseModel):
     description: str | None = None
 
 
+class GatewayMcpServerToolList(BaseModel):
+    """The server's last listed tools and when (``None`` until it was first listed)."""
+
+    tools: list[GatewayMcpServerTool] = Field(default_factory=list)
+    listed_at: datetime | None = None
+
+
+class GatewayMcpServerRemoval(BaseModel):
+    """How a removal went, step by step. ``gateway_removed`` false with an error: access
+    and sign-ins are gone in Nannos, but the gateway kept the server (remove again)."""
+
+    groups_withdrawn: int = 0
+    signins_deleted: int = 0
+    #: Revoked at the provider; the rest had no revocation URL or the provider refused.
+    signins_revoked: int = 0
+    gateway_removed: bool = True
+    gateway_error: str | None = None
+
+
 class GatewayMcpServerTestResult(BaseModel):
     ok: bool
     tools: list[GatewayMcpServerTool] = Field(default_factory=list)

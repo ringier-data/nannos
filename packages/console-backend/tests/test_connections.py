@@ -1315,3 +1315,31 @@ class TestTokenEndpointAuthMethod:
                 pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
             )
         assert not outcome.connected and route.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_the_connections_page_lists_only_granted_servers(service, pg_session, github, user, monkeypatch):
+    """A server no group grants is not offered; one the user still holds stays, to be removed."""
+    from types import SimpleNamespace
+
+    from console_backend.routers.connection_router import list_connections
+
+    monkeypatch.setattr(config.connections, "enabled", True)
+
+    class _Access:
+        def __init__(self, granted):
+            self.granted = granted
+
+        async def granted_servers(self, db, user_id):
+            return self.granted
+
+    def request(granted):
+        state = SimpleNamespace(connection_service=service, tool_access_service=_Access(granted))
+        return SimpleNamespace(app=SimpleNamespace(state=state))
+
+    assert [c.server for c in await list_connections(request({"github"}), pg_session, user)] == ["github"]
+    assert await list_connections(request(set()), pg_session, user) == []
+    await _connect(service, pg_session, user)
+    [held] = await list_connections(request(set()), pg_session, user)
+    assert held.server == "github" and held.available is False
+    assert [c.server for c in await list_connections(request(None), pg_session, user)] == ["github"]

@@ -8,7 +8,8 @@
   PATCH  /{name}        — change it (name and gateway are fixed)
   DELETE /{name}        — withdraw access, remove the login (users' connections revoked), remove it
                           at the gateway
-  POST   /{name}/test   — list its tools through the gateway, as the calling admin
+  POST   /{name}/test   — list its tools through the gateway, as the calling admin (and remember them)
+  GET    /{name}/tools  — the tools it last listed, and when (no live call)
   POST   /discover      — probe a URL and suggest the form's fields (registers nothing)
   PUT    /{name}/content-logging — log its tool calls' arguments and results (PII masked) for
                           1, 4 or 24 hours, then metadata only again (ADR-0018 Amendment 3)
@@ -20,7 +21,7 @@ request (shared header values, an OAuth client secret) are write-only and never 
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from ..db.session import DbSession
 from ..dependencies import require_admin
@@ -31,7 +32,9 @@ from ..models.mcp_server_admin import (
     GatewayMcpServerDiscoverRequest,
     GatewayMcpServerDiscovery,
     GatewayMcpServerList,
+    GatewayMcpServerRemoval,
     GatewayMcpServerTestResult,
+    GatewayMcpServerToolList,
     GatewayMcpServerUpdate,
 )
 from ..models.user import User
@@ -111,15 +114,28 @@ async def update_mcp_server(
         raise _refused(e) from None
 
 
-@router.delete("/{name}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{name}", response_model=GatewayMcpServerRemoval)
 async def delete_mcp_server(
     name: str, request: Request, db: DbSession, admin: User = Depends(require_admin)
-) -> Response:
+) -> GatewayMcpServerRemoval:
+    """Remove a server: access withdrawn, sign-ins revoked and deleted, then removed at the
+    gateway. Says how each step went; a gateway that keeps the server is a partial result
+    (``gateway_removed: false``), not an error — removing again retries it."""
     try:
-        await _service(request).delete(db, admin, name)
+        return await _service(request).delete(db, admin, name)
     except McpServerAdminError as e:
         raise _refused(e) from None
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{name}/tools", response_model=GatewayMcpServerToolList)
+async def get_mcp_server_tools(
+    name: str, request: Request, db: DbSession, _: User = Depends(require_admin)
+) -> GatewayMcpServerToolList:
+    """The server's last listed tools and when, without listing it live."""
+    try:
+        return await _service(request).cached_tools(db, name)
+    except McpServerAdminError as e:
+        raise _refused(e) from None
 
 
 @router.post("/{name}/test", response_model=GatewayMcpServerTestResult)

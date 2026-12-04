@@ -50,8 +50,10 @@ from ..models.mcp_server_admin import (
     GatewayMcpServerList,
     GatewayMcpServerLogin,
     GatewayMcpServerLoginView,
+    GatewayMcpServerRemoval,
     GatewayMcpServerTestResult,
     GatewayMcpServerTool,
+    GatewayMcpServerToolList,
     GatewayMcpServerUpdate,
     McpServerAuth,
     ToolGatewayInfo,
@@ -802,7 +804,7 @@ class McpServerAdminService:
         for group_id, tools in wanted.items():
             await self._tool_access.put_grant(db, actor, group_id, name, tools)
 
-    async def delete(self, db: AsyncSession, actor: User, name: str) -> None:
+    async def delete(self, db: AsyncSession, actor: User, name: str) -> GatewayMcpServerRemoval:
         record = await self._find(name)
         if record.from_config:
             raise McpServerAdminError(
@@ -812,23 +814,55 @@ class McpServerAdminService:
         connector = self._connector(record.gateway)
         # Nannos first: a gateway failure afterwards leaves a server nobody is granted, and a
         # retry still finds it at the gateway (the Nannos steps are then no-ops).
+        removal = GatewayMcpServerRemoval(groups_withdrawn=len((await self._grants(db)).get(name, [])))
         login = (await self._logins(db)).get(name)
         if login is not None:
-            await self._connections.delete_server(db, actor, login.id)
+            counted = await self._connections.delete_server_counted(db, actor, login.id)
+            if counted is not None:
+                removal.signins_deleted, removal.signins_revoked = counted
         await self._replace_grants(db, actor, name, [])
         if self._content_logging is not None:
             await self._content_logging.forget(db, name)
+        await db.execute(text("DELETE FROM mcp_server_tools WHERE server = :server"), {"server": name})
         await db.commit()
         await self._tool_access.after_commit()
         try:
             await connector.delete(record)
         except LiteLLMProxyError as e:
-            raise McpServerAdminError(
-                502,
-                f"Access was withdrawn, but the {record.gateway} gateway refused the removal: {e}",
-            ) from None
+            # Access and sign-ins are gone; the gateway kept the server. A retry finds it.
+            removal.gateway_removed = False
+            removal.gateway_error = f"The {record.gateway} gateway refused the removal: {e}"
+            return removal
         self._forget_served(connector)
         logger.info("MCP server %s removed from %s by %s", name, record.gateway, actor.id)
+        return removal
+
+    # ------------------------------------------------------------------ tool list
+
+    async def cached_tools(self, db: AsyncSession, name: str) -> GatewayMcpServerToolList:
+        """The server's last listed tools (Test, the Add run) and when; empty until listed."""
+        await self._find(name)
+        row = (
+            await db.execute(text("SELECT tools, listed_at FROM mcp_server_tools WHERE server = :s"), {"s": name})
+        ).first()
+        if row is None:
+            return GatewayMcpServerToolList()
+        return GatewayMcpServerToolList(
+            tools=[GatewayMcpServerTool(**t) for t in row[0] if isinstance(t, dict)], listed_at=row[1]
+        )
+
+    @staticmethod
+    async def _remember_tools(db: AsyncSession, name: str, tools: list[GatewayMcpServerTool]) -> None:
+        import json
+
+        await db.execute(
+            text(
+                "INSERT INTO mcp_server_tools (server, tools, listed_at) VALUES (:s, CAST(:t AS JSONB), NOW()) "
+                "ON CONFLICT (server) DO UPDATE SET tools = EXCLUDED.tools, listed_at = EXCLUDED.listed_at"
+            ),
+            {"s": name, "t": json.dumps([t.model_dump() for t in tools])},
+        )
+        await db.commit()
 
     # ------------------------------------------------------------------ test
 
@@ -876,4 +910,5 @@ class McpServerAdminService:
                 error=str(e),
                 elapsed_ms=int((time.perf_counter() - started) * 1000),
             )
+        await self._remember_tools(db, name, tools)
         return GatewayMcpServerTestResult(ok=True, tools=tools, elapsed_ms=int((time.perf_counter() - started) * 1000))

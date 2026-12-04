@@ -3231,6 +3231,35 @@ export type GatewayMcpServerLoginView = {
 };
 
 /**
+ * GatewayMcpServerRemoval
+ *
+ * How a removal went, step by step. ``gateway_removed`` false with an error: access
+ * and sign-ins are gone in Nannos, but the gateway kept the server (remove again).
+ */
+export type GatewayMcpServerRemoval = {
+    /**
+     * Groups Withdrawn
+     */
+    groups_withdrawn?: number;
+    /**
+     * Signins Deleted
+     */
+    signins_deleted?: number;
+    /**
+     * Signins Revoked
+     */
+    signins_revoked?: number;
+    /**
+     * Gateway Removed
+     */
+    gateway_removed?: boolean;
+    /**
+     * Gateway Error
+     */
+    gateway_error?: string | null;
+};
+
+/**
  * GatewayMcpServerTestResult
  */
 export type GatewayMcpServerTestResult = {
@@ -3272,6 +3301,22 @@ export type GatewayMcpServerTool = {
      * Description
      */
     description?: string | null;
+};
+
+/**
+ * GatewayMcpServerToolList
+ *
+ * The server's last listed tools and when (``None`` until it was first listed).
+ */
+export type GatewayMcpServerToolList = {
+    /**
+     * Tools
+     */
+    tools?: Array<GatewayMcpServerTool>;
+    /**
+     * Listed At
+     */
+    listed_at?: string | null;
 };
 
 /**
@@ -9692,6 +9737,10 @@ export type UserConnection = {
      * Expires Hint
      */
     expires_hint?: string | null;
+    /**
+     * Available
+     */
+    available?: boolean;
 };
 
 /**
@@ -12551,7 +12600,7 @@ export type DeleteMcpServerApiV1AdminMcpServersNameDeleteResponses = {
     /**
      * Successful Response
      */
-    204: void;
+    200: GatewayMcpServerRemoval;
 };
 
 export type DeleteMcpServerApiV1AdminMcpServersNameDeleteResponse = DeleteMcpServerApiV1AdminMcpServersNameDeleteResponses[keyof DeleteMcpServerApiV1AdminMcpServersNameDeleteResponses];
@@ -12615,6 +12664,36 @@ export type UpdateMcpServerApiV1AdminMcpServersNamePatchResponses = {
 };
 
 export type UpdateMcpServerApiV1AdminMcpServersNamePatchResponse = UpdateMcpServerApiV1AdminMcpServersNamePatchResponses[keyof UpdateMcpServerApiV1AdminMcpServersNamePatchResponses];
+
+export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetData = {
+    body?: never;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/{name}/tools';
+};
+
+export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetError = GetMcpServerToolsApiV1AdminMcpServersNameToolsGetErrors[keyof GetMcpServerToolsApiV1AdminMcpServersNameToolsGetErrors];
+
+export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServerToolList;
+};
+
+export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetResponse = GetMcpServerToolsApiV1AdminMcpServersNameToolsGetResponses[keyof GetMcpServerToolsApiV1AdminMcpServersNameToolsGetResponses];
 
 export type TestMcpServerApiV1AdminMcpServersNameTestPostData = {
     body?: never;

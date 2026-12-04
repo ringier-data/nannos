@@ -223,6 +223,9 @@ class UserConnection(BaseModel):
     #: authorization server states it, else the access token's when there is no refresh
     #: token. None when nothing is known (the usual case).
     expires_hint: datetime | None = None
+    #: Whether one of the user's groups grants the server. A server no group grants is
+    #: listed only while the user still holds a connection to it (so they can remove it).
+    available: bool = True
 
 
 class DisconnectResult(BaseModel):

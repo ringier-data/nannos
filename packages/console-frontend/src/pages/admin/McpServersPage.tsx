@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, FlaskConical, MoreHorizontal, Plus, ScrollText, Search } from 'lucide-react';
 import {
@@ -279,7 +280,9 @@ export function McpServersPage() {
                   <TableRow key={`${server.gateway}/${server.name}`} data-testid={`server-row-${server.name}`}>
                     <TableCell>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium">{serverLabel(server)}</span>
+                        <Link to={`/app/admin/mcp-servers/${server.name}`} className="font-medium hover:underline">
+                          {serverLabel(server)}
+                        </Link>
                         {fromFile && (
                           <Badge variant="outline" title="Defined in the gateway's configuration file">
                             config file

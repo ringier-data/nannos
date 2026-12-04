@@ -22,9 +22,9 @@ interface Line {
 
 /**
  * Remove a server: confirm (with who loses what), then a window that stays open while it
- * runs and shows how it ended — access withdrawn, sign-ins revoked, the server removed at
- * the gateway — including the partial outcome where access is gone but the gateway kept
- * the server.
+ * runs and shows how each step ended, from the backend's own count — access withdrawn,
+ * sign-ins revoked at the provider (or only deleted), removed at the gateway — including the
+ * partial outcome where access is gone but the gateway kept the server.
  */
 export function RemoveServerWindow({
   server,
@@ -34,7 +34,8 @@ export function RemoveServerWindow({
   /** Mount with `key={server.name}`. */
   server: GatewayMcpServer;
   onClose: () => void;
-  onRemoved: () => void;
+  /** True when the server is gone; false when something is left (retry). */
+  onRemoved: (gone: boolean) => void;
 }) {
   const [lines, setLines] = useState<Line[] | null>(null);
   const remove = useMutation(deleteMcpServerApiV1AdminMcpServersNameDeleteMutation());
@@ -45,42 +46,46 @@ export function RemoveServerWindow({
   const name = serverLabel(server);
 
   const run = async () => {
-    const steps: Line[] = [
+    setLines([
       { state: 'running', text: 'Withdrawing access…' },
       ...(server.login ? [{ state: 'running' as const, text: 'Revoking sign-ins…' }] : []),
       { state: 'running', text: 'Removing from the gateway…' },
-    ];
-    setLines(steps);
+    ]);
     try {
-      await remove.mutateAsync({ path: { name: server.name } });
+      const raw = await remove.mutateAsync({ path: { name: server.name } });
+      const result = {
+        groups_withdrawn: raw.groups_withdrawn ?? 0,
+        signins_deleted: raw.signins_deleted ?? 0,
+        signins_revoked: raw.signins_revoked ?? 0,
+        gateway_removed: raw.gateway_removed ?? true,
+        gateway_error: raw.gateway_error,
+      };
+      const notRevoked = result.signins_deleted - result.signins_revoked;
       setLines([
-        { state: 'ok', text: grants.length ? `Access withdrawn from ${grants.length} group(s)` : 'No group had access' },
+        {
+          state: 'ok',
+          text: result.groups_withdrawn ? `Access withdrawn from ${result.groups_withdrawn} group(s)` : 'No group had access',
+        },
         ...(server.login
           ? [
               {
-                state: 'ok' as const,
-                text: holders
-                  ? `${holders} sign-in(s) revoked${server.login.revocation_url ? ' at the provider' : ''} and deleted`
+                state: notRevoked > 0 ? ('warn' as const) : ('ok' as const),
+                text: result.signins_deleted
+                  ? `${result.signins_revoked} of ${result.signins_deleted} sign-in(s) revoked at the provider` +
+                    (notRevoked > 0 ? `; ${notRevoked} couldn't be (deleted in Nannos)` : '')
                   : 'No user had signed in',
               },
             ]
           : []),
-        { state: 'ok', text: 'Removed from the gateway' },
+        result.gateway_removed
+          ? { state: 'ok', text: 'Removed from the gateway' }
+          : { state: 'warn', text: `The gateway kept the server: ${result.gateway_error ?? ''} Remove again to retry.` },
       ]);
+      onRemoved(result.gateway_removed);
     } catch (e) {
-      const message = formatApiError(e);
-      // "Access was withdrawn, but the … gateway refused the removal": the Nannos side is done.
-      const partial = /access was withdrawn/i.test(message);
-      setLines(
-        partial
-          ? [
-              { state: 'ok', text: 'Access withdrawn and sign-ins removed' },
-              { state: 'warn', text: `The gateway kept the server: ${message} Remove again to retry.` },
-            ]
-          : [{ state: 'failed', text: `Not removed: ${message}` }],
-      );
+      setLines([{ state: 'failed', text: `Not removed: ${formatApiError(e)}` }]);
+      onRemoved(false);
     }
-    onRemoved();
   };
 
   const running = remove.isPending;

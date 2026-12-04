@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
+import { useAuth } from '@/contexts/AuthContext';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Loader2, Plug, Unplug, X, XCircle } from 'lucide-react';
 
@@ -292,6 +293,8 @@ export function ConnectionsPage() {
   );
   const nameOf = (server: string) => connections.find((c) => c.server === server)?.display_name ?? server;
 
+  const { isAdmin } = useAuth();
+
   const connect = (connection: UserConnection) => {
     setRedirecting(connection.server);
     window.location.assign(connectUrl(connection.server));
@@ -308,6 +311,16 @@ export function ConnectionsPage() {
 
       {outcome && <ReturnPanel outcome={outcome} name={nameOf(outcome.server)} onDismiss={() => setOutcome(null)} />}
 
+      {isAdmin && (
+        <p className="text-xs text-muted-foreground">
+          Listed: the services your groups grant you. Being an administrator doesn't grant tools — grant access on{' '}
+          <Link to="/app/admin/mcp-servers" className="underline">
+            MCP Servers
+          </Link>
+          .
+        </p>
+      )}
+
       {isLoading ? (
         <TableSkeleton rows={3} columns={4} />
       ) : error ? (
@@ -318,7 +331,7 @@ export function ConnectionsPage() {
         <EmptyState
           icon={Plug}
           title="No services to connect"
-          description="An administrator decides which services connect through Nannos."
+          description="None of your groups is granted a service that needs your own sign-in. An administrator decides which services you can use."
         />
       ) : (
         <div className="rounded-lg border">
@@ -338,6 +351,11 @@ export function ConnectionsPage() {
                   <TableCell>
                     <div className="font-medium">{c.display_name}</div>
                     {c.description && <div className="text-xs text-muted-foreground">{c.description}</div>}
+                    {c.available === false && (
+                      <div className="text-xs text-amber-700">
+                        Not available to you any more — no group of yours is granted it. You can disconnect it.
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell>
                     <StateBadge state={c.state} />
@@ -346,7 +364,7 @@ export function ConnectionsPage() {
                   <TableCell className="text-sm text-muted-foreground">{formatDate(c.expires_hint)}</TableCell>
                   <TableCell className="text-right">
                     <div className="flex justify-end gap-2">
-                      {c.state !== 'connected' && (
+                      {c.state !== 'connected' && c.available !== false && (
                         <Button size="sm" onClick={() => connect(c)} disabled={redirecting !== null}>
                           {redirecting === c.server ? (
                             <Loader2 className="mr-2 h-4 w-4 animate-spin" />

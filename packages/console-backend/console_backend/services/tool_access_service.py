@@ -280,6 +280,13 @@ class ToolAccessService:
                 await self._keys.set_projected(db, row["id"], projection.digest)
         return LiteLLMKeyResponse(api_key=key, servers=projection.servers, cache_seconds=self._cache_seconds)
 
+    async def granted_servers(self, db: AsyncSession, user_id: str) -> set[str] | None:
+        """The servers (slugs) the user's live groups grant, from Nannos's own rows (no proxy
+        call). None when tool access is not managed here (every server stays listed)."""
+        if not self.enabled:
+            return None
+        return set(await self._grants.union_for_user(db, user_id))
+
     async def servers_for_user(self, user_id: str) -> tuple[str, ...]:
         """The LiteLLM servers (slugs) ``user_id`` may reach: their grant as the proxy serves
         it, exactly the ``servers`` their key is handed out with, but read without minting or

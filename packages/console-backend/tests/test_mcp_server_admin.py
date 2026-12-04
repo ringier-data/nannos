@@ -531,7 +531,8 @@ async def test_delete_withdraws_access_and_the_login_then_removes_the_server(
             grants=[{"group_id": group}],
         ),
     )
-    await admin_service.delete(pg_session, admin, "crm")
+    removal = await admin_service.delete(pg_session, admin, "crm")
+    assert (removal.groups_withdrawn, removal.signins_deleted, removal.gateway_removed) == (1, 0, True)
     assert "crm" not in connector.records
     grants = await pg_session.execute(text("SELECT count(*) FROM group_tool_grants WHERE server = 'crm'"))
     logins = await pg_session.execute(text("SELECT count(*) FROM connection_servers WHERE server = 'crm'"))
@@ -551,11 +552,12 @@ async def test_a_gateway_failure_on_delete_can_be_retried(admin_service, pg_sess
         ),
     )
     connector.fail.add("delete")
-    with pytest.raises(McpServerAdminError) as exc:
-        await admin_service.delete(pg_session, admin, "crm")
-    assert exc.value.status_code == 502 and "crm" in connector.records
+    partial = await admin_service.delete(pg_session, admin, "crm")
+    assert partial.groups_withdrawn == 1 and not partial.gateway_removed and "refused" in partial.gateway_error
+    assert "crm" in connector.records
     connector.fail.clear()
-    await admin_service.delete(pg_session, admin, "crm")
+    retried = await admin_service.delete(pg_session, admin, "crm")
+    assert retried.gateway_removed and retried.groups_withdrawn == 0
     assert "crm" not in connector.records
 
 
@@ -878,3 +880,13 @@ async def test_the_view_counts_who_a_grant_reaches_and_who_signed_in(admin_servi
         GatewayMcpServerCreate(name="crm", display_name="CRM", url="http://c/mcp", grants=[{"group_id": group}]),
     )
     assert [g.member_count for g in server.grants] == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_tested_servers_tools_are_remembered(admin_service, pg_session, admin, connector):
+    """The access editor picks tools from the last list, with its time, without a live call."""
+    assert (await admin_service.cached_tools(pg_session, "from-file")).listed_at is None
+    result = await admin_service.test(pg_session, admin, "from-file")
+    assert result.ok
+    cached = await admin_service.cached_tools(pg_session, "from-file")
+    assert cached.listed_at is not None and [t.name for t in cached.tools] == [t.name for t in result.tools]

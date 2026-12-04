@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import type { GatewayMcpServerTestResult } from '@/api/generated';
+import { getMcpServerToolsApiV1AdminMcpServersNameToolsGet } from '@/api/generated';
 import { testMcpServerApiV1AdminMcpServersNameTestPostMutation } from '@/api/generated/@tanstack/react-query.gen';
 import { formatApiError } from '@/api/scheduler';
 import { Button } from '@/components/ui/button';
@@ -23,8 +24,9 @@ function splitTools(value: string): string[] {
 
 /**
  * "Choose {server} tools for {group}": the server's tools, searchable, with filters and
- * select-all-shown. The list is listed live through the gateway (↻ lists again); a server
- * not registered yet passes the tools Check server found. When nothing can be listed, tool
+ * select-all-shown. The list is the server's last listed one (no live call, so no own
+ * sign-in needed); ↻ lists it live, and a server never listed is listed live at once. A
+ * server not registered yet passes the tools Check server found. When nothing can be listed, tool
  * names can be typed — said plainly that they are not checked.
  */
 export function ToolPickerDialog({
@@ -73,7 +75,18 @@ export function ToolPickerDialog({
     setSelected(new Set(initial));
     setTyped('');
     setError(null);
-    if (serverName) void load();
+    setList(null);
+    setListedAt(null);
+    if (serverName) {
+      void getMcpServerToolsApiV1AdminMcpServersNameToolsGet({ path: { name: serverName } }).then(({ data }) => {
+        if (data?.listed_at) {
+          setList({ ok: true, tools: data.tools ?? [] } as GatewayMcpServerTestResult);
+          setListedAt(new Date(data.listed_at));
+        } else {
+          void load();
+        }
+      }, () => void load());
+    }
     // `initial` is read when the dialog opens, not on every parent render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, serverName]);

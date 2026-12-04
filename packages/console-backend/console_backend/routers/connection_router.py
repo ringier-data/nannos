@@ -126,8 +126,22 @@ async def list_connections(
     db: DbSession,
     user: User = Depends(require_auth_or_bearer_token),
 ) -> list[UserConnection]:
-    """The signed-in user's state for every server whose connections Nannos holds."""
-    return await _service(request).list_connections(db, user)
+    """The signed-in user's state for every server whose connections Nannos holds and one
+    of their groups grants. A server no group grants is listed only while the user still
+    holds a connection to it, marked ``available: false``, so it can be removed. (The
+    connect link itself works for any server: an authorization card names it.)"""
+    connections = await _service(request).list_connections(db, user)
+    tool_access = getattr(request.app.state, "tool_access_service", None)
+    granted = await tool_access.granted_servers(db, user.id) if tool_access is not None else None
+    if granted is None:
+        return connections
+    listed = []
+    for connection in connections:
+        if connection.server in granted:
+            listed.append(connection)
+        elif connection.state != "not_connected":
+            listed.append(connection.model_copy(update={"available": False}))
+    return listed
 
 
 @router.get("/{server}/authorize", include_in_schema=True, response_class=RedirectResponse, status_code=303)
