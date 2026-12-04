@@ -258,6 +258,29 @@ async def test_token_path_refuses_an_unbound_token_meant_for_another_audience(mo
         assert result is not None and result.embedded_sub_agent_id is None
 
 
+@pytest.mark.asyncio
+async def test_token_path_a_failed_binding_lookup_rolls_back_and_judges_by_audience():
+    """The lookup runs on the session the user upsert uses: a failure is rolled back, and a
+    token meant for this backend still connects (unbound)."""
+    import app as app_module
+    from console_backend.config import config
+
+    validator, factory, db, _, sio = _token_path_mocks(
+        azp="nannos-embedded", aud=[config.oidc.client_id], bind_result=AsyncMock(return_value=20)
+    )
+    db.rollback = AsyncMock()
+    sio.app_instance.state.embed_binding_service.bound_sub_agent_for_claims = AsyncMock(side_effect=RuntimeError("sql"))
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", return_value=validator),
+        patch("app.get_async_session_factory", return_value=factory),
+        patch("app.sio", sio),
+    ):
+        result = await app_module._resolve_socket_user_via_token("a.jwt")
+
+    db.rollback.assert_awaited_once()
+    assert result is not None and result.embedded_sub_agent_id is None
+
+
 def _conv(conversation_id: str, metadata: dict) -> SimpleNamespace:
     return SimpleNamespace(
         conversation_id=conversation_id,

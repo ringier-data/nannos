@@ -904,11 +904,19 @@ class OrchestratorDeepAgent:
         origin: dict[str, Any] | None = None
         validated_origin: dict[str, Any] | None = None
         if resume is None and not checkpoint_msgs:
-            origin, validated_origin = await _confirmed_conversation_origin(
-                _extract_conversation_origin(message_parts),
-                await self.console_tokens.get(user_config.access_token.get_secret_value()),
-                self.config.CONSOLE_BACKEND_URL or "http://localhost:5001",
-            )
+            claimed_origin = _extract_conversation_origin(message_parts)
+            if claimed_origin:
+                try:
+                    console_token = await self.console_tokens.get(user_config.access_token.get_secret_value())
+                except Exception:  # noqa: BLE001 - an exchange failure degrades like a console outage
+                    logger.warning("Could not exchange the user's token for the console; origin not confirmed")
+                    console_token = None
+                if console_token:
+                    origin, validated_origin = await _confirmed_conversation_origin(
+                        claimed_origin,
+                        console_token,
+                        self.config.CONSOLE_BACKEND_URL or "http://localhost:5001",
+                    )
             if validated_origin:
                 adopted_ids = (adopted_ids or set()) | {validated_origin["sub_agent_id"]}
 

@@ -98,3 +98,14 @@ async def test_only_console_minted_tokens_for_registered_clients_pass_that_way(m
 def test_the_mode_tolerates_case_and_spaces_and_defaults_to_enforce(monkeypatch, raw, mode):
     monkeypatch.setattr(config.oidc, "bearer_audience_mode", raw)
     assert bearer_audience_mode() == mode
+
+
+@pytest.mark.asyncio
+async def test_a_failed_broker_lookup_refuses_instead_of_erroring(monkeypatch):
+    monkeypatch.setattr(jwt_validators, "_registered_minted_audience", AsyncMock(side_effect=RuntimeError("db down")))
+    minted = {"sub": "u", "azp": config.oidc.client_id, "aud": ["cockpit-embed"]}
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(minted)),
+        pytest.raises(JWTValidationError),
+    ):
+        await validate_console_bearer("t")

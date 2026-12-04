@@ -352,11 +352,13 @@ class RegistryService:
             return None
         try:
             client = await self._get_client()
-            response = await client.get(
-                "/api/v1/auth/me/entitlement-version",
-                headers={"Authorization": f"Bearer {await self._bearer(access_token)}"},
-                timeout=2.0,
-            )
+            # One budget for the exchange and the read: a slow identity provider must not
+            # stretch the turn's time to first token beyond it either.
+            async with asyncio.timeout(2.0):
+                response = await client.get(
+                    "/api/v1/auth/me/entitlement-version",
+                    headers={"Authorization": f"Bearer {await self._bearer(access_token)}"},
+                )
             if response.status_code != 200:
                 logger.warning(f"Failed to fetch entitlement version: status={response.status_code}")
                 return None

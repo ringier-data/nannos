@@ -1726,8 +1726,10 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
         if embed_service is not None and candidates:
             try:
                 match = await embed_service.bound_sub_agent_for_claims(claims, db)
-            except Exception:  # noqa: BLE001 — a binding hiccup must not reject the login
-                logger.exception(f"Embed binding lookup failed for {candidates!r}; connecting unbound")
+            except Exception:  # noqa: BLE001 — judged unbound; the audience rule below decides
+                logger.exception(f"Embed binding lookup failed for {candidates!r}; treating it as unbound")
+                # A failed statement aborts the transaction; the user lookup below needs it back.
+                await db.rollback()
                 match = None
 
         # The token must be meant for this backend, like on every REST Bearer path

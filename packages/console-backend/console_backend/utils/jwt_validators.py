@@ -92,9 +92,16 @@ async def console_audience_accepted(claims: dict) -> bool:
     if config.oidc.accepted_bearer_audiences().intersection(audiences):
         return True
     if claims.get("azp") == config.oidc.client_id and _registered_minted_audience is not None:
-        for audience in audiences:
-            if await _registered_minted_audience(audience):
-                return True
+        # The host ids a console-minted token can name (never the console's own id).
+        from ..services.embed_binding_service import candidate_client_ids  # noqa: PLC0415 - avoids an import cycle
+
+        for audience in candidate_client_ids(claims):
+            try:
+                if await _registered_minted_audience(audience):
+                    return True
+            except Exception:  # noqa: BLE001 - a failed lookup is "not shown to be ours", never a 500
+                logger.warning("Broker client lookup failed while judging a token's audience", exc_info=True)
+                return False
     return False
 
 
