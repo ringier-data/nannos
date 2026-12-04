@@ -181,6 +181,18 @@ one standing consent.
   `cockpit-embed` ones. A minted `agent-console` token binds to no embedded agent
   (point 5), so it acts as a full console session of that user. Accepted: the cockpit
   BFF is a trusted server, and it reaches only the users who signed in through it.
+- A host token (`aud=[cockpit-embed, agent-console]`) is a full console Bearer for its user
+  on every route, not only the ones the embed SDK calls. Embed scoping narrows the
+  conversation list and the socket to the bound agent; other routes (scheduled jobs,
+  sub-agent edits, tool-approval settings, skills) are reachable with it. Unlike the
+  minted `agent-console` token above, this one is held by the host *page*, so it is
+  exposed to script injection on the host origin for its lifetime (the `agent-console`
+  access-token lifespan). Accepted for one Bearer rule with no route list to keep in step
+  with the embed SDK: it is no wider than the user's own console session, and before the
+  audience check any realm token of the user worked everywhere. A host that cannot keep
+  its page free of injected script should not embed. If this changes, the narrowing
+  belongs in a route check keyed on the minted shape (`azp` the console, one host
+  audience), not in a second audience rule.
 - A client that needs an audience other than the shared ones and its own id needs a
   change to the broker. A client's own id is mintable only while Keycloak maps it, and
   `agent-console` itself, into `agent-console` tokens: the exchange can only narrow `aud`,

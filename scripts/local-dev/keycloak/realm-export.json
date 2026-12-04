@@ -109,6 +109,19 @@
             "lightweight.claim": "false",
             "introspection.token.claim": "true"
           }
+        },
+        {
+          "name": "audience-agent-runner",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "agent-runner",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "lightweight.claim": "false",
+            "introspection.token.claim": "true"
+          }
         }
       ],
       "authorizationSettings": {

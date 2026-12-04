@@ -5,7 +5,7 @@ that reaches the session is asserted on."""
 import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -754,6 +754,26 @@ class TestCandidateClientIds:
         claims = {"azp": broker, "aud": ["gatana", broker, "orchestrator", "agent-runner", "cockpit-embed"]}
         assert ebs.candidate_client_ids(claims) == []
         assert ebs.candidate_client_ids({"azp": broker, "aud": [broker, "orchestrator", "cockpit-embed"]}) == []
+
+    def test_the_local_realms_console_session_tokens_bind_to_nothing(self):
+        """The shape test relies on the console's session tokens naming more than one other
+        audience; pin that for the realm the repo ships for local development."""
+        import json
+        from pathlib import Path
+
+        realm_file = Path(__file__).resolve().parents[3] / "scripts/local-dev/keycloak/realm-export.json"
+        if not realm_file.exists():
+            pytest.skip("local realm export not present")
+        realm = json.loads(realm_file.read_text())
+        console = next(c for c in realm["clients"] if c["clientId"] == "agent-console")
+        audiences = [
+            m["config"].get("included.client.audience") or m["config"].get("included.custom.audience")
+            for m in console.get("protocolMappers", [])
+            if m["protocolMapper"] == "oidc-audience-mapper"
+        ]
+        broker = "agent-console"
+        with patch.object(ebs.config.oidc, "client_id", broker):
+            assert ebs.candidate_client_ids({"azp": broker, "aud": [*audiences, "account"]}) == []
 
     def test_no_azp_means_no_candidates(self):
         assert ebs.candidate_client_ids({"aud": ["cockpit-embed"]}) == []

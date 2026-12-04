@@ -294,6 +294,29 @@ class TestMint:
         assert exc.value.status_code == status
 
     @pytest.mark.asyncio
+    async def test_a_refused_host_mint_logs_both_audiences_and_keycloaks_reason(
+        self, broker, tokens, pg_session, test_user_db, caplog
+    ):
+        _, code = await _signed_in(
+            broker, pg_session, test_user_db, "cockpit-embed", "https://pr-7-riad.d.alloy.ch/nannos-auth-callback.html"
+        )
+        cockpit = await broker.resolve_client(pg_session, "cockpit-embed")
+        secret = (await broker.redeem(pg_session, cockpit, code)).binding_secret
+        request = httpx.Request("POST", "https://login.example/realms/nannos/protocol/openid-connect/token")
+        body = {"error": "invalid_request", "error_description": "Requested audience not available: agent-console"}
+        refused = httpx.Response(400, json=body, request=request)
+        refusal = httpx.HTTPStatusError("400", request=request, response=refused)
+        tokens.get_exchanged_token_response.side_effect = refusal
+
+        with pytest.raises(BrokerRefusal) as exc:
+            await broker.mint(pg_session, cockpit, "test-user-sub", "cockpit-embed", secret)
+
+        assert exc.value.status_code == 502
+        line = next(r.getMessage() for r in caplog.records if "Broker mint for client cockpit-embed" in r.getMessage())
+        assert str(["cockpit-embed", config.oidc.client_id]) in line
+        assert "Requested audience not available: agent-console" in line
+
+    @pytest.mark.asyncio
     async def test_a_dead_token_is_marked_so_the_scheduler_and_console_see_it_too(
         self, broker, tokens, pg_session, test_user_db
     ):

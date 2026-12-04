@@ -87,10 +87,22 @@ def _minted_audiences(client: BrokerClient, audience: str) -> str | list[str]:
     """The audiences to mint for. A token for the client's own id (the host-binding audience,
     ADR-0011 point 5) also names the console, so the host's embed calls pass the console's
     plain audience rule; the binding still finds the host id in ``aud``. Any other audience
-    is minted alone."""
+    is minted alone. The console's audience is added whatever ``BROKER_ALWAYS_GRANTED_AUDIENCES``
+    says: a host token is useless without it, since the console's Bearer rule requires it."""
     if audience == client.client_id and audience != config.oidc.client_id:
         return [audience, config.oidc.client_id]
     return audience
+
+
+def _keycloak_error(response: httpx.Response) -> str:
+    """Keycloak's ``error``/``error_description`` (which names a refused audience), never the body."""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    return " ".join(str(body[k])[:200] for k in ("error", "error_description") if body.get(k))
 
 
 class BrokerService:
@@ -319,10 +331,11 @@ class BrokerService:
                 logger.info("Broker mint: vaulted offline token of user %s is no longer valid", user.id)
                 raise BrokerRefusal(409, "The user's Nannos sign-in has expired; they must sign in again") from None
             logger.error(
-                "Broker mint for client %s, audience %s failed: Keycloak %s",
+                "Broker mint for client %s, audiences %s failed: Keycloak %s %s",
                 client.client_id,
-                audience,
+                _minted_audiences(client, audience),
                 exc.response.status_code,
+                _keycloak_error(exc.response),
             )
             raise BrokerRefusal(502, f"Keycloak refused to mint a token for audience {audience!r}") from None
         except httpx.HTTPError as exc:

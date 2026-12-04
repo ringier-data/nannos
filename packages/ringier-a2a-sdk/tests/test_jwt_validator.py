@@ -431,3 +431,15 @@ class TestSigningKeyFailuresFailClosed:
         fetcher = Mock(get_jwk_client=AsyncMock(return_value=jwk_client))
         with pytest.raises(SigningKeysUnavailableError):
             await self._validator(fetcher).validate("a.b.c")
+
+    @pytest.mark.asyncio
+    async def test_an_unencodable_token_is_invalid_not_an_outage(self, caplog):
+        """A lone surrogate in the token raises UnicodeEncodeError (a ValueError) in PyJWT."""
+        from ringier_a2a_sdk.auth.jwt_validator import InvalidSignatureError, SigningKeysUnavailableError
+
+        jwk_client = jwt.PyJWKClient("https://login.example/certs")
+        fetcher = Mock(get_jwk_client=AsyncMock(return_value=jwk_client))
+        with pytest.raises(InvalidSignatureError) as exc:
+            await self._validator(fetcher).validate("\ud800")
+        assert not isinstance(exc.value, SigningKeysUnavailableError)
+        assert "Signing keys unavailable" not in caplog.text
