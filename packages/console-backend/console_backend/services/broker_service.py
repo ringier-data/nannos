@@ -43,6 +43,7 @@ from ..models.broker import BrokerClient, BrokerIdentity, BrokerRedemption, Brok
 from ..models.user import User
 from ..repositories.broker_client_repository import BrokerClientRepository
 from ..repositories.broker_login_request_repository import BrokerLoginRequest, BrokerLoginRequestRepository
+from ..utils.embed_host import EMBED_HOST_SCOPE
 from .scheduler_token_service import NoOfflineTokenError, OfflineTokenExpiredError
 
 if TYPE_CHECKING:
@@ -83,15 +84,26 @@ def _is_invalid_grant(exc: httpx.HTTPStatusError) -> bool:
         return False
 
 
+def _is_host_mint(client: BrokerClient, audience: str) -> bool:
+    """A token for the client's own id: the host-binding audience (ADR-0011 point 5)."""
+    return audience == client.client_id and audience != config.oidc.client_id
+
+
 def _minted_audiences(client: BrokerClient, audience: str) -> str | list[str]:
-    """The audiences to mint for. A token for the client's own id (the host-binding audience,
-    ADR-0011 point 5) also names the console, so the host's embed calls pass the console's
-    plain audience rule; the binding still finds the host id in ``aud``. Any other audience
-    is minted alone. The console's audience is added whatever ``BROKER_ALWAYS_GRANTED_AUDIENCES``
+    """The audiences to mint for. A host token also names the console, so it passes the
+    console's audience rule; the binding finds the host id in ``aud``. Any other audience is
+    minted alone. The console's audience is added whatever ``BROKER_ALWAYS_GRANTED_AUDIENCES``
     says: a host token is useless without it, since the console's Bearer rule requires it."""
-    if audience == client.client_id and audience != config.oidc.client_id:
+    if _is_host_mint(client, audience):
         return [audience, config.oidc.client_id]
     return audience
+
+
+def _minted_scope(client: BrokerClient, audience: str) -> str | None:
+    """A host token carries the ``nannos-embed-host`` scope, which marks it (utils/embed_host).
+    Fail closed: if the realm lacks the scope, Keycloak refuses the exchange and the mint
+    answers 502; an unmarked host token is never minted."""
+    return EMBED_HOST_SCOPE if _is_host_mint(client, audience) else None
 
 
 def _keycloak_error(response: httpx.Response) -> str:
@@ -311,7 +323,9 @@ class BrokerService:
         if user is None or not await self._may_act_for(db, client, user.id, binding_secret):
             raise BrokerRefusal(409, "The user has not signed in through this client")
         try:
-            data = await self._tokens.get_exchanged_token_response(db, user.id, _minted_audiences(client, audience))
+            data = await self._tokens.get_exchanged_token_response(
+                db, user.id, _minted_audiences(client, audience), scope=_minted_scope(client, audience)
+            )
         except OfflineTokenExpiredError as exc:
             # The vaulted token is dead (30 days idle, revoked, or its offline session
             # ended). Marked, so the scheduler and the console see it as absent too; the
@@ -331,9 +345,10 @@ class BrokerService:
                 logger.info("Broker mint: vaulted offline token of user %s is no longer valid", user.id)
                 raise BrokerRefusal(409, "The user's Nannos sign-in has expired; they must sign in again") from None
             logger.error(
-                "Broker mint for client %s, audiences %s failed: Keycloak %s %s",
+                "Broker mint for client %s, audiences %s, scope %s failed: Keycloak %s %s",
                 client.client_id,
                 _minted_audiences(client, audience),
+                _minted_scope(client, audience),
                 exc.response.status_code,
                 _keycloak_error(exc.response),
             )

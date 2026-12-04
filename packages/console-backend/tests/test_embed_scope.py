@@ -68,8 +68,11 @@ def _token_path_mocks(
     existing_user=True,
     aud: str | list[str] | None = None,
     bound_client_ids: dict[str, int] | None = None,
+    scope: str | None = None,
 ):
     claims = {"sub": "sub-1", "email": "e@x", "exp": time.time() + 600}
+    if scope is not None:
+        claims["scope"] = scope
     if azp is not None:
         claims["azp"] = azp
     if aud is not None:
@@ -131,7 +134,8 @@ async def test_token_path_binds_azp_and_activates_user():
 async def test_token_path_binds_a_broker_minted_token_by_its_audience():
     """A token the broker minted for a host carries console-backend's own client as azp
     and, in aud, the host's client id together with the console's own (so it passes the
-    plain audience rule). The host id is what the binding is keyed by."""
+    plain audience rule), marked by the nannos-embed-host scope. The host id is what the
+    binding is keyed by, and the socket is an embed route."""
     import app as app_module
     from console_backend.config import config
 
@@ -139,6 +143,7 @@ async def test_token_path_binds_a_broker_minted_token_by_its_audience():
     validator, factory, db, user, sio = _token_path_mocks(
         azp=config.oidc.client_id,
         aud=["cockpit-embed", config.oidc.client_id, "account"],
+        scope="nannos-embed-host profile email",
         bind_result=bind,
         bound_client_ids={"cockpit-embed": 21},
     )

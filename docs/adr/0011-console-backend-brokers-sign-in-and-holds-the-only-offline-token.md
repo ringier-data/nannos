@@ -137,19 +137,25 @@ one standing consent.
    forced to sign in again; a drained user becomes scheduler-ready at their next sign-in.
    The cockpit BFF has no old mode: its users sign in once more, through the broker.
 
-5. **An embedded host is bound by `azp` or, for a broker-minted token, `aud`.** A token for
-   a client's own id is minted with two audiences in one exchange, the host's id and the
-   console's (`aud=[cockpit-embed, agent-console]`, `azp=agent-console`), so it passes the
-   console's plain Bearer rule (`aud` names the console) on every route, with no special
-   acceptance. ADR-0006's binding also matches on `aud` when `azp` is console-backend's own
-   client. Keycloak's exchange downscopes `aud` to exactly the requested audiences and adds
-   nothing, so what tells a minted host token from a console session token is the shape of
-   `aud`: the console plus exactly one other client (Keycloak's `account` aside). A login
-   or refresh token of `agent-console` carries every audience its mappers add (gateway,
-   orchestrator, runner, ...), so it binds to nothing. A token minted with the host's id
-   alone (before the two-audience mint) still binds, but the Bearer rule refuses it in
-   enforce mode. Old host tokens (`azp=nannos-embedded`) still match; the binding table is
-   unchanged.
+5. **An embedded host is bound by `azp` or, for a host token, `aud`; a host token works on
+   the embed routes only.** A token for a client's own id (a *host token*) is minted in one
+   exchange with two audiences, the host's id and the console's, and the realm client scope
+   `nannos-embed-host` (`aud=[cockpit-embed, agent-console]`, `azp=agent-console`, `scope`
+   containing `nannos-embed-host`). That scope is an optional client scope of `agent-console`
+   only, the exchange's requester, so only the broker can obtain it. It is the marker: a
+   host token is recognised by it, never by the shape of `aud`.
+   - It passes the console's Bearer rule (`aud` names the console), but only on the routes
+     the embed SDK calls: conversation list, rename and delete, feedback, message history,
+     attachments, and the chat socket. Elsewhere it is refused (enforce) or logged by route
+     template (report). The list is route templates in console-backend; no lookup.
+   - ADR-0006's binding also matches on `aud` for a host token (the audiences other than the
+     console's). A token of `agent-console` without the marker (a user's session token)
+     binds to nothing, whatever its audiences.
+   - The mint fails closed: if the realm lacks the scope, Keycloak refuses the exchange and
+     the mint answers 502; an unmarked host token is never minted.
+   - A token minted before the marker carries the host id alone. It still binds by `aud`, but
+     the Bearer rule refuses it in enforce mode. Old host tokens (`azp=nannos-embedded`)
+     still match; the binding table is unchanged.
 
 6. **A subscription that could not run is not created on.** What a user starts themselves —
    create, subscribe, copy, resume, switch on — is refused with a 400 carrying the console
@@ -181,30 +187,24 @@ one standing consent.
   `cockpit-embed` ones. A minted `agent-console` token binds to no embedded agent
   (point 5), so it acts as a full console session of that user. Accepted: the cockpit
   BFF is a trusted server, and it reaches only the users who signed in through it.
-- A host token (`aud=[cockpit-embed, agent-console]`) is a full console Bearer for its user
-  on every route, not only the ones the embed SDK calls. Embed scoping narrows the
-  conversation list and the socket to the bound agent; other routes (scheduled jobs,
-  sub-agent edits, tool-approval settings, skills) are reachable with it. Unlike the
-  minted `agent-console` token above, this one is held by the host *page*, so it is
-  exposed to script injection on the host origin for its lifetime (the `agent-console`
-  access-token lifespan). Accepted for one Bearer rule with no route list to keep in step
-  with the embed SDK: it is no wider than the user's own console session, and before the
-  audience check any realm token of the user worked everywhere. A host that cannot keep
-  its page free of injected script should not embed. If this changes, the narrowing
-  belongs in a route check keyed on the minted shape (`azp` the console, one host
-  audience), not in a second audience rule.
+- A host token is held by the host *page*, so script injected on the host origin can use it
+  for its lifetime (the `agent-console` access-token lifespan), but only on the embed
+  routes and, through the binding, only with the bound agent. The route list must follow
+  the embed SDK: a new SDK call on another route fails for host tokens until it is listed.
+- A user who edits the console's sign-in request to ask for `nannos-embed-host` gets a
+  session token that is limited to the embed routes. That limits only that user's own
+  token, and the console's browser session does not use it as a Bearer.
 - A client that needs an audience other than the shared ones and its own id needs a
   change to the broker. A client's own id is mintable only while Keycloak maps it, and
   `agent-console` itself, into `agent-console` tokens: the exchange can only narrow `aud`,
   and Keycloak rejects the whole request if one requested audience is unavailable.
-- The binding's shape test relies on `agent-console` session tokens carrying more than one
-  other audience. A realm whose `agent-console` mappers add only the console and one other
-  client would bind its session tokens to that client.
 - Deleting a broker client removes its user links, so all its users must sign in again,
   also if it is registered again. Switching it off keeps them.
 - Keycloak: the broker callback is a redirect URI of `agent-console`; `email-client` gains
   the `agent-console` audience; `cockpit-embed` is a new service-only client whose audience
-  `agent-console` maps, provisioned once its secret exists.
+  `agent-console` maps, provisioned once its secret exists; the client scope
+  `nannos-embed-host` is optional on `agent-console`, and must exist before the broker
+  mints host tokens with it.
 - Every minted token costs a KMS decrypt and two Keycloak calls; clients cache minted tokens
   until shortly before expiry.
 - A group-default member who has never signed in is reached only by the console

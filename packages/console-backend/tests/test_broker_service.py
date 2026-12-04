@@ -223,7 +223,9 @@ class TestMint:
         minted = await broker.mint(pg_session, slack, "test-user-sub", "orchestrator", secret)
 
         assert (minted.access_token, minted.expires_in, minted.token_type) == ("minted", 7200, "Bearer")
-        tokens.get_exchanged_token_response.assert_awaited_once_with(pg_session, test_user_db.id, "orchestrator")
+        tokens.get_exchanged_token_response.assert_awaited_once_with(
+            pg_session, test_user_db.id, "orchestrator", scope=None
+        )
 
     @pytest.mark.asyncio
     async def test_an_audience_the_client_is_not_allowed_is_refused(self, broker, pg_session, test_user_db):
@@ -249,8 +251,12 @@ class TestMint:
             assert minted.access_token == "minted"
         # Its own id is minted together with the console's audience (one exchange, two
         # audiences); every other audience alone.
-        requested = [c.args[2] for c in tokens.get_exchanged_token_response.await_args_list]
-        assert requested == ["orchestrator", "agent-console", ["cockpit-embed", config.oidc.client_id]]
+        requested = [(c.args[2], c.kwargs.get("scope")) for c in tokens.get_exchanged_token_response.await_args_list]
+        assert requested == [
+            ("orchestrator", None),
+            ("agent-console", None),
+            (["cockpit-embed", config.oidc.client_id], "nannos-embed-host"),  # the host token, marked
+        ]
         with pytest.raises(BrokerRefusal) as exc:
             await broker.mint(pg_session, cockpit, "test-user-sub", "gatana", secret)
         assert exc.value.status_code == 403
@@ -313,8 +319,31 @@ class TestMint:
 
         assert exc.value.status_code == 502
         line = next(r.getMessage() for r in caplog.records if "Broker mint for client cockpit-embed" in r.getMessage())
-        assert str(["cockpit-embed", config.oidc.client_id]) in line
+        assert str(["cockpit-embed", config.oidc.client_id]) in line and "nannos-embed-host" in line
         assert "Requested audience not available: agent-console" in line
+
+    @pytest.mark.asyncio
+    async def test_a_host_mint_fails_closed_when_the_realm_lacks_the_marker_scope(
+        self, broker, tokens, pg_session, test_user_db
+    ):
+        """Keycloak answers invalid_scope (as checked on a live Keycloak 26.5). The mint is a 502
+        and is not retried without the scope: an unmarked host token is never minted."""
+        _, code = await _signed_in(
+            broker, pg_session, test_user_db, "cockpit-embed", "https://pr-7-riad.d.alloy.ch/nannos-auth-callback.html"
+        )
+        cockpit = await broker.resolve_client(pg_session, "cockpit-embed")
+        secret = (await broker.redeem(pg_session, cockpit, code)).binding_secret
+        request = httpx.Request("POST", "https://login.example/realms/nannos/protocol/openid-connect/token")
+        body = {"error": "invalid_scope", "error_description": "Invalid scopes: nannos-embed-host"}
+        refused = httpx.Response(400, json=body, request=request)
+        refusal = httpx.HTTPStatusError("400", request=request, response=refused)
+        tokens.get_exchanged_token_response.side_effect = refusal
+
+        with pytest.raises(BrokerRefusal) as exc:
+            await broker.mint(pg_session, cockpit, "test-user-sub", "cockpit-embed", secret)
+
+        assert exc.value.status_code == 502
+        assert tokens.get_exchanged_token_response.await_count == 1
 
     @pytest.mark.asyncio
     async def test_a_dead_token_is_marked_so_the_scheduler_and_console_see_it_too(

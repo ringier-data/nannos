@@ -22,6 +22,7 @@ from ringier_a2a_sdk.auth import JWTValidationError, JWTValidator
 from ringier_a2a_sdk.auth.jwt_validator import InvalidAudienceError, JWKSFetcher
 
 from ..config import config
+from .embed_host import host_token_allowed_on
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,27 @@ def report_foreign_audience(claims: dict, route: str | None) -> None:
     _log_once("for another audience accepted (report mode)", claims, route, logging.WARNING)
 
 
+def report_host_token_off_route(claims: dict, route: str | None) -> None:
+    _log_once("for an embedded host accepted outside the embed routes (report mode)", claims, route, logging.WARNING)
+
+
+def bearer_accepted(claims: dict, route: str | None) -> bool:
+    """The one Bearer rule, for REST and the socket alike: ``aud`` names the console, and a host
+    token (utils/embed_host) is on an embed route. In report mode a refusal is logged (route
+    template only) and the token accepted. Callers check ``is_access_token`` first."""
+    if not console_audience_accepted(claims):
+        if bearer_audience_mode() == "report":
+            report_foreign_audience(claims, route)
+            return True
+        return False
+    if not host_token_allowed_on(claims, route):
+        if bearer_audience_mode() == "report":
+            report_host_token_off_route(claims, route)
+            return True
+        return False
+    return True
+
+
 async def validate_console_bearer(token: str, *, route: str | None = None) -> dict:
     """Validate a Bearer token presented to this backend and return its claims.
 
@@ -141,13 +163,16 @@ async def validate_console_bearer(token: str, *, route: str | None = None) -> di
     payload = await get_jwt_validator(issuer=config.oidc.issuer).validate(token)
     if not is_access_token(payload):
         raise InvalidTokenTypeError(f"Not an access token (typ {payload.get('typ')!r})")
-    if console_audience_accepted(payload):
-        return payload
-    if bearer_audience_mode() == "report":
-        report_foreign_audience(payload, route)
+    if bearer_accepted(payload, route):
         return payload
     client = payload.get("azp") or payload.get("client_id")
+    if console_audience_accepted(payload):
+        raise EmbedHostRouteError(f"A token for an embedded host is not accepted on this route (client {client})")
     raise InvalidAudienceError(f"Token audience {_audiences(payload)} is not accepted here (client {client})")
+
+
+class EmbedHostRouteError(JWTValidationError):
+    """A host token (utils/embed_host) presented outside the embed routes."""
 
 
 class InvalidTokenTypeError(JWTValidationError):

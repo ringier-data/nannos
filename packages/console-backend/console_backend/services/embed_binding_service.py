@@ -50,6 +50,7 @@ from console_backend.models.sub_agent import (
 )
 from console_backend.models.user import User
 from console_backend.repositories.embed_binding_repository import EmbedBindingRepository
+from console_backend.utils.embed_host import is_embed_host_token
 from console_backend.services.well_known_agent import (
     WELL_KNOWN_INDEX_PATH,
     WellKnownAgentClient,
@@ -101,16 +102,15 @@ def candidate_client_ids(claims: dict[str, Any] | None) -> list[str]:
     Only console-backend can mint a token with its own ``azp`` and a chosen audience, so
     this is as strong as the ``azp`` match it extends.
 
-    What tells a minted host token from an ordinary token of console-backend's client is
-    the shape of ``aud``. The exchange downscopes ``aud`` to exactly the audiences the broker
-    asked for (Keycloak, "Standard token exchange": the ``audience`` parameter only filters).
-    For a host the broker asks for the host's id and the console's own, so the token passes
-    the console's audience rule: ``aud`` names the console and exactly one other client. A
-    user's own session token names the console and every audience its mappers add (the
-    gateway, the orchestrator, the runner, ...), so it binds to nothing. A token minted
-    before the console's audience was added carries the host id alone and binds as before.
-    This relies on the console client's session tokens carrying more than one other
-    audience, as its realm configuration provides.
+    A host token is recognised by its ``nannos-embed-host`` scope (utils/embed_host), never by
+    the shape of ``aud``: the broker requests that scope with the host's id and the console's
+    own audience, and only the broker can obtain it. Its candidates are the ``aud`` entries
+    other than the console's own. A token of console-backend's client that names the console
+    but carries no marker (a user's own session token) binds to nothing.
+
+    A token minted before the marker carries the host id alone and not the console's
+    audience. It still binds by ``aud`` so that a host widget keeps its scoping while report
+    mode accepts such a token (it is refused in enforce mode), until those tokens expire.
     """
     if not claims:
         return []
@@ -122,14 +122,17 @@ def candidate_client_ids(claims: dict[str, Any] | None) -> list[str]:
         return [azp]
     aud = claims.get("aud")
     entries = [aud] if isinstance(aud, str) else list(aud or [])
-    if broker_client_id in entries:
-        others = {
-            e for e in entries if isinstance(e, str) and e and e != broker_client_id and e not in _NON_HOST_AUDIENCES
-        }
-        return list(others) if len(others) == 1 else []
+    if broker_client_id in entries and not is_embed_host_token(claims):
+        return []
     candidates: list[str] = []
     for entry in entries:
-        if isinstance(entry, str) and entry and entry not in _NON_HOST_AUDIENCES and entry not in candidates:
+        if (
+            isinstance(entry, str)
+            and entry
+            and entry != broker_client_id
+            and entry not in _NON_HOST_AUDIENCES
+            and entry not in candidates
+        ):
             candidates.append(entry)
     return candidates
 

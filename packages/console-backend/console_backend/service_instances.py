@@ -386,7 +386,8 @@ async def initialize_services(app: "FastAPI") -> None:
 
     _audience_log = logger.warning if bearer_audience_mode() == "report" else logger.info
     _audience_log(
-        "Bearer audience: mode=%s%s; accepted audience %r",
+        "Bearer audience: mode=%s%s; accepted audience %r; host tokens (scope nannos-embed-host) on the "
+        "embed routes only",
         bearer_audience_mode().upper(),
         " (tokens for other audiences are ACCEPTED and only logged)" if bearer_audience_mode() == "report" else "",
         config.oidc.client_id,

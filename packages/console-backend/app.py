@@ -1694,13 +1694,8 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
 
     from console_backend.services.user_service import EmailOwnedByAnotherUser
     from console_backend.dependencies import is_own_client_credentials
-    from console_backend.utils.jwt_validators import (
-        bearer_audience_mode,
-        console_audience_accepted,
-        get_jwt_validator,
-        is_access_token,
-        report_foreign_audience,
-    )
+    from console_backend.utils.embed_host import SOCKET_ROUTE
+    from console_backend.utils.jwt_validators import bearer_accepted, get_jwt_validator, is_access_token
 
     validator = get_jwt_validator(issuer=config.oidc.issuer)
     try:
@@ -1736,19 +1731,16 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
                 await db.rollback()
                 match = None
 
-        # The token must be meant for this backend, exactly as on the REST Bearer paths
-        # (validate_console_bearer): its audience names the console. A binding grants nothing
-        # here. Decided before any user row is written.
-        if not console_audience_accepted(claims):
-            if bearer_audience_mode() == "report":
-                report_foreign_audience(claims, "socket.io")
-            else:
-                logger.warning(
-                    "Socket token auth rejected: audience %s not accepted (client %s)",
-                    claims.get("aud"),
-                    claims.get("azp"),
-                )
-                return None
+        # The same Bearer rule as on REST (validate_console_bearer): the audience names the
+        # console, and a host token is on an embed route (the socket is one). A binding grants
+        # nothing here. Decided before any user row is written.
+        if not bearer_accepted(claims, SOCKET_ROUTE):
+            logger.warning(
+                "Socket token auth rejected: audience %s not accepted (client %s)",
+                claims.get("aud"),
+                claims.get("azp"),
+            )
+            return None
 
         user = await sio.app_instance.state.user_service.get_user_by_sub(db, sub)  # type: ignore[attr-defined]
         if not user:
