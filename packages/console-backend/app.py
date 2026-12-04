@@ -535,7 +535,13 @@ async def _handle_list_tools() -> list:
             return all_tools
 
         token = auth_header.split(" ", 1)[1]
-        from console_backend.utils.jwt_validators import validate_console_bearer
+        from console_backend.config import config as app_config
+        from console_backend.utils.jwt_validators import get_jwt_validator, matches_extra_pair, validate_console_bearer
+
+        # A trusted gateway's own token may call only the allowed operations: list just those.
+        claims = await get_jwt_validator(issuer=app_config.oidc.issuer).validate(token)
+        if matches_extra_pair(claims):
+            return [t for t in all_tools if app_config.oidc.extra_audience_allows(t.name)]
 
         # The same rule as every Bearer path (an MCP listing): a token refused there shows
         # nothing here beyond what any caller sees.
@@ -1693,7 +1699,7 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
     from ringier_a2a_sdk.auth.jwt_validator import JWTValidationError
 
     from console_backend.services.user_service import EmailOwnedByAnotherUser
-    from console_backend.dependencies import token_is_service_account
+    from console_backend.dependencies import is_own_client_credentials
     from console_backend.utils.jwt_validators import (
         bearer_audience_mode,
         console_audience_accepted,
@@ -1762,11 +1768,15 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
                     last_name=claims.get("family_name", ""),
                     company_name=claims.get("company_name"),
                     email_verified=None
-                    if token_is_service_account(claims)
+                    if is_own_client_credentials(claims, claims.get("azp") or claims.get("client_id"))
                     else claims.get("email_verified") is True,
                 )
             except EmailOwnedByAnotherUser:
-                logger.warning("Socket token auth rejected: its e-mail belongs to another user (sub %s)", sub)
+                logger.warning(
+                    "Socket token auth rejected: its e-mail belongs to another user (sub %s); "
+                    "a console browser sign-in links the account",
+                    sub,
+                )
                 return None
             # upsert_user only executes the INSERT; without an explicit commit the
             # session close rolls it back and the StoredSession created below would

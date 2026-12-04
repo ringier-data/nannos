@@ -403,6 +403,15 @@ async def initialize_services(app: "FastAPI") -> None:
         sorted(config.oidc.bearer_extra_audience_operations),
     )
 
+    mcp_operations = {
+        getattr(r, "operation_id", None) or getattr(r, "name", None)
+        for r in app.routes
+        if "MCP" in (getattr(r, "tags", None) or [])
+    }
+    unknown = sorted(set(config.oidc.bearer_extra_audience_operations) - mcp_operations - {"*"})
+    if unknown:
+        logger.warning("OIDC_BEARER_EXTRA_AUDIENCE_OPERATIONS names no MCP operation for %s; ignored", unknown)
+
     app.state.scheduler_engine = SchedulerEngine(
         repo=app.state.scheduled_job_repository,
         delivery_channel_repo=app.state.delivery_channel_repository,

@@ -45,5 +45,10 @@ class ConsoleTokens:
         if task is None:
             task = asyncio.ensure_future(provider.get(self._audience))
             self._inflight[user_token] = task
-            task.add_done_callback(lambda _t, key=user_token: self._inflight.pop(key, None))
+            task.add_done_callback(lambda t, key=user_token: self._done(key, t))
         return await asyncio.shield(task)
+
+    def _done(self, user_token: str, task: asyncio.Future[str]) -> None:
+        self._inflight.pop(user_token, None)
+        if not task.cancelled():
+            task.exception()  # retrieved: every waiter may have timed out before it failed

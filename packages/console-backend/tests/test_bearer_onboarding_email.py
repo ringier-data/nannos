@@ -105,3 +105,30 @@ async def test_the_bearer_path_answers_403_on_a_claimed_e_mail(pg_session):
         await require_auth_or_bearer_token(request, pg_session)
     assert exc.value.status_code == 403
     assert service.upsert_user.await_args.kwargs["email_verified"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_soft_deleted_namesake_does_not_block_a_new_bearer_user(pg_session, user_service):
+    await _create_oidc_user(pg_session, "gone-1", "old-sub", "reused@example.test")
+    await pg_session.execute(text("UPDATE users SET deleted_at = NOW() WHERE id = 'gone-1'"))
+    await pg_session.commit()
+    user = await _onboard(user_service, pg_session, "new-sub", "reused@example.test", verified=True)
+    assert user.id != "gone-1"
+    assert await _sub_of(pg_session, "gone-1") == "old-sub"
+
+
+@pytest.mark.asyncio
+async def test_a_person_named_like_a_service_account_is_still_a_person(pg_session):
+    """The exemption needs a real client-credentials token, not just the username prefix."""
+    request = MagicMock()
+    request.state = SimpleNamespace(user=None)
+    request.headers = {"Authorization": "Bearer t"}
+    request.scope = {}
+    claims = {"sub": "p", "azp": "nannos-cli", "sid": "s", "preferred_username": "service-account-ci", "aud": "agent-console"}
+    service = MagicMock()
+    service.get_user_by_sub = AsyncMock(return_value=None)
+    service.upsert_user = AsyncMock(return_value=SimpleNamespace(id="p-row"))
+    request.app.state.user_service = service
+    with patch("console_backend.dependencies.validate_console_bearer", AsyncMock(return_value=claims)):
+        await require_auth_or_bearer_token(request, pg_session)
+    assert service.upsert_user.await_args.kwargs["email_verified"] is False

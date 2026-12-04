@@ -53,8 +53,10 @@ class OidcConfig(BaseModel):
     bearer_extra_audience_operations: list[str] = Field(
         default_factory=lambda: [
             o.strip()
-            for o in os.getenv(
-                "OIDC_BEARER_EXTRA_AUDIENCE_OPERATIONS", ",".join(DEFAULT_EXTRA_AUDIENCE_OPERATIONS)
+            # A blank value means unset (the read-only default), like an absent one.
+            for o in (
+                os.getenv("OIDC_BEARER_EXTRA_AUDIENCE_OPERATIONS", "").strip()
+                or ",".join(DEFAULT_EXTRA_AUDIENCE_OPERATIONS)
             ).split(",")
             if o.strip()
         ]

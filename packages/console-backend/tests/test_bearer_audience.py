@@ -202,3 +202,44 @@ def test_every_default_operation_is_a_read_only_mcp_route():
         assert operation in mcp, operation
         # console_search_skills is a POST search (a read with a body); every other one is a GET.
         assert mcp[operation] == {"GET"} or operation == "console_search_skills", operation
+
+
+@pytest.mark.parametrize("raw", ["", "  "])
+def test_a_blank_operation_list_means_the_read_only_default(monkeypatch, raw):
+    from console_backend.config import DEFAULT_EXTRA_AUDIENCE_OPERATIONS, OidcConfig
+
+    monkeypatch.setenv("OIDC_BEARER_EXTRA_AUDIENCE_OPERATIONS", raw)
+    assert OidcConfig().bearer_extra_audience_operations == list(DEFAULT_EXTRA_AUDIENCE_OPERATIONS)
+
+
+@pytest.mark.asyncio
+async def test_report_mode_names_the_operation_a_pair_may_not_call(monkeypatch, caplog):
+    monkeypatch.setattr(config.oidc, "bearer_audience_mode", "report")
+    monkeypatch.setattr(config.oidc, "bearer_extra_audiences", ["gatana"])
+    monkeypatch.setattr(jwt_validators, "_last_logged", {})
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator({"sub": "u", "azp": "gatana", "aud": ["gatana"]})):
+        await validate_console_bearer("t", route="/api/v1/scheduler/jobs", mcp_operation="scheduler_create_job")
+    assert any(
+        "outside its allowed operations" in r.getMessage() and "operation=scheduler_create_job" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_tool_list_for_a_gateways_own_token_shows_only_allowed_operations(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import PropertyMock
+
+    import app as app_module
+
+    monkeypatch.setattr(config.oidc, "bearer_extra_audiences", ["gatana"])
+    request = SimpleNamespace(headers={"authorization": "Bearer t"})
+    context = SimpleNamespace(request=request)
+    with (
+        patch.object(type(app_module.mcp.server), "request_context", new_callable=PropertyMock, return_value=context),
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator({"sub": "u", "azp": "gatana", "aud": ["gatana"]})),
+    ):
+        tools = await app_module._handle_list_tools()
+    names = {t.name for t in tools}
+    assert names and names <= set(config.oidc.bearer_extra_audience_operations)
+    assert "scheduler_create_job" not in names

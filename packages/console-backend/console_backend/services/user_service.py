@@ -795,6 +795,10 @@ class UserService:
         results = await db.execute(check_query, {"email": email, "sub": sub})
         rows = results.mappings().all()
         row = self._pick_existing_row(rows, sub=sub, email=email)
+        if row is not None and row["sub"] != sub and email_verified is not None and row["deleted_at"] is not None:
+            # A Bearer sign-in never resurrects a soft-deleted namesake: the address is free
+            # (the unique index is partial), so this subject gets a fresh row.
+            row = None
         if row is not None and row["sub"] != sub and email_verified is not None:
             # A Bearer sign-in matched another row by e-mail only. Adopting it re-keys that
             # row to this subject, which is the SCIM first-login reconciliation, and only that:

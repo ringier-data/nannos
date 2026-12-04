@@ -152,7 +152,7 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
                         # by it; a client-credentials token (it needs the client's secret)
                         # keeps the previous matching.
                         email_verified=None
-                        if token_is_service_account(payload)
+                        if is_own_client_credentials(payload, payload.get("azp") or payload.get("client_id"))
                         else payload.get("email_verified") is True,
                     )
                 except EmailOwnedByAnotherUser:
@@ -161,7 +161,10 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
                     logger.warning("Bearer sign-in refused: its e-mail belongs to another user (sub %s)", sub)
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
-                        detail="This account's e-mail belongs to another user; ask an administrator",
+                        detail=(
+                            "This sign-in's e-mail belongs to an existing Nannos user. Sign in to the "
+                            "Nannos console once in a browser to link this account."
+                        ),
                     )
 
             logger.info("Bearer token validated for user %s", user.id)
