@@ -2,6 +2,11 @@
 
 Used to verify an inbound-call registration (``VOICE_INBOUND_TWILIO_CHECK``): without it,
 whoever holds the voice-agent's credentials could register a made-up CallSid for any user.
+
+It assumes the voice-agent's Keycloak and Twilio secrets are not both compromised: a holder
+of both could list live calls and claim a real call's one mint before the voice-agent does
+(that same Twilio key could already redirect the call). Give the voice-agent a Twilio key
+that needs no call listing where possible.
 """
 
 from __future__ import annotations
@@ -30,10 +35,28 @@ class TwilioCall:
 
 
 def _credentials() -> tuple[str, str, str] | None:
+    """The account and ONE key pair: the voice key pair if complete, else the Verify pair.
+
+    Chosen as a unit, so a half-set pair is never completed with the other pair's secret.
+    """
     account = os.getenv("TWILIO_ACCOUNT_SID", "")
-    key = os.getenv("TWILIO_API_KEY", "") or os.getenv("TWILIO_VERIFY_API_KEY", "")
-    secret = os.getenv("TWILIO_API_SECRET", "") or os.getenv("TWILIO_VERIFY_API_SECRET", "")
-    return (account, key, secret) if account and key and secret else None
+    for key_var, secret_var in (("TWILIO_API_KEY", "TWILIO_API_SECRET"), ("TWILIO_VERIFY_API_KEY", "TWILIO_VERIFY_API_SECRET")):
+        key, secret = os.getenv(key_var, ""), os.getenv(secret_var, "")
+        if account and key and secret:
+            return account, key, secret
+    return None
+
+
+def _api_host() -> str:
+    """Twilio's API host for the region that processes the calls: API keys are region-scoped,
+    so a key from IE1 is refused by the default US1 host. ``TWILIO_REGION`` / ``TWILIO_EDGE``
+    as the voice-agent uses them (e.g. ie1 / dublin → api.dublin.ie1.twilio.com)."""
+    region, edge = os.getenv("TWILIO_REGION", ""), os.getenv("TWILIO_EDGE", "")
+    if region and edge:
+        return f"api.{edge}.{region}.twilio.com"
+    if region:
+        return f"api.{region}.twilio.com"
+    return "api.twilio.com"
 
 
 async def fetch_call(call_sid: str) -> TwilioCall | None:
@@ -44,7 +67,7 @@ async def fetch_call(call_sid: str) -> TwilioCall | None:
         logger.error("Twilio call check is on but Twilio credentials are not configured")
         return None
     account, key, secret = creds
-    url = f"https://api.twilio.com/2010-04-01/Accounts/{account}/Calls/{call_sid}.json"
+    url = f"https://{_api_host()}/2010-04-01/Accounts/{account}/Calls/{call_sid}.json"
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.get(url, auth=(key, secret))

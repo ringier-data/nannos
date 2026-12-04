@@ -243,37 +243,44 @@ async def get_user_mcp_token(
     An inbound call has no user JWT to exchange: the voice-agent resolves the caller to a
     user_id (by phone number) and registers the call (``POST /calls``) right before asking.
     Each registered call allows one mint, within ``VOICE_INBOUND_CALL_MINT_WINDOW_SECONDS``
-    of its registration; otherwise 403, without saying which check failed. The mint is audited.
+    of its registration; otherwise 403, without saying which check failed. The mint is claimed
+    first (so an unregistered call is a 403 whatever the user's consent), and its outcome is
+    audited once known: ``issued`` only when the token is in hand.
 
     Returns 404 when the user has no usable stored offline token (no consent yet, or expired).
     """
-    token_service = _get_scheduler_token_service(request)
-    if not await token_service.has_consent(db, user_id):
-        raise HTTPException(status_code=404, detail="No offline token stored for user")
+    calls = _get_voice_inbound_calls(request)
     audience = config.mcp_gateway.client_id
-    claimed = await _get_voice_inbound_calls(request).claim_mint(
-        db,
-        service,
-        call_sid,
-        user_id,
-        window_seconds=config.voice_agent.inbound_call_mint_window_seconds,
-        audience=audience,
+    claimed = await calls.claim_mint(
+        db, call_sid, user_id, window_seconds=config.voice_agent.inbound_call_mint_window_seconds
     )
     if not claimed:
         logger.warning("Gateway token refused: call %s allows no mint for user %s", call_sid, user_id)
         raise HTTPException(status_code=403, detail="No mintable call for this user")
+
+    async def _record(outcome: str) -> None:
+        await calls.record_mint(db, service, call_sid, user_id, audience=audience, outcome=outcome)
+
+    token_service = _get_scheduler_token_service(request)
+    if not await token_service.has_consent(db, user_id):
+        await _record("no_consent")
+        raise HTTPException(status_code=404, detail="No offline token stored for user")
     try:
         gatana_token = await token_service.get_exchanged_token(db, user_id, audience=audience)
     except OfflineTokenExpiredError as exc:
         # Keycloak refused the stored token: count it as absent from now on.
         await token_service.mark_expired(db, user_id, exc.stored_at)
+        await _record("offline_token_expired")
         raise HTTPException(status_code=404, detail="No offline token stored for user")
     except NoOfflineTokenError:
+        await _record("no_consent")
         raise HTTPException(status_code=404, detail="No offline token stored for user")
     except Exception as exc:
         status_code = getattr(getattr(exc, "response", None), "status_code", None)
         logger.error("Failed to mint MCP gateway token for user %s: %s %s", user_id, type(exc).__name__, status_code or "")
+        await _record("exchange_failed")
         raise HTTPException(status_code=502, detail="Failed to obtain MCP gateway token")
+    await _record("issued")
     return {"access_token": gatana_token}
 
 

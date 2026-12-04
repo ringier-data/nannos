@@ -42,12 +42,18 @@ def _repo() -> tuple[VoiceInboundCallRepository, AsyncMock]:
 async def test_a_registered_call_mints_once_for_its_user_and_both_steps_are_audited(pg_session):
     repo, audit = _repo()
     await repo.register(pg_session, ACTOR, SID, "user-a")
-    assert not await repo.claim_mint(pg_session, ACTOR, SID, "user-b", window_seconds=60, audience="gw")
-    assert await repo.claim_mint(pg_session, ACTOR, SID, "user-a", window_seconds=60, audience="gw")
-    assert not await repo.claim_mint(pg_session, ACTOR, SID, "user-a", window_seconds=60, audience="gw")
+    assert not await repo.claim_mint(pg_session, SID, "user-b", window_seconds=60)
+    assert await repo.claim_mint(pg_session, SID, "user-a", window_seconds=60)
+    assert not await repo.claim_mint(pg_session, SID, "user-a", window_seconds=60)
+    await repo.record_mint(pg_session, ACTOR, SID, "user-a", audience="gw", outcome="issued")
     actions = [c.kwargs["action"] for c in audit.await_args_list]
     assert actions == [AuditAction.CREATE, AuditAction.ISSUE_TOKEN]
-    assert audit.await_args_list[1].kwargs["changes"]["after"] == {"call_sid": SID, "user_id": "user-a", "audience": "gw"}
+    assert audit.await_args_list[1].kwargs["changes"]["after"] == {
+        "call_sid": SID,
+        "user_id": "user-a",
+        "audience": "gw",
+        "outcome": "issued",
+    }
 
 
 @pytest.mark.asyncio
@@ -57,20 +63,20 @@ async def test_registering_again_is_idempotent_but_another_user_is_refused(pg_se
     await repo.register(pg_session, ACTOR, SID, "user-a")
     with pytest.raises(CallOwnedByAnotherUser):
         await repo.register(pg_session, ACTOR, SID, "user-b")
-    assert await repo.claim_mint(pg_session, ACTOR, SID, "user-a", window_seconds=60, audience="gw")
+    assert await repo.claim_mint(pg_session, SID, "user-a", window_seconds=60)
 
 
 @pytest.mark.asyncio
 async def test_an_unknown_call_or_one_outside_the_window_mints_nothing(pg_session):
     repo, _ = _repo()
-    assert not await repo.claim_mint(pg_session, ACTOR, "CAunknown00000000", "user-a", window_seconds=60, audience="gw")
+    assert not await repo.claim_mint(pg_session, "CAunknown00000000", "user-a", window_seconds=60)
     await repo.register(pg_session, ACTOR, SID, "user-a")
     await pg_session.execute(
         text("UPDATE voice_inbound_calls SET created_at = NOW() - INTERVAL '10 minutes' WHERE call_sid = :sid"),
         {"sid": SID},
     )
     await pg_session.commit()
-    assert not await repo.claim_mint(pg_session, ACTOR, SID, "user-a", window_seconds=120, audience="gw")
+    assert not await repo.claim_mint(pg_session, SID, "user-a", window_seconds=120)
 
 
 @pytest.mark.asyncio
@@ -102,7 +108,7 @@ def _request(*, claim: bool = True, consent: bool = True, exchange=None, caller_
     )
     state = SimpleNamespace(
         voice_inbound_call_repository=SimpleNamespace(
-            claim_mint=AsyncMock(return_value=claim), register=AsyncMock()
+            claim_mint=AsyncMock(return_value=claim), register=AsyncMock(), record_mint=AsyncMock()
         ),
         scheduler_token_service=tokens,
         user_service=SimpleNamespace(
@@ -123,20 +129,34 @@ async def test_no_token_without_a_mintable_call():
     req.app.state.scheduler_token_service.get_exchanged_token.assert_not_awaited()
 
 
+def _outcome(req) -> str:
+    return req.app.state.voice_inbound_call_repository.record_mint.await_args.kwargs["outcome"]
+
+
 @pytest.mark.asyncio
-async def test_a_mintable_call_gets_its_token():
+async def test_a_mintable_call_gets_its_token_and_the_issue_is_audited_after_the_exchange():
     req = _request()
     body = await router.get_user_mcp_token("user-a", req, _db(), call_sid=SID, service=ACTOR)
     assert body == {"access_token": "gw-token"}
+    assert _outcome(req) == "issued"
 
 
 @pytest.mark.asyncio
-async def test_no_consent_is_a_404_and_uses_no_mint():
+async def test_an_unregistered_call_is_a_403_whatever_the_consent():
+    req = _request(claim=False, consent=False)
+    with pytest.raises(HTTPException) as exc:
+        await router.get_user_mcp_token("user-a", req, _db(), call_sid=SID, service=ACTOR)
+    assert exc.value.status_code == 403
+    req.app.state.scheduler_token_service.has_consent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_no_consent_is_a_404_recorded_as_not_issued():
     req = _request(consent=False)
     with pytest.raises(HTTPException) as exc:
         await router.get_user_mcp_token("user-a", req, _db(), call_sid=SID, service=ACTOR)
     assert exc.value.status_code == 404
-    req.app.state.voice_inbound_call_repository.claim_mint.assert_not_awaited()
+    assert _outcome(req) == "no_consent"
 
 
 @pytest.mark.asyncio
@@ -147,6 +167,16 @@ async def test_a_dead_offline_token_is_marked_expired_and_answers_404():
         await router.get_user_mcp_token("user-a", req, _db(), call_sid=SID, service=ACTOR)
     assert exc.value.status_code == 404
     req.app.state.scheduler_token_service.mark_expired.assert_awaited_once()
+    assert _outcome(req) == "offline_token_expired"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_exchange_is_a_502_recorded_as_failed_not_issued():
+    req = _request(exchange=AsyncMock(side_effect=RuntimeError("keycloak down")))
+    with pytest.raises(HTTPException) as exc:
+        await router.get_user_mcp_token("user-a", req, _db(), call_sid=SID, service=ACTOR)
+    assert exc.value.status_code == 502
+    assert _outcome(req) == "exchange_failed"
 
 
 @pytest.mark.asyncio
@@ -197,3 +227,30 @@ async def test_with_the_twilio_check_anything_else_is_refused(monkeypatch, call,
 def test_the_call_sid_shape_is_bounded():
     with pytest.raises(ValueError):
         router.InboundCallRegistration(call_sid="CA/../x", user_id="user-a")
+
+
+# ── The Twilio host and key pair ──────────────────────────────────────────────
+
+
+def test_the_twilio_host_follows_the_region_that_processes_the_calls(monkeypatch):
+    from console_backend.services import twilio_call_check as tcc
+
+    monkeypatch.delenv("TWILIO_REGION", raising=False)
+    monkeypatch.delenv("TWILIO_EDGE", raising=False)
+    assert tcc._api_host() == "api.twilio.com"
+    monkeypatch.setenv("TWILIO_REGION", "ie1")
+    monkeypatch.setenv("TWILIO_EDGE", "dublin")
+    assert tcc._api_host() == "api.dublin.ie1.twilio.com"
+
+
+def test_the_key_pair_is_chosen_as_a_unit(monkeypatch):
+    from console_backend.services import twilio_call_check as tcc
+
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC1")
+    monkeypatch.setenv("TWILIO_API_KEY", "SKvoice")
+    monkeypatch.delenv("TWILIO_API_SECRET", raising=False)
+    monkeypatch.setenv("TWILIO_VERIFY_API_KEY", "SKverify")
+    monkeypatch.setenv("TWILIO_VERIFY_API_SECRET", "verify-secret")
+    assert tcc._credentials() == ("AC1", "SKverify", "verify-secret")
+    monkeypatch.setenv("TWILIO_API_SECRET", "voice-secret")
+    assert tcc._credentials() == ("AC1", "SKvoice", "voice-secret")
