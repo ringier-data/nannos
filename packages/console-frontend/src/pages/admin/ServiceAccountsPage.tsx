@@ -1,0 +1,537 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Bot, Check, Copy, KeyRound, Plus, RotateCw, Shield, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  createServiceAccountMutation,
+  deleteResourceGrantMutation,
+  deleteServiceAccountMutation,
+  listResourceGrantsOptions,
+  listResourceGrantsQueryKey,
+  listServiceAccountsOptions,
+  listServiceAccountsQueryKey,
+  putResourceGrantMutation,
+  rotateServiceAccountSecretMutation,
+  updateServiceAccountMutation,
+} from '@/api/generated/@tanstack/react-query.gen';
+import type {
+  GrantRole,
+  ResourceType,
+  ServiceAccount,
+  ServiceAccountSecret,
+} from '@/api/generated/types.gen';
+import { getErrorMessage } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Switch } from '@/components/ui/switch';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { TableRowsSkeleton } from '@/components/skeletons';
+import { TableEmptyRow } from '@/components/EmptyState';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
+
+const RESOURCE_TYPES: { value: ResourceType; label: string }[] = [
+  { value: 'mcp_server', label: 'MCP server' },
+  { value: 'sub_agent', label: 'Sub-agent' },
+];
+const ROLES: GrantRole[] = ['viewer', 'maintainer', 'owner'];
+
+const formatDate = (value: string | null | undefined) =>
+  value
+    ? new Date(value).toLocaleString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '—';
+
+/** Shows a client secret once, after create or rotate. Nothing else keeps it. */
+function SecretDialog({ secret, onClose }: { secret: ServiceAccountSecret | null; onClose: () => void }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const copy = async (label: string, value: string) => {
+    await navigator.clipboard.writeText(value);
+    setCopied(label);
+    setTimeout(() => setCopied(null), 2000);
+  };
+  const row = (label: string, value: string) => (
+    <div className="space-y-1.5">
+      <Label>{label}</Label>
+      <div className="flex items-center gap-2">
+        <code className="flex-1 text-sm bg-muted p-2.5 rounded-md break-all select-all">{value}</code>
+        <Button variant="outline" size="icon" onClick={() => copy(label, value)} aria-label={`Copy ${label}`}>
+          {copied === label ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+        </Button>
+      </div>
+    </div>
+  );
+  return (
+    <Dialog open={!!secret} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <KeyRound className="h-5 w-5" />
+            Client credentials
+          </DialogTitle>
+          <DialogDescription>
+            Copy the secret now: it is not shown again. Store it where the caller reads it (a CI secret, a vault).
+          </DialogDescription>
+        </DialogHeader>
+        {secret && (
+          <div className="space-y-4 py-2">
+            {row('Client ID', secret.client_id)}
+            {row('Client secret', secret.client_secret)}
+            {row('Token URL', secret.token_url)}
+            <p className="text-xs text-muted-foreground">
+              The caller requests a token with the client-credentials grant and sends it as{' '}
+              <code>Authorization: Bearer …</code>.
+            </p>
+          </div>
+        )}
+        <DialogFooter>
+          <Button onClick={onClose}>Done</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** The resource grants of one service account. */
+function GrantsDialog({ account, onClose }: { account: ServiceAccount | null; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [resourceType, setResourceType] = useState<ResourceType>('mcp_server');
+  const [resourceId, setResourceId] = useState('');
+  const [role, setRole] = useState<GrantRole>('maintainer');
+  const query = {
+    principal_type: 'service_account' as const,
+    principal_id: account ? String(account.id) : '',
+  };
+  const { data, isLoading } = useQuery({
+    ...listResourceGrantsOptions({ query }),
+    enabled: !!account,
+  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: listResourceGrantsQueryKey({ query }) });
+  const put = useMutation({
+    ...putResourceGrantMutation(),
+    onSuccess: () => {
+      setResourceId('');
+      void refresh();
+    },
+    onError: (error) => toast.error(getErrorMessage(error)),
+  });
+  const remove = useMutation({
+    ...deleteResourceGrantMutation(),
+    onSuccess: () => void refresh(),
+    onError: (error) => toast.error(getErrorMessage(error)),
+  });
+  const grants = data?.grants ?? [];
+  return (
+    <Dialog open={!!account} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Grants of {account?.name}</DialogTitle>
+          <DialogDescription>
+            What this account may manage. Viewer reads; maintainer and owner change. Use <code>*</code> for every
+            resource of a type.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="border rounded-lg">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Resource</TableHead>
+                <TableHead>Role</TableHead>
+                <TableHead className="w-12"></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRowsSkeleton columns={3} />
+              ) : grants.length === 0 ? (
+                <TableEmptyRow colSpan={3} title="No grants yet" />
+              ) : (
+                grants.map((grant) => (
+                  <TableRow key={grant.id}>
+                    <TableCell>
+                      <span className="text-muted-foreground">
+                        {RESOURCE_TYPES.find((t) => t.value === grant.resource_type)?.label}
+                      </span>{' '}
+                      <code className="text-xs">{grant.resource_id}</code>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="secondary">{grant.role}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-destructive hover:text-destructive"
+                        aria-label="Remove grant"
+                        onClick={() => remove.mutate({ path: { grant_id: grant.id } })}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </div>
+        <div className="flex items-end gap-2">
+          <div className="space-y-1.5">
+            <Label>Type</Label>
+            <Select value={resourceType} onValueChange={(v) => setResourceType(v as ResourceType)}>
+              <SelectTrigger className="w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {RESOURCE_TYPES.map((t) => (
+                  <SelectItem key={t.value} value={t.value}>
+                    {t.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex-1 space-y-1.5">
+            <Label htmlFor="grant-resource">Resource</Label>
+            <Input
+              id="grant-resource"
+              placeholder={resourceType === 'mcp_server' ? 'server name, or *' : 'sub-agent id, or *'}
+              value={resourceId}
+              onChange={(e) => setResourceId(e.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Role</Label>
+            <Select value={role} onValueChange={(v) => setRole(v as GrantRole)}>
+              <SelectTrigger className="w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ROLES.map((r) => (
+                  <SelectItem key={r} value={r}>
+                    {r}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button
+            disabled={!account || !resourceId.trim() || put.isPending}
+            onClick={() =>
+              account &&
+              put.mutate({
+                body: {
+                  principal_type: 'service_account',
+                  principal_id: String(account.id),
+                  resource_type: resourceType,
+                  resource_id: resourceId.trim(),
+                  role,
+                },
+              })
+            }
+          >
+            Grant
+          </Button>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Close
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ServiceAccountsPage() {
+  const queryClient = useQueryClient();
+  const [createOpen, setCreateOpen] = useState(false);
+  const [slug, setSlug] = useState('');
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [isAdministrator, setIsAdministrator] = useState(false);
+  const [secret, setSecret] = useState<ServiceAccountSecret | null>(null);
+  const [grantsFor, setGrantsFor] = useState<ServiceAccount | null>(null);
+  const [confirm, setConfirm] = useState<{ kind: 'rotate' | 'delete'; account: ServiceAccount } | null>(null);
+
+  const { data, isLoading } = useQuery(listServiceAccountsOptions());
+  const refresh = () => queryClient.invalidateQueries({ queryKey: listServiceAccountsQueryKey() });
+
+  const resetForm = () => {
+    setSlug('');
+    setName('');
+    setDescription('');
+    setIsAdministrator(false);
+  };
+
+  const createMutation = useMutation({
+    ...createServiceAccountMutation(),
+    onSuccess: (created) => {
+      setSecret(created);
+      setCreateOpen(false);
+      resetForm();
+      void refresh();
+    },
+    onError: (error) => toast.error(getErrorMessage(error)),
+  });
+  const rotateMutation = useMutation({
+    ...rotateServiceAccountSecretMutation(),
+    onSuccess: (rotated) => {
+      setSecret(rotated);
+      setConfirm(null);
+      void refresh();
+    },
+    onError: (error) => toast.error(getErrorMessage(error)),
+  });
+  const updateMutation = useMutation({
+    ...updateServiceAccountMutation(),
+    onSuccess: () => void refresh(),
+    onError: (error) => toast.error(getErrorMessage(error)),
+  });
+  const deleteMutation = useMutation({
+    ...deleteServiceAccountMutation(),
+    onSuccess: () => {
+      setConfirm(null);
+      void refresh();
+      toast.success('Service account deleted');
+    },
+    onError: (error) => toast.error(getErrorMessage(error)),
+  });
+
+  const create = async () => {
+    if (!slug.trim() || !name.trim()) return;
+    try {
+      await createMutation.mutateAsync({
+        body: {
+          slug: slug.trim(),
+          name: name.trim(),
+          description: description.trim() || undefined,
+          is_administrator: isAdministrator,
+        },
+      });
+    } catch {
+      // createMutation's onError has already shown the error.
+    }
+  };
+
+  const accounts = data?.service_accounts ?? [];
+
+  return (
+    <div className="space-y-6 p-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Service Accounts</h1>
+          <p className="text-muted-foreground">
+            Machine identities for CLIs, CI and integrations. Each one can do only what its grants allow.
+          </p>
+        </div>
+        <Button onClick={() => setCreateOpen(true)}>
+          <Plus className="h-4 w-4 mr-2" />
+          Create service account
+        </Button>
+      </div>
+
+      <div className="border rounded-lg">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Client ID</TableHead>
+              <TableHead>Access</TableHead>
+              <TableHead>Last used</TableHead>
+              <TableHead>Secret rotated</TableHead>
+              <TableHead>Enabled</TableHead>
+              <TableHead className="w-36"></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {isLoading ? (
+              <TableRowsSkeleton columns={7} />
+            ) : accounts.length === 0 ? (
+              <TableEmptyRow colSpan={7} title="No service accounts yet" />
+            ) : (
+              accounts.map((account) => (
+                <TableRow key={account.id}>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <Bot className="h-4 w-4 text-muted-foreground" />
+                      <span className="font-medium">{account.name}</span>
+                    </div>
+                    {account.description && (
+                      <p className="text-xs text-muted-foreground mt-0.5">{account.description}</p>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <code className="text-xs bg-muted px-1.5 py-0.5 rounded">{account.client_id}</code>
+                  </TableCell>
+                  <TableCell>
+                    {account.is_administrator ? (
+                      <Badge variant="destructive" className="gap-1">
+                        <Shield className="h-3 w-3" />
+                        administrator
+                      </Badge>
+                    ) : (
+                      <Button variant="link" className="h-auto p-0" onClick={() => setGrantsFor(account)}>
+                        Grants
+                      </Button>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-sm">{formatDate(account.last_used_at)}</TableCell>
+                  <TableCell className="text-sm">{formatDate(account.secret_rotated_at)}</TableCell>
+                  <TableCell>
+                    <Switch
+                      checked={account.enabled}
+                      disabled={updateMutation.isPending}
+                      aria-label={account.enabled ? 'Disable' : 'Enable'}
+                      onCheckedChange={(enabled) =>
+                        updateMutation.mutate({ path: { account_id: account.id }, body: { enabled } })
+                      }
+                    />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8"
+                      aria-label="Rotate secret"
+                      onClick={() => setConfirm({ kind: 'rotate', account })}
+                    >
+                      <RotateCw className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-destructive hover:text-destructive"
+                      aria-label="Delete"
+                      onClick={() => setConfirm({ kind: 'delete', account })}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </div>
+
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          setCreateOpen(open);
+          if (!open) resetForm();
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Create service account</DialogTitle>
+            <DialogDescription>
+              Creates a client in the identity provider. Its secret is shown once.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="sa-slug">Identifier</Label>
+              <div className="flex items-center gap-1">
+                <span className="text-sm text-muted-foreground">sa-</span>
+                <Input
+                  id="sa-slug"
+                  placeholder="ci-deploy"
+                  value={slug}
+                  onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">Lowercase letters, digits and dashes.</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="sa-name">Name</Label>
+              <Input id="sa-name" placeholder="CI deploys" value={name} onChange={(e) => setName(e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="sa-description">Description (optional)</Label>
+              <Input
+                id="sa-description"
+                placeholder="What uses it, and who to ask"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </div>
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox
+                checked={isAdministrator}
+                onCheckedChange={(checked) => setIsAdministrator(checked === true)}
+                className="mt-0.5"
+              />
+              <span>
+                Platform administrator
+                <span className="block text-xs text-muted-foreground">
+                  Every admin route. Prefer grants on the resources it needs.
+                </span>
+              </span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={() => void create()} disabled={!slug.trim() || !name.trim() || createMutation.isPending}>
+              {createMutation.isPending ? 'Creating…' : 'Create'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <SecretDialog secret={secret} onClose={() => setSecret(null)} />
+      <GrantsDialog account={grantsFor} onClose={() => setGrantsFor(null)} />
+
+      {confirm && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => !open && setConfirm(null)}
+          title={confirm.kind === 'rotate' ? 'Rotate secret' : 'Delete service account'}
+          description={
+            confirm.kind === 'rotate'
+              ? `Issue a new secret for "${confirm.account.name}"? The current one stops working at once.`
+              : `Delete "${confirm.account.name}", its grants and its identity-provider client? Callers using it lose access at once.`
+          }
+          confirmLabel={confirm.kind === 'rotate' ? 'Rotate' : 'Delete'}
+          variant={confirm.kind === 'rotate' ? 'default' : 'destructive'}
+          onConfirm={() =>
+            confirm.kind === 'rotate'
+              ? rotateMutation.mutate({ path: { account_id: confirm.account.id } })
+              : deleteMutation.mutate({ path: { account_id: confirm.account.id } })
+          }
+          isLoading={rotateMutation.isPending || deleteMutation.isPending}
+        />
+      )}
+    </div>
+  );
+}

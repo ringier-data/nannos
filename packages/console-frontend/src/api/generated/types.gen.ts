@@ -220,7 +220,7 @@ export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' 
  *
  * Audit entity type enum.
  */
-export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key' | 'mcp_content_logging' | 'front_door_profile' | 'front_door_client';
+export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key' | 'mcp_content_logging' | 'front_door_profile' | 'front_door_client' | 'service_account' | 'resource_grant' | 'api_request';
 
 /**
  * AuditLog
@@ -3604,6 +3604,11 @@ export type GenerateJobDraftRequest = {
 };
 
 /**
+ * GrantRole
+ */
+export type GrantRole = 'viewer' | 'maintainer' | 'owner';
+
+/**
  * GroupDefaultJobsSet
  *
  * Request to set (replace) a group's default job definitions.
@@ -5537,6 +5542,11 @@ export type PlaybookUpdate = {
 };
 
 /**
+ * PrincipalType
+ */
+export type PrincipalType = 'user' | 'group' | 'service_account';
+
+/**
  * ProviderConfigCheck
  *
  * Is billing configured correctly *right now* — no usage window involved.
@@ -5958,6 +5968,69 @@ export type ResetRegistrationResult = {
      */
     had_registration: boolean;
 };
+
+/**
+ * ResourceGrant
+ */
+export type ResourceGrant = {
+    /**
+     * Id
+     */
+    id: number;
+    principal_type: PrincipalType;
+    /**
+     * Principal Id
+     */
+    principal_id: string;
+    role: GrantRole;
+    resource_type: ResourceType;
+    /**
+     * Resource Id
+     */
+    resource_id: string;
+    /**
+     * Created By
+     */
+    created_by: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * ResourceGrantCreate
+ */
+export type ResourceGrantCreate = {
+    principal_type: PrincipalType;
+    /**
+     * Principal Id
+     */
+    principal_id: string;
+    role: GrantRole;
+    resource_type: ResourceType;
+    /**
+     * Resource Id
+     *
+     * '*' for every resource of the type.
+     */
+    resource_id: string;
+};
+
+/**
+ * ResourceGrantListResponse
+ */
+export type ResourceGrantListResponse = {
+    /**
+     * Grants
+     */
+    grants: Array<ResourceGrant>;
+};
+
+/**
+ * ResourceType
+ */
+export type ResourceType = 'mcp_server' | 'sub_agent';
 
 /**
  * ResumeRunRequest
@@ -7053,6 +7126,155 @@ export type SecretPermissionsUpdate = {
  * Secret type enum matching database enum.
  */
 export type SecretType = 'foundry_client_secret';
+
+/**
+ * ServiceAccount
+ *
+ * A service account as the API returns it (never with its secret).
+ */
+export type ServiceAccount = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Client Id
+     */
+    client_id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Owner Id
+     */
+    owner_id: string;
+    /**
+     * Is Administrator
+     */
+    is_administrator: boolean;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Last Used At
+     */
+    last_used_at?: string | null;
+    /**
+     * Secret Rotated At
+     */
+    secret_rotated_at?: string | null;
+    /**
+     * Created By
+     */
+    created_by: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ServiceAccountCreate
+ *
+ * Create a service account. ``slug`` becomes the clientId ``sa-<slug>``.
+ */
+export type ServiceAccountCreate = {
+    /**
+     * Slug
+     *
+     * Lowercase letters, digits and '-'.
+     */
+    slug: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Owner Id
+     *
+     * The person answerable for it; default the caller.
+     */
+    owner_id?: string | null;
+    /**
+     * Is Administrator
+     *
+     * Platform administrator: every admin route. Prefer resource grants.
+     */
+    is_administrator?: boolean;
+};
+
+/**
+ * ServiceAccountListResponse
+ */
+export type ServiceAccountListResponse = {
+    /**
+     * Service Accounts
+     */
+    service_accounts: Array<ServiceAccount>;
+};
+
+/**
+ * ServiceAccountSecret
+ *
+ * Returned once, on create and on rotate. The secret is not stored by Nannos.
+ */
+export type ServiceAccountSecret = {
+    service_account: ServiceAccount;
+    /**
+     * Client Id
+     */
+    client_id: string;
+    /**
+     * Client Secret
+     */
+    client_secret: string;
+    /**
+     * Token Url
+     */
+    token_url: string;
+};
+
+/**
+ * ServiceAccountUpdate
+ *
+ * Partial update. ``enabled: false`` disables the identity-provider client too.
+ */
+export type ServiceAccountUpdate = {
+    /**
+     * Name
+     */
+    name?: string | null;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Owner Id
+     */
+    owner_id?: string | null;
+    /**
+     * Is Administrator
+     */
+    is_administrator?: boolean | null;
+    /**
+     * Enabled
+     */
+    enabled?: boolean | null;
+};
 
 /**
  * SetDefaultRequest
@@ -12979,6 +13201,264 @@ export type EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingP
 };
 
 export type EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutResponse = EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutResponses[keyof EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutResponses];
+
+export type ListServiceAccountsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/service-accounts';
+};
+
+export type ListServiceAccountsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceAccountListResponse;
+};
+
+export type ListServiceAccountsResponse = ListServiceAccountsResponses[keyof ListServiceAccountsResponses];
+
+export type CreateServiceAccountData = {
+    body: ServiceAccountCreate;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/service-accounts';
+};
+
+export type CreateServiceAccountErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateServiceAccountError = CreateServiceAccountErrors[keyof CreateServiceAccountErrors];
+
+export type CreateServiceAccountResponses = {
+    /**
+     * Successful Response
+     */
+    201: ServiceAccountSecret;
+};
+
+export type CreateServiceAccountResponse = CreateServiceAccountResponses[keyof CreateServiceAccountResponses];
+
+export type DeleteServiceAccountData = {
+    body?: never;
+    path: {
+        /**
+         * Account Id
+         */
+        account_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/service-accounts/{account_id}';
+};
+
+export type DeleteServiceAccountErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteServiceAccountError = DeleteServiceAccountErrors[keyof DeleteServiceAccountErrors];
+
+export type DeleteServiceAccountResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteServiceAccountResponse = DeleteServiceAccountResponses[keyof DeleteServiceAccountResponses];
+
+export type GetServiceAccountData = {
+    body?: never;
+    path: {
+        /**
+         * Account Id
+         */
+        account_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/service-accounts/{account_id}';
+};
+
+export type GetServiceAccountErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetServiceAccountError = GetServiceAccountErrors[keyof GetServiceAccountErrors];
+
+export type GetServiceAccountResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceAccount;
+};
+
+export type GetServiceAccountResponse = GetServiceAccountResponses[keyof GetServiceAccountResponses];
+
+export type UpdateServiceAccountData = {
+    body: ServiceAccountUpdate;
+    path: {
+        /**
+         * Account Id
+         */
+        account_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/service-accounts/{account_id}';
+};
+
+export type UpdateServiceAccountErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateServiceAccountError = UpdateServiceAccountErrors[keyof UpdateServiceAccountErrors];
+
+export type UpdateServiceAccountResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceAccount;
+};
+
+export type UpdateServiceAccountResponse = UpdateServiceAccountResponses[keyof UpdateServiceAccountResponses];
+
+export type RotateServiceAccountSecretData = {
+    body?: never;
+    path: {
+        /**
+         * Account Id
+         */
+        account_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/service-accounts/{account_id}/rotate-secret';
+};
+
+export type RotateServiceAccountSecretErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RotateServiceAccountSecretError = RotateServiceAccountSecretErrors[keyof RotateServiceAccountSecretErrors];
+
+export type RotateServiceAccountSecretResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceAccountSecret;
+};
+
+export type RotateServiceAccountSecretResponse = RotateServiceAccountSecretResponses[keyof RotateServiceAccountSecretResponses];
+
+export type ListResourceGrantsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Principal Type
+         */
+        principal_type?: PrincipalType | null;
+        /**
+         * Principal Id
+         */
+        principal_id?: string | null;
+        /**
+         * Resource Type
+         */
+        resource_type?: ResourceType | null;
+        /**
+         * Resource Id
+         */
+        resource_id?: string | null;
+    };
+    url: '/api/v1/admin/resource-grants';
+};
+
+export type ListResourceGrantsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListResourceGrantsError = ListResourceGrantsErrors[keyof ListResourceGrantsErrors];
+
+export type ListResourceGrantsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ResourceGrantListResponse;
+};
+
+export type ListResourceGrantsResponse = ListResourceGrantsResponses[keyof ListResourceGrantsResponses];
+
+export type PutResourceGrantData = {
+    body: ResourceGrantCreate;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/resource-grants';
+};
+
+export type PutResourceGrantErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PutResourceGrantError = PutResourceGrantErrors[keyof PutResourceGrantErrors];
+
+export type PutResourceGrantResponses = {
+    /**
+     * Successful Response
+     */
+    200: ResourceGrant;
+};
+
+export type PutResourceGrantResponse = PutResourceGrantResponses[keyof PutResourceGrantResponses];
+
+export type DeleteResourceGrantData = {
+    body?: never;
+    path: {
+        /**
+         * Grant Id
+         */
+        grant_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/resource-grants/{grant_id}';
+};
+
+export type DeleteResourceGrantErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteResourceGrantError = DeleteResourceGrantErrors[keyof DeleteResourceGrantErrors];
+
+export type DeleteResourceGrantResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteResourceGrantResponse = DeleteResourceGrantResponses[keyof DeleteResourceGrantResponses];
 
 export type GetConversationsByUserApiV1ConversationsGetData = {
     body?: never;

@@ -83,6 +83,9 @@ const entityTypeLabels: Record<AuditEntityType, string> = {
   mcp_content_logging: 'MCP Content Logging',
   front_door_profile: 'Front Door Profile (retired)',
   front_door_client: 'Front Door Client',
+  service_account: 'Service Account',
+  resource_grant: 'Resource Grant',
+  api_request: 'API Request',
 };
 
 export function AuditPage() {
