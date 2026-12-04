@@ -7,8 +7,7 @@ Endpoints:
   GET  /api/v1/voice/users/by-phone/{phone_number}      — resolve caller to user
   GET  /api/v1/voice/users/{user_id}/sub-agents          — list ≤5 activated sub-agents for menu
   POST /api/v1/voice/calls                               — register an accepted inbound call
-  POST /api/v1/voice/calls/{call_sid}/end                — mark an inbound call ended
-  GET  /api/v1/voice/users/{user_id}/mcp-token?call_sid= — gateway token, only for a live call
+  GET  /api/v1/voice/users/{user_id}/mcp-token?call_sid= — the call's one gateway token
   POST /api/v1/voice/sessions                            — create inbound call session record
   GET  /api/v1/voice/sessions/latest                     — get latest resumable session
   PATCH /api/v1/voice/sessions/{session_id}/handle       — store Gemini resumption handle
@@ -26,14 +25,13 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
 from ..config import config
 from ..db.session import DbSession
 from ..dependencies import get_token_claims_from_request, own_client_credentials_client
 from ..models.sub_agent import SubAgentListItem, SubAgentListResponse
-from ..models.audit import AuditAction, AuditEntityType
 from ..models.user import User, UserRole
 from ..models.voice_session import (
     VoiceSessionCreate,
@@ -44,7 +42,9 @@ from ..models.voice_session import (
 from ..services.scheduler_token_service import SchedulerTokenService
 from ..services.sub_agent_service import SubAgentService
 from ..services.usage_service import UsageService
-from ..services.voice_call_service import CallOwnedByAnotherUser, VoiceCallService
+from ..repositories.voice_inbound_call_repository import CallOwnedByAnotherUser, VoiceInboundCallRepository
+from ..services import twilio_call_check
+from ..services.scheduler_token_service import NoOfflineTokenError, OfflineTokenExpiredError
 from ..services.user_service import UserService
 from ..services.voice_session_service import VoiceSessionService  # for type hint in _get_voice_session_service
 
@@ -73,8 +73,8 @@ def _get_usage_service(request: Request) -> UsageService:
     return request.app.state.usage_service
 
 
-def _get_voice_call_service(request: Request) -> VoiceCallService:
-    return request.app.state.voice_call_service
+def _get_voice_inbound_calls(request: Request) -> VoiceInboundCallRepository:
+    return request.app.state.voice_inbound_call_repository
 
 
 async def require_voice_agent_service(request: Request) -> User:
@@ -204,29 +204,29 @@ async def register_inbound_call(
     body: InboundCallRegistration,
     request: Request,
     db: DbSession,
-    _: User = Depends(require_voice_agent_service),
+    service: User = Depends(require_voice_agent_service),
 ) -> Response:
-    """Register an accepted inbound call, so a gateway token can be minted while it is live.
+    """Register an accepted inbound call; it then allows one gateway-token mint.
 
     Idempotent for the same user; a CallSid already registered for another user is a 409.
+    With ``VOICE_INBOUND_TWILIO_CHECK`` on, the CallSid must be a live inbound Twilio call from
+    the user's phone number, else 403.
     """
+    if config.voice_agent.inbound_twilio_check:
+        call = await twilio_call_check.fetch_call(body.call_sid)
+        caller = (
+            await _get_user_service(request).get_user_by_phone_number(db, call.from_number)
+            if call is not None and call.is_live_inbound and call.from_number
+            else None
+        )
+        if caller is None or caller.id != body.user_id:
+            logger.warning("Inbound call %s refused: not a live inbound call from user %s", body.call_sid, body.user_id)
+            raise HTTPException(status_code=403, detail="Call not verified")
     try:
-        await _get_voice_call_service(request).register(db, body.call_sid, body.user_id)
+        await _get_voice_inbound_calls(request).register(db, service, body.call_sid, body.user_id)
     except CallOwnedByAnotherUser:
         raise HTTPException(status_code=409, detail="Call already registered")
     logger.info("Inbound call registered: call_sid=%s user=%s", body.call_sid, body.user_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.post("/calls/{call_sid}/end", status_code=status.HTTP_204_NO_CONTENT)
-async def end_inbound_call(
-    request: Request,
-    db: DbSession,
-    call_sid: str = Path(pattern=_CALL_SID),
-    _: User = Depends(require_voice_agent_service),
-) -> Response:
-    """Mark an inbound call ended: no further gateway token is minted for it."""
-    await _get_voice_call_service(request).end(db, call_sid)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -238,44 +238,42 @@ async def get_user_mcp_token(
     call_sid: str = Query(pattern=_CALL_SID),
     service: User = Depends(require_voice_agent_service),
 ) -> dict:
-    """Mint a gateway token for the user of a live inbound call, from their stored offline token.
+    """Mint the gateway token of a registered inbound call, from the user's stored offline token.
 
     An inbound call has no user JWT to exchange: the voice-agent resolves the caller to a
-    user_id (by phone number) and registers the call (``POST /calls``). The token is minted
-    only while that call is registered for this user, active and younger than
-    ``VOICE_INBOUND_CALL_MAX_SECONDS``; otherwise 403, without saying which check failed.
+    user_id (by phone number) and registers the call (``POST /calls``) right before asking.
+    Each registered call allows one mint, within ``VOICE_INBOUND_CALL_MINT_WINDOW_SECONDS``
+    of its registration; otherwise 403, without saying which check failed. The mint is audited.
 
-    Returns 404 when the user has no stored offline token (no consent yet).
+    Returns 404 when the user has no usable stored offline token (no consent yet, or expired).
     """
-    live = await _get_voice_call_service(request).is_live(
-        db, call_sid, user_id, max_seconds=config.voice_agent.inbound_call_max_seconds
-    )
-    if not live:
-        logger.warning("Gateway token refused: no live inbound call %s for user %s", call_sid, user_id)
-        raise HTTPException(status_code=403, detail="No live call for this user")
     token_service = _get_scheduler_token_service(request)
     if not await token_service.has_consent(db, user_id):
         raise HTTPException(status_code=404, detail="No offline token stored for user")
+    audience = config.mcp_gateway.client_id
+    claimed = await _get_voice_inbound_calls(request).claim_mint(
+        db,
+        service,
+        call_sid,
+        user_id,
+        window_seconds=config.voice_agent.inbound_call_mint_window_seconds,
+        audience=audience,
+    )
+    if not claimed:
+        logger.warning("Gateway token refused: call %s allows no mint for user %s", call_sid, user_id)
+        raise HTTPException(status_code=403, detail="No mintable call for this user")
     try:
-        gatana_token = await token_service.get_exchanged_token(
-            db, user_id, audience=config.mcp_gateway.client_id
-        )
+        gatana_token = await token_service.get_exchanged_token(db, user_id, audience=audience)
+    except OfflineTokenExpiredError as exc:
+        # Keycloak refused the stored token: count it as absent from now on.
+        await token_service.mark_expired(db, user_id, exc.stored_at)
+        raise HTTPException(status_code=404, detail="No offline token stored for user")
+    except NoOfflineTokenError:
+        raise HTTPException(status_code=404, detail="No offline token stored for user")
     except Exception as exc:
-        logger.error("Failed to mint MCP gateway token for user %s: %s", user_id, type(exc).__name__)
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        logger.error("Failed to mint MCP gateway token for user %s: %s %s", user_id, type(exc).__name__, status_code or "")
         raise HTTPException(status_code=502, detail="Failed to obtain MCP gateway token")
-    try:
-        await request.app.state.audit_service.log_action(
-            db,
-            service,
-            AuditEntityType.VOICE_SESSION,
-            call_sid,
-            AuditAction.ISSUE_TOKEN,
-            {"after": {"user_id": user_id, "call_sid": call_sid, "audience": config.mcp_gateway.client_id}},
-        )
-        await db.commit()
-    except Exception:  # noqa: BLE001 - the audit row must not block a live call
-        logger.warning("Audit of the gateway token for call %s failed", call_sid, exc_info=True)
-        await db.rollback()
     return {"access_token": gatana_token}
 
 

@@ -93,6 +93,13 @@ from voice_agent.call_bridge import (
 )
 from voice_agent.redact import exc_kind
 
+
+def _twilio_err(exc: BaseException) -> str:
+    """A Twilio error for logs and replies: its type and Twilio code, never its message,
+    which can quote the phone number (e.g. 21215 "Account not authorized to call +41…")."""
+    code = getattr(exc, "code", None)
+    return f"{exc_kind(exc)} code={code}" if code else exc_kind(exc)
+
 _CONSOLE_BACKEND_URL = os.getenv("CONSOLE_BACKEND_URL", "http://localhost:5001")
 _CONSOLE_FRONTEND_URL = os.getenv("CONSOLE_FRONTEND_URL", "http://localhost:5173")
 _MCP_GATEWAY_URL: str | None = os.getenv("MCP_GATEWAY_URL") or None
@@ -523,7 +530,7 @@ class VoiceAgent(BaseAgent):
                             await loop.run_in_executor(None, send_sms, caller_number, sms_body)
                             logger.info("MCP auth URL SMS sent (session=%s)", session_key)
                         except Exception as sms_exc:
-                            logger.warning("Failed to send MCP auth SMS: %s", sms_exc)
+                            logger.warning("Failed to send MCP auth SMS: %s", _twilio_err(sms_exc))
                     yield AgentStreamResponse(
                         state=TaskState.TASK_STATE_WORKING,
                         content="Tool authorization required — SMS sent with instructions.",
@@ -882,20 +889,20 @@ class VoiceAgent(BaseAgent):
                     metadata={"type": "mcp_auth_sms_sent"},
                 )
             except Exception as sms_exc:
-                logger.warning("Failed to send MCP auth SMS: %s", sms_exc)
+                logger.warning("Failed to send MCP auth SMS: %s", _twilio_err(sms_exc))
 
         # Initiate the call — Gemini session is ready for when the callee answers.
         try:
             loop = asyncio.get_event_loop()
             call_sid: str = await loop.run_in_executor(None, make_outbound_call, phone_number, public_url)
         except Exception as exc:
-            logger.error("Failed to initiate Twilio call: %s", exc)
+            logger.error("Failed to initiate Twilio call: %s", _twilio_err(exc))
             self._prewarm_tasks.pop(prewarm_key, None)
             if prewarm_key in self._active_sessions:
                 await self._end_session(prewarm_key)
             yield AgentStreamResponse(
                 state=TaskState.TASK_STATE_FAILED,
-                content=f"Call initiation failed: {exc}",
+                content=f"Call initiation failed ({_twilio_err(exc)}).",
             )
             return
 

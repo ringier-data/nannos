@@ -129,31 +129,20 @@ async def test_a_tool_less_agent_registers_nothing(monkeypatch):
     register.assert_not_awaited()
 
 
-def test_the_end_of_an_inbound_media_stream_ends_the_call_at_the_console():
-    """Once the media stream closes, no further gateway token is minted for the call."""
-    import json
-    from unittest.mock import patch
 
-    from voice_agent import twilio_transport
+def test_a_twilio_error_is_logged_by_type_and_code_never_its_message():
+    from voice_agent.a2a_agent import _twilio_err
 
-    async def _quiet_session(_init_config, _session_key):
-        if False:  # pragma: no cover - an async generator that yields nothing
-            yield None
+    exc = RuntimeError(f"HTTP 400 error: Unable to create record: Account not authorized to call {PHONE}")
+    exc.code = 21215
+    assert _twilio_err(exc) == "RuntimeError code=21215"
+    assert PHONE not in _twilio_err(exc)
 
-    state = _state(["salesforce/whoami"])
-    state.ready = True
-    inbound._INBOUND_PENDING[SID] = state
-    end = AsyncMock()
-    app = FastAPI()
-    app.include_router(twilio_transport.twilio_router)
-    with (
-        patch.object(twilio_transport, "end_inbound_call", end),
-        patch.object(twilio_transport._voice_agent, "_start_audio_session", _quiet_session),
-        patch.object(twilio_transport._voice_agent, "_end_session", AsyncMock()),
-        patch.object(twilio_transport._voice_agent, "collect_usage_entries", return_value=[]),
-        TestClient(app) as client,
-    ):
-        with client.websocket_connect("/twilio/stream") as ws:
-            ws.send_text(json.dumps({"event": "start", "start": {"streamSid": "MZ1", "callSid": SID}}))
-            ws.send_text(json.dumps({"event": "stop"}))
-    end.assert_awaited_once_with(SID)
+
+def test_transcripts_are_not_written_to_a_file_by_default():
+    import logging as _logging
+
+    from voice_agent import agent
+
+    handlers = _logging.getLogger("voice_agent.events").handlers
+    assert not any(isinstance(h, _logging.FileHandler) for h in handlers)

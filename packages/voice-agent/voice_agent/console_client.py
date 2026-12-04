@@ -15,6 +15,8 @@ import httpx
 from pydantic import BaseModel
 from ringier_a2a_sdk.oauth.client import OidcOAuth2Client
 
+from voice_agent.redact import exc_kind
+
 logger = logging.getLogger(__name__)
 
 _CONSOLE_BACKEND_URL = os.getenv("CONSOLE_BACKEND_URL", "http://localhost:5001")
@@ -78,49 +80,37 @@ async def lookup_user_by_phone(phone_number: str) -> UserInfo | None:
 
 
 async def register_inbound_call(call_sid: str, user_id: str) -> bool:
-    """Register an accepted inbound call with the console, so it can mint the caller's gateway
-    token while the call is live. False on failure: the call then stays tool-less."""
-    headers = await _service_headers()
+    """Register an accepted inbound call with the console; it then allows one gateway-token
+    mint. False on failure: the call then stays tool-less."""
     url = f"{_CONSOLE_BACKEND_URL}/api/v1/voice/calls"
     try:
+        headers = await _service_headers()
         resp = await _http_client.post(url, json={"call_sid": call_sid, "user_id": user_id}, headers=headers)
         resp.raise_for_status()
         return True
     except Exception as exc:
-        logger.warning("Failed to register inbound call %s: %s", call_sid, type(exc).__name__)
+        logger.warning("Failed to register inbound call %s: %s", call_sid, exc_kind(exc))
         return False
 
 
-async def end_inbound_call(call_sid: str) -> None:
-    """Tell the console an inbound call ended; no further gateway token is minted for it."""
-    headers = await _service_headers()
-    url = f"{_CONSOLE_BACKEND_URL}/api/v1/voice/calls/{call_sid}/end"
-    try:
-        resp = await _http_client.post(url, headers=headers)
-        resp.raise_for_status()
-    except Exception as exc:
-        # The console's maximum call age covers a lost end.
-        logger.warning("Failed to end inbound call %s: %s", call_sid, type(exc).__name__)
-
-
 async def get_user_mcp_token(user_id: str, call_sid: str) -> str | None:
-    """Fetch a gateway token for the user of a live inbound call, or None if unavailable.
+    """Fetch the gateway token of a registered inbound call, or None if unavailable.
 
-    The console mints it from the refresh token saved at console login, and only for a call
-    registered with ``register_inbound_call`` that is still live. Returns None when the user
-    has no stored offline token (no consent), the call isn't live, or on error, so callers
-    fall back to a tool-less session.
+    The console mints it from the refresh token saved at console login, once per call
+    registered with ``register_inbound_call``. Returns None when the user has no stored
+    offline token (no consent), the call allows no mint, or on error, so callers fall back
+    to a tool-less session.
     """
-    headers = await _service_headers()
     url = f"{_CONSOLE_BACKEND_URL}/api/v1/voice/users/{user_id}/mcp-token"
     try:
+        headers = await _service_headers()
         resp = await _http_client.get(url, params={"call_sid": call_sid}, headers=headers)
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
         return resp.json().get("access_token")
     except Exception as exc:
-        logger.warning("Failed to fetch MCP token for user %s: %s", user_id, type(exc).__name__)
+        logger.warning("Failed to fetch MCP token for user %s: %s", user_id, exc_kind(exc))
         return None
 
 

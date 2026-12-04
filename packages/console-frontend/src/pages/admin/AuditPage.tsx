@@ -49,6 +49,7 @@ const actionColors: Record<AuditAction, 'default' | 'secondary' | 'destructive' 
   subscribe: 'default',
   unsubscribe: 'outline',
   reset_overrides: 'secondary',
+  issue_token: 'outline',
 };
 
 const entityTypeLabels: Record<AuditEntityType, string> = {
