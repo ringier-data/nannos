@@ -11,6 +11,7 @@ from .config import config
 from .db.session import DbSession
 from .models.user import User, UserRole, UserStatus
 from .services.user_service import EmailOwnedByAnotherUser, UserService
+from .utils.embed_host import is_embed_host_token
 from .utils.jwt_validators import validate_console_bearer
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,27 @@ def require_auth(request: Request) -> User:
     return request.state.user
 
 
+async def _require_bound_host(request: Request, db: AsyncSession, claims: dict) -> None:
+    """A host token (utils/embed_host) is confined to its host's bound agent: without a
+    resolved binding (none, or the lookup fails) it is refused (403) before any user row is
+    written. Other tokens are not looked up."""
+    if not is_embed_host_token(claims):
+        return
+    embed_service = getattr(request.app.state, "embed_binding_service", None)
+    bound = None
+    if embed_service is not None:
+        try:
+            bound = await embed_service.sub_agent_id_for_token_claims(claims, db)
+        except Exception:  # noqa: BLE001 - fail closed
+            logger.exception("Embed binding lookup failed for a host token; refusing")
+            bound = None
+    if bound is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This embedded host is not bound to an agent",
+        )
+
+
 async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
     """Dependency to require authentication via session OR Bearer JWT token.
 
@@ -116,6 +138,7 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
             # user's token for the console's client id before calling.
             payload = await validate_console_bearer(token, route=bearer_route(request))
             request.state.bearer_azp = payload.get("azp") or payload.get("client_id") or ""
+            await _require_bound_host(request, db, payload)
             sub = payload.get("sub")
 
             if not sub:

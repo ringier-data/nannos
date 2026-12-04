@@ -497,3 +497,73 @@ async def test_handshake_label_failure_never_breaks_the_handshake():
         patch("app.sio", sio),
     ):
         assert await app_module._embedded_agent_info(_session(20)) is None
+
+
+# -- a host token without a resolved binding is refused (never connected unbound)
+
+
+async def _host_socket(*, bound_client_ids, bind_result, lookup_error=False, existing_user=True):
+    import app as app_module
+    from console_backend.config import config
+
+    validator, factory, db, _, sio = _token_path_mocks(
+        azp=config.oidc.client_id,
+        aud=["cockpit-embed", config.oidc.client_id],
+        scope="nannos-embed-host profile",
+        bind_result=bind_result,
+        bound_client_ids=bound_client_ids,
+        existing_user=existing_user,
+    )
+    db.rollback = AsyncMock()
+    if lookup_error:
+        sio.app_instance.state.embed_binding_service.sub_agent_id_for_azp = AsyncMock(side_effect=RuntimeError("db"))
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", return_value=validator),
+        patch("app.get_async_session_factory", return_value=factory),
+        patch("app.sio", sio),
+    ):
+        result = await app_module._resolve_socket_user_via_token("a.jwt")
+    return result, sio
+
+
+@pytest.mark.asyncio
+async def test_a_host_token_whose_host_is_not_bound_is_refused():
+    result, sio = await _host_socket(bound_client_ids={}, bind_result=AsyncMock(), existing_user=False)
+    assert result is None
+    sio.app_instance.state.user_service.upsert_user.assert_not_awaited()  # refused before any write
+    sio.app_instance.state.session_service.create_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_host_token_whose_binding_lookup_fails_is_refused():
+    result, sio = await _host_socket(
+        bound_client_ids={"cockpit-embed": 21}, bind_result=AsyncMock(return_value=21), lookup_error=True
+    )
+    assert result is None
+    sio.app_instance.state.session_service.create_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bind_result", [AsyncMock(return_value=None), AsyncMock(side_effect=RuntimeError("bind"))])
+async def test_a_host_token_that_cannot_be_bound_is_refused(bind_result):
+    result, sio = await _host_socket(bound_client_ids={"cockpit-embed": 21}, bind_result=bind_result)
+    assert result is None
+    sio.app_instance.state.session_service.create_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_unmarked_token_without_a_binding_still_connects_unbound():
+    """Only the marker confines: an ordinary token keeps the previous fail-open behaviour."""
+    import app as app_module
+    from console_backend.config import config
+
+    validator, factory, _, _, sio = _token_path_mocks(
+        azp="slack-client", aud=config.oidc.client_id, bind_result=AsyncMock(), bound_client_ids={}
+    )
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", return_value=validator),
+        patch("app.get_async_session_factory", return_value=factory),
+        patch("app.sio", sio),
+    ):
+        result = await app_module._resolve_socket_user_via_token("a.jwt")
+    assert result == app_module._SocketTokenAuth(http_session_id="stored-1", embedded_sub_agent_id=None)

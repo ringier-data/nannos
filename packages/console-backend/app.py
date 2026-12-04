@@ -104,6 +104,7 @@ from console_backend.utils.connection_pool import connection_pool
 from console_backend.utils.cookie_signer import verify_cookie
 from console_backend.utils.fastapi_mcp_patch import apply_patch
 from console_backend.utils.mcp_keepalive import with_progress_keepalive
+from console_backend.utils.orchestrator_url import is_orchestrator_url, orchestrator_url
 from console_backend.utils.socket_errors import (
     SocketError,
     create_error_response,
@@ -1566,6 +1567,9 @@ async def get_agent_card(request: Request, user: User = Depends(require_auth)) -
                 content={"error": "Agent URL and SID are required."},
                 status_code=400,
             )
+        if not is_orchestrator_url(agent_url):
+            # Not a general-purpose fetcher (SSRF): the orchestrator's card only.
+            return JSONResponse(content={"error": "Agent URL is not the configured orchestrator."}, status_code=400)
     except Exception:
         logger.warning("Failed to parse JSON from /api/v1/agent-card request.")
         return JSONResponse(content={"error": "Invalid request body."}, status_code=400)
@@ -1694,7 +1698,7 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
 
     from console_backend.services.user_service import EmailOwnedByAnotherUser
     from console_backend.dependencies import is_own_client_credentials
-    from console_backend.utils.embed_host import SOCKET_ROUTE
+    from console_backend.utils.embed_host import SOCKET_ROUTE, is_embed_host_token
     from console_backend.utils.jwt_validators import bearer_accepted, get_jwt_validator, is_access_token
 
     validator = get_jwt_validator(issuer=config.oidc.issuer)
@@ -1722,14 +1726,24 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
         match = None
         embed_service = getattr(sio.app_instance.state, "embed_binding_service", None)  # type: ignore[attr-defined]
         candidates = candidate_client_ids(claims)
+        # A host token (utils/embed_host) is confined to its host's bound agent; without a
+        # resolved binding it is refused, never connected unbound.
+        host_token = is_embed_host_token(claims)
         if embed_service is not None and candidates:
             try:
                 match = await embed_service.bound_sub_agent_for_claims(claims, db)
             except Exception:  # noqa: BLE001 — judged unbound; the audience rule decides acceptance
+                if host_token:
+                    # A host token runs only its host's agent: no binding, no socket.
+                    logger.exception(f"Embed binding lookup failed for host token {candidates!r}; refusing")
+                    return None
                 logger.exception(f"Embed binding lookup failed for {candidates!r}; treating it as unbound")
                 # A failed statement aborts the transaction; the user lookup below needs it back.
                 await db.rollback()
                 match = None
+        if host_token and match is None:
+            logger.warning(f"Socket token auth rejected: host token for {candidates!r}, which has no embed binding")
+            return None
 
         # The same Bearer rule as on REST (validate_console_bearer): the audience names the
         # console, and a host token is on an embed route (the socket is one). A binding grants
@@ -1790,6 +1804,10 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
                     f"Embedded socket connect: none of {candidates!r} has an embed binding; "
                     "connecting unbound (full orchestrator, unscoped conversation list)"
                 )
+
+    if host_token and embedded_sub_agent_id is None:
+        logger.warning(f"Socket token auth rejected: host token for {candidates!r} could not be bound")
+        return None
 
     # Cache expiry from the token's own exp so OrchestratorAuth's refresh window is
     # accurate. No refresh_token: an embedded token is short-lived and re-minted by
@@ -2004,6 +2022,33 @@ async def _embedded_agent_info(socket_session: Any) -> dict[str, Any] | None:
         return None
 
 
+#: The only headers a console session may have forwarded to the orchestrator (lower-case).
+#: X-A2A-Extensions is set by console-backend itself.
+_CLIENT_HEADER_ALLOWLIST = frozenset({"x-playground-subagentconfig-hash"})
+_CLIENT_HEADER_MAX_LEN = 256
+
+
+def _allowed_custom_headers(raw: Any, *, token_socket: bool) -> dict[str, str]:
+    """The client's ``customHeaders`` that may reach the orchestrator: none for a
+    token-authenticated socket; for a console session only the allow-listed names, as short
+    single-line strings. Everything else (Authorization, Cookie, Host, X-Forwarded-*, ...) is
+    dropped."""
+    if token_socket or not isinstance(raw, dict):
+        return {}
+    allowed: dict[str, str] = {}
+    for name, value in raw.items():
+        if (
+            isinstance(name, str)
+            and name.lower() in _CLIENT_HEADER_ALLOWLIST
+            and isinstance(value, str)
+            and len(value) <= _CLIENT_HEADER_MAX_LEN
+            and "\r" not in value
+            and "\n" not in value
+        ):
+            allowed[name] = value
+    return allowed
+
+
 @sio.on(SocketEvents.INITIALIZE_CLIENT)  # type: ignore
 @require_socket_auth(sio)
 async def handle_initialize_client(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
@@ -2019,8 +2064,12 @@ async def handle_initialize_client(sid: str, data: dict[str, Any]) -> dict[str, 
     Returns:
         Response dict sent to client's acknowledgment callback if present
     """
-    agent_card_url = data.get("url")
-    custom_headers = data.get("customHeaders", {})
+    # A token-authenticated socket (an embedded host, a CLI) talks to the configured
+    # orchestrator whatever it asks for, and sends it no headers of its own. A console session
+    # may name the orchestrator only, and send only the allow-listed headers.
+    token_socket = sid in _socket_owned_sessions
+    agent_card_url = orchestrator_url() if token_socket else data.get("url")
+    custom_headers = _allowed_custom_headers(data.get("customHeaders"), token_socket=token_socket)
 
     # Console UI supports all extensions — always request them from the orchestrator.
     # The header is the on/off switch for extension emission; the list lives in one
@@ -2032,6 +2081,11 @@ async def handle_initialize_client(sid: str, data: dict[str, Any]) -> dict[str, 
 
     if not agent_card_url:
         error_response = create_error_response(SocketError.INIT_URL_REQUIRED)
+        await sio.emit(SocketEvents.CLIENT_INITIALIZED, error_response, to=sid)
+        return error_response
+    if not is_orchestrator_url(agent_card_url):
+        logger.warning("initialize_client refused for %s: the URL is not the configured orchestrator", sid)
+        error_response = create_error_response(SocketError.INIT_URL_NOT_ALLOWED)
         await sio.emit(SocketEvents.CLIENT_INITIALIZED, error_response, to=sid)
         return error_response
 

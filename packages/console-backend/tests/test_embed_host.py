@@ -10,7 +10,18 @@ def _claims(**extra) -> dict:
     return {"azp": config.oidc.client_id, "aud": ["cockpit-embed", config.oidc.client_id], **extra}
 
 
-@pytest.mark.parametrize("scope", ["nannos-embed-host", "profile nannos-embed-host email"])
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "nannos-embed-host",
+        "profile nannos-embed-host email",
+        ["nannos-embed-host"],  # a list of scope values
+        ["profile", "nannos-embed-host"],
+        ("profile email", "nannos-embed-host"),
+        {"nannos-embed-host": True},  # an unreadable shape fails closed: the marker only restricts
+        42,
+    ],
+)
 def test_the_marker_scope_issued_to_the_console_is_a_host_token(scope):
     assert is_embed_host_token(_claims(scope=scope))
 
@@ -20,7 +31,11 @@ def test_the_marker_scope_issued_to_the_console_is_a_host_token(scope):
     [
         {"scope": "profile email"},
         {"scope": "nannos-embed-host-x profile"},  # a whole scope, not a prefix
-        {"scope": ["nannos-embed-host"]},  # not the space-separated string Keycloak writes
+        {"scope": ["profile", "nannos-embed-host-x"]},
+        {"scope": "NANNOS-EMBED-HOST"},  # exact value
+        {"scope": "nannos-embed-host,profile"},  # not a separator
+        {"scope": ""},
+        {"scope": None},
         {},
         {"scope": "nannos-embed-host", "azp": "slack-client"},
         {"scope": "nannos-embed-host", "azp": None},

@@ -36,13 +36,28 @@ EMBED_HOST_ROUTES = frozenset(
 )
 
 
+def _scopes(scope: object) -> list[str] | None:
+    """The scope values: a space-separated string (what Keycloak writes) or a list of them.
+    None for any other shape."""
+    if isinstance(scope, str):
+        return scope.split()
+    if isinstance(scope, (list, tuple)):
+        return [part for item in scope if isinstance(item, str) for part in item.split()]
+    return None
+
+
 def is_embed_host_token(claims: dict[str, Any] | None) -> bool:
     """Whether a validated token is a host token: issued to the console's client (``azp``) and
-    carrying the ``nannos-embed-host`` scope."""
+    carrying the ``nannos-embed-host`` scope (an exact scope value). A console token whose
+    ``scope`` has an unexpected shape counts as a host token: the marker only restricts, so an
+    unreadable one fails closed."""
     if not claims or not config.oidc.client_id or claims.get("azp") != config.oidc.client_id:
         return False
     scope = claims.get("scope")
-    return isinstance(scope, str) and EMBED_HOST_SCOPE in scope.split()
+    if scope is None:
+        return False
+    values = _scopes(scope)
+    return values is None or EMBED_HOST_SCOPE in values
 
 
 def host_token_allowed_on(claims: dict[str, Any] | None, route: str | None) -> bool:

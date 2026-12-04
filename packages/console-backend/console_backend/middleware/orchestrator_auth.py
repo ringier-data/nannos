@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from ..config import config
+from ..utils.orchestrator_url import is_orchestrator_url
 from ..services.oauth_service import OAuthService
 from ..utils.cookie_utils import (
     extract_cookie_attributes,
@@ -212,14 +213,9 @@ class OrchestratorAuth(httpx.Auth):
         Returns:
             True if the request is for the orchestrator
         """
-        logger.debug(f"Checking if URL is orchestrator request: {url}")
-        if not self.orchestrator_base_url:
-            return False
-        if config.orchestrator.is_local():
-            logger.debug("Local orchestrator detected - allowing localhost/0.0.0.0 requests")
-            return str(url).startswith(self.orchestrator_base_url) or str(url).startswith("http://0.0.0.0")
-
-        return str(url).startswith(self.orchestrator_base_url)
+        # Parsed scheme, host and port, never a string prefix: the user's orchestrator token
+        # must not reach orchestrator.<domain>.attacker.tld or orchestrator.<domain>@attacker.tld.
+        return is_orchestrator_url(url)
 
     async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
         """Implement the httpx auth flow.
@@ -286,7 +282,7 @@ class OrchestratorAuth(httpx.Auth):
         # Add custom headers (e.g., X-Playground-SubAgentConfig-Hash for playground mode)
         for header_name, header_value in self.custom_headers.items():
             request.headers[header_name] = header_value
-            logger.info(f"Added custom header: {header_name}={header_value}")
+            logger.debug("Added custom header: %s", header_name)
 
         # Try to get orchestrator session cookie from cache/DynamoDB
         cookie_data = await self.cookie_cache.get_cookie(self.session_id)

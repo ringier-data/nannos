@@ -149,8 +149,15 @@ one standing consent.
      attachments, and the chat socket. Elsewhere it is refused (enforce) or logged by route
      template (report). The list is route templates in console-backend; no lookup.
    - ADR-0006's binding also matches on `aud` for a host token (the audiences other than the
-     console's). A token of `agent-console` without the marker (a user's session token)
-     binds to nothing, whatever its audiences.
+     console's). A host token without a resolved binding (none, the lookup fails, or binding
+     the connection fails) is refused, on the socket and on REST, never served unbound. A
+     token of `agent-console` without the marker (a user's session token) binds to nothing,
+     whatever its audiences.
+   - A token-authenticated chat socket talks to the configured orchestrator, whatever URL
+     it names, and forwards none of its own headers; a console session may name only the
+     orchestrator (parsed scheme, exact host and port, no userinfo) and forward only the
+     playground header. The user's orchestrator token is attached to requests for that
+     origin only.
    - The mint fails closed: if the realm lacks the scope, Keycloak refuses the exchange and
      the mint answers 502; if the returned token lacks the marker, the mint answers 502 too.
      An unmarked host token is never handed out.
@@ -194,7 +201,7 @@ one standing consent.
   scopes the conversation list and the socket to the bound agent; the by-id embed routes
   (message history, rename, delete, feedback) check the user only, so the token reaches any
   of the user's conversations whose id it knows. The scoped list never reveals other ids.
-  An unbound host's token is not confined to any agent. The route list must follow the
+  An unbound host's token is refused. The route list must follow the
   embed SDK: a new SDK call on another route fails for host tokens until it is listed.
 - A user who edits the console's sign-in request to ask for `nannos-embed-host` gets a
   session token that is limited to the embed routes. That limits only that user's own

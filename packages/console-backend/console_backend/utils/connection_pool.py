@@ -32,6 +32,7 @@ from a2a.types import AgentCard
 from pydantic import BaseModel, ConfigDict
 
 from ..middleware import OrchestratorAuth
+from .orchestrator_url import is_orchestrator_url
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +356,10 @@ class ConnectionPool:
         Raises:
             Exception: If fetching fails
         """
+        # Chat sockets talk to the configured orchestrator only. Checked here too, not only
+        # in initialize_client: a socket session stored before this check carries its URL.
+        if not is_orchestrator_url(agent_url):
+            raise ValueError("Agent URL is not the configured orchestrator")
         card_resolver = self._get_card_resolver(httpx_client, agent_url)
         agent_card = await card_resolver.get_agent_card()
 
