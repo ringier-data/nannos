@@ -103,7 +103,7 @@ async def test_an_exchanged_gateway_token_is_refused_by_validation_before_any_ga
         patch("console_backend.utils.jwt_validators.get_jwt_validator", MagicMock(return_value=validator)),
         pytest.raises(JWTValidationError),
     ):
-        await validate_console_bearer("t", route="/api/mcp/tools/risk-scores", mcp_route=True)
+        await validate_console_bearer("t", route="/api/mcp/tools/risk-scores", mcp_operation="console_list_sub_agents")
 
 
 def _admin() -> User:
@@ -145,7 +145,13 @@ async def test_an_empty_client_id_accepts_no_empty_audience(monkeypatch):
 
 def test_the_route_template_and_mcp_tag_come_from_the_matched_route():
     request = MagicMock()
-    request.scope = {"route": SimpleNamespace(path="/api/v1/sub-agents/{sub_agent_id}", tags=["sub-agents", "MCP"])}
-    assert dependencies.bearer_route(request) == ("/api/v1/sub-agents/{sub_agent_id}", True)
+    request.scope = {
+        "route": SimpleNamespace(
+            path="/api/v1/sub-agents/{sub_agent_id}", tags=["sub-agents", "MCP"], operation_id="console_update_sub_agent"
+        )
+    }
+    assert dependencies.bearer_route(request) == ("/api/v1/sub-agents/{sub_agent_id}", "console_update_sub_agent")
+    request.scope = {"route": SimpleNamespace(path="/api/v1/x", tags=["x"], operation_id="x")}
+    assert dependencies.bearer_route(request) == ("/api/v1/x", None)
     request.scope = {}
-    assert dependencies.bearer_route(request) == (None, False)
+    assert dependencies.bearer_route(request) == (None, None)

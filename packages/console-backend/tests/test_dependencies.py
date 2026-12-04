@@ -224,6 +224,7 @@ class TestRequireAuthOrBearerToken:
                 last_name="User",
                 company_name="New Company",
                 is_service_account=False,
+                email_verified=False,  # the token does not vouch for its e-mail
             )
 
     @pytest.mark.asyncio
@@ -274,6 +275,7 @@ class TestRequireAuthOrBearerToken:
                 # A token carrying nothing but a `sub` is a person with sparse claims,
                 # not a machine — only Keycloak's `service-account-` username says that.
                 is_service_account=False,
+                email_verified=False,
             )
 
     @pytest.mark.asyncio

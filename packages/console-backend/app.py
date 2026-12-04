@@ -539,7 +539,7 @@ async def _handle_list_tools() -> list:
 
         # The same rule as every Bearer path (an MCP listing): a token refused there shows
         # nothing here beyond what any caller sees.
-        payload = await validate_console_bearer(token, route="/mcp", mcp_route=True)
+        payload = await validate_console_bearer(token, route="/mcp")
         sub = payload.get("sub")
         if not sub:
             return all_tools
@@ -1692,6 +1692,8 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
     """
     from ringier_a2a_sdk.auth.jwt_validator import JWTValidationError
 
+    from console_backend.services.user_service import EmailOwnedByAnotherUser
+    from console_backend.dependencies import token_is_service_account
     from console_backend.utils.jwt_validators import (
         bearer_audience_mode,
         console_audience_accepted,
@@ -1751,14 +1753,21 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
 
         user = await sio.app_instance.state.user_service.get_user_by_sub(db, sub)  # type: ignore[attr-defined]
         if not user:
-            user = await sio.app_instance.state.user_service.upsert_user(  # type: ignore[attr-defined]
-                db,
-                sub=sub,
-                email=claims.get("email", ""),
-                first_name=claims.get("given_name", ""),
-                last_name=claims.get("family_name", ""),
-                company_name=claims.get("company_name"),
-            )
+            try:
+                user = await sio.app_instance.state.user_service.upsert_user(  # type: ignore[attr-defined]
+                    db,
+                    sub=sub,
+                    email=claims.get("email", ""),
+                    first_name=claims.get("given_name", ""),
+                    last_name=claims.get("family_name", ""),
+                    company_name=claims.get("company_name"),
+                    email_verified=None
+                    if token_is_service_account(claims)
+                    else claims.get("email_verified") is True,
+                )
+            except EmailOwnedByAnotherUser:
+                logger.warning("Socket token auth rejected: its e-mail belongs to another user (sub %s)", sub)
+                return None
             # upsert_user only executes the INSERT; without an explicit commit the
             # session close rolls it back and the StoredSession created below would
             # point at a user id that never landed (the HTTP paths get their commit

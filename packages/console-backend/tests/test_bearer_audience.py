@@ -42,9 +42,9 @@ async def test_an_extra_pair_admits_the_gateways_own_tokens_on_mcp_routes_only(m
     monkeypatch.setattr(config.oidc, "bearer_extra_audiences", [setting])
     gateway = {"sub": "u", "azp": "gatana", "aud": ["gatana"]}
     with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(gateway)):
-        assert (await validate_console_bearer("t", route="/api/v1/x", mcp_route=True))["sub"] == "u"
+        assert (await validate_console_bearer("t", route="/api/v1/x", mcp_operation="console_list_sub_agents"))["sub"] == "u"
         with pytest.raises(JWTValidationError):
-            await validate_console_bearer("t", route="/api/v1/x", mcp_route=False)
+            await validate_console_bearer("t", route="/api/v1/x", mcp_operation=None)
 
 
 @pytest.mark.asyncio
@@ -57,7 +57,7 @@ async def test_a_token_another_service_exchanged_for_the_gateway_is_refused_even
         patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(exchanged)),
         pytest.raises(JWTValidationError),
     ):
-        await validate_console_bearer("t", route="/api/v1/x", mcp_route=True)
+        await validate_console_bearer("t", route="/api/v1/x", mcp_operation="console_list_sub_agents")
 
 
 @pytest.mark.asyncio
@@ -106,7 +106,7 @@ async def test_acceptance_through_an_allowance_is_logged_for_narrowing(monkeypat
     monkeypatch.setattr(config.oidc, "bearer_extra_audiences", ["gatana"])
     monkeypatch.setattr(jwt_validators, "_last_logged", {})
     with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator({"sub": "u", "azp": "gatana", "aud": ["gatana"]})):
-        await validate_console_bearer("t", route="/api/v1/sub-agents", mcp_route=True)
+        await validate_console_bearer("t", route="/api/v1/sub-agents", mcp_operation="console_list_sub_agents")
     assert any("accepted via an extra audience" in r.getMessage() and "/api/v1/sub-agents" in r.getMessage() for r in caplog.records)
 
 
@@ -156,3 +156,49 @@ async def test_a_failed_broker_lookup_refuses_instead_of_erroring(monkeypatch):
         pytest.raises(JWTValidationError),
     ):
         await validate_console_bearer("t")
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["scheduler_create_job", "console_create_sub_agent", "console_update_skill", "console_grep_mcp_tools"])
+async def test_an_extra_pair_cannot_reach_writes_or_gateway_tools_by_default(monkeypatch, operation):
+    monkeypatch.setattr(config.oidc, "bearer_extra_audiences", ["gatana"])
+    gateway = {"sub": "u", "azp": "gatana", "aud": ["gatana"]}
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(gateway)),
+        pytest.raises(JWTValidationError),
+    ):
+        await validate_console_bearer("t", route="/api/v1/x", mcp_operation=operation)
+
+
+@pytest.mark.asyncio
+async def test_the_operation_list_is_configurable_and_star_allows_all(monkeypatch):
+    monkeypatch.setattr(config.oidc, "bearer_extra_audiences", ["gatana"])
+    gateway = {"sub": "u", "azp": "gatana", "aud": ["gatana"]}
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(gateway)):
+        monkeypatch.setattr(config.oidc, "bearer_extra_audience_operations", ["scheduler_create_job"])
+        assert await validate_console_bearer("t", mcp_operation="scheduler_create_job")
+        with pytest.raises(JWTValidationError):
+            await validate_console_bearer("t", mcp_operation="console_list_sub_agents")
+        monkeypatch.setattr(config.oidc, "bearer_extra_audience_operations", ["*"])
+        assert await validate_console_bearer("t", mcp_operation="console_create_sub_agent")
+        with pytest.raises(JWTValidationError):
+            await validate_console_bearer("t", mcp_operation=None)  # not an MCP route
+
+
+def test_every_default_operation_is_a_read_only_mcp_route():
+    """The default list names real MCP-tagged routes, none of which writes."""
+    import app as app_module
+    from fastapi.routing import APIRoute
+
+    from console_backend.config import DEFAULT_EXTRA_AUDIENCE_OPERATIONS
+
+    mcp = {
+        (r.operation_id or r.name): r.methods
+        for r in app_module.app.routes
+        if isinstance(r, APIRoute) and "MCP" in (r.tags or [])
+    }
+    for operation in DEFAULT_EXTRA_AUDIENCE_OPERATIONS:
+        assert operation in mcp, operation
+        # console_search_skills is a POST search (a read with a body); every other one is a GET.
+        assert mcp[operation] == {"GET"} or operation == "console_search_skills", operation

@@ -10,6 +10,22 @@ from pydantic import BaseModel, Field, SecretStr
 _config_logger = logging.getLogger(__name__)
 
 
+#: Read-only MCP operations a gateway's own tokens may call by default (see
+#: ``OidcConfig.bearer_extra_audience_operations``). No writes, nothing that calls the gateway
+#: back or spends money (web search).
+DEFAULT_EXTRA_AUDIENCE_OPERATIONS = (
+    "console_list_sub_agents",
+    "console_list_my_groups",
+    "console_list_models",
+    "console_list_delivery_channels",
+    "console_list_bug_reports",
+    "console_search_skills",
+    "scheduler_list_jobs",
+    "scheduler_get_job",
+    "scheduler_list_shared_jobs",
+)
+
+
 class OidcConfig(BaseModel):
     """OIDC configuration."""
 
@@ -30,6 +46,24 @@ class OidcConfig(BaseModel):
     #: ``enforce`` refuses a Bearer token whose audience is not accepted; ``report`` accepts
     #: it and logs the caller (client, audiences, route), to find callers before enforcing.
     bearer_audience_mode: str = Field(default_factory=lambda: os.getenv("OIDC_BEARER_AUDIENCE_MODE", "enforce"))
+    #: The MCP operations (operation ids of routes tagged ``MCP``) a token accepted through an
+    #: extra pair may call. Unset: the read-only set below. ``*`` allows every MCP operation.
+    #: Writes (scheduler jobs, sub-agents, skills) are excluded by default because a scheduled
+    #: job runs later as the user, turning a short-lived token into standing execution.
+    bearer_extra_audience_operations: list[str] = Field(
+        default_factory=lambda: [
+            o.strip()
+            for o in os.getenv(
+                "OIDC_BEARER_EXTRA_AUDIENCE_OPERATIONS", ",".join(DEFAULT_EXTRA_AUDIENCE_OPERATIONS)
+            ).split(",")
+            if o.strip()
+        ]
+    )
+
+    def extra_audience_allows(self, operation: str | None) -> bool:
+        ops = self.bearer_extra_audience_operations
+        return operation is not None and ("*" in ops or operation in ops)
+
     def extra_audience_pairs(self) -> frozenset[tuple[str, str]]:
         """``(azp, aud)`` pairs from ``bearer_extra_audiences``."""
         pairs = set()

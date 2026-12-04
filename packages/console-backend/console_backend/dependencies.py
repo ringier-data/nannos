@@ -10,7 +10,7 @@ from .authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
 from .config import config
 from .db.session import DbSession
 from .models.user import User, UserRole, UserStatus
-from .services.user_service import UserService
+from .services.user_service import EmailOwnedByAnotherUser, UserService
 from .utils.jwt_validators import validate_console_bearer
 
 logger = logging.getLogger(__name__)
@@ -43,14 +43,17 @@ def get_user_service(request: Request) -> UserService:
     return request.app.state.user_service
 
 
-def bearer_route(request: Request) -> tuple[str | None, bool]:
-    """The matched route's template (never the raw path, which carries ids) and whether the
-    route is exposed as an MCP tool (tagged ``MCP``; tool calls re-enter at the API path)."""
+def bearer_route(request: Request) -> tuple[str | None, str | None]:
+    """The matched route's template (never the raw path, which carries ids) and, when the
+    route is exposed as an MCP tool (tagged ``MCP``; tool calls re-enter at the API path), its
+    operation id."""
     scope = getattr(request, "scope", None)
     route = scope.get("route") if isinstance(scope, dict) else None
     path = getattr(route, "path", None)
     tags = getattr(route, "tags", None)
-    return (path if isinstance(path, str) else None), (isinstance(tags, (list, tuple, set)) and "MCP" in tags)
+    operation = getattr(route, "operation_id", None) or getattr(route, "name", None)
+    mcp = isinstance(tags, (list, tuple, set)) and "MCP" in tags and isinstance(operation, str)
+    return (path if isinstance(path, str) else None), (operation if mcp else None)
 
 
 def _admin_mode_allowed(request: Request) -> bool:
@@ -116,8 +119,8 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
         try:
             # The token must be meant for this backend (its audience): callers exchange the
             # user's token for the console's client id before calling.
-            route, mcp_route = bearer_route(request)
-            payload = await validate_console_bearer(token, route=route, mcp_route=mcp_route)
+            route, mcp_operation = bearer_route(request)
+            payload = await validate_console_bearer(token, route=route, mcp_operation=mcp_operation)
             request.state.bearer_azp = payload.get("azp") or payload.get("client_id") or ""
             sub = payload.get("sub")
 
@@ -136,15 +139,30 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
             if not user:
                 # since we trust the token is valid, we can auto-onboard the user based on the token claims
                 logger.info(f"User not found for sub={sub}, auto-onboarding")
-                user = await user_service.upsert_user(
-                    db,
-                    sub=sub,
-                    email=payload.get("email", ""),
-                    first_name=payload.get("given_name", ""),
-                    last_name=payload.get("family_name", ""),
-                    company_name=payload.get("company_name"),
-                    is_service_account=token_is_service_account(payload),
-                )
+                try:
+                    user = await user_service.upsert_user(
+                        db,
+                        sub=sub,
+                        email=payload.get("email", ""),
+                        first_name=payload.get("given_name", ""),
+                        last_name=payload.get("family_name", ""),
+                        company_name=payload.get("company_name"),
+                        is_service_account=token_is_service_account(payload),
+                        # A person's token must vouch for its e-mail before it may adopt a row
+                        # by it; a client-credentials token (it needs the client's secret)
+                        # keeps the previous matching.
+                        email_verified=None
+                        if token_is_service_account(payload)
+                        else payload.get("email_verified") is True,
+                    )
+                except EmailOwnedByAnotherUser:
+                    # Never onboard as someone else: the address belongs to an existing user
+                    # and this token may not take that row over (see upsert_user).
+                    logger.warning("Bearer sign-in refused: its e-mail belongs to another user (sub %s)", sub)
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="This account's e-mail belongs to another user; ask an administrator",
+                    )
 
             logger.info("Bearer token validated for user %s", user.id)
             return user
@@ -234,8 +252,8 @@ async def get_token_claims_from_request(request: Request) -> dict | None:
         return None
     token = auth_header.split(" ", 1)[1]
     try:
-        route, mcp_route = bearer_route(request)
-        return await validate_console_bearer(token, route=route, mcp_route=mcp_route)
+        route, mcp_operation = bearer_route(request)
+        return await validate_console_bearer(token, route=route, mcp_operation=mcp_operation)
     except JWTValidationError:
         return None
 

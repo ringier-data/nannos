@@ -128,12 +128,14 @@ def _log_once(kind: str, claims: dict, route: str | None, level: int) -> None:
         )
 
 
-async def console_audience_accepted(claims: dict, *, mcp_route: bool = False, route: str | None = None) -> bool:
+async def console_audience_accepted(
+    claims: dict, *, mcp_operation: str | None = None, route: str | None = None
+) -> bool:
     """Whether a validated token is meant for this backend:
 
     - it names the console's client id in ``aud``;
-    - on a route exposed as an MCP tool, it is a configured ``(azp, aud)`` extra pair (a
-      trusted gateway's own tokens for its users);
+    - on an allowed route exposed as an MCP tool (``mcp_operation``, its operation id), it is
+      a configured ``(azp, aud)`` extra pair (a trusted gateway's own tokens for its users);
     - console-backend minted it (``azp`` = the console) for a registered broker client.
 
     Acceptances through the last two are logged (once per window) so they can be narrowed.
@@ -142,7 +144,7 @@ async def console_audience_accepted(claims: dict, *, mcp_route: bool = False, ro
     if config.oidc.client_id and config.oidc.client_id in audiences:
         return True
     azp = claims.get("azp")
-    if mcp_route and isinstance(azp, str):
+    if isinstance(azp, str) and config.oidc.extra_audience_allows(mcp_operation):
         if any((azp, aud) in config.oidc.extra_audience_pairs() for aud in audiences):
             _log_once("accepted via an extra audience", claims, route, logging.INFO)
             return True
@@ -165,7 +167,9 @@ def report_foreign_audience(claims: dict, route: str | None) -> None:
     _log_once("for another audience accepted (report mode)", claims, route, logging.WARNING)
 
 
-async def validate_console_bearer(token: str, *, route: str | None = None, mcp_route: bool = False) -> dict:
+async def validate_console_bearer(
+    token: str, *, route: str | None = None, mcp_operation: str | None = None
+) -> dict:
     """Validate a Bearer token presented to this backend and return its claims.
 
     Beyond issuer, signature and lifetime, the token must be an access token (not an ID
@@ -181,7 +185,7 @@ async def validate_console_bearer(token: str, *, route: str | None = None, mcp_r
     payload = await get_jwt_validator(issuer=config.oidc.issuer).validate(token)
     if not is_access_token(payload):
         raise InvalidTokenTypeError(f"Not an access token (typ {payload.get('typ')!r})")
-    if await console_audience_accepted(payload, mcp_route=mcp_route, route=route):
+    if await console_audience_accepted(payload, mcp_operation=mcp_operation, route=route):
         return payload
     if bearer_audience_mode() == "report":
         report_foreign_audience(payload, route)
