@@ -14,7 +14,6 @@ from agent_common.core.catalogue_ingest import reset_stateless_memo
 from agent_common.core.tool_catalogue import build_server_catalogue, make_catalogue_tool
 from pydantic import SecretStr
 from ringier_a2a_sdk.tools import (
-    DirectGateway,
     GatewayConfigError,
     GatewayRegistry,
     GatewayServer,
@@ -63,7 +62,6 @@ def _settings() -> Mock:
     config.MCP_DISCOVERY_CONCURRENCY = 5
     config.MCP_CATALOGUE_STATELESS_LIST = True
     config.MCP_TOKEN_LEEWAY_SECONDS = 90
-    config.MCP_DIRECT_SERVERS = ""
     config.TOOL_GATEWAYS = ""
     return config
 
@@ -147,7 +145,7 @@ class TestMergedDiscovery:
         gateways = GatewayRegistry(
             [
                 _Gateway("gw", ["github", "alloy-riad"]),
-                DirectGateway([{"slug": "cockpit", "url": "http://cockpit/mcp", "headers": {"X-Key": "k"}}]),
+                _Gateway("gw2", ["cockpit"]),
             ]
         )
         tools, report = await _discover(
@@ -155,17 +153,15 @@ class TestMergedDiscovery:
             {
                 "https://gw/mcp/github": ["github_get_me"],
                 "https://gw/mcp/alloy-riad": ["alloy-riad_getHealth"],
-                "http://cockpit/mcp": ["get_campaign"],
+                "https://gw2/mcp/cockpit": ["cockpit_get_campaign"],
             },
         )
         assert report.complete
         assert {n: t.metadata.get("tool_ref") for n, t in tools.items()} == {
             "github_get_me": "github/get_me",
             "alloy-riad_getHealth": "alloy-riad/getHealth",
-            "get_campaign": "cockpit/get_campaign",
+            "cockpit_get_campaign": "cockpit/get_campaign",
         }
-        assert tools["get_campaign"].metadata.get("direct_server") is True
-        assert tools["get_campaign"]._connection["headers"] == {"X-Key": "k"}, "static credential kept for calls"
         assert "headers" not in tools["github_get_me"]._connection, "gateway identity is minted per call"
 
     @pytest.mark.asyncio
@@ -179,11 +175,11 @@ class TestMergedDiscovery:
         gateways = GatewayRegistry(
             [
                 _Gateway("gw", [], fail=RuntimeError("down")),
-                DirectGateway([{"slug": "cockpit", "url": "http://cockpit/mcp"}]),
+                _Gateway("gw2", ["cockpit"]),
             ]
         )
-        tools, report = await _discover(gateways, {"http://cockpit/mcp": ["get_campaign"]})
-        assert set(tools) == {"get_campaign"}
+        tools, report = await _discover(gateways, {"https://gw2/mcp/cockpit": ["cockpit_get_campaign"]})
+        assert set(tools) == {"cockpit_get_campaign"}
         assert not report.complete, "a partial catalogue is never cached as the user's whole one"
 
     @pytest.mark.asyncio

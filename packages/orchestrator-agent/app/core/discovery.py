@@ -225,19 +225,18 @@ def _setting(config: Any, name: str, default: str = "") -> str:
 
 def gateways_from_settings(config: Any) -> GatewayRegistry:
     """The deployment's tool gateways from ``AgentSettings`` (TOOL_GATEWAYS, MCP_GATEWAY_URL,
-    MCP_GATEWAY_CLIENT_ID, MCP_DIRECT_SERVERS)."""
+    MCP_GATEWAY_CLIENT_ID)."""
     return build_gateways(
         names=_setting(config, "TOOL_GATEWAYS") or None,
         gatana_url=_setting(config, "MCP_GATEWAY_URL"),
         gatana_audience=_setting(config, "MCP_GATEWAY_CLIENT_ID", "gatana") or "gatana",
-        direct_servers=_setting(config, "MCP_DIRECT_SERVERS"),
     )
 
 
 class ToolDiscoveryService:
     """Service for discovering available MCP tools.
 
-    Tools come from the deployment's tool gateways (ADR-0018: Gatana, direct servers —
+    Tools come from the deployment's tool gateways (ADR-0018: Gatana, LiteLLM, or both —
     ``ringier_a2a_sdk.tools``), merged, plus console-backend's own MCP mount. Each gateway
     server is listed on its own connection, so every tool knows its server and carries its
     stored ``(server, tool)`` identity as ``metadata["tool_ref"]``.
@@ -527,14 +526,10 @@ class ToolDiscoveryService:
                     if gateway is None:  # console-backend's own tools: no ToolRef, names are keys
                         tools.extend(build_lazy_tools(result, connection=call_connections[slug]))
                         continue
-                    # Tag direct-server tools: they have no per-user registry entry,
-                    # so the orchestrator auto-whitelists them (see build_runtime_context).
-                    extra_metadata = {"direct_server": True} if gateway.name == "direct" else None
                     tools.extend(
                         build_lazy_tools(
                             result,
                             connection=call_connections[slug],
-                            extra_metadata=extra_metadata,
                             ref_for=lambda entry, g=gateway, s=slug: g.tool_ref(s, entry.call_name),
                             gateway_call=gateway_call(
                                 gateway,

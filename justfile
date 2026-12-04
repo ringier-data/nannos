@@ -1222,7 +1222,7 @@ reset-local:
 
 # Start this worktree's slot (or print it if it runs): --slot N, --local-idp, --debug; --remote-idp /
 # --no-debug remove a flag (a changed flag restarts the slot on its databases). A provider per
-# gateway feature (ADR-0018; left out = what .env configures): --tools=gatana|litellm|direct|mixed,
+# gateway feature (ADR-0018; left out = what .env configures): --tools=gatana|litellm|mixed,
 # --connections=gateway|nannos, --search=off|litellm-searxng, --front-door=off|on,
 # --sandbox=off|gatana; `--tools=default` drops one again
 up *FLAGS:

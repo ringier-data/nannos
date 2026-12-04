@@ -64,8 +64,8 @@ class PreparedCall:
     """Where a stored tool name is called for one user, and the credential to call it with."""
 
     target: ToolTarget
-    #: The token the server hosting the tool accepts ("" for a gateway that identifies
-    #: no user, such as a direct server with static headers).
+    #: The token the server hosting the tool accepts ("" for a gateway that names no
+    #: audience: LiteLLM identifies the user by their key, added per call).
     token: str
 
 
@@ -75,8 +75,8 @@ async def prepare_call(tool_name: str, user_access_token: str, *, user_id: str |
     Each audience validates its own: the gateway rejects a token minted for this backend
     and vice versa, so which server a tool lives on decides which exchange to perform. For
     a gateway tool the gateway itself names the audience (``auth_headers``); a gateway
-    that identifies no user (a direct server's static headers) asks for none, and the
-    credential is then empty.
+    that names no audience (LiteLLM: the user's key is added per call) asks for none, and
+    the credential is then empty.
 
     Which gateway serves a key can depend on the user (Gatana next to LiteLLM): the
     gateways are then listed as the user, with tokens exchanged from the same subject

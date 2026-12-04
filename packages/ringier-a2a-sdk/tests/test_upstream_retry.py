@@ -127,19 +127,14 @@ async def test_a_proxy_401_on_a_read_only_or_idempotent_tool_is_re_run(annotatio
 
 
 @pytest.mark.asyncio
-async def test_an_http_401_from_the_server_is_re_run_for_a_read_only_tool():
-    attempt, seen = _attempts(_http_401(), Result("ok"))
-    provider = Provider()
-    assert (await _call(attempt, provider, annotations={"readOnlyHint": True})).content == "ok"
-    assert len(seen) == 2
-
-
-@pytest.mark.asyncio
-async def test_an_http_401_on_an_unannotated_tool_is_rejected():
+async def test_an_http_401_from_the_proxy_is_not_an_upstream_rejection():
+    """Every server is behind LiteLLM: a 401 from the proxy refuses the user's key, not the
+    upstream token, so nothing is refreshed or re-run."""
     attempt, seen = _attempts(_http_401())
-    with pytest.raises(NeedCredentialsError) as exc:
-        await _call(attempt, Provider())
-    assert exc.value.need_credentials.reason is NeedCredentialsReason.REJECTED
+    provider = Provider()
+    with pytest.raises(BaseException) as exc:
+        await _call(attempt, provider, annotations={"readOnlyHint": True})
+    assert not isinstance(exc.value, NeedCredentialsError)
     assert len(seen) == 1
 
 
@@ -239,7 +234,7 @@ def test_only_error_results_are_read():
 
 
 def test_errors_are_searched_through_exception_groups():
-    assert rejection_in_error(_http_401()) is Rejection.HTTP_401
+    assert rejection_in_error(_http_401()) is None  # the proxy refusing the key, not the upstream
     assert rejection_in_error(RuntimeError(PROXY_401)) is Rejection.PROXY_401
     need = NeedCredentials(server="fn", reason=NeedCredentialsReason.REJECTED, holder="nannos")
     assert rejection_in_error(NeedCredentialsError(need)) is None

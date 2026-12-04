@@ -37,7 +37,6 @@ PROXY = "http://litellm-proxy.test"
 @pytest.fixture(autouse=True)
 def mixed(monkeypatch):
     monkeypatch.setattr(config.mcp_gateway, "url", GATANA)
-    monkeypatch.setattr(config.mcp_gateway, "direct_servers", "")
     monkeypatch.setattr(config.mcp_gateway, "gateways", "gatana,litellm")
     monkeypatch.setattr(config.mcp_gateway, "litellm_mcp_url", PROXY)
     tool_gateways._build.cache_clear()

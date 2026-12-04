@@ -332,8 +332,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             mcp_gateway_client_id: Gatana audience (defaults to MCP_GATEWAY_CLIENT_ID env var)
             console_backend_client_id: Console backend OIDC client ID for token exchange (defaults to CONSOLE_BACKEND_CLIENT_ID env var)
             gateways: The deployment's tool gateways (ADR-0018). Default: built from
-                ``mcp_gateway_url``/``mcp_gateway_client_id`` plus ``TOOL_GATEWAYS`` and
-                ``MCP_DIRECT_SERVERS`` from the environment.
+                ``mcp_gateway_url``/``mcp_gateway_client_id`` plus ``TOOL_GATEWAYS`` from the
+                environment.
             upstream_headers: Contract-4 hook adding a user's upstream credential headers to
                 each gateway tool call this agent discovers itself (default: the process-wide
                 provider, none unless one was installed).

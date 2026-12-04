@@ -188,20 +188,20 @@ the slot on its databases, `--<flag>=default` drops it.
 
 | Flag | Values | What the slot gets |
 |------|--------|--------------------|
-| `--tools=` | `gatana`, `litellm`, `direct`, `mixed` (= `gatana,litellm`), or a comma list | `TOOL_GATEWAYS`; `litellm`/`direct` also start the local test servers and the fake OAuth server. Without `gatana`, `MCP_GATEWAY_URL` is emptied |
-| `--connections=` | `gateway`, `nannos` | who holds users' upstream logins on the `litellm`/`direct` entries (default `nannos` on litellm, `gateway` on direct; Gatana always holds its own) |
+| `--tools=` | `gatana`, `litellm`, `mixed` (= `gatana,litellm`) | `TOOL_GATEWAYS`; `litellm` also starts the local test servers (registered at the slot's LiteLLM) and the fake OAuth server. Without `gatana`, `MCP_GATEWAY_URL` is emptied |
+| `--connections=` | `gateway`, `nannos` | who holds users' upstream logins on the `litellm` entry (default `nannos`: exactly the servers with a connection server; Gatana always holds its own) |
 | `--search=` | `off`, `litellm-searxng` | a shared SearXNG (compose profile `search`, `:5410`) as the slot gateway's `web-search` search tool, and `WEB_GROUNDING_ENABLED` with `WEB_SEARCH_PROVIDER=litellm`. Development only (docs/web-grounding.md) |
 | `--front-door=` | `off`, `on` | `FRONT_DOOR_ENABLED` (served at `<console>/mcp/front-door`) |
 | `--sandbox=` | `off`, `gatana` | `SANDBOX_PROVIDER` (gatana needs `GATANA_*` in `.env`) |
 
-- **Test servers** (with `--tools` naming `litellm` or `direct`): `hello`, the function runtime
+- **Test servers** (with `--tools` naming `litellm`): `hello`, the function runtime
   serving `packages/mcp-function-runtime/examples/hello` (or `NANNOS_FUNCTION_MODULE`, a tool server
   checked out anywhere) on port `functions` (slot N: `4N450`, slot 0: `8095`); and `demo-oauth`,
   the runtime serving `examples/oauth-whoami`, whose tools check the caller's token at the fake OAuth
   server's userinfo (`4N451` / `8096`). On LiteLLM they are config MCP servers of the slot's gateway,
   in an include file beside its config (`~/.nannos/slots/N/gateway/tools.yaml`; `demo-oauth` is
-  `demo_oauth` there, `oauth_delegate`); on direct they are `MCP_DIRECT_SERVERS`. With both,
-  direct serves `hello` and LiteLLM `demo-oauth`. Per-user LiteLLM keys are minted with the slot
+  `demo_oauth` there, `oauth_delegate`). Every tool server goes through LiteLLM (or Gatana): there
+  is no direct route. Per-user LiteLLM keys are minted with the slot
   gateway's master key; nothing points at another stack's `litellm` schema.
 - **Fake OAuth server**: `mock-oauth2-server` (compose profile `fake-oauth`, shared, `:5411`, issuer
   `http://localhost:5411/nannos`): authorization code with PKCE, refresh tokens, no login form.

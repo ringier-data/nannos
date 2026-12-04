@@ -339,9 +339,9 @@ class VoiceAgent(BaseAgent):
             mcp_headers = None
             access_token = None
 
-        # Where the call's tools are served (ADR-0018, TOOL_GATEWAYS): servers on any gateway
-        # but Gatana (direct, LiteLLM) get sessions of their own; everything else goes
-        # through the aggregate endpoint (MCP_GATEWAY_URL) exactly as before.
+        # Where the call's tools are served (ADR-0018, TOOL_GATEWAYS): servers on LiteLLM get
+        # sessions of their own; everything else goes through the aggregate endpoint
+        # (MCP_GATEWAY_URL) exactly as before.
         registry = voice_registry()
         user_ctx = VoiceUserTokens(access_token, self._oauth2_client) if access_token else None
         owners = await litellm_owners(registry, mcp_tools, user_ctx.get if user_ctx is not None else None)

@@ -29,12 +29,11 @@ set -euo pipefail
 #
 # A provider per gateway feature (ADR-0018). Each flag left out keeps today's behaviour: what
 # .env configures. See "Provider per feature" in AGENTS.md.
-#   --tools=gatana|litellm|direct|mixed   the tool gateway(s); a comma list (gatana,litellm,
-#                direct) combines them, mixed = gatana,litellm. litellm and direct also start the
-#                local test servers (the function runtime, a server needing an OAuth token) and the
-#                fake OAuth authorization server.
-#   --connections=gateway|nannos          who holds users' upstream logins on the litellm and
-#                direct gateways (default: nannos on litellm, gateway on direct; Gatana always
+#   --tools=gatana|litellm|mixed          the tool gateway(s); mixed = gatana,litellm. litellm also
+#                starts the local test servers (the function runtime, a server needing an OAuth
+#                token), registered at the slot's LiteLLM, and the fake OAuth authorization server.
+#   --connections=gateway|nannos          who holds users' upstream logins on the litellm gateway
+#                (default nannos: exactly the servers with a connection server; Gatana always
 #                holds its own).
 #   --search=off|litellm-searxng          web search through the slot's Model Gateway, backed by
 #                a shared SearXNG (development only).
@@ -238,8 +237,9 @@ _TOOLS_LIST=""
 if [[ -n "$_P_TOOLS" ]]; then
   for _gw in ${_P_TOOLS//,/ }; do
     case "$_gw" in
-      gatana|litellm|direct) [[ " $_TOOLS_LIST " == *" $_gw "* ]] || _TOOLS_LIST="${_TOOLS_LIST:+$_TOOLS_LIST }$_gw" ;;
-      *) err "--tools takes gatana, litellm, direct or mixed (or a comma list of the first three), not '$_gw'" ;;
+      gatana|litellm) [[ " $_TOOLS_LIST " == *" $_gw "* ]] || _TOOLS_LIST="${_TOOLS_LIST:+$_TOOLS_LIST }$_gw" ;;
+      direct) err "--tools=direct was removed: the test servers are registered at the slot's LiteLLM (--tools=litellm or mixed)" ;;
+      *) err "--tools takes gatana, litellm or mixed (or gatana,litellm), not '$_gw'" ;;
     esac
   done
 fi
@@ -250,8 +250,8 @@ fi
 case "$_P_CONNECTIONS" in
   ""|gateway) ;;
   nannos)
-    _has_tools litellm || _has_tools direct \
-      || err "--connections=nannos needs --tools naming litellm or direct: Gatana keeps its own users' logins" ;;
+    _has_tools litellm \
+      || err "--connections=nannos needs --tools naming litellm: Gatana keeps its own users' logins" ;;
   *) err "--connections takes gateway or nannos, not '$_P_CONNECTIONS'" ;;
 esac
 case "$_P_SEARCH" in ""|off|litellm-searxng) ;; *) err "--search takes off or litellm-searxng, not '$_P_SEARCH'" ;; esac
@@ -263,23 +263,18 @@ case "$_P_SANDBOX" in
   *) err "--sandbox takes off or gatana, not '$_P_SANDBOX'" ;;
 esac
 
-# The local test servers, when a gateway that reaches them is chosen: `hello` (the function
-# runtime serving examples/hello, or NANNOS_FUNCTION_MODULE) and `demo-oauth` (its tools need a
-# token from the fake OAuth server, so it is the Nannos-held connection to test). With litellm and
-# direct both chosen, direct serves hello and litellm demo-oauth: a slug has one gateway.
+# The local test servers, registered at the slot's LiteLLM when it is a tool gateway: `hello` (the
+# function runtime serving examples/hello, or NANNOS_FUNCTION_MODULE) and `demo-oauth` (its tools
+# need a token from the fake OAuth server, so it is the Nannos-held connection to test).
 _P_FUNCTIONS="$(slot_port "$_SLOT" functions)"; _P_DEMO_OAUTH="$(slot_port "$_SLOT" demo_oauth)"
 _SRV_HELLO="" _SRV_DEMO=""
-if _has_tools litellm && _has_tools direct; then
-  _SRV_HELLO=direct _SRV_DEMO=litellm
-elif _has_tools litellm; then
+if _has_tools litellm; then
   _SRV_HELLO=litellm _SRV_DEMO=litellm
-elif _has_tools direct; then
-  _SRV_HELLO=direct _SRV_DEMO=direct
 fi
 _TEST_SERVERS=""; [[ -z "$_SRV_HELLO$_SRV_DEMO" ]] || _TEST_SERVERS=1
 # Who holds demo-oauth's logins: Nannos (a connection server, seeded by `just seed`) or nobody.
 _HOLDER_DEMO=""
-case "$_SRV_DEMO" in litellm) _HOLDER_DEMO="${_P_CONNECTIONS:-nannos}" ;; direct) _HOLDER_DEMO="${_P_CONNECTIONS:-gateway}" ;; esac
+[[ "$_SRV_DEMO" != litellm ]] || _HOLDER_DEMO="${_P_CONNECTIONS:-nannos}"
 _FUNCTION_MODULE="${NANNOS_FUNCTION_MODULE:-$ROOT_DIR/packages/mcp-function-runtime/examples/hello}"
 [[ -z "$_TEST_SERVERS" || -e "$_FUNCTION_MODULE" ]] || err "NANNOS_FUNCTION_MODULE does not exist: $_FUNCTION_MODULE"
 
@@ -972,40 +967,17 @@ fi
 if [[ -n "$_TOOLS_LIST" ]]; then
   _has_tools gatana || MCP_GATEWAY_URL=""
   export MCP_GATEWAY_URL
-  # TOOL_GATEWAYS (Contract 4): one entry per gateway, in the order given. A test server that is
-  # not a connection server (hello) stays gateway-held on a Nannos-held gateway: Nannos has no
-  # login to hand out for it.
-  TOOL_GATEWAYS="$(python3 - "$_TOOLS_LIST" "$_P_CONNECTIONS" "$_SRV_HELLO" <<'PYGW'
+  # TOOL_GATEWAYS (Contract 4): one entry per gateway, in the order given. On LiteLLM, Nannos holds
+  # a server's logins exactly when a connection server exists for it (demo-oauth, seeded by
+  # `just seed`); hello has none and is called without one.
+  TOOL_GATEWAYS="$(python3 - "$_TOOLS_LIST" "$_P_CONNECTIONS" <<'PYGW'
 import json, sys
-names, connections, hello = sys.argv[1].split(), sys.argv[2], sys.argv[3]
-default = {"litellm": "nannos", "direct": "gateway"}
-entries = []
-for name in names:
-    if name == "gatana":
-        entries.append("gatana")
-        continue
-    holder = connections or default[name]
-    entry = {"name": name, "connections_holder": holder}
-    if holder == "nannos" and hello == name:
-        entry["servers"] = {"hello": "gateway"}
-    entries.append(entry)
-print(json.dumps(entries))
+names, connections = sys.argv[1].split(), sys.argv[2]
+print(json.dumps([n if n == "gatana" else {"name": n, "connections_holder": connections or "nannos"} for n in names]))
 PYGW
 )"
   export TOOL_GATEWAYS
-  if _has_tools direct; then
-    MCP_DIRECT_SERVERS="$(python3 -c '
-import json, sys
-port_hello, port_demo, hello, demo = sys.argv[1:]
-servers = []
-if hello == "direct":
-    servers.append({"slug": "hello", "url": f"http://localhost:{port_hello}/mcp"})
-if demo == "direct":
-    servers.append({"slug": "demo-oauth", "url": f"http://localhost:{port_demo}/mcp"})
-print(json.dumps(servers))
-' "$_P_FUNCTIONS" "$_P_DEMO_OAUTH" "$_SRV_HELLO" "$_SRV_DEMO")"
-    export MCP_DIRECT_SERVERS
-  fi
+  unset MCP_DIRECT_SERVERS
 fi
 case "$_P_SEARCH" in
   off) export WEB_GROUNDING_ENABLED=false ;;

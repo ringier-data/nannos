@@ -308,13 +308,6 @@ def build_runtime_context(
         "docstore_export",
     }
     orchestrator_auto_tools.update(name for name in _ORCHESTRATOR_DOCSTORE_TOOLS if name in tool_registry)
-    # Direct MCP servers (MCP_DIRECT_SERVERS) have no per-user registry entry to
-    # enable their tools from — auto-whitelist them (dev/spike scope by design).
-    orchestrator_auto_tools.update(
-        name
-        for name, tool in tool_registry.items()
-        if getattr(tool, "metadata", None) and tool.metadata.get("direct_server")
-    )
     whitelisted_tool_names.update(orchestrator_auto_tools)
     logger.debug(
         f"Whitelisted tools for orchestrator: {len(whitelisted_tool_names)} tools (including {len(orchestrator_auto_tools)} auto-included scheduler/console tools)"

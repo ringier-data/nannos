@@ -281,7 +281,7 @@ class LazyMcpTool(BaseTool):
     _mcp_definition: Any = PrivateAttr(default=None)
     # How a call to a gateway tool is made around the ``tools/call`` (identity + upstream
     # headers, the single refresh-and-retry; ``agent_common.core.tool_gateways.gateway_call``).
-    # ``None``: the connection alone carries everything (console-backend, a direct server).
+    # ``None``: the connection alone carries everything (console-backend's own tools).
     _gateway_call: Any = PrivateAttr(default=None)
 
     def __getattribute__(self, item: str) -> Any:

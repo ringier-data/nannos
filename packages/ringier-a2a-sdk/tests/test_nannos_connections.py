@@ -12,8 +12,14 @@ from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError, detect_n
 from ringier_a2a_sdk.tools import build_gateways
 from ringier_a2a_sdk.tools.nannos_connections import NannosConnectionsProvider, UpstreamCredentialsError
 
-DIRECT = '[{"slug":"fn","url":"http://fn/mcp"},{"slug":"web","url":"http://web/mcp"}]'
-NANNOS_FN = '[{"name": "direct", "servers": {"fn": "nannos"}}]'
+# LiteLLM serves both: "fn" may be Nannos-held (the gateway's default), "web" is not.
+NANNOS_FN = '[{"name": "litellm", "servers": {"web": "gateway"}}]'
+
+
+async def _key_source(token_for):
+    from ringier_a2a_sdk.tools import LiteLLMUserAccess
+
+    return LiteLLMUserAccess(api_key="sk-user", servers=("fn", "web"))
 
 
 def _jwt(sub: str) -> str:
@@ -44,7 +50,7 @@ def _provider(handler, *, holders: str = NANNOS_FN) -> tuple[NannosConnectionsPr
     provider = NannosConnectionsProvider(
         console_backend_url="http://console-backend/",
         console_audience="agent-console",
-        gateways=build_gateways(names=holders, direct_servers=DIRECT),
+        gateways=build_gateways(names=holders, litellm_url="http://proxy:4000", litellm_key_source=_key_source),
         http_client=client,
     )
     return provider, seen
@@ -58,7 +64,7 @@ def _ok(token: str = "up-1", expires_in: int = 3600):
 async def test_a_nannos_held_server_gets_the_token_the_way_its_gateway_forwards_it():
     provider, seen = _provider(_ok())
     user = _User("u-1")
-    assert await provider("fn", user) == {"Authorization": "Bearer up-1"}
+    assert await provider("fn", user) == {"x-mcp-fn-authorization": "Bearer up-1"}
     [request] = seen
     assert request.url == "http://console-backend/api/v1/connections/fn/access-token"
     # The user's own token, exchanged for console-backend's audience by this service.
@@ -68,9 +74,10 @@ async def test_a_nannos_held_server_gets_the_token_the_way_its_gateway_forwards_
 
 @pytest.mark.asyncio
 async def test_other_servers_get_nothing_and_cost_no_call():
+    """A server configured as gateway-held is never asked about (other LiteLLM servers are,
+    and console-backend's ``unknown_server`` answer covers those: see below)."""
     provider, seen = _provider(_ok())
     assert await provider("web", _User("u-1")) == {}
-    assert await provider("github", _User("u-1")) == {}
     assert seen == []
 
 
@@ -154,13 +161,13 @@ async def test_refresh_drops_the_cached_token_and_forces_a_new_one():
     tokens = iter(["up-1", "up-2"])
     provider, seen = _provider(lambda r: httpx.Response(200, json={"access_token": next(tokens), "expires_in": 3600}))
     user = _User("u")
-    assert await provider("fn", user) == {"Authorization": "Bearer up-1"}
+    assert await provider("fn", user) == {"x-mcp-fn-authorization": "Bearer up-1"}
     assert json.loads(seen[0].content) == {"min_ttl_seconds": 60}
 
-    assert await provider.refresh("fn", user) == {"Authorization": "Bearer up-2"}
+    assert await provider.refresh("fn", user) == {"x-mcp-fn-authorization": "Bearer up-2"}
     assert json.loads(seen[1].content) == {"min_ttl_seconds": 60, "force_refresh": True}
     # The fresh token is the cached one now.
-    assert await provider("fn", user) == {"Authorization": "Bearer up-2"}
+    assert await provider("fn", user) == {"x-mcp-fn-authorization": "Bearer up-2"}
     assert len(seen) == 2
 
 
@@ -277,7 +284,7 @@ async def test_the_answer_is_remembered_per_server_for_a_while(monkeypatch):
     # An admin registers a connection server: followed once the minute is up.
     answers.pop(0)
     now[0] += nc.NOT_HELD_TTL_S + 1
-    assert await provider("fn", _User("u-1")) == {"Authorization": "Bearer up-2"}
+    assert await provider("fn", _User("u-1")) == {"x-mcp-fn-authorization": "Bearer up-2"}
     assert len(seen) == 2
 
 

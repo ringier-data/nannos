@@ -2,16 +2,15 @@
 
 A Nannos-held connection hands the tool server a short-lived access token
 (:mod:`ringier_a2a_sdk.tools.nannos_connections`). The upstream can still refuse it — revoked
-early, rotated elsewhere, a clock that disagrees — and the refusal arrives in one of three
-shapes:
+early, rotated elsewhere, a clock that disagrees — and the refusal arrives through LiteLLM
+in one of two shapes:
 
 * the function runtime's ``{"errorCode": "credentials-rejected"}`` tool error
   (``CredentialsRejectedError`` in the tool's source);
-* the LiteLLM proxy's ``upstream authentication required (HTTP 401)`` tool error;
-* an HTTP 401 answered by the server itself (a direct server). Through the MCP client
-  (mcp 2.x reports every HTTP error status alike) this one is seen by the connection's auth
-  slot instead: the agents' gateway calls put a direct server's upstream token there, which
-  refreshes it and resends the request once (``agent_common.core.tool_gateways``).
+* the LiteLLM proxy's ``upstream authentication required (HTTP 401)`` tool error.
+
+An HTTP 401 from the proxy itself refuses the user's LiteLLM key, not the upstream token,
+and is never a reason to refresh the upstream token.
 
 The answer is the same in every caller of gateway tools — the agents' tool interceptor,
 console-backend's watch checks and tool invoke, the voice agent — so it lives here, once:
@@ -40,7 +39,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from enum import StrEnum
 from typing import Any
 
-import httpx
 
 from ..auth.need_credentials import (
     HOLDER_NANNOS,
@@ -55,13 +53,6 @@ from .gateway import UpstreamHeaders
 
 logger = logging.getLogger(__name__)
 
-try:  # the MCP client's HTTP stack (the SDK's langgraph extra); console-backend may call with httpx alone
-    import httpx2
-
-    _HTTP_STATUS_ERRORS: tuple[type[BaseException], ...] = (httpx.HTTPStatusError, httpx2.HTTPStatusError)
-except ImportError:  # pragma: no cover - depends on the installed extras
-    _HTTP_STATUS_ERRORS = (httpx.HTTPStatusError,)
-
 #: A tool's MCP annotations, or a way to look them up only when a rejection needs them.
 Annotations = Mapping[str, Any] | Callable[[], Awaitable[Mapping[str, Any] | None]] | None
 
@@ -73,8 +64,6 @@ class Rejection(StrEnum):
     MARKER = "credentials-rejected"
     #: The LiteLLM proxy relayed the upstream's 401.
     PROXY_401 = "proxy-401"
-    #: The server answered the request itself with 401.
-    HTTP_401 = "http-401"
 
 
 # The field, never the words: prose mentioning "credentials-rejected" must not match.
@@ -115,17 +104,14 @@ def _in_result(read: tuple[Any, bool]) -> Rejection | None:
 def rejection_in_error(error: BaseException) -> Rejection | None:
     """The rejection a raised call reports, or None.
 
-    The MCP client raises an HTTP 401 inside an anyio task group, so the leaves of an
-    exception group are searched. A ``NeedCredentialsError`` is a verdict already, never a
-    rejection to retry.
+    The MCP client raises inside an anyio task group, so the leaves of an exception group
+    are searched. A ``NeedCredentialsError`` is a verdict already, never a rejection to retry.
     """
     if isinstance(error, NeedCredentialsError):
         return None
     for leaf in flatten_exceptions(error):
         if isinstance(leaf, NeedCredentialsError):
             return None
-        if isinstance(leaf, _HTTP_STATUS_ERRORS) and leaf.response.status_code == 401:  # type: ignore[union-attr]
-            return Rejection.HTTP_401
         found = rejection_in_result(str(leaf), is_error=True)
         if found is not None:
             return found

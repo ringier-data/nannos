@@ -117,20 +117,18 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   agent-common's `gateway_connection` / `gateway_call`: a gateway identified by a bearer,
   Gatana, carries it in the MCP connection's auth slot, minted per request; LiteLLM's key
   header is added per call). `user_ctx` is the caller's `UserTokenProvider`. Upstream
-  headers never replace a header the gateway set. A Nannos-held token whose header is the
-  server's `Authorization` (a direct server) rides in the connection's auth slot instead, so
-  the MCP client sees the server's 401 (mcp 2.x reports every HTTP error status alike).
-  The process default is `agent_common.core.tool_gateways.set_default_upstream_headers`,
+  headers never replace a header the gateway set. The process default is `agent_common.core.tool_gateways.set_default_upstream_headers`,
   and without one nothing is added (Gatana mode).
 - **Who holds a login.** This is a property of the gateway entry in `TOOL_GATEWAYS`:
 
   ```
-  TOOL_GATEWAYS='[{"name": "direct", "connections_holder": "nannos",
+  TOOL_GATEWAYS='[{"name": "litellm", "connections_holder": "nannos",
                    "servers": {"web": "gateway"}}, "gatana"]'
   ```
 
-  The comma-separated form (`gatana,direct`), or leaving the variable unset, gives each
-  gateway its default holder: `gateway` for `gatana` and `direct`, `nannos` for `litellm`.
+  The comma-separated form (`gatana,litellm`), or leaving the variable unset, gives each
+  gateway its default holder: `gateway` for `gatana`, `nannos` for `litellm`. There is no
+  `direct` gateway (ADR Amendment 2): naming it fails at startup.
   A gateway that cannot forward a caller-supplied credential (`gatana`, unconfirmed) is
   refused the `nannos` holder at build. `litellm` is never inferred; it is built only when
   listed (Contract 5).
@@ -143,8 +141,8 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   calls the access-token route with `user_ctx.get(<console-backend audience>)`. With several
   dynamically listed gateways (Gatana next to LiteLLM) it asks the LiteLLM gateway, from the
   user's cached key listing, whether it serves the server. It returns
-  `ToolGateway.upstream_credential_headers(server, token)` (direct:
-  `Authorization: Bearer <token>`; LiteLLM: `x-mcp-<name>-authorization`). On a 409 it
+  `ToolGateway.upstream_credential_headers(server, token)` (LiteLLM:
+  `x-mcp-<name>-authorization`). On a 409 it
   raises `NeedCredentialsError`. It caches per (user `sub`, server) until 60 s before
   `expires_in`, and does not cache a token of unknown lifetime. `refresh(server, user_ctx)`
   drops the cached token and asks with `force_refresh`. The orchestrator and agent-runner
@@ -175,10 +173,7 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   `NeedCredentialsError(reason=rejected)`; a refresh console-backend refuses raises its own
   409 (`expired` when the grant is gone). A provider that added no headers (Gatana mode, a
   shared-key server) leaves the result untouched. Callers: agent-common's `gateway_call`
-  (around `call_mcp_tool`; `LazyMcpTool` hands it the tool's annotations; a direct
-  server's HTTP 401 is refreshed and resent once by the auth slot, which is safe whatever the
-  tool because the server refused before running it, and a second 401 is
-  `NeedCredentials(rejected)`), console-backend's `mcp_tool_client.call_tool` (annotations
+  (around `call_mcp_tool`; `LazyMcpTool` hands it the tool's annotations), console-backend's `mcp_tool_client.call_tool` (annotations
   looked up with a `tools/list` only when a rejection needs them), the voice agent, the
   front door (annotations from its listing; a refresh is the connections service's
   `force_refresh`).
@@ -203,9 +198,8 @@ is an enabled connection server. Not connected or `expired` is missing.
 
 ## Voice agent
 
-`voice_agent.tool_gateways`. A call's keys on any gateway but Gatana (a direct server, a
-LiteLLM server) get an MCP session of their own on that server's endpoint; everything else
-(Gatana servers, names that are not keys) goes through `MCP_GATEWAY_URL` as before. A
+`voice_agent.tool_gateways`. A call's keys on LiteLLM get an MCP session of their own on that
+server's endpoint; everything else (Gatana servers, names that are not keys) goes through `MCP_GATEWAY_URL` as before. A
 LiteLLM session is identified by the caller's per-user key (`x-litellm-api-key`, from the
 key route with the caller's token exchanged for console-backend); next to Gatana, the
 LiteLLM gateway is asked with that key which of the call's servers it serves

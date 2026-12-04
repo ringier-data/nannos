@@ -422,18 +422,9 @@ class AgentSettings:
     CONSOLE_BACKEND_URL: str | None = os.getenv("CONSOLE_BACKEND_URL", None)
     CONSOLE_BACKEND_CLIENT_ID: str = os.getenv("CONSOLE_BACKEND_CLIENT_ID", "agent-console")
 
-    # Direct MCP servers (no gateway/token-exchange): JSON array of
-    # {"slug": str, "url": str, "headers": {str: str}?}. Intended for local dev
-    # and hosts not fronted by Gatana (e.g. an embedding application's MCP
-    # server, Embedded Nannos act-on-behalf tier). Headers typically carry a
-    # static bearer token; per-user token exchange remains the production path
-    # (ADR-0002).
-    MCP_DIRECT_SERVERS: str = os.getenv("MCP_DIRECT_SERVERS", "")
-
-    # The tool gateways this deployment routes through (ADR-0018), comma-separated:
-    # "gatana", "direct". Unset, it is inferred from what is configured — gatana when
-    # MCP_GATEWAY_URL is set (it always is here: it has a default), direct when
-    # MCP_DIRECT_SERVERS lists a server — which is the behaviour before the seam existed.
+    # The tool gateways this deployment routes through (ADR-0018): "gatana", "litellm", or
+    # both ("gatana,litellm", the mixed mode servers migrate through). Every MCP server is
+    # registered at one of them. Unset, gatana (MCP_GATEWAY_URL always has a default here).
     TOOL_GATEWAYS: str = os.getenv("TOOL_GATEWAYS", "")
 
     POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")

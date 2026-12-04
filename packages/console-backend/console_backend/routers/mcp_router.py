@@ -408,7 +408,7 @@ async def list_gateway_raw_tools(
     the gateway names on the tool when it does, else against the gateway's server list,
     fetched only when some tool needs it (one more request). A per-server listing would
     need no split but costs a request per server. A gateway without an aggregate endpoint
-    (direct servers) is listed per server.
+    is listed per server.
 
     The raw entry keeps what the console's own model drops (``annotations``), for the MCP
     front door, which serves these tools on to outside clients.

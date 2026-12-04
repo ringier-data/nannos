@@ -3,8 +3,7 @@
 A call's ``mcp_tools`` name stored keys (``"<server>/<tool>"``). Where each is served is
 the deployment's ``TOOL_GATEWAYS`` (:func:`ringier_a2a_sdk.tools.build_gateways_from_env`):
 
-* a server on any gateway but Gatana (a direct server, a LiteLLM server) gets an MCP
-  session of its own, on that server's endpoint, with the gateway's static and identity
+* a LiteLLM server gets an MCP session of its own, on that server's endpoint, with the gateway's static and identity
   headers (:func:`plan_call`) — for LiteLLM the caller's per-user key
   (``x-litellm-api-key``), fetched from console-backend's key route with the caller's
   exchanged token;
@@ -167,8 +166,7 @@ async def litellm_owners(registry: GatewayRegistry, mcp_tools: Iterable[str], to
 async def server_endpoints(plan: CallPlan, token_for: Any = None) -> list[ServerEndpoint]:
     """The per-server endpoints of ``plan`` with their static and identity headers.
 
-    ``token_for`` mints a token for an audience as the user; a gateway that identifies
-    no user (a direct server) never asks.
+    ``token_for`` mints a token for an audience as the user, when the gateway needs one.
     """
 
     async def no_token(audience: str) -> str:

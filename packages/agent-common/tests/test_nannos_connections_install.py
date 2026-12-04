@@ -10,7 +10,7 @@ from ringier_a2a_sdk.tools import no_upstream_headers
 from agent_common.core import tool_gateways
 from agent_common.core.nannos_connections import NannosConnectionsProvider, UpstreamCredentialsError, install_from_env
 
-NANNOS_FN = '[{"name": "direct", "servers": {"fn": "nannos"}}]'
+NANNOS_FN = '[{"name": "litellm", "servers": {"web": "gateway"}}]'
 
 
 def test_install_only_when_a_server_is_nannos_held(monkeypatch):
@@ -20,7 +20,7 @@ def test_install_only_when_a_server_is_nannos_held(monkeypatch):
     assert install_from_env() is None
     assert tool_gateways.default_upstream_headers() is no_upstream_headers
 
-    monkeypatch.setenv("TOOL_GATEWAYS", "gatana,direct")
+    monkeypatch.setenv("TOOL_GATEWAYS", "gatana")
     assert install_from_env() is None
 
     monkeypatch.setenv("TOOL_GATEWAYS", "[not json")

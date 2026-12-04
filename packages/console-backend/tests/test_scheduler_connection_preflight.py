@@ -15,7 +15,6 @@ An expired connection is not connected; a server Nannos does not hold is never c
 
 from __future__ import annotations
 
-import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -38,16 +37,12 @@ LINK = f"{CONSOLE}/api/v1/connections/github/authorize"
 
 @pytest.fixture(autouse=True)
 def nannos_held_github(monkeypatch):
-    """``github`` (direct, Nannos-held) and ``srv`` (direct, gateway-held); no Gatana."""
+    """``github`` (Nannos-held, LiteLLM's default) and ``srv`` (gateway-held) behind LiteLLM; no Gatana."""
     monkeypatch.setattr(config, "frontend_url", CONSOLE)
     monkeypatch.setattr(config.connections, "enabled", True)
     monkeypatch.setattr(config.mcp_gateway, "url", "")
-    monkeypatch.setattr(
-        config.mcp_gateway,
-        "direct_servers",
-        json.dumps([{"slug": "github", "url": "http://github.test/mcp"}, {"slug": "srv", "url": "http://srv.test/mcp"}]),
-    )
-    monkeypatch.setattr(config.mcp_gateway, "gateways", '[{"name": "direct", "servers": {"github": "nannos"}}]')
+    monkeypatch.setattr(config.mcp_gateway, "litellm_mcp_url", "http://litellm-proxy.test")
+    monkeypatch.setattr(config.mcp_gateway, "gateways", '[{"name": "litellm", "servers": {"srv": "gateway"}}]')
 
 
 @pytest.fixture

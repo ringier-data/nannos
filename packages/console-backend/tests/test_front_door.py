@@ -2,7 +2,7 @@
 
 Runs the real front door (routes, authentication, MCP transport, service, repositories)
 against the test database. The identity provider is a mocked JWKS (an RSA key the test
-signs tokens with); the tool gateway is a direct gateway whose MCP server is mocked with
+signs tokens with); the tool gateway is a test gateway whose MCP server is mocked with
 respx; the vaulted offline token and the Nannos-held connections are fakes.
 """
 
@@ -24,7 +24,7 @@ from jwt.algorithms import RSAAlgorithm
 from pydantic import SecretStr, ValidationError
 from ringier_a2a_sdk.auth import InvalidAudienceError
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsReason
-from ringier_a2a_sdk.tools import DirectGateway, GatewayRegistry, ToolRef
+from ringier_a2a_sdk.tools import GatewayRegistry, GatewayServer, McpEndpoint, ToolGateway, ToolRef
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.applications import Starlette
@@ -164,11 +164,33 @@ class FakeKeycloak:
         return self.clients.get(client_id)
 
 
-class IdentityGateway(DirectGateway):
-    """A direct gateway that also identifies the user, as Gatana and LiteLLM do."""
+class IdentityGateway(ToolGateway):
+    """A gateway with fixed servers that identifies the user, as Gatana and LiteLLM do, and
+    forwards a Nannos-held credential as the server's ``Authorization``."""
+
+    name = "test"
+    forwards_upstream_credentials = True
+
+    def __init__(self, servers: list[dict]) -> None:
+        self._servers = {s["slug"]: McpEndpoint(url=s["url"]) for s in servers}
+
+    async def list_servers(self, token_for):
+        return [GatewayServer(slug=slug, gateway=self.name) for slug in self._servers]
+
+    def endpoint(self, server):
+        return self._servers[server]
 
     async def auth_headers(self, server, token_for):
         return {"X-Gateway-User": await token_for("tool-gateway")}
+
+    def tool_ref(self, server, listed_name):
+        return ToolRef(server, listed_name)
+
+    def listed_name(self, ref):
+        return ref.tool
+
+    def upstream_credential_headers(self, server, access_token):
+        return {"Authorization": f"Bearer {access_token}"}
 
 
 def _registry() -> GatewayRegistry:

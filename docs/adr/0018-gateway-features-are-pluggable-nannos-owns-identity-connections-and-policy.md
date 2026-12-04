@@ -1,10 +1,34 @@
 ---
 status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity is a LiteLLM
-  virtual key per user, not a `custom_auth` hook). Nothing ships until the whole package has run
+  virtual key per user, not a `custom_auth` hook). Amended 2026-12-04 (Amendment 2: no direct
+  gateway; tools go through LiteLLM or Gatana). Nothing ships until the whole package has run
   end to end on a staging deployment, in both the Gatana mode and the LiteLLM-only mode.
 ---
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
+
+> **Amendment 2 (2026-12-04) — no direct gateway.** Point 3 listed a third tool gateway,
+> `direct`: servers the agents call themselves, configured by `MCP_DIRECT_SERVERS` with static
+> headers. It is removed. Every tool server is registered at LiteLLM (or Gatana) and reached
+> through it, so:
+>
+> - **One place defines a server.** LiteLLM's database is the master for server definitions
+>   (URL, auth type, OAuth delegation), edited through console-backend's MCP server admin API.
+>   Nannos keeps no registry of its own and no per-deployment list in the environment.
+> - **One audit trail for tool calls.** LiteLLM writes every MCP call to its spend log with the
+>   user's key (`call_type` `call_mcp_tool`, the Nannos user id, key alias, server, tool, status,
+>   error, start and end time). A direct call would have left no record outside the agent's own
+>   logs. The log keeps the tool's arguments; it never holds the user key or the upstream token.
+> - **One place for guardrails.** LiteLLM's guardrail hooks around MCP calls (`pre_mcp_call`,
+>   `during_mcp_call`, `post_mcp_call`) run on the open-source proxy; per-key or per-team
+>   guardrail selection and secret detection are Enterprise and not relied on.
+> - **One credential path.** A Nannos-held upstream token is always the per-server
+>   `x-mcp-<name>-authorization` header. The special case of a token in the MCP connection's own
+>   auth slot (a direct server's `Authorization`, with its own 401 refresh) is gone.
+>
+> `TOOL_GATEWAYS` names `gatana`, `litellm`, or both; `direct` is refused at startup with the
+> instruction to register the server at LiteLLM. Per-user API keys for outside clients are not
+> part of this amendment.
 
 > **Amendment 1 (2026-12-01) — LiteLLM identity is a virtual key per user, not a hook.**
 > Point 3 had Nannos call LiteLLM's MCP routes with the application key plus a `custom_auth` hook
@@ -125,7 +149,7 @@ Only the compression, code-mode and artifacts servers are Gatana's own.
 
 | # | Feature | Owner | Chosen per | Providers |
 |---|---|---|---|---|
-| 1 | Tool gateway | provider | server | `gatana`, `litellm`, `direct` |
+| 1 | Tool gateway | provider | server | `gatana`, `litellm` (`direct` removed by Amendment 2) |
 | 2 | User connections | Nannos or the gateway | deployment, with a per-server override | `gateway`, `nannos` |
 | 3 | Access policy | **Nannos**, projected to each gateway | always Nannos | projection to Gatana teams and profiles, or to LiteLLM user permissions |
 | 4 | Sandbox | provider | deployment | off, `gatana`, later others |
@@ -157,7 +181,7 @@ Gatana. Two reference configurations bracket the range:
 
 The interface is: list the servers a user may see, list a server's tools for that user, and
 call a tool as that user. A deployment lists its gateways, and discovery merges them, as it
-already merges the console, Gatana and `MCP_DIRECT_SERVERS`.
+already merges the console and Gatana.
 
 How the user is identified belongs to the gateway implementation:
 
@@ -167,6 +191,7 @@ How the user is identified belongs to the gateway implementation:
   _Amended by Amendment 1 (2026-12-01): a LiteLLM virtual key per user, minted and held by
   console-backend; no hook._
 - **direct:** static headers.
+  _Removed by Amendment 2 (2026-12-04): every server is registered at LiteLLM or Gatana._
 
 ### 4. User connections
 

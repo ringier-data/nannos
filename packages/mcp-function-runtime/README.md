@@ -210,5 +210,5 @@ let only the gateway reach it.
   `credentials-rejected` reaches the gateway as an ordinary tool error, so the
   gateway's own refresh-and-retry, which keys on the hosted-function
   exception, does not run for it.
-- **Directly** (`MCP_DIRECT_SERVERS`). Any MCP client that sets the
-  credentials header can call it.
+- Nannos reaches it only through a gateway (LiteLLM, or Gatana): there is
+  no direct route from the agents to a server.

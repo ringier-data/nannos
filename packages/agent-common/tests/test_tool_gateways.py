@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from langchain_core.tools import StructuredTool
-from ringier_a2a_sdk.tools import DirectGateway, GatanaGateway, GatewayRegistry, ToolRef
+from ringier_a2a_sdk.tools import GatanaGateway, GatewayRegistry, ToolRef
 
 from agent_common.a2a.models import LocalLangGraphSubAgentConfig
 from agent_common.agents.dynamic_agent import DynamicLocalAgentRunnable
@@ -55,7 +55,7 @@ class TestSelection:
         assert set(selected) == {"github_get_me"}
 
     def test_a_key_never_selects_by_model_name(self):
-        # A direct server's tool exposed as "github_get_me" is not "github/get_me".
+        # A server's tool exposed unprefixed as "github_get_me" is not "github/get_me".
         selected, _ = select_by_entries(["github/get_me"], [_tool("github_get_me", "cockpit/github_get_me", "cockpit")])
         assert selected == {}
 
@@ -87,7 +87,7 @@ class TestRiskIdentity:
         assert risk_identity("console_create_skill", "console") == ("console_create_skill", "console")
         assert risk_identity("docstore_search", "_self") == ("docstore_search", "_self")
 
-    def test_direct_server_tool(self):
+    def test_unprefixed_server_tool(self):
         tool = _tool("get_campaign", "cockpit/get_campaign", "cockpit")
         assert risk_identity("get_campaign", "cockpit", tool) == ("get_campaign", "cockpit")
         assert risk_identity("get_campaign", "cockpit") == ("get_campaign", "cockpit")
@@ -145,37 +145,6 @@ class TestGatewayCall:
         await call(send, listed_name="crm-search")
         assert seen == [{"x-litellm-api-key": "Bearer sk-1"}, {"x-litellm-api-key": "Bearer sk-2"}]
 
-    @pytest.mark.asyncio
-    async def test_direct_server_adds_nothing_by_default(self):
-        gw = DirectGateway([{"slug": "cockpit", "url": "http://c/mcp", "headers": {"Authorization": "Bearer s"}}])
-        assert gateway_connection(gw, "cockpit") == {"url": "http://c/mcp", "headers": {"Authorization": "Bearer s"}}
-        call = gateway_call(gw, "cockpit", AsyncMock(return_value="unused"))
-        send, seen = self._recording_send()
-        await call(send, listed_name="get_campaign")
-        assert seen == [{}], "untouched: the connection carries the static credential"
-
-    @pytest.mark.asyncio
-    async def test_a_nannos_held_direct_server_carries_the_upstream_token_in_the_auth_slot(self):
-        from ringier_a2a_sdk.tools import build_gateways
-        from ringier_a2a_sdk.utils.mcp_client import McpAuth
-
-        registry = build_gateways(
-            names='[{"name": "direct", "connections_holder": "nannos"}]',
-            direct_servers='[{"slug":"fn","url":"http://fn/mcp"}]',
-        )
-        gateway = registry.get("direct")
-
-        async def upstream(server: str, user_ctx: Any) -> dict[str, str]:
-            return {"Authorization": "Bearer up-1"}
-
-        connection = gateway_connection(gateway, "fn", upstream_headers=upstream, user_ctx="u1")
-        assert isinstance(connection["auth"], McpAuth) and "headers" not in connection
-        assert await connection["auth"].token(None) == "up-1"
-        call = gateway_call(gateway, "fn", AsyncMock(), upstream_headers=upstream, user_ctx="u1")
-        send, seen = self._recording_send()
-        await call(send, listed_name="search")
-        assert seen == [{}], "the token is the connection's own, never a per-call header"
-
     def test_process_default_provider(self):
         from ringier_a2a_sdk.tools import no_upstream_headers
 
@@ -224,16 +193,13 @@ class TestSubAgentDiscovery:
 
     @pytest.mark.asyncio
     async def test_keys_list_their_server_and_carry_their_ref(self):
-        gateways = GatewayRegistry(
-            [
-                GatanaGateway(url="https://gw.example/mcp"),
-                DirectGateway([{"slug": "cockpit", "url": "http://cockpit/mcp", "headers": {"X-Key": "k"}}]),
-            ]
-        )
+        gateways = GatewayRegistry([GatanaGateway(url="https://gw.example/mcp")])
         runnable = self._runnable(["github/get_me", "cockpit/get_campaign"], gateways=gateways)
         catalogues = {
             "https://gw.example/mcp?includeOnlyServerSlugs=github": _catalogue("x", ["github_get_me", "github_other"]),
-            "http://cockpit/mcp": _catalogue("x", ["get_campaign", "delete_campaign"]),
+            "https://gw.example/mcp?includeOnlyServerSlugs=cockpit": _catalogue(
+                "x", ["cockpit_get_campaign", "cockpit_delete_campaign"]
+            ),
         }
         listed: dict[str, Any] = {}
 
@@ -244,12 +210,11 @@ class TestSubAgentDiscovery:
         with patch("agent_common.agents.dynamic_agent.fetch_catalogue", side_effect=fake_fetch):
             tools = {t.name: t for t in await runnable._discover_mcp_tools()}
 
-        assert set(tools) == {"github_get_me", "get_campaign"}, "model-facing names are today's"
+        assert set(tools) == {"github_get_me", "cockpit_get_campaign"}, "model-facing names are today's"
         assert tools["github_get_me"].metadata["tool_ref"] == "github/get_me"
         assert tools["github_get_me"].metadata["server_name"] == "github"
-        assert tools["get_campaign"].metadata["tool_ref"] == "cockpit/get_campaign"
+        assert tools["cockpit_get_campaign"].metadata["tool_ref"] == "cockpit/get_campaign"
         assert listed["https://gw.example/mcp?includeOnlyServerSlugs=github"] == {"Authorization": "Bearer tok-gatana"}
-        assert listed["http://cockpit/mcp"] == {"X-Key": "k"}, "a direct server lists with its static headers only"
 
     @pytest.mark.asyncio
     async def test_unmigrated_names_still_use_the_aggregate_endpoint(self):

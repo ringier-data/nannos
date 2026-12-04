@@ -64,7 +64,7 @@ class TestEntries:
         assert entry_matches("srv/okrs.v1.x", key="srv/okrs.v1.x", model_name="srv_okrs_v1_x")
 
     def test_key_entry_never_matches_by_model_name(self):
-        # "github/get_me" must not select a direct server's tool that happens to be
+        # "github/get_me" must not select another server's tool that happens to be
         # exposed as github_get_me.
         assert not entry_matches("github/get_me", key="other/github_get_me", model_name="github_get_me")
 

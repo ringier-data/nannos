@@ -1,11 +1,10 @@
-"""The tool-gateway seam: Gatana and direct implementations, merging, Contract 4 hook."""
+"""The tool-gateway seam: Gatana and LiteLLM, merging, Contract 4 hook."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from ringier_a2a_sdk.tools import (
-    DirectGateway,
     GatanaGateway,
     GatewayConfigError,
     GatewayRegistry,
@@ -26,7 +25,7 @@ async def _token_for(audience: str) -> str:
 
 
 class _StaticGateway(ToolGateway):
-    """A dynamic gateway (no static slug list) for merge tests."""
+    """A gateway listing a fixed set of servers, for merge tests."""
 
     def __init__(self, name: str, slugs: list[str], fail: bool = False):
         self.name = name
@@ -117,38 +116,28 @@ class TestGatana:
         assert servers[0].visibility == "org"
 
 
-class TestDirect:
-    def test_from_json_skips_malformed(self):
-        gw = DirectGateway.from_json(
-            '[{"slug":"a","url":"http://a/mcp","headers":{"X-Key":"k"}}, {"slug":"b"}, {"slug":"c","url":"u","headers":1}]'
-        )
-        assert gw.slugs == ["a"]
-        assert gw.endpoint("a") == McpEndpoint(url="http://a/mcp", headers={"X-Key": "k"})
+async def _litellm_keys(token_for):
+    from ringier_a2a_sdk.tools import LiteLLMUserAccess
 
-    def test_invalid_json_is_empty(self):
-        assert DirectGateway.from_json("{not json").slugs == []
-        assert DirectGateway.from_json('{"slug": "a"}').slugs == []
+    return LiteLLMUserAccess(api_key="sk-user", servers=("fn", "web"))
 
-    @pytest.mark.asyncio
-    async def test_static_headers_are_the_credential(self):
-        gw = DirectGateway([{"slug": "a", "url": "http://a", "headers": {"Authorization": "Bearer static"}}])
-        assert await gw.auth_headers("a", _token_for) == {}
-        headers = await gw.call_headers("a", _token_for)
-        assert headers == {"Authorization": "Bearer static"}
 
-    def test_names_are_unprefixed(self):
-        gw = DirectGateway([{"slug": "a", "url": "http://a"}])
-        ref = gw.tool_ref("a", "get_thing")
-        assert ref == ToolRef("a", "get_thing")
-        assert gw.model_name(ref) == "get_thing"
+def _build(names, **kwargs):
+    return build_gateways(
+        names=names,
+        gatana_url="https://gw/mcp",
+        litellm_url="http://proxy:4000",
+        litellm_key_source=_litellm_keys,
+        **kwargs,
+    )
 
 
 class TestRegistry:
     @pytest.mark.asyncio
     async def test_merges_gateways(self):
-        reg = GatewayRegistry([_StaticGateway("one", ["a", "b"]), DirectGateway([{"slug": "c", "url": "http://c"}])])
+        reg = GatewayRegistry([_StaticGateway("one", ["a", "b"]), _StaticGateway("two", ["c"])])
         listing = await reg.list_servers(_token_for)
-        assert {slug: gw.name for slug, (gw, _) in listing.servers.items()} == {"a": "one", "b": "one", "c": "direct"}
+        assert {slug: gw.name for slug, (gw, _) in listing.servers.items()} == {"a": "one", "b": "one", "c": "two"}
         assert listing.failures == {}
 
     @pytest.mark.asyncio
@@ -157,57 +146,47 @@ class TestRegistry:
         with pytest.raises(GatewayConfigError, match="served by two gateways"):
             await reg.list_servers(_token_for)
 
-    def test_duplicate_static_slug_fails_at_construction(self):
-        with pytest.raises(GatewayConfigError):
-            GatewayRegistry(
-                [
-                    DirectGateway([{"slug": "a", "url": "http://a"}]),
-                    _StaticDirect("direct2", [{"slug": "a", "url": "http://b"}]),
-                ]
-            )
-
-    def test_console_slug_is_reserved(self):
+    @pytest.mark.asyncio
+    async def test_console_slug_is_reserved(self):
+        reg = GatewayRegistry([_StaticGateway("one", ["console"])])
         with pytest.raises(GatewayConfigError, match="reserved"):
-            GatewayRegistry([DirectGateway([{"slug": "console", "url": "http://x"}])])
+            await reg.list_servers(_token_for)
+
+    def test_a_gateway_listed_twice_fails_at_construction(self):
+        with pytest.raises(GatewayConfigError, match="listed twice"):
+            GatewayRegistry([_StaticGateway("one", []), _StaticGateway("one", [])])
 
     @pytest.mark.asyncio
     async def test_failure_is_recorded_not_raised(self):
-        reg = GatewayRegistry([_StaticGateway("one", ["a"], fail=True), DirectGateway([{"slug": "c", "url": "u"}])])
+        reg = GatewayRegistry([_StaticGateway("one", ["a"], fail=True), _StaticGateway("two", ["c"])])
         listing = await reg.list_servers(_token_for)
         assert set(listing.servers) == {"c"}
         assert isinstance(listing.failures["one"], RuntimeError)
 
     def test_gateway_for_without_listing(self):
-        direct = DirectGateway([{"slug": "c", "url": "u"}])
         one = _StaticGateway("one", [])
-        reg = GatewayRegistry([one, direct])
-        assert reg.gateway_for("c") is direct
-        assert reg.gateway_for("anything-else") is one
-        # Two dynamic gateways: unknowable without listing.
+        assert GatewayRegistry([one]).gateway_for("anything") is one
+        # Two gateways (Gatana next to LiteLLM): unknowable without listing.
         assert GatewayRegistry([one, _StaticGateway("two", [])]).gateway_for("x") is None
 
 
-class _StaticDirect(DirectGateway):
-    def __init__(self, name, servers):
-        super().__init__(servers)
-        self.name = name
-
-
 class TestBuild:
-    def test_default_is_todays_configuration(self):
-        reg = build_gateways(gatana_url="https://gw/mcp", direct_servers="")
-        assert [g.name for g in reg] == ["gatana"]
-        reg = build_gateways(gatana_url="https://gw/mcp", direct_servers='[{"slug":"a","url":"u"}]')
-        assert [g.name for g in reg] == ["gatana", "direct"]
-        assert not build_gateways(gatana_url="", direct_servers="")
+    def test_default_is_gatana_when_configured(self):
+        assert [g.name for g in build_gateways(gatana_url="https://gw/mcp")] == ["gatana"]
+        assert not build_gateways(gatana_url="")
 
     def test_explicit_list(self):
-        reg = build_gateways(names="direct", gatana_url="https://gw/mcp", direct_servers='[{"slug":"a","url":"u"}]')
-        assert [g.name for g in reg] == ["direct"]
+        assert [g.name for g in _build("litellm")] == ["litellm"]
+        assert [g.name for g in _build("gatana,litellm")] == ["gatana", "litellm"]
 
     def test_unknown_gateway(self):
         with pytest.raises(GatewayConfigError, match="unknown tool gateway"):
             build_gateways(names="nope")
+
+    @pytest.mark.parametrize("names", ["direct", "gatana,direct", '[{"name": "direct"}]'])
+    def test_the_removed_direct_gateway_says_where_servers_go_now(self, names):
+        with pytest.raises(GatewayConfigError, match="register the server at LiteLLM"):
+            _build(names)
 
     def test_gatana_without_url(self):
         with pytest.raises(GatewayConfigError):
@@ -216,62 +195,51 @@ class TestBuild:
     def test_litellm_is_built_only_when_listed(self, monkeypatch):
         monkeypatch.setenv("LLM_GATEWAY_URL", "http://proxy:4000")
         monkeypatch.setenv("CONSOLE_BACKEND_URL", "http://console")
-        # Never inferred: today's configuration stays Gatana (+ direct).
         assert [g.name for g in build_gateways(gatana_url="https://gw/mcp")] == ["gatana"]
         reg = build_gateways(names="gatana,litellm", gatana_url="https://gw/mcp")
         assert [g.name for g in reg] == ["gatana", "litellm"]
         assert reg.get("litellm").connections_holder == "nannos"
 
 
-DIRECT = '[{"slug":"fn","url":"http://fn/mcp"},{"slug":"web","url":"http://web/mcp"}]'
-
-
 class TestConnectionsHolder:
-    def test_defaults_keep_todays_configuration(self):
-        reg = build_gateways(gatana_url="https://gw/mcp", direct_servers=DIRECT)
-        assert [(g.name, g.connections_holder) for g in reg] == [("gatana", "gateway"), ("direct", "gateway")]
-        assert reg.connections_holder_for("fn") == "gateway"
+    def test_defaults(self):
+        reg = build_gateways(gatana_url="https://gw/mcp")
+        assert [(g.name, g.connections_holder) for g in reg] == [("gatana", "gateway")]
+        assert reg.connections_holder_for("github") == "gateway"
         assert not reg.uses_nannos_connections
+        assert _build("litellm").uses_nannos_connections
 
     def test_comma_names_get_default_holders(self):
-        assert parse_tool_gateways("gatana, direct, litellm") == [
+        assert parse_tool_gateways("gatana, litellm") == [
             GatewaySpec("gatana", "gateway"),
-            GatewaySpec("direct", "gateway"),
             GatewaySpec("litellm", "nannos"),
         ]
 
     def test_json_entries_with_per_server_override(self):
-        raw = (
-            '[{"name": "direct", "connections_holder": "nannos",'
-            ' "servers": {"web": {"connections_holder": "gateway"}}}, "gatana"]'
-        )
-        reg = build_gateways(names=raw, gatana_url="https://gw/mcp", direct_servers=DIRECT)
-        assert reg.uses_nannos_connections
+        reg = _build('[{"name": "litellm", "servers": {"web": {"connections_holder": "gateway"}}}]')
         assert reg.connections_holder_for("fn") == "nannos"
         assert reg.connections_holder_for("web") == "gateway"
-        # Gatana is the one dynamic gateway: it owns every other slug.
-        assert reg.connections_holder_for("github") == "gateway"
 
-    def test_override_alone_turns_nannos_on(self):
-        reg = build_gateways(names='[{"name": "direct", "servers": {"fn": "nannos"}}]', direct_servers=DIRECT)
+    def test_with_two_gateways_the_holder_is_not_known_without_listing(self):
+        reg = _build("gatana,litellm")
+        assert reg.connections_holder_for("github") is None
         assert reg.uses_nannos_connections
-        assert (reg.connections_holder_for("fn"), reg.connections_holder_for("web")) == ("nannos", "gateway")
 
     @pytest.mark.parametrize(
         "raw,match",
         [
             ('[{"name": "gatana", "connections_holder": "nannos"}]', "cannot forward"),
             ('[{"name": "gatana", "servers": {"github": "nannos"}}]', "cannot forward"),
-            ('[{"name": "direct", "connections_holder": "vault"}]', "connections_holder must be"),
-            ('[{"name": "direct", "servers": ["fn"]}]', "servers must map"),
+            ('[{"name": "litellm", "connections_holder": "vault"}]', "connections_holder must be"),
+            ('[{"name": "litellm", "servers": ["fn"]}]', "servers must map"),
             ('[{"connections_holder": "nannos"}]', "needs a gateway name"),
             ("[not json", "not valid JSON"),
-            ("direct,direct", "listed twice"),
+            ("litellm,litellm", "listed twice"),
         ],
     )
     def test_misconfiguration_fails_loudly(self, raw, match):
         with pytest.raises(GatewayConfigError, match=match):
-            build_gateways(names=raw, gatana_url="https://gw/mcp", direct_servers=DIRECT)
+            _build(raw)
 
     def test_spec_from_env(self, monkeypatch):
         monkeypatch.setenv("TOOL_GATEWAYS", '[{"name": "litellm", "servers": {"a": "gateway"}}]')
@@ -281,10 +249,10 @@ class TestConnectionsHolder:
         monkeypatch.delenv("TOOL_GATEWAYS")
         assert gateway_spec_from_env("litellm").connections_holder == "nannos"
 
-    def test_direct_forwards_as_authorization(self):
-        gw = DirectGateway([{"slug": "fn", "url": "http://fn/mcp"}])
+    def test_only_litellm_forwards_an_upstream_credential(self):
+        gw = _build("litellm").get("litellm")
         assert gw.forwards_upstream_credentials
-        assert gw.upstream_credential_headers("fn", "up") == {"Authorization": "Bearer up"}
+        assert gw.upstream_credential_headers("fn", "up") == {"x-mcp-fn-authorization": "Bearer up"}
         with pytest.raises(NotImplementedError):
             GatanaGateway(url="https://gw/mcp").upstream_credential_headers("github", "up")
 

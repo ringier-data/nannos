@@ -1,7 +1,7 @@
 """The voice agent on the tool-gateway seam and Nannos-held connections (ADR-0018).
 
-Servers of a gateway without an aggregate endpoint (direct servers) get MCP sessions of
-their own; everything else goes through the aggregate endpoint exactly as before. A
+LiteLLM's servers get MCP sessions of their own; Gatana's go through the aggregate endpoint
+exactly as before. A
 server whose logins Nannos holds is called with the caller's upstream token from the
 Contract-4 provider, a missing connection is the same ``mcp_auth_failed`` (SMS) event as
 a gateway's refusal, and a rejected token is refreshed and the call re-run once.
@@ -32,8 +32,6 @@ from voice_agent.tool_gateways import (
     server_endpoints,
 )
 
-DIRECT = json.dumps([{"slug": "fn", "url": "http://fn.test/mcp"}])
-NANNOS_DIRECT = '[{"name": "direct", "connections_holder": "nannos"}, "gatana"]'
 MARKER = json.dumps({"errorCode": "credentials-rejected", "message": "no"})
 
 
@@ -42,10 +40,6 @@ def fresh_registry():
     tool_gateways.reset_for_tests()
     yield
     tool_gateways.reset_for_tests()
-
-
-def _registry():
-    return build_gateways(names=NANNOS_DIRECT, gatana_url="https://gw.test/mcp", direct_servers=DIRECT)
 
 
 def _text(value: str) -> SimpleNamespace:
@@ -70,7 +64,7 @@ class Provider:
                     connect_url=f"https://console.test/api/v1/connections/{server}/authorize",
                 )
             )
-        return {"Authorization": f"Bearer t-{self.current}"}
+        return {CREDENTIAL: f"Bearer t-{self.current}"}
 
     async def refresh(self, server: str, user_ctx: Any) -> dict[str, str]:
         self.refreshes += 1
@@ -78,34 +72,19 @@ class Provider:
         return await self(server, user_ctx)
 
 
+#: LiteLLM's per-server credential header for ``fn``, which it forwards as ``Authorization``.
+CREDENTIAL = "x-mcp-fn-authorization"
+
+
 class TestPlan:
-    def test_direct_servers_get_their_own_session_and_the_rest_the_aggregate(self):
-        plan = plan_call(_registry(), ["fn/search", "github/get_me", "gcal_list_events"])
-        assert plan.aggregate is True
-        assert [(g.name, s) for g, s in plan.servers] == [("direct", "fn")]
-
-    def test_only_direct_servers_need_no_aggregate(self):
-        plan = plan_call(_registry(), ["fn/search"])
-        assert plan.aggregate is False and len(plan.servers) == 1
-
     def test_without_tool_gateways_everything_is_the_aggregate_as_before(self):
         plan = plan_call(build_gateways(gatana_url="https://gw.test/mcp"), ["fn/search", "gcal_list_events"])
         assert plan.aggregate is True and plan.servers == ()
 
-    @pytest.mark.asyncio
-    async def test_a_direct_endpoint_carries_its_static_headers_and_asks_for_no_identity(self):
-        registry = build_gateways(
-            names="direct", direct_servers=json.dumps([{"slug": "fn", "url": "http://fn/mcp", "headers": {"x-k": "v"}}])
-        )
-        [endpoint] = await server_endpoints(plan_call(registry, ["fn/search"]))
-        assert (endpoint.server, endpoint.url, endpoint.headers) == ("fn", "http://fn/mcp", {"x-k": "v"})
-
-
 class TestCallSetup:
     async def _create(self, monkeypatch, mcp_tools: list[str]):
-        monkeypatch.setenv("TOOL_GATEWAYS", NANNOS_DIRECT)
+        monkeypatch.setenv("TOOL_GATEWAYS", "gatana")
         monkeypatch.setenv("MCP_GATEWAY_URL", "https://gw.test/mcp")
-        monkeypatch.setenv("MCP_DIRECT_SERVERS", DIRECT)
         monkeypatch.setenv("CONSOLE_BACKEND_URL", "http://console-backend")
         voice = VoiceAgent()
         voice._credential_injector = MagicMock(get_headers=AsyncMock(return_value={"Authorization": "Bearer gw"}))
@@ -120,16 +99,6 @@ class TestCallSetup:
         return voice, live_cls.call_args.kwargs
 
     @pytest.mark.asyncio
-    async def test_a_nannos_held_direct_server_gets_a_session_and_the_provider(self, monkeypatch):
-        voice, kwargs = await self._create(monkeypatch, ["fn/search"])
-        assert kwargs["mcp_gateway_url"] is None and kwargs["mcp_headers"] is None
-        voice._credential_injector.get_headers.assert_not_called()  # no gateway token to mint
-        [endpoint] = kwargs["mcp_endpoints"]
-        assert (endpoint.server, endpoint.url) == ("fn", "http://fn.test/mcp")
-        assert isinstance(kwargs["upstream_headers"], NannosConnectionsProvider)
-        assert kwargs["user_ctx"].subject_token == "user-tok"
-
-    @pytest.mark.asyncio
     async def test_gatana_tools_still_go_through_the_aggregate_endpoint(self, monkeypatch):
         _, kwargs = await self._create(monkeypatch, ["github/get_me"])
         assert kwargs["mcp_gateway_url"] == "https://gw.test/mcp"
@@ -137,29 +106,29 @@ class TestCallSetup:
         assert kwargs["mcp_endpoints"] == [] and kwargs["upstream_headers"] is None
 
 
-def _direct_session(results: list[Any]) -> tuple[ToolSession, MagicMock]:
+def _server_session(results: list[Any]) -> tuple[ToolSession, MagicMock]:
     session = MagicMock()
     session.list_tools_mcp = AsyncMock(
         return_value=SimpleNamespace(
             tools=[
-                SimpleNamespace(name="search", description="d", input_schema={}, annotations=None),
-                SimpleNamespace(name="other", description="d", input_schema={}, annotations=None),
+                SimpleNamespace(name="fn-search", description="d", input_schema={}, annotations=None),
+                SimpleNamespace(name="fn-other", description="d", input_schema={}, annotations=None),
             ]
         )
     )
     session.call_tool_mcp = AsyncMock(side_effect=results)
-    gateway = _registry().get("direct")
-    endpoint = ServerEndpoint(gateway=gateway, server="fn", url="http://fn.test/mcp")
+    gateway = _litellm_registry(servers=("fn",))[0].get("litellm")
+    endpoint = ServerEndpoint(gateway=gateway, server="fn", url="http://proxy:4000/mcp/fn")
     return ToolSession(session, endpoint), session
 
 
 async def _call(provider: Provider, results: list[Any]) -> tuple[str, list[dict], MagicMock, GeminiLiveAgent]:
-    tool_session, session = _direct_session(results)
+    tool_session, session = _server_session(results)
     agent = GeminiLiveAgent(tool_map={}, mcp_tool_filter=["fn/search"], upstream_headers=provider, user_ctx=object())
     events: asyncio.Queue[dict] = asyncio.Queue()
     with patch("voice_agent.agent._score_tool_risk", AsyncMock(return_value=0.0)):
         await agent._init_mcp_tools([tool_session], events, MagicMock())
-    reply = await agent.tool_map["search"]({"q": "x"})
+    reply = await agent.tool_map["fn-search"]({"q": "x"})
     drained = []
     while not events.empty():
         drained.append(events.get_nowait())
@@ -170,7 +139,7 @@ class TestNannosHeldCalls:
     @pytest.mark.asyncio
     async def test_tools_of_a_server_session_are_selected_by_key(self):
         _, _, _, agent = await _call(Provider(), [SimpleNamespace(is_error=False, content=[_text("ok")])])
-        assert "search" in agent.tool_map and "other" not in agent.tool_map
+        assert "fn-search" in agent.tool_map and "fn-other" not in agent.tool_map
         assert agent.unknown_tools == {}
 
     @pytest.mark.asyncio
@@ -202,7 +171,7 @@ class TestUpstreamAuth:
         seen: list[str | None] = []
 
         def handler(request: httpx2.Request) -> httpx2.Response:
-            seen.append(request.headers.get("authorization"))
+            seen.append(request.headers.get(CREDENTIAL))
             return httpx2.Response(200)
 
         auth = UpstreamCredentialsAuth("fn", provider, object())
@@ -217,7 +186,7 @@ class TestUpstreamAuth:
         """httpx2 attaches the request to the errors it raises: they must not carry the token."""
 
         def handler(request: httpx2.Request) -> httpx2.Response:
-            assert request.headers.get("authorization") == "Bearer t-1"
+            assert request.headers.get(CREDENTIAL) == "Bearer t-1"
             return httpx2.Response(500)
 
         auth = UpstreamCredentialsAuth("fn", Provider(), object())
@@ -225,14 +194,14 @@ class TestUpstreamAuth:
             response = await client.post("http://fn.test/mcp")
         with pytest.raises(httpx2.HTTPStatusError) as exc:
             response.raise_for_status()
-        assert "authorization" not in exc.value.request.headers
+        assert CREDENTIAL not in exc.value.request.headers
 
     @pytest.mark.asyncio
     async def test_a_user_who_is_not_connected_still_lists(self):
         seen: list[str | None] = []
 
         def handler(request: httpx2.Request) -> httpx2.Response:
-            seen.append(request.headers.get("authorization"))
+            seen.append(request.headers.get(CREDENTIAL))
             return httpx2.Response(200)
 
         auth = UpstreamCredentialsAuth("fn", Provider(connected=False), object())

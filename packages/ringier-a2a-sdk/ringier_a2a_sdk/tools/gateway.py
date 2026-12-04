@@ -10,15 +10,17 @@ small on purpose:
   endpoint when the gateway has one;
 * :meth:`ToolGateway.auth_headers` — how the *user* is identified on a request, evaluated
   per call (for Gatana a bearer minted by token exchange to the gateway's audience; for
-  LiteLLM the user's own LiteLLM virtual key, handed out by console-backend; for a direct
-  server nothing — its static headers are the credential);
+  LiteLLM the user's own LiteLLM virtual key, handed out by console-backend);
 * :meth:`ToolGateway.tool_ref` / :meth:`ToolGateway.listed_name` /
   :meth:`ToolGateway.model_name` — the translation between the gateway's tool names and
   the stored ``(server, tool)`` identity (:class:`~ringier_a2a_sdk.tools.tool_ref.ToolRef`).
 
-A deployment lists its gateways (:func:`build_gateways`, ``TOOL_GATEWAYS``) and discovery
-merges them (:class:`GatewayRegistry`); a server slug served by two gateways is a
-configuration error raised at discovery (:class:`GatewayConfigError`).
+A deployment lists its gateways (:func:`build_gateways`, ``TOOL_GATEWAYS``): ``gatana``,
+``litellm``, or both (the mixed mode servers migrate through). Discovery merges them
+(:class:`GatewayRegistry`); a server slug served by two gateways is a configuration error
+raised at discovery (:class:`GatewayConfigError`). Every MCP server, our own function
+runtime and in-cluster servers included, is registered at one of them: there is no
+"direct" route to a server.
 
 Contract 4 lives here too: :data:`UpstreamHeaders` is the per-call hook that adds the
 headers carrying a user's *upstream* credential for a server. The default
@@ -27,7 +29,7 @@ the user's upstream accounts itself.
 
 Who holds a user's upstream logins (ADR-0018 point 4) is a property of each gateway entry
 in ``TOOL_GATEWAYS``: ``connections_holder`` is ``gateway`` (the gateway keeps them; Gatana
-today) or ``nannos`` (console-backend keeps them and a Contract-4 provider forwards a
+today) or ``nannos`` (console-backend may keep them and a Contract-4 provider forwards a
 short-lived access token per call), with an optional per-server override. See
 :func:`parse_tool_gateways`.
 
@@ -97,7 +99,7 @@ class McpEndpoint:
 class ToolGateway(ABC):
     """One gateway a deployment routes tools through."""
 
-    #: Short, stable implementation name (``"gatana"``, ``"direct"``, ...).
+    #: Short, stable implementation name (``"gatana"``, ``"litellm"``).
     name: str = ""
 
     #: Whether this gateway can carry a caller-supplied upstream credential to a server
@@ -121,7 +123,7 @@ class ToolGateway(ABC):
         When set, :meth:`auth_headers` is ``Authorization: Bearer <token for it>``, and an MCP
         client carries that bearer in its auth slot (``ringier_a2a_sdk.utils.mcp_client.McpAuth``),
         which re-mints it once on a 401. A gateway that identifies the user otherwise (LiteLLM's
-        per-user key header) or not at all (a direct server) answers ``None``.
+        per-user key header) answers ``None``.
         """
         return None
 
@@ -140,10 +142,6 @@ class ToolGateway(ABC):
 
         Raises on a gateway failure; callers decide whether a missing gateway degrades.
         """
-
-    def static_slugs(self) -> frozenset[str] | None:
-        """The slugs this gateway serves when they are known without asking it, else ``None``."""
-        return None
 
     @property
     def has_aggregate_endpoint(self) -> bool:
@@ -290,65 +288,6 @@ class GatanaGateway(ToolGateway):
 
     def tool_ref_from_aggregate(self, listed_name: str, slugs: Iterable[str]) -> ToolRef | None:
         return split_prefixed_name(listed_name, slugs)
-
-
-class DirectGateway(ToolGateway):
-    """MCP servers reached directly, without a gateway (``MCP_DIRECT_SERVERS``).
-
-    Each server has its own URL and optional static headers. The static headers ARE the
-    credential (a service identity, for local dev and embedding hosts); nothing is minted
-    per user. Tools are listed under their own names (no prefix).
-
-    With the ``nannos`` holder a server's call carries the user's upstream access token as
-    ``Authorization: Bearer <token>`` — what a Nannos function runtime reads by default
-    (``FUNCTION_CREDENTIALS_HEADER``). A server whose static headers already set
-    ``Authorization`` keeps them: upstream headers never replace a gateway's.
-    """
-
-    name = "direct"
-    forwards_upstream_credentials = True
-
-    def __init__(self, servers: Iterable[Mapping[str, Any]]) -> None:
-        self._servers: dict[str, McpEndpoint] = {}
-        for entry in servers:
-            slug = str(entry["slug"])
-            self._servers[slug] = McpEndpoint(url=str(entry["url"]), headers=dict(entry.get("headers") or {}))
-
-    @classmethod
-    def from_json(cls, raw: str) -> DirectGateway:
-        """Parse ``MCP_DIRECT_SERVERS`` (a JSON array of ``{slug, url, headers?}``).
-
-        Invalid JSON or malformed entries are logged and skipped — a broken direct-server
-        config must never take down gateway/console discovery.
-        """
-        return cls(parse_direct_servers(raw))
-
-    @property
-    def slugs(self) -> list[str]:
-        return list(self._servers)
-
-    def static_slugs(self) -> frozenset[str] | None:
-        return frozenset(self._servers)
-
-    async def list_servers(self, token_for: TokenSource) -> list[GatewayServer]:
-        return [GatewayServer(slug=slug, gateway=self.name) for slug in self._servers]
-
-    def endpoint(self, server: str | None) -> McpEndpoint:
-        if server is None or server not in self._servers:
-            raise KeyError(f"direct gateway does not serve {server!r}")
-        return self._servers[server]
-
-    async def auth_headers(self, server: str | None, token_for: TokenSource) -> dict[str, str]:
-        return {}
-
-    def tool_ref(self, server: str, listed_name: str) -> ToolRef:
-        return ToolRef(server=server, tool=listed_name)
-
-    def listed_name(self, ref: ToolRef) -> str:
-        return ref.tool
-
-    def upstream_credential_headers(self, server: str, access_token: str) -> dict[str, str]:
-        return {"Authorization": f"Bearer {access_token}"}
 
 
 class LiteLLMKeyError(RuntimeError):
@@ -603,34 +542,6 @@ def parse_litellm_server_names(raw: str | Mapping[str, str] | None) -> dict[str,
     return parsed
 
 
-def parse_direct_servers(raw: str | None) -> list[dict[str, Any]]:
-    """Parse ``MCP_DIRECT_SERVERS``; see :meth:`DirectGateway.from_json`."""
-    raw = raw or ""
-    if not raw.strip():
-        return []
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as e:
-        logger.error(f"MCP_DIRECT_SERVERS is not valid JSON ({e}); ignoring")
-        return []
-    if not isinstance(parsed, list):
-        logger.error("MCP_DIRECT_SERVERS must be a JSON array; ignoring")
-        return []
-    servers = []
-    for entry in parsed:
-        if not isinstance(entry, dict) or not entry.get("slug") or not entry.get("url"):
-            # Name the slug only: an entry's headers can carry a static credential.
-            slug = entry.get("slug") if isinstance(entry, dict) else None
-            logger.error(f"Skipping malformed MCP_DIRECT_SERVERS entry (slug={slug!r})")
-            continue
-        headers = entry.get("headers")
-        if headers is not None and not isinstance(headers, dict):
-            logger.error(f"Skipping MCP_DIRECT_SERVERS entry with non-object headers: {entry.get('slug')}")
-            continue
-        servers.append({"slug": str(entry["slug"]), "url": str(entry["url"]), "headers": headers})
-    return servers
-
-
 @dataclass(slots=True)
 class ServerListing:
     """The merged result of listing every gateway for one user."""
@@ -649,13 +560,6 @@ class GatewayRegistry:
         names = [g.name for g in self.gateways]
         if len(names) != len(set(names)):
             raise GatewayConfigError(f"a gateway is listed twice: {names}")
-        self._check_static_slugs()
-
-    def _check_static_slugs(self) -> None:
-        owner: dict[str, str] = {}
-        for gateway in self.gateways:
-            for slug in gateway.static_slugs() or ():
-                self._claim(owner, slug, gateway.name)
 
     @staticmethod
     def _claim(owner: dict[str, str], slug: str, gateway: str) -> None:
@@ -700,26 +604,10 @@ class GatewayRegistry:
         return listing
 
     def gateway_for(self, server: str) -> ToolGateway | None:
-        """The gateway serving ``server`` when that is known WITHOUT listing.
-
-        A gateway with a static slug list claims its own slugs; when exactly one gateway
-        has no static list, every other slug belongs to it. With several dynamic gateways
-        this returns ``None`` and the caller must list (:meth:`list_servers`).
-        """
-        dynamic: list[ToolGateway] = []
-        for gateway in self.gateways:
-            static = gateway.static_slugs()
-            if static is None:
-                dynamic.append(gateway)
-            elif server in static:
-                return gateway
-        return dynamic[0] if len(dynamic) == 1 else None
-
-    def static_slugs(self) -> frozenset[str]:
-        slugs: set[str] = set()
-        for gateway in self.gateways:
-            slugs |= gateway.static_slugs() or set()
-        return frozenset(slugs)
+        """The gateway serving ``server`` when that is known WITHOUT listing: the only one,
+        when one is configured. With Gatana next to LiteLLM this returns ``None`` and the
+        caller must list (:meth:`list_servers`) or ask per user."""
+        return self.gateways[0] if len(self.gateways) == 1 else None
 
     def connections_holder_for(self, server: str) -> str | None:
         """Who holds the user's login to ``server``, or ``None`` when its gateway is not
@@ -736,17 +624,17 @@ class GatewayRegistry:
 
 
 #: Known gateway implementations, by the name ``TOOL_GATEWAYS`` uses.
-KNOWN_GATEWAYS = ("gatana", "direct", "litellm")
+KNOWN_GATEWAYS = ("gatana", "litellm")
 
 #: Names ``TOOL_GATEWAYS`` may configure.
 CONFIGURABLE_GATEWAYS = KNOWN_GATEWAYS
 
 #: Who holds users' upstream logins when ``TOOL_GATEWAYS`` does not say, per gateway.
-#: Gatana keeps its own store (today's behaviour); a direct server's static headers are
-#: its credential; LiteLLM's per-user store gives no consent signal, so Nannos holds them.
+#: Gatana keeps its own store (today's behaviour); LiteLLM's per-user store gives no
+#: consent signal, so Nannos may hold them (exactly for the servers with a connection
+#: server in console-backend).
 DEFAULT_CONNECTIONS_HOLDER: Mapping[str, str] = {
     "gatana": HOLDER_GATEWAY,
-    "direct": HOLDER_GATEWAY,
     "litellm": HOLDER_NANNOS,
 }
 
@@ -779,6 +667,10 @@ def _spec(entry: Any) -> GatewaySpec:
     if not isinstance(entry, Mapping) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
         raise GatewayConfigError("TOOL_GATEWAYS: every entry needs a gateway name")
     name = entry["name"].strip()
+    if name == "direct":
+        raise GatewayConfigError(
+            "the 'direct' tool gateway was removed: register the server at LiteLLM (an MCP server entry) instead"
+        )
     if name not in CONFIGURABLE_GATEWAYS:
         raise GatewayConfigError(f"unknown tool gateway {name!r}; known: {', '.join(CONFIGURABLE_GATEWAYS)}")
     raw_holder = entry.get("connections_holder")
@@ -798,13 +690,13 @@ def parse_tool_gateways(raw: str | Iterable[Any] | None) -> list[GatewaySpec]:
 
     Two forms:
 
-    * names, comma-separated (``gatana,direct``): each gateway with its default holder
+    * names, comma-separated (``gatana,litellm``): each gateway with its default holder
       (:data:`DEFAULT_CONNECTIONS_HOLDER`);
     * a JSON array, of names or of objects::
 
         [{"name": "litellm", "connections_holder": "nannos",
           "servers": {"web-search": {"connections_holder": "gateway"}}},
-         "direct"]
+         "gatana"]
 
       ``servers`` overrides the holder per server (the value may also be the holder
       string itself).
@@ -849,7 +741,6 @@ def build_gateways(
     names: str | Iterable[Any] | None = None,
     gatana_url: str | None = None,
     gatana_audience: str = "gatana",
-    direct_servers: str | None = None,
     litellm_url: str | None = None,
     litellm_server_names: str | Mapping[str, str] | None = None,
     litellm_key_source: LiteLLMKeySource | None = None,
@@ -859,9 +750,8 @@ def build_gateways(
     """The deployment's gateways.
 
     ``names`` is ``TOOL_GATEWAYS`` (see :func:`parse_tool_gateways`). Unset, the list is
-    inferred from what is configured, which is today's behaviour: ``gatana`` when
-    ``MCP_GATEWAY_URL`` is set, ``direct`` when ``MCP_DIRECT_SERVERS`` lists a server, each
-    with its default connections holder. ``litellm`` is never inferred; it must be listed.
+    inferred from what is configured: ``gatana`` when ``MCP_GATEWAY_URL`` is set, with its
+    default connections holder. ``litellm`` is never inferred; it must be listed.
 
     The ``litellm`` gateway's settings default to the environment when not given:
     ``LITELLM_MCP_URL`` (else ``LLM_GATEWAY_URL``), ``LITELLM_SERVER_NAMES``, and a key
@@ -869,19 +759,13 @@ def build_gateways(
     ``CONSOLE_BACKEND_CLIENT_ID``). console-backend passes its own key source.
     """
     specs = parse_tool_gateways(names)
-    direct = parse_direct_servers(direct_servers)
-    if not specs:
-        if gatana_url:
-            specs.append(GatewaySpec(name="gatana", connections_holder=DEFAULT_CONNECTIONS_HOLDER["gatana"]))
-        if direct:
-            specs.append(GatewaySpec(name="direct", connections_holder=DEFAULT_CONNECTIONS_HOLDER["direct"]))
+    if not specs and gatana_url:
+        specs.append(GatewaySpec(name="gatana", connections_holder=DEFAULT_CONNECTIONS_HOLDER["gatana"]))
     gateways: list[ToolGateway] = []
     for spec in specs:
         gateway: ToolGateway
         if spec.name == "gatana":
             gateway = GatanaGateway(url=gatana_url or "", audience=gatana_audience)
-        elif spec.name == "direct":
-            gateway = DirectGateway(direct)
         elif spec.name == "litellm":
             gateway = _build_litellm(
                 url=litellm_url,
@@ -925,11 +809,10 @@ def _build_litellm(
 def build_gateways_from_env(
     *, gatana_url_default: str = "", gatana_audience_default: str = "gatana"
 ) -> GatewayRegistry:
-    """:func:`build_gateways` from ``TOOL_GATEWAYS``, ``MCP_GATEWAY_URL``,
-    ``MCP_GATEWAY_CLIENT_ID`` and ``MCP_DIRECT_SERVERS``."""
+    """:func:`build_gateways` from ``TOOL_GATEWAYS``, ``MCP_GATEWAY_URL`` and
+    ``MCP_GATEWAY_CLIENT_ID``."""
     return build_gateways(
         names=os.getenv("TOOL_GATEWAYS") or None,
         gatana_url=os.getenv("MCP_GATEWAY_URL", gatana_url_default),
         gatana_audience=os.getenv("MCP_GATEWAY_CLIENT_ID", gatana_audience_default),
-        direct_servers=os.getenv("MCP_DIRECT_SERVERS", ""),
     )

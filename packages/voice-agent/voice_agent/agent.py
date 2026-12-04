@@ -623,7 +623,7 @@ def resolve_tool_filter(
     existed. The voice agent lists the gateway's aggregate endpoint, whose tools are named
     ``<server>_<tool>``; a listed name's key is recovered with the servers the entries name.
 
-    A tool listed on a per-server session (a direct server) already knows its key:
+    A tool listed on a per-server session (a LiteLLM server) already knows its key:
     ``known_keys`` maps its name to it.
 
     Returns ``(listed names to offer, {unknown entry: suggestions})``. Suggestions are

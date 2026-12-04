@@ -5,8 +5,8 @@ console-backend may keep the user's upstream login: it does exactly when an enab
 connection server is registered there by that name. The answer is data, not
 configuration, so a server an admin adds at runtime is handled without a restart. Every call to such a server asks
 console-backend for a short-lived upstream ACCESS token and hands it to the gateway in
-the header that gateway forwards (LiteLLM: ``x-mcp-<name>-authorization``; a direct
-server: ``Authorization``) — :meth:`ToolGateway.upstream_credential_headers`.
+the header LiteLLM forwards to the server as its ``Authorization``
+(``x-mcp-<name>-authorization``) — :meth:`ToolGateway.upstream_credential_headers`.
 
 How the call to console-backend is authenticated is how its connections route
 authenticates callers (``require_connection_caller``): the USER's own token, exchanged

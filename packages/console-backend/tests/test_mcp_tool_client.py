@@ -246,29 +246,12 @@ class TestRoutingByKey:
         assert client.post.await_args.args[0].startswith("http://127.0.0.1:")
 
     @pytest.mark.asyncio
-    async def test_a_direct_server_key_uses_its_endpoint_and_static_headers(self, monkeypatch):
-        from console_backend.config import config
-
-        monkeypatch.setattr(
-            config.mcp_gateway,
-            "direct_servers",
-            '[{"slug": "host", "url": "http://host/mcp", "headers": {"X-Api-Key": "static"}}]',
-        )
-        client = _reply(monkeypatch, {"result": {"content": []}})
-        assert (await tc.prepare_call("host/get_thing", "subject")).token == ""
-        await call_tool("", "host/get_thing")
-        assert client.post.await_args.args[0] == "http://host/mcp"
-        headers = client.post.await_args.kwargs["headers"]
-        assert headers["X-Api-Key"] == "static"
-        assert "Authorization" not in headers
-        assert client.post.await_args.kwargs["json"]["params"]["name"] == "get_thing"
-
-    @pytest.mark.asyncio
     async def test_a_key_no_gateway_serves_is_not_found(self, monkeypatch):
         from console_backend.config import config
 
-        monkeypatch.setattr(config.mcp_gateway, "gateways", "direct")
-        monkeypatch.setattr(config.mcp_gateway, "direct_servers", '[{"slug": "host", "url": "http://host/mcp"}]')
+        # No gateway configured at all.
+        monkeypatch.setattr(config.mcp_gateway, "gateways", "")
+        monkeypatch.setattr(config.mcp_gateway, "url", "")
         _reply(monkeypatch, {"result": {"content": []}})
         with pytest.raises(ToolNotFound):
             await call_tool("tok", "github/get_me")

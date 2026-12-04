@@ -110,16 +110,13 @@ async def _installed_key_source(token_for: TokenSource) -> LiteLLMUserAccess:
 
 
 @lru_cache(maxsize=4)
-def _build(
-    url: str, client_id: str, direct_servers: str, gateways: str, litellm_url: str, litellm_server_names: str
-) -> GatewayRegistry:
+def _build(url: str, client_id: str, gateways: str, litellm_url: str, litellm_server_names: str) -> GatewayRegistry:
     # Every config value read here is in the key: a registry is never served for a
     # configuration it was not built from.
     registry = build_gateways(
         names=gateways or None,
         gatana_url=url,
         gatana_audience=client_id,
-        direct_servers=direct_servers,
         litellm_url=litellm_url,
         litellm_server_names=litellm_server_names,
         litellm_key_source=_installed_key_source,
@@ -133,7 +130,7 @@ def _build(
 def registry() -> GatewayRegistry:
     """The deployment's gateways (memoized per configuration)."""
     gw = config.mcp_gateway
-    return _build(gw.url, gw.client_id, gw.direct_servers, gw.gateways, gw.litellm_mcp_url, gw.litellm_server_names)
+    return _build(gw.url, gw.client_id, gw.gateways, gw.litellm_mcp_url, gw.litellm_server_names)
 
 
 def aggregate_gateway() -> ToolGateway | None:
@@ -263,9 +260,8 @@ class ServerOwners:
         return found.get(server)
 
     async def _from_litellm(self, reg: GatewayRegistry, server: str, user_id: str | None) -> ToolGateway | None:
-        dynamic = [g for g in reg if g.static_slugs() is None]
-        litellm = next((g for g in dynamic if isinstance(g, LiteLLMGateway)), None)
-        others = [g for g in dynamic if g is not litellm]
+        litellm = next((g for g in reg if isinstance(g, LiteLLMGateway)), None)
+        others = [g for g in reg if g is not litellm]
         if litellm is not None and user_id and _litellm_user_servers is not None:
             if server in await self._litellm_servers(user_id):
                 return litellm

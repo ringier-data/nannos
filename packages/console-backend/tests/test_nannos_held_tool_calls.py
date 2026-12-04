@@ -7,7 +7,9 @@ connections service in process (``InProcessConnectionsProvider``) through the sa
 ``upstream_headers`` seam the agents use, and the single refresh-and-retry applies.
 
 The connections service runs against the test database (FakeCrypto, respx for the
-authorization server); the tool server is a direct server mocked with respx.
+authorization server); the tool server sits behind LiteLLM, whose endpoint is mocked with
+respx: it takes the user's key and the per-server credential header, which LiteLLM
+forwards upstream as ``Authorization``.
 """
 
 from __future__ import annotations
@@ -31,7 +33,8 @@ from console_backend.services.upstream_credentials import InProcessConnectionsPr
 from console_backend.services.watch_evaluator import WatchEvaluator
 from tests.test_connections import AS, CONSOLE, TOKENS, _add_user, _connect, _make_service
 
-TOOL_URL = "http://github-mcp.test/mcp"
+PROXY = "http://litellm-proxy.test"
+CREDENTIAL = "x-mcp-github-authorization"
 NOW = datetime.now(UTC)
 MISSING = json.dumps({"errorCode": "credentials-missing", "message": "no token"})
 REJECTED = json.dumps({"errorCode": "credentials-rejected", "message": "token refused"})
@@ -39,19 +42,45 @@ REJECTED = json.dumps({"errorCode": "credentials-rejected", "message": "token re
 
 @pytest.fixture(autouse=True)
 def nannos_held_github(monkeypatch):
-    """One direct server, ``github``, whose logins Nannos holds; no Gatana."""
+    """``github`` served by LiteLLM, whose logins Nannos may hold (LiteLLM's default); the
+    user's key comes from ``LocalLiteLLMKeySource`` (no HTTP round trip to itself)."""
+    from ringier_a2a_sdk.tools import LiteLLMUserAccess
+
+    from console_backend.services import tool_gateways
+    from console_backend.services.tool_gateways import LocalLiteLLMKeySource, set_litellm_key_source
+
     monkeypatch.setattr(config, "frontend_url", CONSOLE)
     monkeypatch.setattr(config.mcp_gateway, "url", "")
-    monkeypatch.setattr(config.mcp_gateway, "direct_servers", json.dumps([{"slug": "github", "url": TOOL_URL}]))
-    monkeypatch.setattr(config.mcp_gateway, "gateways", '[{"name": "direct", "connections_holder": "nannos"}]')
-    monkeypatch.setattr("console_backend.services.watch_evaluator.prepare_call", _no_identity)
+    monkeypatch.setattr(config.mcp_gateway, "gateways", "litellm")
+    monkeypatch.setattr(config.mcp_gateway, "litellm_mcp_url", PROXY)
+    monkeypatch.setattr("console_backend.services.watch_evaluator.prepare_call", _console_token)
+    tool_gateways._build.cache_clear()
+
+    class _Validator:
+        async def validate(self, token):
+            assert token == "console-token"
+            return {"sub": "watch-sub"}
+
+    monkeypatch.setattr("console_backend.utils.jwt_validators.get_jwt_validator", lambda **_: _Validator())
+
+    async def resolve(sub: str) -> LiteLLMUserAccess:
+        RESOLVED.append(sub)
+        return LiteLLMUserAccess(api_key="sk-watch", servers=("github",))
+
+    RESOLVED.clear()
+    set_litellm_key_source(LocalLiteLLMKeySource(resolve=resolve, cache_seconds=60))
     yield
+    set_litellm_key_source(None)
+    tool_gateways._build.cache_clear()
     mcp_tool_client.set_upstream_credentials(None)
 
 
-async def _no_identity(tool_name: str, access_token: str, *, user_id: str | None = None) -> PreparedCall:
-    # A direct server identifies no user.
-    return PreparedCall(target=await resolve_tool(tool_name, user_id=user_id), token="")
+RESOLVED: list[str] = []
+
+
+async def _console_token(tool_name: str, access_token: str, *, user_id: str | None = None) -> PreparedCall:
+    # This backend's own audience: the token its LiteLLM key source validates.
+    return PreparedCall(target=await resolve_tool(tool_name, user_id=user_id), token="console-token")
 
 
 @pytest.fixture
@@ -118,11 +147,15 @@ def _watch(user_id: str) -> ScheduledJob:
 
 
 def _tool_server(mock: respx.MockRouter, accepts: str):
-    """The tool server: ``accepts`` is the one token it takes; any other gets the runtime's markers."""
+    """LiteLLM's endpoint for the tool server: ``accepts`` is the one upstream token the server
+    takes (sent as LiteLLM's per-server credential header); any other gets the runtime's markers."""
     seen: list[str | None] = []
 
     def answer(request):
-        token = request.headers.get("authorization")
+        headers = {k.lower(): v for k, v in request.headers.items()}
+        assert headers["x-litellm-api-key"] == "Bearer sk-watch"
+        assert "authorization" not in headers  # the upstream token only in LiteLLM's credential header
+        token = headers.get(CREDENTIAL)
         seen.append(token)
         body = json.loads(request.content)
         if token == f"Bearer {accepts}":
@@ -132,9 +165,8 @@ def _tool_server(mock: respx.MockRouter, accepts: str):
             result = {"content": [{"type": "text", "text": marker}], "isError": True}
         return respx.MockResponse(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
 
-    mock.post(TOOL_URL).mock(side_effect=answer)
+    mock.post(url__startswith=f"{PROXY}/mcp").mock(side_effect=answer)
     return seen
-
 
 class TestTheWatchLoop:
     @pytest.mark.asyncio
@@ -199,7 +231,7 @@ class TestInvoke:
         await _connect(service, pg_session, user)
         with respx.mock(assert_all_called=False) as mock:
             seen = _tool_server(mock, accepts="at-1")
-            call = await call_tool("", "github/search_issues", {"q": "x"}, user_ctx=user)
+            call = await call_tool("console-token", "github/search_issues", {"q": "x"}, user_ctx=user)
         assert seen == ["Bearer at-1"] and call.result == {"open": 3}
 
     @pytest.mark.asyncio
@@ -207,7 +239,7 @@ class TestInvoke:
         """A call made as nobody (no ``user_ctx``) is the pre-seam call: no credential."""
         with respx.mock(assert_all_called=False) as mock:
             seen = _tool_server(mock, accepts="at-1")
-            call = await call_tool("", "github/search_issues", {})
+            call = await call_tool("console-token", "github/search_issues", {})
         assert seen == [None] and call.is_error
 
 
@@ -218,89 +250,13 @@ class TestInvoke:
         an admin added at runtime with no per-user login), instead of failing."""
         with respx.mock(assert_all_called=False) as mock:
             seen = _tool_server(mock, accepts="at-1")
-            call = await call_tool("", "github/search_issues", {}, user_ctx=user)
+            call = await call_tool("console-token", "github/search_issues", {}, user_ctx=user)
         assert seen == [None] and call.is_error  # the tool server itself refuses: no token
 
 # ------------------------------------------------------------------ on the LiteLLM gateway (Amendment 1)
 
-PROXY = "http://litellm-proxy.test"
-
-
 class TestOnLiteLLM:
-    """console-backend's own call through LiteLLM: the user's key from ``LocalLiteLLMKeySource``
-    (no HTTP round trip to itself) and the user's connection from the in-process provider,
-    only in LiteLLM's per-server credential header."""
-
-    @pytest.fixture(autouse=True)
-    def litellm_held_github(self, monkeypatch):
-        from ringier_a2a_sdk.tools import LiteLLMUserAccess
-
-        from console_backend.services import tool_gateways
-        from console_backend.services.tool_gateways import LocalLiteLLMKeySource, set_litellm_key_source
-
-        monkeypatch.setattr(config.mcp_gateway, "gateways", "litellm")
-        monkeypatch.setattr(config.mcp_gateway, "litellm_mcp_url", PROXY)
-        tool_gateways._build.cache_clear()
-
-        class _Validator:
-            async def validate(self, token):
-                assert token == "console-token"
-                return {"sub": "watch-sub"}
-
-        monkeypatch.setattr("console_backend.utils.jwt_validators.get_jwt_validator", lambda **_: _Validator())
-        resolved: list[str] = []
-
-        async def resolve(sub: str) -> LiteLLMUserAccess:
-            resolved.append(sub)
-            return LiteLLMUserAccess(api_key="sk-watch", servers=("github",))
-
-        set_litellm_key_source(LocalLiteLLMKeySource(resolve=resolve, cache_seconds=60))
-        self.resolved = resolved
-        yield
-        set_litellm_key_source(None)
-        tool_gateways._build.cache_clear()
-
-    @staticmethod
-    def _proxy(mock: respx.MockRouter, accepts: str) -> list[dict]:
-        seen: list[dict] = []
-
-        def answer(request):
-            headers = {k.lower(): v for k, v in request.headers.items()}
-            seen.append(headers)
-            body = json.loads(request.content)
-            assert headers["x-litellm-api-key"] == "Bearer sk-watch"
-            assert body["params"]["name"] == "github-search_issues"
-            if headers.get("x-mcp-github-authorization") == f"Bearer {accepts}":
-                result = {"content": [{"type": "text", "text": json.dumps({"open": 3})}]}
-            else:
-                result = {"content": [{"type": "text", "text": REJECTED}], "isError": True}
-            return respx.MockResponse(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
-
-        mock.post(f"{PROXY}/mcp/").mock(side_effect=answer)
-        return seen
-
-    @pytest.mark.asyncio
-    async def test_the_invoke_carries_the_users_key_and_connection(self, service, pg_session, github, user, provider):
-        await _connect(service, pg_session, user)
-        with respx.mock(assert_all_called=False) as mock:
-            seen = self._proxy(mock, accepts="at-1")
-            call = await call_tool("console-token", "github/search_issues", {"q": "x"}, user_ctx=user)
-        assert call.result == {"open": 3} and not call.is_error
-        assert seen[0]["x-mcp-github-authorization"] == "Bearer at-1"
-        assert "authorization" not in seen[0]
-        assert self.resolved == ["watch-sub"]
-
-    @pytest.mark.asyncio
-    async def test_a_rejected_token_is_refreshed_and_re_run_once(self, service, pg_session, github, user, provider):
-        await _connect(service, pg_session, user)
-        await pg_session.execute(text("UPDATE user_connections SET refreshed_at = NOW() - INTERVAL '1 hour'"))
-        await pg_session.commit()
-        with respx.mock(assert_all_called=False) as mock:
-            seen = self._proxy(mock, accepts="at-2")
-            refresh = mock.post(f"{AS}/token").respond(200, json={**TOKENS, "access_token": "at-2"})
-            call = await call_tool("console-token", "github/search_issues", {}, user_ctx=user)
-        assert [h["x-mcp-github-authorization"] for h in seen] == ["Bearer at-1", "Bearer at-2"]
-        assert refresh.call_count == 1 and call.result == {"open": 3}
+    """console-backend's own call through LiteLLM mints its own audience for the user's key."""
 
     @pytest.mark.asyncio
     async def test_token_for_mints_the_backends_own_audience_for_the_key(self, monkeypatch):
