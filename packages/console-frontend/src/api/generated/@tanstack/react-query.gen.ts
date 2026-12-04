@@ -967,7 +967,8 @@ export const getUserToolAccessApiV1AdminUsersUserIdToolAccessGetQueryKey = (opti
 /**
  * Get User Tool Access
  *
- * The user's access: the union of their groups' grants.
+ * What the user may reach, per server: the tools, the groups granting them, and, for a
+ * server whose per-user logins Nannos holds, the user's connection state.
  */
 export const getUserToolAccessApiV1AdminUsersUserIdToolAccessGetOptions = (options: Options<GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetData>) => queryOptions<GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetResponse, GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetError, GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetResponse, ReturnType<typeof getUserToolAccessApiV1AdminUsersUserIdToolAccessGetQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {

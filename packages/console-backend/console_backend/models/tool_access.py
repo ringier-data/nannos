@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from .connection import is_server_slug
+from .connection import ConnectionState, is_server_slug
 
 #: An MCP tool name as the upstream declares it. MCP names may not contain "/", and a key
 #: (``<server>/<tool>``) splits on the first one.
@@ -59,11 +59,32 @@ class ToolServerGrantListResponse(BaseModel):
     grants: list[ToolServerGrant]
 
 
+class EffectiveGrantSource(BaseModel):
+    """One of the user's groups granting a server."""
+
+    group_id: int
+    group_name: str | None = None
+    #: ``None``: every tool.
+    tools: list[str] | None = None
+
+
+class EffectiveServerAccess(BaseModel):
+    """What a user may reach on one server, and why."""
+
+    server: str
+    #: The union over the granting groups: ``None`` when any grants every tool.
+    tools: list[str] | None = None
+    groups: list[EffectiveGrantSource]
+    #: The user's own login when Nannos holds the server's per-user logins (a connection
+    #: server exists); ``None`` for a server without one.
+    connection: ConnectionState | None = None
+
+
 class EffectiveToolAccess(BaseModel):
-    """A user's union of their groups' grants: server -> tools (``None``: every tool)."""
+    """A user's access over their live groups' grants, per server."""
 
     user_id: str
-    servers: dict[str, list[str] | None]
+    servers: list[EffectiveServerAccess]
 
 
 GatewayKeyState = Literal["active", "revoking"]

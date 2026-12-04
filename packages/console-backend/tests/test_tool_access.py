@@ -268,7 +268,41 @@ class TestPolicy:
         await pg_session.execute(text("UPDATE user_groups SET deleted_at = NOW() WHERE id = :g"), {"g": g3})
         await pg_session.commit()
         access = await service.effective_access(pg_session, alice.id)
-        assert access.servers == {"alpha": ["search", "whoami"], "beta-tools": None}
+        assert [(a.server, a.tools) for a in access.servers] == [("alpha", ["search", "whoami"]), ("beta-tools", None)]
+        # Why: each granting live group with its own choice (g3 is deleted and grants nothing).
+        alpha, beta = access.servers
+        assert [(g.group_name, g.tools) for g in alpha.groups] == [("g1", ["whoami"]), ("g2", ["search"])]
+        assert [(g.group_name, g.tools) for g in beta.groups] == [("g2", None)]
+        assert alpha.connection is None
+
+    @pytest.mark.asyncio
+    async def test_the_route_adds_the_users_connection_state_for_nannos_held_servers(
+        self, service, pg_session, test_admin_user_db, alice, monkeypatch
+    ):
+        from unittest.mock import AsyncMock
+
+        import console_backend.routers.admin_tool_access_router as admin
+        from console_backend.config import config
+        from console_backend.models.connection import ConnectionState, UserConnection
+
+        monkeypatch.setattr(config.connections, "enabled", True)
+        g1 = await _group(pg_session, "g1", [alice])
+        await service.put_grant(pg_session, test_admin_user_db, g1, "alpha", None)
+        await service.put_grant(pg_session, test_admin_user_db, g1, "gamma", None)
+        await pg_session.commit()
+        request = MagicMock()
+        request.app.state.tool_access_service = service
+        request.app.state.user_service.get_user = AsyncMock(return_value=alice)
+        request.app.state.connection_service.list_connections = AsyncMock(
+            return_value=[
+                UserConnection(server="alpha", display_name="Alpha", state=ConnectionState.EXPIRED, holder="nannos")
+            ]
+        )
+        access = await admin.get_user_tool_access(alice.id, request, pg_session, test_admin_user_db)
+        assert [(a.server, a.connection) for a in access.servers] == [
+            ("alpha", ConnectionState.EXPIRED),
+            ("gamma", None),
+        ]
 
 
 # ----------------------------------------------------------------------------- keys
@@ -566,6 +600,7 @@ class TestRoutes:
     def _request(self, service):
         request = MagicMock()
         request.app.state.tool_access_service = service
+        request.app.state.connection_service = None
         return request
 
     @pytest.mark.asyncio
@@ -641,6 +676,7 @@ class TestAdminRoutes:
     def _request(self, service):
         request = MagicMock()
         request.app.state.tool_access_service = service
+        request.app.state.connection_service = None
         return request
 
     @pytest.mark.asyncio
@@ -675,7 +711,9 @@ class TestAdminRoutes:
         listed = await admin.list_tool_grants(gid, request, pg_session, test_admin_user_db)
         assert [(g.server, g.tools) for g in listed.grants] == [("beta-tools", None)]
         access = await admin.get_user_tool_access(alice.id, request, pg_session, test_admin_user_db)
-        assert access.servers == {"beta-tools": None}
+        assert [(a.server, a.tools, [g.group_id for g in a.groups]) for a in access.servers] == [
+            ("beta-tools", None, [gid])
+        ]
 
         await admin.delete_tool_grant(gid, "beta-tools", request, pg_session, test_admin_user_db)
         assert proxy.keys[key]["op"]["mcp_servers"] == [NO_MCP_SERVERS]

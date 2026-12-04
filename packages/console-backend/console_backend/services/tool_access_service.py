@@ -50,13 +50,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.audit import AuditAction, AuditEntityType
 from ..models.tool_access import (
+    EffectiveGrantSource,
+    EffectiveServerAccess,
     EffectiveToolAccess,
     GatewayKeyStatus,
     LiteLLMKeyResponse,
     ToolServerGrant,
 )
 from ..models.user import User, UserRole, UserStatus
-from ..repositories.tool_access_repository import GroupToolGrantRepository, Union, UserGatewayKeyRepository
+from ..repositories.tool_access_repository import (
+    GroupToolGrantRepository,
+    Union,
+    UserGatewayKeyRepository,
+    union_of,
+)
 from .audit_service import AuditService
 from .connection_crypto import TokenCrypto
 from .entitlement_version import touch_group_member_entitlements
@@ -185,10 +192,27 @@ class ToolAccessService:
         await touch_group_member_entitlements(db, group_id)
 
     async def effective_access(self, db: AsyncSession, user_id: str) -> EffectiveToolAccess:
-        union = await self._grants.union_for_user(db, user_id)
+        """Per server: the union over the user's live groups and the groups granting it.
+        The connection state is the caller's to add (it needs the connections service)."""
+        rows = await self._grants.grants_for_user(db, user_id)
+        union = union_of((row["server"], row["tools"]) for row in rows)
+        sources: dict[str, list[EffectiveGrantSource]] = {}
+        for row in rows:
+            sources.setdefault(row["server"], []).append(
+                EffectiveGrantSource(
+                    group_id=row["group_id"],
+                    group_name=row["group_name"],
+                    tools=list(row["tools"]) if row["tools"] is not None else None,
+                )
+            )
         return EffectiveToolAccess(
             user_id=user_id,
-            servers={s: (sorted(t) if t is not None else None) for s, t in sorted(union.items())},
+            servers=[
+                EffectiveServerAccess(
+                    server=server, tools=sorted(tools) if tools is not None else None, groups=sources[server]
+                )
+                for server, tools in sorted(union.items())
+            ],
         )
 
     # ------------------------------------------------------------------ hooks (in the caller's transaction)

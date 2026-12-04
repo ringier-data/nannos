@@ -552,7 +552,8 @@ export const putToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPut = <ThrowOnEr
 /**
  * Get User Tool Access
  *
- * The user's access: the union of their groups' grants.
+ * What the user may reach, per server: the tools, the groups granting them, and, for a
+ * server whose per-user logins Nannos holds, the user's connection state.
  */
 export const getUserToolAccessApiV1AdminUsersUserIdToolAccessGet = <ThrowOnError extends boolean = false>(options: Options<GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetData, ThrowOnError>) => (options.client ?? client).get<GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetResponses, GetUserToolAccessApiV1AdminUsersUserIdToolAccessGetErrors, ThrowOnError>({ url: '/api/v1/admin/users/{user_id}/tool-access', ...options });
 

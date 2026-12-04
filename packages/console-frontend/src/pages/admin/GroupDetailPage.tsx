@@ -38,6 +38,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { GroupToolGrantsCard } from '@/components/admin/GroupToolGrantsCard';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
@@ -1207,6 +1208,9 @@ function GroupDetail() {
           />
         </CardContent>
       </Card>
+
+      {/* Tool servers on the LiteLLM gateway (ADR-0018 point 5) */}
+      <GroupToolGrantsCard groupId={groupId} />
 
       {/* Add Members Dialog */}
       <Dialog

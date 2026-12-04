@@ -24,6 +24,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import text
 
+from ..config import config
 from ..db.session import DbSession
 from ..dependencies import require_admin
 from ..models.tool_access import (
@@ -116,9 +117,19 @@ async def delete_tool_grant(
 async def get_user_tool_access(
     user_id: str, request: Request, db: DbSession, _: User = Depends(require_admin)
 ) -> EffectiveToolAccess:
-    """The user's access: the union of their groups' grants."""
+    """What the user may reach, per server: the tools, the groups granting them, and, for a
+    server whose per-user logins Nannos holds, the user's connection state."""
     await _require_user(db, user_id)
-    return await _service(request).effective_access(db, user_id)
+    access = await _service(request).effective_access(db, user_id)
+    connections = getattr(request.app.state, "connection_service", None)
+    user_service = getattr(request.app.state, "user_service", None)
+    if connections is not None and user_service is not None and config.connections.enabled:
+        user = await user_service.get_user(db, user_id)
+        if user is not None:
+            states = {c.server: c.state for c in await connections.list_connections(db, user)}
+            for server in access.servers:
+                server.connection = states.get(server.server)
+    return access
 
 
 @router.get("/users/{user_id}/gateway-key", response_model=GatewayKeyStatusResponse)

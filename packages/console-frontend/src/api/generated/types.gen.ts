@@ -2265,9 +2265,50 @@ export type DisconnectResult = {
 };
 
 /**
+ * EffectiveGrantSource
+ *
+ * One of the user's groups granting a server.
+ */
+export type EffectiveGrantSource = {
+    /**
+     * Group Id
+     */
+    group_id: number;
+    /**
+     * Group Name
+     */
+    group_name?: string | null;
+    /**
+     * Tools
+     */
+    tools?: Array<string> | null;
+};
+
+/**
+ * EffectiveServerAccess
+ *
+ * What a user may reach on one server, and why.
+ */
+export type EffectiveServerAccess = {
+    /**
+     * Server
+     */
+    server: string;
+    /**
+     * Tools
+     */
+    tools?: Array<string> | null;
+    /**
+     * Groups
+     */
+    groups: Array<EffectiveGrantSource>;
+    connection?: ConnectionState | null;
+};
+
+/**
  * EffectiveToolAccess
  *
- * A user's union of their groups' grants: server -> tools (``None``: every tool).
+ * A user's access over their live groups' grants, per server.
  */
 export type EffectiveToolAccess = {
     /**
@@ -2277,9 +2318,7 @@ export type EffectiveToolAccess = {
     /**
      * Servers
      */
-    servers: {
-        [key: string]: Array<string> | null;
-    };
+    servers: Array<EffectiveServerAccess>;
 };
 
 /**

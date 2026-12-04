@@ -88,6 +88,20 @@ class GroupToolGrantRepository(AuditedRepository):
         )
         return union_of((row.server, row.tools) for row in result)
 
+    async def grants_for_user(self, db: AsyncSession, user_id: str) -> list[dict[str, Any]]:
+        """Each grant of the user's live groups, with the group's name (effective access)."""
+        result = await db.execute(
+            text("""
+                SELECT g.server, g.tools, g.group_id, ug.name AS group_name
+                FROM group_tool_grants g
+                JOIN user_groups ug ON ug.id = g.group_id AND ug.deleted_at IS NULL
+                JOIN user_group_members m ON m.user_group_id = g.group_id AND m.user_id = :user_id
+                ORDER BY g.server, ug.name
+            """),
+            {"user_id": user_id},
+        )
+        return [dict(row) for row in result.mappings().all()]
+
     async def member_ids(self, db: AsyncSession, group_id: int) -> list[str]:
         result = await db.execute(
             text("SELECT user_id FROM user_group_members WHERE user_group_id = :group_id"), {"group_id": group_id}
