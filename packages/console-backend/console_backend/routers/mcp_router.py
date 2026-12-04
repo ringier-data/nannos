@@ -73,6 +73,9 @@ class MCPServerNeedsConnection(BaseModel):
     reason: str
     connect_url: str | None = None
     message: str | None = None
+    #: For an agent: call this tool (``connect_<server>``) to ask the user to connect the
+    #: server — it raises the in-task authorization card. Not a tool of the server.
+    connect_tool: str | None = None
 
 
 class MCPToolsResponse(BaseModel):
@@ -157,6 +160,9 @@ async def grep_mcp_tools(
     top_k: int = 10,
 ) -> MCPToolsResponse:
     """Search/grep available MCP tools by name, description, and schema fields.
+
+    A server under `needs_connection` must be connected by the user before its tools can be
+    used or listed: call its `connect_tool` to ask the user to connect it.
 
     Lists the user's tools across every tool gateway, then performs full-text search with
     relevance scoring. Each result's `name` is the tool's key ('<server>/<tool>', or a
@@ -549,6 +555,7 @@ def _needs_connection(needs: NeedsConnection) -> list[MCPServerNeedsConnection]:
             reason=str(need.reason),
             connect_url=need.connect_url,
             message=need.user_message(),
+            connect_tool=sanitize_tool_name(f"connect_{server}"),
         )
         for server, need in sorted(needs.items())
     ]
@@ -654,6 +661,8 @@ async def list_mcp_tools(
 
     Each gateway tool is named by its key '<server>/<tool>' — the string to write into a
     sub-agent's `mcp_tools` or a watch's `check_tool`. Console tools keep their own names.
+    A server under `needs_connection` must be connected by the user first: an agent calls its
+    `connect_tool` to ask them.
     Filter to one server with `server_slug` (see console_list_mcp_servers).
 
     Returns:

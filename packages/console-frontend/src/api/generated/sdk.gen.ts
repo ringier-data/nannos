@@ -940,6 +940,9 @@ export const downloadStorageFileApiV1FilesDownloadBucketFilePathGet = <ThrowOnEr
  *
  * Search/grep available MCP tools by name, description, and schema fields.
  *
+ * A server under `needs_connection` must be connected by the user before its tools can be
+ * used or listed: call its `connect_tool` to ask the user to connect it.
+ *
  * Lists the user's tools across every tool gateway, then performs full-text search with
  * relevance scoring. Each result's `name` is the tool's key ('<server>/<tool>', or a
  * console tool's own name) — the exact string to write into a sub-agent's `mcp_tools`
@@ -974,6 +977,8 @@ export const consoleGrepMcpTools = <ThrowOnError extends boolean = false>(option
  *
  * Each gateway tool is named by its key '<server>/<tool>' — the string to write into a
  * sub-agent's `mcp_tools` or a watch's `check_tool`. Console tools keep their own names.
+ * A server under `needs_connection` must be connected by the user first: an agent calls its
+ * `connect_tool` to ask them.
  * Filter to one server with `server_slug` (see console_list_mcp_servers).
  *
  * Returns:

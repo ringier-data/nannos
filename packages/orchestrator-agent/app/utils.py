@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from agent_common.core.tool_risk_cache import ToolRiskCache
     from agent_common.middleware.conditional_hitl import RiskScorerFn
 
+from agent_common.core.connect_placeholder import is_connect_placeholder
 from agent_common.core.tool_gateways import select_by_entries
 from agent_common.utils import (  # noqa: F401
     LANGUAGE_NAMES,
@@ -295,6 +296,10 @@ def build_runtime_context(
     orchestrator_auto_tools = {
         name for name in tool_registry.keys() if name.startswith("scheduler_") or name in allowed_orchestrator_tools
     }
+    # Connect stand-ins (a granted server the user must connect first): the orchestrator
+    # calls one itself to raise the connect card — a sub-agent delegation for that would
+    # only end in the same question. Risk 0, never stored (agent_common.core.connect_placeholder).
+    orchestrator_auto_tools.update(name for name, tool in tool_registry.items() if is_connect_placeholder(tool))
     # Auto-include catalog_search — always available if user has accessible catalogs
     if "catalog_search" in tool_registry:
         orchestrator_auto_tools.add("catalog_search")

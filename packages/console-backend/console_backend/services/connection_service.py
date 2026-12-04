@@ -26,6 +26,7 @@ email or an upstream response body.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -163,6 +164,9 @@ def _expires_at(now: datetime, seconds: int | None) -> datetime | None:
 #: ``disconnected``. Told to listeners after the change is committed.
 ConnectionListener = Callable[[str, str, str], Awaitable[None] | None]
 
+#: How long one connection notice (a socket emit) may take.
+_LISTENER_TIMEOUT_S = 5.0
+
 #: A token handed out in process is reused until this long before it expires.
 _CACHE_MARGIN = timedelta(seconds=60)
 
@@ -189,6 +193,7 @@ class ConnectionService:
         self._crypto = crypto
         self._oauth = oauth
         self._listeners: list[ConnectionListener] = []
+        self._notices: set[asyncio.Task] = set()
         #: Tokens handed to this process's own callers (the in-process provider, the front
         #: door), per (user, server, caller), until shortly before they expire. Never logged.
         self._handed: dict[tuple[str, str, str], _Cached] = {}
@@ -208,9 +213,18 @@ class ConnectionService:
             try:
                 result = listener(user_id, slug, event)
                 if result is not None:
-                    await result
+                    # A notice (a socket emit) never holds up the connect or disconnect that
+                    # caused it: it runs on its own, bounded.
+                    task = asyncio.create_task(asyncio.wait_for(result, _LISTENER_TIMEOUT_S))
+                    self._notices.add(task)
+                    task.add_done_callback(self._notice_done)
             except Exception as e:  # noqa: BLE001 - a notice must never undo a connect
                 logger.warning("Connection listener failed for user %s, server %s: %s", user_id, slug, type(e).__name__)
+
+    def _notice_done(self, task: asyncio.Task) -> None:
+        self._notices.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("Connection notice failed: %s", type(task.exception()).__name__)
 
     def _forget_handed(self, user_id: str, slug: str) -> None:
         for key in [k for k in self._handed if k[0] == user_id and k[1] == slug]:

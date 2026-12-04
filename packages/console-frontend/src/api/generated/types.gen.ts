@@ -3976,6 +3976,10 @@ export type McpServerNeedsConnection = {
      * Message
      */
     message?: string | null;
+    /**
+     * Connect Tool
+     */
+    connect_tool?: string | null;
 };
 
 /**
