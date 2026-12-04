@@ -26,6 +26,7 @@ from typing import Any
 
 import httpx
 from ringier_a2a_sdk.tools import (
+    LiteLLMKeyError,
     UpstreamCredentialsError,
     UpstreamHeaders,
     call_with_upstream_retry,
@@ -322,14 +323,20 @@ async def call_tool(
         NeedCredentialsError: the user must connect the tool's server (again).
         ToolNotFound: the server rejected the tool name.
         GatewayTimeout: the tool did not answer within `timeout`.
-        GatewayError: the server was unreachable or errored.
+        GatewayError: the server was unreachable or errored, or the user's gateway key
+            could not be had.
     """
     if target is None:
         try:
             target = await resolve_tool(tool_name, user_id=_user_id_of(user_ctx))
         except ToolRoutingError as exc:
             raise ToolNotFound(str(exc)) from exc
-    url, auth = await _headers_for(target, token)
+    try:
+        url, auth = await _headers_for(target, token)
+    except LiteLLMKeyError as exc:
+        # The user's gateway key could not be had (key source down, token refused): the
+        # gateway is unavailable for this call, not a server bug.
+        raise GatewayError(f"No gateway key for '{tool_name}': {exc}") from exc
     body = {
         "jsonrpc": "2.0",
         "id": _CALL_ID,

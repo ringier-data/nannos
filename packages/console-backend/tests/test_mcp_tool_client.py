@@ -120,6 +120,16 @@ class TestEnvelopeParsing:
 
 class TestCallTool:
     @pytest.mark.asyncio
+    async def test_a_gateway_key_that_cannot_be_had_is_a_gateway_error(self, monkeypatch):
+        # Seen when a freshly issued user token did not validate yet: the key source raised
+        # and the tool invoke answered a bare 500 instead of "gateway unavailable".
+        from ringier_a2a_sdk.tools import LiteLLMKeyError
+
+        monkeypatch.setattr(tc, "_headers_for", AsyncMock(side_effect=LiteLLMKeyError("token refused")))
+        with pytest.raises(GatewayError, match="No gateway key"):
+            await call_tool("tok", "hello/greet", {}, target=MagicMock())
+
+    @pytest.mark.asyncio
     async def test_an_explicit_null_error_is_not_a_failure(self, monkeypatch):
         # Some frameworks always emit both members. Keying on presence made every such
         # reply a GatewayError("unknown gateway error"), failing the run and eventually

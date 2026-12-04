@@ -211,6 +211,18 @@ class TestInvoke:
         assert seen == [None] and call.is_error
 
 
+    @pytest.mark.asyncio
+    async def test_a_server_with_no_nannos_held_logins_is_named_unavailable(self, pg_session, user, provider):
+        """Routed to a Nannos-held gateway, but no connection server by that name exists:
+        say the tool is not available here, not that "no token could be had"."""
+        from console_backend.services.mcp_tool_client import GatewayError
+
+        with respx.mock(assert_all_called=False) as mock:
+            seen = _tool_server(mock, accepts="at-1")
+            with pytest.raises(GatewayError, match="'github' is not available here"):
+                await call_tool("", "github/search_issues", {}, user_ctx=user)
+        assert seen == []
+
 # ------------------------------------------------------------------ on the LiteLLM gateway (Amendment 1)
 
 PROXY = "http://litellm-proxy.test"
