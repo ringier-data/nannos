@@ -747,3 +747,120 @@ async def test_discovery_suggests_the_client_authentication(admin_service, metho
         found = await admin_service.discover(GH_MCP)
     assert found.login is not None and found.login.auth_mode == "preregistered"
     assert found.login.suggested_token_endpoint_auth_method == suggested
+
+
+# ------------------------------------------------------------------ content logging (Amendment 3)
+
+
+class _Clock:
+    def __init__(self) -> None:
+        from datetime import UTC, datetime
+
+        self.now = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock() -> _Clock:
+    return _Clock()
+
+
+@pytest.fixture
+def logging_service(pg_session, connector, clock) -> McpServerAdminService:
+    from console_backend.services.mcp_content_logging import McpContentLogging
+
+    connector.records["gatana-side"] = replace(
+        connector.records["from-file"], gateway="gatana", name="gatana-side", server_id="g-1"
+    )
+    return McpServerAdminService(
+        connections=_make_service(),
+        tool_access=_tool_access(pg_session),
+        connectors={"litellm": connector},
+        gateway_names=lambda: ["gatana", "litellm"],
+        connections_enabled=lambda: True,
+        caller_client_id="agent-console",
+        content_logging=McpContentLogging(AuditService(), clock=clock),
+    )
+
+
+async def _content_audits(db) -> list[dict]:
+    rows = await db.execute(
+        text("SELECT action, entity_id, changes FROM audit_logs WHERE entity_type = 'mcp_content_logging' ORDER BY id")
+    )
+    return [dict(r) for r in rows.mappings().all()]
+
+
+@pytest.mark.asyncio
+async def test_content_logging_runs_for_its_hours_and_is_audited(logging_service, pg_session, admin, clock):
+    from datetime import timedelta
+
+    view = await logging_service.enable_content_logging(pg_session, admin, "from-file", 4)
+    assert view.content_logging_supported is True, "a config-file server too: the session is Nannos data"
+    assert view.content_logging is not None
+    assert view.content_logging.until == clock.now + timedelta(hours=4)
+    assert view.content_logging.enabled_by == admin.id
+    [audit] = await _content_audits(pg_session)
+    assert audit["action"] == "activate" and audit["entity_id"] == "from-file"
+    changes = audit["changes"] if isinstance(audit["changes"], dict) else json.loads(audit["changes"])
+    assert changes["hours"] == 4 and changes["until"] == (clock.now + timedelta(hours=4)).isoformat()
+
+    listed = {s.name: s for s in (await logging_service.list(pg_session)).servers}
+    assert listed["from-file"].content_logging is not None
+    assert listed["gatana-side"].content_logging_supported is False
+    assert await logging_service.content_logging_sessions(pg_session) == [
+        ("from_file", clock.now + timedelta(hours=4))
+    ], "the proxy is told the LiteLLM name"
+
+    clock.now += timedelta(hours=4)
+    assert (await logging_service.get(pg_session, "from-file")).content_logging is None, "ends by itself"
+    assert await logging_service.content_logging_sessions(pg_session) == []
+
+
+@pytest.mark.asyncio
+async def test_content_logging_can_be_ended_early(logging_service, pg_session, admin):
+    await logging_service.enable_content_logging(pg_session, admin, "from-file", 1)
+    view = await logging_service.disable_content_logging(pg_session, admin, "from-file")
+    assert view.content_logging is None
+    assert [a["action"] for a in await _content_audits(pg_session)] == ["activate", "deactivate"]
+    # Ending a session that is not running changes nothing and audits nothing.
+    await logging_service.disable_content_logging(pg_session, admin, "from-file")
+    assert len(await _content_audits(pg_session)) == 2
+
+
+@pytest.mark.asyncio
+async def test_switching_on_again_replaces_the_session(logging_service, pg_session, admin, clock):
+    from datetime import timedelta
+
+    await logging_service.enable_content_logging(pg_session, admin, "from-file", 24)
+    view = await logging_service.enable_content_logging(pg_session, admin, "from-file", 1)
+    assert view.content_logging.until == clock.now + timedelta(hours=1)
+
+
+@pytest.mark.asyncio
+async def test_content_logging_is_refused_off_litellm(logging_service, pg_session, admin):
+    with pytest.raises(McpServerAdminError) as e:
+        await logging_service.enable_content_logging(pg_session, admin, "gatana-side", 1)
+    assert e.value.status_code == 422 and "LiteLLM" in e.value.detail
+    assert await _content_audits(pg_session) == []
+
+
+@pytest.mark.asyncio
+async def test_the_proxy_reads_the_sessions_with_the_gateway_secret(logging_service, pg_session, admin, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from console_backend.routers.tool_gateway_router import litellm_content_logging
+
+    monkeypatch.setenv("GATEWAY_INGEST_TOKEN", "gw-secret")
+    await logging_service.enable_content_logging(pg_session, admin, "from-file", 1)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(mcp_server_admin_service=logging_service)))
+    with pytest.raises(HTTPException) as e:
+        await litellm_content_logging(request, pg_session, authorization="Bearer wrong")
+    assert e.value.status_code == 401
+    response = await litellm_content_logging(request, pg_session, authorization="Bearer gw-secret")
+    body = json.loads(response.body)
+    assert [s["server"] for s in body["servers"]] == ["from_file"]
+    assert response.headers["cache-control"] == "no-store"

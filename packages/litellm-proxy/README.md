@@ -90,6 +90,26 @@ user login Nannos holds, `x-mcp-<server>-authorization: Bearer <upstream token>`
 mark no server `allow_all_keys` (it would be added to every key's grant). Server names may not
 contain `-`; Nannos maps slugs (`LITELLM_SERVER_NAMES`).
 
+### What the proxy logs of a tool call (ADR-0018 Amendment 3)
+
+LiteLLM writes every MCP call to its spend log (`LiteLLM_SpendLogs`, the UI's Logs page): the
+user's key alias and id, server, tool, status, error class, start and end time. That metadata is
+the audit trail and stays. Its CONTENT does not, by default: `custom_logger.py` replaces the logged
+copy of the call's metadata with one whose `arguments` are `{}` (`content_logging: "off"`), and a
+tool error's text (the result of an `isError` call) with its JSON-RPC code only. The result is
+never stored without `store_prompts_in_spend_logs`, which Nannos does not set. Model calls and
+the usage ingestion are not affected (`disable_spend_logs` is not used).
+
+An admin can switch one server's content logging on for 1, 4 or 24 hours on the console's MCP
+Servers page (audited). The callback reads the running sessions from console-backend
+(`GET /api/v1/tool-gateway/litellm/content-logging`, the `GATEWAY_INGEST_TOKEN` secret, cached
+30 s; each session carries its end, so it stops on time even when console-backend cannot be
+reached). For such a server the logged copy carries the arguments and the result text with PII
+and secrets masked (LiteLLM's content-filter patterns and secret scrubber when present, plus
+Nannos's own for e-mail, phone, IBAN, card, Swiss AHV, JWT and bearer values; values under a
+secret-named key are masked whatever they look like). Only the logged copy changes: what the
+tool receives and what the caller gets are untouched.
+
 Measurements (v1.103.0 and v1.111.1), the exact request bodies and the error strings an
 unauthorized upstream produces are in
 [`docs/litellm-mcp-gateway-findings.md`](../../docs/litellm-mcp-gateway-findings.md).

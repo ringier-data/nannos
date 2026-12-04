@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Trash2, FlaskConical, Loader2, CheckCircle2, XCircle, ExternalLink, Search } from 'lucide-react';
+import { Plus, Pencil, Trash2, FlaskConical, Loader2, CheckCircle2, XCircle, ExternalLink, Search, ScrollText } from 'lucide-react';
 import {
   createMcpServerApiV1AdminMcpServersPostMutation,
   deleteMcpServerApiV1AdminMcpServersNameDeleteMutation,
+  disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation,
+  enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation,
   discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation,
   listGroupsApiV1AdminGroupsGetOptions,
   listMcpServersApiV1AdminMcpServersGetOptions,
@@ -52,6 +54,107 @@ const AUTH_LABEL: Record<Auth, string> = {
   shared_key: 'Shared key',
   user_login: "Each user's own login",
 };
+
+/** "2h 14m left" / "9m left" / "ending"; `now` and `until` in ms. */
+function timeLeft(until: number, now: number): string {
+  const minutes = Math.ceil((until - now) / 60000);
+  if (minutes <= 0) return 'ending';
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return h > 0 ? `${h}h ${m}m left` : `${m}m left`;
+}
+
+const CONTENT_LOGGING_HOURS = [1, 4, 24] as const;
+
+/**
+ * Tool-call content logging of one server (ADR-0018 Amendment 3). Off by default: the gateway
+ * logs who called which tool, when, and how it ended, never the arguments or the result. An
+ * admin can log them, with PII and secrets masked, for 1, 4 or 24 hours; the session then ends
+ * by itself. Every switch is audited.
+ */
+function ContentLoggingCell({
+  server,
+  now,
+  onChanged,
+}: {
+  server: GatewayMcpServer;
+  now: number;
+  onChanged: () => void;
+}) {
+  const enable = useMutation(enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation());
+  const disable = useMutation(disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation());
+  const [error, setError] = useState<string | null>(null);
+  if (!server.content_logging_supported) {
+    return (
+      <span className="text-xs text-muted-foreground" title="Only servers on LiteLLM can log tool-call content">
+        —
+      </span>
+    );
+  }
+  const session = server.content_logging;
+  const until = session ? new Date(session.until).getTime() : 0;
+  const running = session !== null && session !== undefined && until > now;
+  const busy = enable.isPending || disable.isPending;
+  const run = async (action: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError(formatApiError(e));
+    }
+    onChanged();
+  };
+  return (
+    <div className="space-y-1" data-testid={`content-logging-${server.name}`}>
+      {running ? (
+        <>
+          <Badge
+            variant="destructive"
+            title={`Arguments and results are logged with PII masked, until ${new Date(until).toLocaleString()}${
+              session.enabled_by_name ? `, switched on by ${session.enabled_by_name}` : ''
+            }`}
+          >
+            <ScrollText className="h-3 w-3 mr-1" />
+            Logging content · {timeLeft(until, now)}
+          </Badge>
+          <div>
+            <Button
+              variant="link"
+              size="sm"
+              className="h-auto p-0 text-xs"
+              disabled={busy}
+              onClick={() => void run(() => disable.mutateAsync({ path: { name: server.name } }))}
+            >
+              Stop now
+            </Button>
+          </div>
+        </>
+      ) : (
+        <Select
+          value=""
+          disabled={busy}
+          onValueChange={(hours) =>
+            void run(() =>
+              enable.mutateAsync({ path: { name: server.name }, body: { hours: Number(hours) as 1 | 4 | 24 } }),
+            )
+          }
+        >
+          <SelectTrigger className="h-8 w-36 text-xs" title="Metadata only. Log arguments and results (PII masked) for a while:">
+            <SelectValue placeholder="Metadata only" />
+          </SelectTrigger>
+          <SelectContent>
+            {CONTENT_LOGGING_HOURS.map((h) => (
+              <SelectItem key={h} value={String(h)}>
+                Log content for {h}h
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+      {error && <p className="text-xs text-destructive">{error}</p>}
+    </div>
+  );
+}
 
 /** "Header-Name: value" per line; blank lines dropped. Null when a line has no name. */
 function parseSharedHeaders(text: string): Record<string, string> | null {
@@ -195,6 +298,13 @@ export function McpServersPage() {
   const { data: groupsData } = useQuery(listGroupsApiV1AdminGroupsGetOptions({ query: { limit: 100 } }));
   const groups = groupsData?.data ?? [];
   const servers = data?.servers ?? [];
+  // A clock for the time left of content-logging sessions; a session that ran out is
+  // re-read so the page shows "Metadata only" again without a reload.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const adminGateways = useMemo(() => (data?.gateways ?? []).filter((g) => g.supports_admin), [data]);
 
   const refreshList = () =>
@@ -399,14 +509,15 @@ export function McpServersPage() {
               <TableHead>URL</TableHead>
               <TableHead>Login</TableHead>
               <TableHead>Groups</TableHead>
+              <TableHead>Content logging</TableHead>
               <TableHead className="w-32"></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading ? (
-              <TableRowsSkeleton columns={6} />
+              <TableRowsSkeleton columns={7} />
             ) : servers.length === 0 ? (
-              <TableEmptyRow colSpan={6} title="No servers yet" />
+              <TableEmptyRow colSpan={7} title="No servers yet" />
             ) : (
               servers.map((server) => (
                 <TableRow key={`${server.gateway}/${server.name}`}>
@@ -459,6 +570,9 @@ export function McpServersPage() {
                         </Badge>
                       ))}
                     </div>
+                  </TableCell>
+                  <TableCell>
+                    <ContentLoggingCell server={server} now={now} onChanged={refreshList} />
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-1">

@@ -3,6 +3,9 @@
   POST /api/v1/tool-gateway/litellm/key — the calling service's user's LiteLLM virtual key
                                           and the servers their grant names, minted on the
                                           user's first need
+  GET  /api/v1/tool-gateway/litellm/content-logging — for the proxy itself: the servers whose
+                                          tool-call content is being logged, until when
+                                          (ADR-0018 Amendment 3; the gateway's service secret)
 
 Authenticated exactly like the connections ``access-token`` route
 (``require_connection_caller``): the USER's token, exchanged for this backend's audience by
@@ -16,13 +19,14 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
 from ..db.session import DbSession
-from ..models.tool_access import LiteLLMKeyResponse
+from ..models.tool_access import LiteLLMContentLogging, LiteLLMContentLoggingSession, LiteLLMKeyResponse
 from ..services.tool_access_service import ToolAccessError, ToolAccessService
 from .connection_router import ConnectionCaller, require_connection_caller
+from .usage_router import _verify_gateway_token
 
 logger = logging.getLogger(__name__)
 
@@ -62,3 +66,22 @@ async def litellm_key(
     await db.commit()
     logger.debug("LiteLLM key handed to %s for user %s", caller.client_id, caller.user.id)
     return JSONResponse(content=result.model_dump(mode="json"), headers=_NO_STORE)
+
+
+@router.get(
+    "/litellm/content-logging",
+    response_model=LiteLLMContentLogging,
+    responses={401: {"description": "Not the gateway's service secret."}},
+)
+async def litellm_content_logging(
+    request: Request, db: DbSession, authorization: str = Header(default="")
+) -> JSONResponse:
+    """The servers whose tool-call content the proxy logs (masked) right now, by LiteLLM name,
+    each until when. Every other server: metadata only. Read by the proxy's callback."""
+    _verify_gateway_token(authorization)
+    service = getattr(request.app.state, "mcp_server_admin_service", None)
+    sessions = await service.content_logging_sessions(db) if service is not None else []
+    body = LiteLLMContentLogging(
+        servers=[LiteLLMContentLoggingSession(server=name, until=until) for name, until in sessions]
+    )
+    return JSONResponse(body.model_dump(mode="json"), headers=_NO_STORE)

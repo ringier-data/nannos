@@ -38,7 +38,9 @@ from ..models.connection import (
     default_auth_method,
 )
 from ..models.mcp_server_admin import (
+    ContentLoggingHours,
     GatewayMcpServer,
+    GatewayMcpServerContentLogging,
     GatewayMcpServerCreate,
     GatewayMcpServerDiscoveredLogin,
     GatewayMcpServerDiscovery,
@@ -61,6 +63,7 @@ from .connection_service import (
     NeedCredentialsRefusal,
 )
 from .litellm_key_client import LiteLLMKeyClient, LiteLLMProxyError
+from .mcp_content_logging import McpContentLogging
 from .mcp_server_discovery import DiscoveryRefused, McpServerProber
 from .tool_access_service import ToolAccessService
 
@@ -311,6 +314,7 @@ class McpServerAdminService:
         caller_client_id: str,
         prober: McpServerProber | None = None,
         redirect_uri_template: str = "",
+        content_logging: McpContentLogging | None = None,
     ) -> None:
         self._connections = connections
         self._tool_access = tool_access
@@ -320,6 +324,7 @@ class McpServerAdminService:
         self._caller = caller_client_id
         self._prober = prober
         self._redirect_uri_template = redirect_uri_template
+        self._content_logging = content_logging
 
     # ------------------------------------------------------------------ reads
 
@@ -369,13 +374,25 @@ class McpServerAdminService:
             )
         return grants
 
+    def _logs_content(self, record: GatewayServerRecord) -> bool:
+        """Whether this server's tool-call content can be logged on demand: only on LiteLLM,
+        whose proxy runs Nannos's logging callback (ADR-0018 Amendment 3)."""
+        return self._content_logging is not None and record.gateway == "litellm"
+
+    async def _sessions(self, db: AsyncSession) -> dict[str, GatewayMcpServerContentLogging]:
+        if self._content_logging is None:
+            return {}
+        return {server: session for server, (_gw, session) in (await self._content_logging.active(db)).items()}
+
     def _view(
         self,
         record: GatewayServerRecord,
         logins: dict[str, ConnectionServer],
         grants: dict[str, list[GatewayMcpServerGrantView]],
+        sessions: dict[str, GatewayMcpServerContentLogging] | None = None,
     ) -> GatewayMcpServer:
         login = logins.get(record.name)
+        logs_content = self._logs_content(record)
         return GatewayMcpServer(
             name=record.name,
             gateway=record.gateway,
@@ -391,13 +408,15 @@ class McpServerAdminService:
             grants=grants.get(record.name, []),
             gateway_server_id=record.server_id,
             updated_at=record.updated_at,
+            content_logging_supported=logs_content,
+            content_logging=(sessions or {}).get(record.name) if logs_content else None,
         )
 
     async def list(self, db: AsyncSession) -> GatewayMcpServerList:
         records = await self._gateway_records()
-        logins, grants = await self._logins(db), await self._grants(db)
+        logins, grants, sessions = await self._logins(db), await self._grants(db), await self._sessions(db)
         servers = sorted(
-            (self._view(r, logins, grants) for r in records),
+            (self._view(r, logins, grants, sessions) for r in records),
             key=lambda s: (s.gateway, s.name),
         )
         return GatewayMcpServerList(gateways=self.gateways(), servers=servers)
@@ -411,7 +430,46 @@ class McpServerAdminService:
 
     async def get(self, db: AsyncSession, name: str) -> GatewayMcpServer:
         record = await self._find(name)
-        return self._view(record, await self._logins(db), await self._grants(db))
+        return self._view(record, await self._logins(db), await self._grants(db), await self._sessions(db))
+
+    # ------------------------------------------------------------------ content logging
+
+    async def enable_content_logging(
+        self, db: AsyncSession, actor: User, name: str, hours: ContentLoggingHours
+    ) -> GatewayMcpServer:
+        """Log ``name``'s tool-call arguments and results (PII and secrets masked) for
+        ``hours``; then metadata only again. Config-file servers too: the session is Nannos
+        data, not a change to the server's definition."""
+        record = await self._find(name)
+        if self._content_logging is None or not self._logs_content(record):
+            raise McpServerAdminError(
+                422,
+                f"gateway: tool-call content of '{name}' can only be logged on LiteLLM",
+            )
+        await self._content_logging.enable(db, actor, name, record.gateway, hours)
+        await db.commit()
+        return await self.get(db, name)
+
+    async def disable_content_logging(self, db: AsyncSession, actor: User, name: str) -> GatewayMcpServer:
+        """End ``name``'s content-logging session now (a no-op when none runs)."""
+        record = await self._find(name)
+        if self._content_logging is not None:
+            await self._content_logging.disable(db, actor, name)
+            await db.commit()
+        return self._view(record, await self._logins(db), await self._grants(db), await self._sessions(db))
+
+    async def content_logging_sessions(self, db: AsyncSession) -> list[tuple[str, datetime]]:
+        """``(LiteLLM server name, until)`` of every running session, for the proxy."""
+        if self._content_logging is None:
+            return []
+        connector = self._connectors.get("litellm")
+        sessions: list[tuple[str, datetime]] = []
+        for server, (gateway, session) in (await self._content_logging.active(db)).items():
+            if gateway != "litellm" or connector is None:
+                continue
+            litellm_name = getattr(connector, "litellm_name", _default_litellm_name)(server)
+            sessions.append((litellm_name, session.until))
+        return sorted(sessions)
 
     async def discover(self, url: str) -> GatewayMcpServerDiscovery:
         """Probe ``url`` and suggest the form's fields. Registers nothing."""
@@ -750,6 +808,8 @@ class McpServerAdminService:
         if login is not None:
             await self._connections.delete_server(db, actor, login.id)
         await self._replace_grants(db, actor, name, [])
+        if self._content_logging is not None:
+            await self._content_logging.forget(db, name)
         await db.commit()
         await self._tool_access.after_commit()
         try:

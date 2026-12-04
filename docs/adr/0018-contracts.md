@@ -291,6 +291,25 @@ Admin routes (audited; entity `tool_server_grant` / `gateway_key`):
 - Rotation = mint a new key, mark the old one `revoking` (`/key/regenerate` is Enterprise).
 - A key minted but not stored is deleted at the proxy at once.
 
+### Tool-call content in the proxy's logs (Amendment 3)
+
+- **Default: metadata only.** `packages/litellm-proxy/custom_logger.py`, in
+  `async_pre_call_hook` with call type `call_mcp_tool` (which LiteLLM runs inside its pre-call
+  tool check, after the call's metadata is set), replaces
+  `model_call_details["mcp_tool_call_metadata"]` with a NEW dict whose `arguments` are `{}` and
+  `content_logging` is `"off"` (the original shares its arguments dict with the call). In
+  `async_post_call_failure_hook` it sets an `MCPToolResultError`'s `.message` (which LiteLLM's
+  error information prefers) to the JSON-RPC code alone; this callback is registered before
+  LiteLLM's own DB logger, which writes the failure row.
+- **Debug sessions.** `PUT|DELETE /api/v1/admin/mcp-servers/{name}/content-logging`
+  (`{"hours": 1|4|24}`), table `mcp_content_logging`, audit entity `mcp_content_logging`
+  (`activate`/`deactivate`). The proxy reads `GET /api/v1/tool-gateway/litellm/content-logging`
+  (`GATEWAY_INGEST_TOKEN`) → `{"servers": [{"server": <LiteLLM name>, "until": <ISO>}]}`, every
+  30 s; a failed read keeps the last answer, and each entry ends at its `until` regardless. For
+  such a server the logged copy carries `arguments` and (from `async_post_mcp_tool_call_hook`,
+  before LiteLLM logs the call) `result`, both masked, with `content_logging: "debug_redacted"`
+  and `content_logging_until`.
+
 ## Contract 6: the MCP front door
 
 console-backend serves outside chat clients (ChatGPT, claude.ai) at `/mcp/front-door`

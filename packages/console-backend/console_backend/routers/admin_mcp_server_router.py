@@ -10,6 +10,9 @@
                           at the gateway
   POST   /{name}/test   — list its tools through the gateway, as the calling admin
   POST   /discover      — probe a URL and suggest the form's fields (registers nothing)
+  PUT    /{name}/content-logging — log its tool calls' arguments and results (PII masked) for
+                          1, 4 or 24 hours, then metadata only again (ADR-0018 Amendment 3)
+  DELETE /{name}/content-logging — end that session now
 
 Every write is audited through the grant and connection-server repositories. Secrets in a
 request (shared header values, an OAuth client secret) are write-only and never logged.
@@ -23,6 +26,7 @@ from ..db.session import DbSession
 from ..dependencies import require_admin
 from ..models.mcp_server_admin import (
     GatewayMcpServer,
+    GatewayMcpServerContentLoggingEnable,
     GatewayMcpServerCreate,
     GatewayMcpServerDiscoverRequest,
     GatewayMcpServerDiscovery,
@@ -124,5 +128,32 @@ async def test_mcp_server(
 ) -> GatewayMcpServerTestResult:
     try:
         return await _service(request).test(db, admin, name)
+    except McpServerAdminError as e:
+        raise _refused(e) from None
+
+
+@router.put("/{name}/content-logging", response_model=GatewayMcpServer)
+async def enable_mcp_server_content_logging(
+    name: str,
+    body: GatewayMcpServerContentLoggingEnable,
+    request: Request,
+    db: DbSession,
+    admin: User = Depends(require_admin),
+) -> GatewayMcpServer:
+    """Log this server's tool-call arguments and results, PII and secrets masked, for a short
+    debugging session; it ends by itself. Audited (who, which server, until when)."""
+    try:
+        return await _service(request).enable_content_logging(db, admin, name, body.hours)
+    except McpServerAdminError as e:
+        raise _refused(e) from None
+
+
+@router.delete("/{name}/content-logging", response_model=GatewayMcpServer)
+async def disable_mcp_server_content_logging(
+    name: str, request: Request, db: DbSession, admin: User = Depends(require_admin)
+) -> GatewayMcpServer:
+    """End this server's content-logging session now: metadata only again. Audited."""
+    try:
+        return await _service(request).disable_content_logging(db, admin, name)
     except McpServerAdminError as e:
         raise _refused(e) from None

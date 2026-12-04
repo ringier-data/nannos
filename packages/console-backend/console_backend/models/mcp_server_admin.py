@@ -124,6 +124,25 @@ class GatewayMcpServerLoginView(BaseModel):
     scopes: list[str] = Field(default_factory=list)
 
 
+#: How long a content-logging debug session may run, in hours (ADR-0018 Amendment 3).
+ContentLoggingHours = Literal[1, 4, 24]
+
+
+class GatewayMcpServerContentLogging(BaseModel):
+    """A running debug session: the gateway logs this server's tool-call arguments and
+    results, with PII and secrets masked, until ``until``. Absent = metadata only."""
+
+    until: datetime
+    enabled_by: str
+    #: The admin's display name, for the page; the audit log keeps the id.
+    enabled_by_name: str | None = None
+    enabled_at: datetime
+
+
+class GatewayMcpServerContentLoggingEnable(BaseModel):
+    hours: ContentLoggingHours
+
+
 class GatewayMcpServer(BaseModel):
     name: str
     gateway: str
@@ -140,6 +159,9 @@ class GatewayMcpServer(BaseModel):
     grants: list[GatewayMcpServerGrantView] = Field(default_factory=list)
     gateway_server_id: str | None = None
     updated_at: datetime | None = None
+    #: Whether the gateway can log this server's tool-call content at all (LiteLLM only).
+    content_logging_supported: bool = False
+    content_logging: GatewayMcpServerContentLogging | None = None
 
 
 class ToolGatewayInfo(BaseModel):

@@ -121,3 +121,17 @@ def check_server_slug(server: str) -> str:
     if not is_server_slug(server):
         raise ValueError("server must be a server slug")
     return server
+
+
+class LiteLLMContentLoggingSession(BaseModel):
+    """One server whose tool-call content the proxy logs (masked), until ``until``."""
+
+    #: The server's name at LiteLLM (``-`` folded to ``_``).
+    server: str
+    until: datetime
+
+
+class LiteLLMContentLogging(BaseModel):
+    """Every running content-logging session (ADR-0018 Amendment 3)."""
+
+    servers: list[LiteLLMContentLoggingSession]

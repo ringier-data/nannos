@@ -1,11 +1,30 @@
 ---
 status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity is a LiteLLM
   virtual key per user, not a `custom_auth` hook). Amended 2026-12-04 (Amendment 2: no direct
-  gateway; tools go through LiteLLM or Gatana). Nothing ships until the whole package has run
+  gateway; tools go through LiteLLM or Gatana). Amended 2026-12-04 (Amendment 3: tool-call
+  content is not logged by default; short, audited, masked debug sessions per server). Nothing ships until the whole package has run
   end to end on a staging deployment, in both the Gatana mode and the LiteLLM-only mode.
 ---
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
+
+> **Amendment 3 (2026-12-04) — tool-call content is not logged by default.** LiteLLM's spend
+> log keeps every MCP call's metadata (Amendment 2) and, unless told otherwise, its arguments
+> too. Nannos keeps the metadata and drops the content:
+>
+> - **Default.** The proxy's Nannos callback replaces the logged copy of a call's metadata with
+>   one without arguments, and reduces a tool error's text to its code. Results are never stored
+>   (`store_prompts_in_spend_logs` stays unset). LiteLLM's global `disable_spend_logs` is not an
+>   option: it would also drop the model calls' records, and per-request `no-log` does not reach
+>   the spend log (LiteLLM's own cost-tracking callback still runs).
+> - **Debug sessions.** An admin can log one server's arguments and result text, with PII and
+>   secrets masked, for 1, 4 or 24 hours. The session ends by itself; who switched it on, for
+>   which server and until when is audited. Config-file servers too: the session is Nannos data
+>   in console-backend, not a field of the server's definition, which stays in LiteLLM's database.
+> - **Masking, not guardrails.** LiteLLM's `pre_mcp_call` / `post_mcp_call` guardrails do run
+>   before the spend-log row is written, but they mask the call itself (what the tool receives,
+>   what the agent gets back). Masking only the log is done on the logged copy, in the callback,
+>   with LiteLLM's content-filter pattern library where present plus Nannos's own patterns.
 
 > **Amendment 2 (2026-12-04) — no direct gateway.** Point 3 listed a third tool gateway,
 > `direct`: servers the agents call themselves, configured by `MCP_DIRECT_SERVERS` with static

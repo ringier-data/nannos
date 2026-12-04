@@ -220,7 +220,7 @@ export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' 
  *
  * Audit entity type enum.
  */
-export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key' | 'front_door_profile' | 'front_door_client';
+export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key' | 'mcp_content_logging' | 'front_door_profile' | 'front_door_client';
 
 /**
  * AuditLog
@@ -2858,6 +2858,43 @@ export type GatewayMcpServer = {
      * Updated At
      */
     updated_at?: string | null;
+    /**
+     * Content Logging Supported
+     */
+    content_logging_supported?: boolean;
+    content_logging?: GatewayMcpServerContentLogging | null;
+};
+
+/**
+ * GatewayMcpServerContentLogging
+ *
+ * A running debug session: the gateway logs this server's tool-call arguments and
+ * results, with PII and secrets masked, until ``until``. Absent = metadata only.
+ */
+export type GatewayMcpServerContentLogging = {
+    /**
+     * Until
+     */
+    until: string;
+    /**
+     * Enabled By
+     */
+    enabled_by: string;
+    /**
+     * Enabled By Name
+     */
+    enabled_by_name?: string | null;
+    /**
+     * Enabled At
+     */
+    enabled_at: string;
+};
+
+/**
+ * GatewayMcpServerContentLoggingEnable
+ */
+export type GatewayMcpServerContentLoggingEnable = {
+    hours: HoursEnum;
 };
 
 /**
@@ -3780,6 +3817,34 @@ export type JobRunStatus = 'running' | 'success' | 'failed' | 'condition_not_met
  * Job type: one-shot task (LLM execution) or conditional watch (poll until condition met).
  */
 export type JobType = 'task' | 'watch';
+
+/**
+ * LiteLLMContentLogging
+ *
+ * Every running content-logging session (ADR-0018 Amendment 3).
+ */
+export type LiteLlmContentLogging = {
+    /**
+     * Servers
+     */
+    servers: Array<LiteLlmContentLoggingSession>;
+};
+
+/**
+ * LiteLLMContentLoggingSession
+ *
+ * One server whose tool-call content the proxy logs (masked), until ``until``.
+ */
+export type LiteLlmContentLoggingSession = {
+    /**
+     * Server
+     */
+    server: string;
+    /**
+     * Until
+     */
+    until: string;
+};
 
 /**
  * LiteLLMKeyResponse
@@ -10830,6 +10895,11 @@ export type SourceEnum2 = 'console' | 'config';
 export type AuthEnum = 'none' | 'shared_key' | 'user_login';
 
 /**
+ * Hours
+ */
+export type HoursEnum = 1 | 4 | 24;
+
+/**
  * Transport
  */
 export type TransportEnum = 'http' | 'sse';
@@ -12116,6 +12186,41 @@ export type LitellmKeyApiV1ToolGatewayLitellmKeyPostResponses = {
 
 export type LitellmKeyApiV1ToolGatewayLitellmKeyPostResponse = LitellmKeyApiV1ToolGatewayLitellmKeyPostResponses[keyof LitellmKeyApiV1ToolGatewayLitellmKeyPostResponses];
 
+export type LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/tool-gateway/litellm/content-logging';
+};
+
+export type LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetErrors = {
+    /**
+     * Not the gateway's service secret.
+     */
+    401: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetError = LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetErrors[keyof LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetErrors];
+
+export type LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: LiteLlmContentLogging;
+};
+
+export type LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetResponse = LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetResponses[keyof LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetResponses];
+
 export type ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetData = {
     body?: never;
     path: {
@@ -12519,6 +12624,66 @@ export type TestMcpServerApiV1AdminMcpServersNameTestPostResponses = {
 };
 
 export type TestMcpServerApiV1AdminMcpServersNameTestPostResponse = TestMcpServerApiV1AdminMcpServersNameTestPostResponses[keyof TestMcpServerApiV1AdminMcpServersNameTestPostResponses];
+
+export type DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/{name}/content-logging';
+};
+
+export type DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteError = DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteErrors[keyof DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteErrors];
+
+export type DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServer;
+};
+
+export type DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteResponse = DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteResponses[keyof DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteResponses];
+
+export type EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutData = {
+    body: GatewayMcpServerContentLoggingEnable;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/{name}/content-logging';
+};
+
+export type EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutError = EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutErrors[keyof EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutErrors];
+
+export type EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServer;
+};
+
+export type EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutResponse = EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutResponses[keyof EnableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutResponses];
 
 export type ListFrontDoorProfilesApiV1AdminFrontDoorProfilesGetData = {
     body?: never;
