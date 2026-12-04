@@ -81,7 +81,8 @@ export function ToolChecklist({
   ];
 
   return (
-    <div className={cn('space-y-2', className)} data-testid="tool-checklist">
+    // min-w-0: inside a dialog's grid, a long description must wrap, not widen the dialog.
+    <div className={cn('min-w-0 space-y-2', className)} data-testid="tool-checklist">
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-48 flex-1">
           <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -130,7 +131,7 @@ export function ToolChecklist({
           Clear shown
         </Button>
       </div>
-      <ScrollArea className="h-72 rounded-md border">
+      <ScrollArea className="h-72 rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block">
         <ul className="divide-y">
           {shown.length === 0 && (
             <li className="p-3 text-xs text-muted-foreground">
@@ -149,12 +150,12 @@ export function ToolChecklist({
                   onCheckedChange={() => toggle(row.name)}
                 />
                 <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer">
-                  <code className="text-xs">{row.name}</code>
+                  <code className="break-all text-xs">{row.name}</code>
                   {row.gone ? (
                     <span className="ml-2 text-xs text-amber-600">(no longer listed by the server)</span>
                   ) : (
                     row.description && (
-                      <span className="block truncate text-xs text-muted-foreground" title={row.description}>
+                      <span className="block line-clamp-2 break-words text-xs text-muted-foreground" title={row.description}>
                         {row.description}
                       </span>
                     )

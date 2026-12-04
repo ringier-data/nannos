@@ -9,7 +9,7 @@ vi.mock('@/api/generated', () => ({
 vi.mock('@/api/scheduler', () => ({ formatApiError: (e: unknown) => String((e as Error).message ?? e) }));
 
 const { applyGrantChanges, draftsOf, draftsProblem } = await import('./grants');
-const { accessSummary, hasNoAccess } = await import('./access');
+const { accessSummary, groupsAndPeople, hasNoAccess, serverLabelWithSlug } = await import('./access');
 
 beforeEach(() => {
   put.mockReset().mockResolvedValue({});
@@ -59,5 +59,19 @@ describe('access summary', () => {
     expect(accessSummary(server([{ group_id: 1 }, { group_id: 2 }]))).toBe('2 groups · All tools');
     expect(accessSummary(server([{ group_id: 1, tools: ['a', 'b'] }]))).toBe('1 group · 2 tools');
     expect(accessSummary(server([{ group_id: 1 }, { group_id: 2, tools: ['a'] }]))).toBe('2 groups · mixed');
+  });
+});
+
+describe('names and counts in titles and copy', () => {
+  it('pluralises groups and people', () => {
+    expect(groupsAndPeople(1, 1)).toBe('1 group (1 person)');
+    expect(groupsAndPeople(2, 5)).toBe('2 groups (5 people)');
+    expect(groupsAndPeople(1, 0)).toBe('1 group (0 people)');
+  });
+
+  it('adds the slug when the display name differs', () => {
+    expect(serverLabelWithSlug({ name: 'hello-qa', display_name: 'hello' })).toBe('hello (hello-qa)');
+    expect(serverLabelWithSlug({ name: 'hello', display_name: 'hello' })).toBe('hello');
+    expect(serverLabelWithSlug({ name: 'hello', display_name: null })).toBe('hello');
   });
 });

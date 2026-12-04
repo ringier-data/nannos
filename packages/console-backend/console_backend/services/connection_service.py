@@ -799,11 +799,14 @@ class ConnectionService:
             changes={"server": server["server"], "refresh_token": tokens.refresh_token is not None},
         )
 
-    def _need(self, slug: str, reason: NeedCredentialsReason, tool: str | None) -> NeedCredentialsRefusal:
+    def _need(
+        self, slug: str, reason: NeedCredentialsReason, tool: str | None, display_name: str | None = None
+    ) -> NeedCredentialsRefusal:
+        name = display_name or slug
         messages = {
-            NeedCredentialsReason.NOT_CONNECTED: f"Connect your {slug} account in Nannos to use this tool.",
-            NeedCredentialsReason.EXPIRED: f"Your {slug} connection has expired. Connect it again in Nannos.",
-            NeedCredentialsReason.REJECTED: f"{slug} no longer accepts your connection. Connect it again in Nannos.",
+            NeedCredentialsReason.NOT_CONNECTED: f"Connect your {name} account in Nannos to use this tool.",
+            NeedCredentialsReason.EXPIRED: f"Your {name} connection has expired. Connect it again in Nannos.",
+            NeedCredentialsReason.REJECTED: f"{name} no longer accepts your connection. Connect it again in Nannos.",
         }
         return NeedCredentialsRefusal(
             NeedCredentials(
@@ -813,6 +816,7 @@ class ConnectionService:
                 connect_url=self.connect_url(slug),
                 holder=HOLDER_NANNOS,
                 message=messages[reason],
+                display_name=display_name,
             )
         )
 
@@ -933,9 +937,9 @@ class ConnectionService:
         now = datetime.now(timezone.utc)
         row = await self._connections.get(db, user.id, server["id"])
         if row is None:
-            raise self._need(slug, NeedCredentialsReason.NOT_CONNECTED, body.tool)
+            raise self._need(slug, NeedCredentialsReason.NOT_CONNECTED, body.tool, server["display_name"])
         if row["state"] == "expired":
-            raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool)
+            raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool, server["display_name"])
         if not body.force_refresh and self._usable(row, now, body.min_ttl_seconds):
             return await self._serve(db, user, slug, row, caller, refreshed=False)
 
@@ -946,10 +950,10 @@ class ConnectionService:
         now = datetime.now(timezone.utc)
         if row is None:
             await db.commit()
-            raise self._need(slug, NeedCredentialsReason.NOT_CONNECTED, body.tool)
+            raise self._need(slug, NeedCredentialsReason.NOT_CONNECTED, body.tool, server["display_name"])
         if row["state"] == "expired":
             await db.commit()
-            raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool)
+            raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool, server["display_name"])
         recently_refreshed = row["refreshed_at"] is not None and now - row["refreshed_at"] < _FORCE_REFRESH_GRACE
         if self._usable(row, now, body.min_ttl_seconds) and (not body.force_refresh or recently_refreshed):
             return await self._serve(db, user, slug, row, caller, refreshed=False)
@@ -958,11 +962,11 @@ class ConnectionService:
             # Nothing to refresh with: the token ran out, or the tool server refused it.
             await self._expire(db, user, slug, server["id"], now, "no_refresh_token")
             reason = NeedCredentialsReason.REJECTED if body.force_refresh else NeedCredentialsReason.EXPIRED
-            raise self._need(slug, reason, body.tool)
+            raise self._need(slug, reason, body.tool, server["display_name"])
         cfg = await self._config_for_connection(db, server, row["oauth_client_id"])
         if cfg is None:
             await self._expire(db, user, slug, server["id"], now, "client_replaced")
-            raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool)
+            raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool, server["display_name"])
 
         refresh_token = await self._crypto.unseal(bytes(row["refresh_token_encrypted"]))
         try:
@@ -971,7 +975,7 @@ class ConnectionService:
         except UpstreamOAuthError as e:
             if e.invalid_grant or e.error == "invalid_client":
                 await self._expire(db, user, slug, server["id"], now, e.error)
-                raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool) from None
+                raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool, server["display_name"]) from None
             await db.rollback()
             logger.warning("Refresh for user %s, server %s failed (status %s, %s)", user.id, slug, e.status, e.error)
             raise ConnectionRefusal(502, f"The authorization server of {slug} failed; try again later") from None

@@ -227,8 +227,8 @@ export function AuthRequiredCard({ data, send, className }: AuthRequiredCardProp
         <span className="text-xs">
           {stage === 'opened'
             ? strings['auth.retryHint']
-            : tool
-              ? format(strings['auth.bodyTool'], { tool })
+            : tool || service
+              ? format(strings['auth.bodyTool'], { tool: tool || service || '' })
               : strings['auth.body']}
         </span>
         {data.authUrl ? (

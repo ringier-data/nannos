@@ -168,3 +168,27 @@ describe('a card waiting on a Nannos-held connection', () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+describe('a connect stand-in card', () => {
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    localStorage.clear();
+  });
+  afterEach(cleanup);
+
+  it('names the service, not the stand-in tool', () => {
+    const turn: NannosUIMessage = {
+      id: 'msg-1',
+      role: 'assistant',
+      parts: [
+        {
+          type: 'data-auth-required',
+          id: 'auth-x',
+          data: { authUrl: `${window.location.origin}${CONNECT}`, tool: '', service: 'Demo OAuth (local)' },
+        } as NannosUIMessage['parts'][number],
+      ],
+    };
+    mount([turn], vi.fn());
+    expect(document.body.textContent).toContain('Nannos needs your permission to use Demo OAuth (local).');
+  });
+});

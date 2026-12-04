@@ -24,7 +24,7 @@ import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
 import { NannosForm } from '@/components/nannos/NannosForm';
 import { DiscoveryResult } from './DiscoveryResult';
 import { SignInSection } from './SignInSection';
-import { serverLabel } from './access';
+import { serverLabel, serverLabelWithSlug } from './access';
 import {
   applyDiscovery,
   loginBody,
@@ -138,7 +138,7 @@ export function EditServerDialog({
             save={() => save(false)}
           />
           <DialogHeader>
-            <DialogTitle>Edit {serverLabel(server)}</DialogTitle>
+            <DialogTitle>Edit {serverLabelWithSlug(server)}</DialogTitle>
             <DialogDescription>
               Its details and how users sign in. Who may use it is under Manage access.
             </DialogDescription>

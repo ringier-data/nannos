@@ -23,6 +23,7 @@ import {
 import { NannosForm } from '@/components/nannos/NannosForm';
 import { cn } from '@/lib/utils';
 import { DiscoveryResult } from './DiscoveryResult';
+import { groupsAndPeople, serverLabelWithSlug } from './access';
 import { ServerAccessEditor } from './ServerAccessEditor';
 import { SignInSection } from './SignInSection';
 import {
@@ -168,7 +169,7 @@ export function AddServerWizard({
     const people = (server.grants ?? []).reduce((n, g) => n + (g.member_count ?? 0), 0);
     lines.push(
       (server.grants ?? []).length > 0
-        ? { ok: true, text: `Granted to ${(server.grants ?? []).length} group(s) (${people} people)` }
+        ? { ok: true, text: `Granted to ${groupsAndPeople((server.grants ?? []).length, people)}` }
         : { ok: false, text: "Nobody can use it yet — grant it to a group when you're ready" },
     );
     lines.push({ ok: null, text: 'Listing its tools…' });
@@ -202,7 +203,9 @@ export function AddServerWizard({
           />
         )}
         <DialogHeader>
-          <DialogTitle>{run ? `Adding ${label}` : 'Add MCP server'}</DialogTitle>
+          <DialogTitle>
+            {run ? `Adding ${serverLabelWithSlug({ name: form.name, display_name: form.displayName })}` : 'Add MCP server'}
+          </DialogTitle>
           {!run && (
             <DialogDescription asChild>
               <ol className="flex flex-wrap gap-2 text-xs" aria-label="Steps">

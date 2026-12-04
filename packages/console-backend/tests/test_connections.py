@@ -675,7 +675,8 @@ class TestAccessToken:
             "reason": "expired",
             "connect_url": f"{CONSOLE}/api/v1/connections/github/authorize",
             "holder": "nannos",
-            "message": "Your github connection has expired. Connect it again in Nannos.",
+            "message": "Your GitHub connection has expired. Connect it again in Nannos.",
+            "display_name": "GitHub",
         }
         row = await _connection(pg_session, connected.id)
         assert row["state"] == "expired" and row["refresh_token_encrypted"] is None
@@ -1059,7 +1060,15 @@ class TestRoutes:
         )
         assert response.status_code == 409
         assert response.headers["cache-control"] == "no-store"
-        assert set(json.loads(response.body)) == {"server", "tool", "reason", "connect_url", "holder", "message"}
+        assert set(json.loads(response.body)) == {
+            "server",
+            "tool",
+            "reason",
+            "connect_url",
+            "holder",
+            "message",
+            "display_name",
+        }
 
     @pytest.mark.asyncio
     async def test_authorize_without_a_session_signs_in_first_and_comes_back(self, service, pg_session):

@@ -42,3 +42,19 @@ export function toolsLabel(tools: string[] | null, total?: number | null): strin
   if (tools === null) return 'All tools (including ones added later)';
   return total ? `${tools.length} of ${total} tools` : `${tools.length} tool${tools.length === 1 ? '' : 's'}`;
 }
+
+/** "1 group", "2 groups"; "1 person", "5 people". */
+export function count(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** "1 group (1 person)", "2 groups (5 people)". */
+export function groupsAndPeople(groups: number, people: number): string {
+  return `${count(groups, 'group', 'groups')} (${count(people, 'person', 'people')})`;
+}
+
+/** A server's name with its slug when they differ: "hello (hello-qa)". Display names repeat. */
+export function serverLabelWithSlug(server: { name: string; display_name?: string | null }): string {
+  const label = server.display_name || server.name;
+  return label === server.name ? label : `${label} (${server.name})`;
+}

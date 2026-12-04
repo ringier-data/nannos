@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/dialog';
 import { ServerAccessEditor } from './ServerAccessEditor';
 import { applyGrantChanges, draftsOf, type GrantChangeResult, type GrantDrafts } from './grants';
-import { serverLabel } from './access';
+import { serverLabel, serverLabelWithSlug } from './access';
 
 /**
  * Manage who may use one server, config-file servers included (grants live in Nannos).
@@ -50,7 +50,7 @@ export function ServerAccessDialog({
     <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Who can use {serverLabel(server)}?</DialogTitle>
+          <DialogTitle>Who can use {serverLabelWithSlug(server)}?</DialogTitle>
           <DialogDescription>Changes apply within seconds of saving.</DialogDescription>
         </DialogHeader>
         {results ? (

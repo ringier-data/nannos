@@ -13,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { serverLabel } from './access';
+import { count, groupsAndPeople, serverLabelWithSlug } from './access';
 
 interface Line {
   state: 'running' | 'ok' | 'failed' | 'warn';
@@ -43,7 +43,8 @@ export function RemoveServerWindow({
   const grants = server.grants ?? [];
   const people = grants.reduce((n, g) => n + (g.member_count ?? 0), 0);
   const holders = (server.login?.connected_users ?? 0) + (server.login?.expired_users ?? 0);
-  const name = serverLabel(server);
+  // With the slug: display names repeat (a config-file "hello" next to a registered one).
+  const name = serverLabelWithSlug(server);
 
   const run = async () => {
     setLines([
@@ -64,14 +65,16 @@ export function RemoveServerWindow({
       setLines([
         {
           state: 'ok',
-          text: result.groups_withdrawn ? `Access withdrawn from ${result.groups_withdrawn} group(s)` : 'No group had access',
+          text: result.groups_withdrawn
+            ? `Access withdrawn from ${count(result.groups_withdrawn, 'group', 'groups')}`
+            : 'No group had access',
         },
         ...(server.login
           ? [
               {
                 state: notRevoked > 0 ? ('warn' as const) : ('ok' as const),
                 text: result.signins_deleted
-                  ? `${result.signins_revoked} of ${result.signins_deleted} sign-in(s) revoked at the provider` +
+                  ? `${result.signins_revoked} of ${count(result.signins_deleted, 'sign-in', 'sign-ins')} revoked at the provider` +
                     (notRevoked > 0 ? `; ${notRevoked} couldn't be (deleted in Nannos)` : '')
                   : 'No user had signed in',
               },
@@ -97,7 +100,7 @@ export function RemoveServerWindow({
           {!lines && (
             <DialogDescription>
               {grants.length
-                ? `${grants.length} group${grants.length === 1 ? '' : 's'} (${people} people) lose access at once. `
+                ? `${groupsAndPeople(grants.length, people)} ${grants.length === 1 ? 'loses' : 'lose'} access at once. `
                 : 'No group has access. '}
               {server.login
                 ? `${holders} user${holders === 1 ? "'s sign-in is" : "s' sign-ins are"} revoked at the provider and deleted. `

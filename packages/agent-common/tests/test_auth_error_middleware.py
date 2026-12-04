@@ -820,6 +820,33 @@ async def test_nannos_need_credentials_error_parks_the_call(middleware):
     assert "expired" in value["message"]
 
 
+@pytest.mark.asyncio
+async def test_a_connect_stand_in_card_names_the_server_not_the_stand_in(middleware):
+    from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
+
+    nc = NeedCredentials(
+        server="demo-oauth",
+        reason="not_connected",
+        holder="nannos",
+        connect_url="https://console.example/api/v1/connections/demo-oauth/authorize",
+        display_name="Demo OAuth (local)",
+    )
+    request = _request_on_server("connect_demo-oauth", "demo-oauth")
+    handler = AsyncMock(side_effect=NeedCredentialsError(nc))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    value = captured[0]
+    assert value["service"] == "Demo OAuth (local)"
+    assert value["tool"] == ""
+
+
 def test_server_of_prefers_the_run_context_map(middleware):
     request = _request_on_server("github_get_me", "from_metadata")
     request.runtime = MagicMock()

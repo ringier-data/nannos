@@ -281,7 +281,7 @@ export function McpServerDetailPage() {
                 <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input className="h-8 pl-8 text-sm" placeholder="Search tools…" value={toolQuery} onChange={(e) => setToolQuery(e.target.value)} />
               </div>
-              <ScrollArea className="h-80 rounded-md border">
+              <ScrollArea className="h-80 rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block">
                 <ul className="divide-y">
                   {shownTools.map((tool) => {
                     const n = grantsForTool(tool.name);
@@ -290,7 +290,7 @@ export function McpServerDetailPage() {
                         <div className="min-w-0">
                           <code className="text-xs">{tool.name}</code>
                           {tool.description && (
-                            <span className="block truncate text-xs text-muted-foreground" title={tool.description}>
+                            <span className="block line-clamp-2 break-words text-xs text-muted-foreground" title={tool.description}>
                               {tool.description}
                             </span>
                           )}

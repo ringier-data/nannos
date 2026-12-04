@@ -84,6 +84,7 @@ from agent_common.core.hitl_resume import (
     pending_authorization_answer,
 )
 from agent_common.core.turn_stops import DECLINED_AUTH_LEAD
+from agent_common.core.connect_placeholder import placeholder_name
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,14 @@ _NANNOS_PROVIDERS = ("nannos",)
 _GATANA_PROVIDERS = ("gatana",)
 _SERVER_NEEDING_PROVIDERS = ("litellm",)
 
+
+
+def _shown_tool(tool: str, server: Any) -> str:
+    """The tool the card names. A connect stand-in is not a tool the user knows: the card
+    names the server (its display name, ``service``) and no tool."""
+    if isinstance(server, str) and server and tool == placeholder_name(server):
+        return ""
+    return tool
 
 class AuthErrorState(AgentState):
     """Extended agent state with authentication error tracking.
@@ -327,7 +336,7 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
             # The INNER tool when the sandbox stamped one: a `need-credentials`
             # raised by an MCP call inside `eval` is reported against `eval`, and
             # naming that tells both the user and the model the wrong thing.
-            "tool": auth_metadata.get("tool") or tool_name,
+            "tool": _shown_tool(auth_metadata.get("tool") or tool_name, auth_metadata.get("server")),
             "service": auth_metadata.get("service") or "",
             "subagent": auth_metadata.get("subagent"),  # May be None for non-A2A tools
             "message": auth_metadata.get("auth_message", "Authentication required"),
@@ -668,5 +677,7 @@ class AuthErrorDetectionMiddleware(AgentMiddleware[AuthErrorState, ContextT]):
             # (ptc_guard.annotate_need_credentials). Absent for a tool that
             # failed outside the sandbox, where the outer name IS the truth.
             "tool": found.tool or "",
-            "service": found.server or "",
+            # What the card names: the server's display name when the holder sent one.
+            "service": found.display_name or found.server or "",
+            "server": found.server or "",
         }

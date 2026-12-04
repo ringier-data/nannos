@@ -54,6 +54,8 @@ class NeedCredentials(BaseModel):
     holder: str
     #: Safe, human-readable text. Never an upstream payload.
     message: str | None = None
+    #: The server's name for people ("Demo OAuth"), when the holder knows it.
+    display_name: str | None = None
 
     def user_message(self) -> str:
         """The text to show the user: ``message`` when set, else one worded for ``reason``.

@@ -14,7 +14,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { CopyButton } from './CopyButton';
-import { hasNoAccess, serverLabel } from './access';
+import { hasNoAccess, serverLabel, serverLabelWithSlug } from './access';
 
 /**
  * Test a server: list its tools through the gateway. A persistent window — only the admin
@@ -54,7 +54,7 @@ export function TestServerWindow({
     <Dialog open={!!server} onOpenChange={(open) => !open && !running && onClose()}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Test {name}</DialogTitle>
+          <DialogTitle>Test {server ? serverLabelWithSlug(server) : ''}</DialogTitle>
           <DialogDescription>
             Lists the server's tools through the gateway. It doesn't check who has access.
           </DialogDescription>
@@ -132,13 +132,13 @@ export function TestServerWindow({
                 </div>
                 <CopyButton text={tools.map((t) => t.name).join('\n')} label="Copy names" className="h-8 text-xs" />
               </div>
-              <ScrollArea className="h-80 rounded-md border">
+              <ScrollArea className="h-80 rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block">
                 <ul className="divide-y">
                   {shown.map((tool) => (
                     <li key={tool.name} className="px-3 py-1.5">
                       <code className="text-xs">{tool.name}</code>
                       {tool.description && (
-                        <span className="block truncate text-xs text-muted-foreground" title={tool.description}>
+                        <span className="block line-clamp-2 break-words text-xs text-muted-foreground" title={tool.description}>
                           {tool.description}
                         </span>
                       )}
