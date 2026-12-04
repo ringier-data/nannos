@@ -417,9 +417,8 @@ async def _finalize_and_stream(
     # Mint a user-scoped MCP gateway token from the caller's stored offline token.
     # None when the user never granted consent (or on error) — call stays tool-less.
     if agent.mcp_tools:
-        # Registered first: the console mints the caller's gateway token only while this call
-        # is live (its end is reported when the media stream closes). A failed registration
-        # leaves the call tool-less, not unanswered.
+        # Registered first: the console mints one gateway token per registered call, right
+        # after registration. A failed registration leaves the call tool-less, not unanswered.
         registered = await register_inbound_call(state.call_sid, state.user.id)
         token = await get_user_mcp_token(state.user.id, state.call_sid) if registered else None
         if token:

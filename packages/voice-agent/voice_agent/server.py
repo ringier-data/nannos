@@ -69,6 +69,9 @@ load_dotenv()
 logger = configure_logger("main")
 configure_existing_logger(logging.getLogger("voice_agent"))
 configure_existing_logger(logging.getLogger("ringier_a2a_sdk"))
+# httpx logs every request URL at INFO, and the console lookups carry a phone number, user
+# ids and CallSids in their paths; only its warnings belong in the voice-agent's logs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # ── Lifespan ─────────────────────────────────────────────────────────────────
 

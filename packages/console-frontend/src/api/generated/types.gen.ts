@@ -167,7 +167,7 @@ export type ApplyUpdateRequest = {
  *
  * Audit action enum.
  */
-export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides';
+export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'issue_token';
 
 /**
  * AuditEntityType
@@ -2648,6 +2648,22 @@ export type ImpersonateStartRequest = {
      * Target User Id
      */
     target_user_id: string;
+};
+
+/**
+ * InboundCallRegistration
+ *
+ * An inbound call the voice-agent accepted, for the user it identified.
+ */
+export type InboundCallRegistration = {
+    /**
+     * Call Sid
+     */
+    call_sid: string;
+    /**
+     * User Id
+     */
+    user_id: string;
 };
 
 /**
@@ -19475,6 +19491,31 @@ export type ListSubAgentsForMenuApiV1VoiceUsersUserIdSubAgentsGetResponses = {
 
 export type ListSubAgentsForMenuApiV1VoiceUsersUserIdSubAgentsGetResponse = ListSubAgentsForMenuApiV1VoiceUsersUserIdSubAgentsGetResponses[keyof ListSubAgentsForMenuApiV1VoiceUsersUserIdSubAgentsGetResponses];
 
+export type RegisterInboundCallApiV1VoiceCallsPostData = {
+    body: InboundCallRegistration;
+    path?: never;
+    query?: never;
+    url: '/api/v1/voice/calls';
+};
+
+export type RegisterInboundCallApiV1VoiceCallsPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RegisterInboundCallApiV1VoiceCallsPostError = RegisterInboundCallApiV1VoiceCallsPostErrors[keyof RegisterInboundCallApiV1VoiceCallsPostErrors];
+
+export type RegisterInboundCallApiV1VoiceCallsPostResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type RegisterInboundCallApiV1VoiceCallsPostResponse = RegisterInboundCallApiV1VoiceCallsPostResponses[keyof RegisterInboundCallApiV1VoiceCallsPostResponses];
+
 export type GetUserMcpTokenApiV1VoiceUsersUserIdMcpTokenGetData = {
     body?: never;
     path: {
@@ -19483,7 +19524,12 @@ export type GetUserMcpTokenApiV1VoiceUsersUserIdMcpTokenGetData = {
          */
         user_id: string;
     };
-    query?: never;
+    query: {
+        /**
+         * Call Sid
+         */
+        call_sid: string;
+    };
     url: '/api/v1/voice/users/{user_id}/mcp-token';
 };
 
