@@ -394,7 +394,7 @@ async def test_unauthenticated_request_is_challenged_with_the_metadata_url(pg_se
     [
         pytest.param(lambda: _token(aud=CONSOLE_CLIENT), id="console-audience"),
         pytest.param(lambda: _token(aud="gatana"), id="other-audience"),
-        pytest.param(lambda: _token(exp=int(time.time()) - 10), id="expired"),
+        pytest.param(lambda: _token(exp=int(time.time()) - 120), id="expired"),
         pytest.param(lambda: _token(iss="https://evil.example.test/realms/x"), id="other-issuer"),
         pytest.param(lambda: _token(preferred_username="service-account-x"), id="service-account"),
         pytest.param(lambda: "not-a-jwt", id="garbage"),

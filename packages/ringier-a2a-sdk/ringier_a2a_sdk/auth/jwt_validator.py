@@ -62,6 +62,13 @@ class MissingClaimError(JWTValidationError):
     pass
 
 
+# Clocks of the identity provider and of this process are never exactly in step. Without a
+# leeway, a token used the moment it is issued fails as "not yet valid (iat)" whenever this
+# clock is a second behind, and one checked at its last second fails as expired. 30 s is the
+# usual allowance; it applies to exp, nbf and iat alike.
+CLOCK_SKEW_LEEWAY_S = 30
+
+
 class JWKSFetcher:
     """
     Fetches and caches JWKS (JSON Web Key Set) from OIDC provider.
@@ -218,6 +225,7 @@ class JWTValidator:
                 token,
                 signing_key.key,
                 algorithms=["RS256", "ES256"],
+                leeway=CLOCK_SKEW_LEEWAY_S,
                 options={
                     "verify_signature": True,
                     "verify_exp": True,

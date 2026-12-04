@@ -443,3 +443,41 @@ class TestSigningKeyFailuresFailClosed:
             await self._validator(fetcher).validate("\ud800")
         assert not isinstance(exc.value, SigningKeysUnavailableError)
         assert "Signing keys unavailable" not in caplog.text
+
+
+class TestClockSkew:
+    """A token from an identity provider whose clock runs slightly ahead still validates."""
+
+    @staticmethod
+    def _validator(public_key):
+        signing_key = Mock()
+        signing_key.key = public_key
+        jwk_client = Mock()
+        jwk_client.get_signing_key_from_jwt.return_value = signing_key
+        fetcher = Mock()
+        fetcher.get_jwk_client = AsyncMock(return_value=jwk_client)
+        return JWTValidator(issuer="https://login.example.com/realms/test", jwks_fetcher=fetcher)
+
+    @staticmethod
+    def _token(private_key, issued_in_s: int) -> str:
+        iat = datetime.now(timezone.utc) + timedelta(seconds=issued_in_s)
+        payload = {
+            "iss": "https://login.example.com/realms/test",
+            "sub": "user-1",
+            "exp": iat + timedelta(minutes=5),
+            "iat": iat,
+            "nbf": iat,
+        }
+        return jwt.encode(payload, private_key, algorithm="RS256")
+
+    @pytest.mark.asyncio
+    async def test_a_token_issued_a_few_seconds_ahead_validates(self, rsa_key_pair):
+        validator = self._validator(rsa_key_pair["public_key"])
+        result = await validator.validate(self._token(rsa_key_pair["private_key"], issued_in_s=5))
+        assert result["sub"] == "user-1"
+
+    @pytest.mark.asyncio
+    async def test_a_token_issued_minutes_ahead_is_still_refused(self, rsa_key_pair):
+        validator = self._validator(rsa_key_pair["public_key"])
+        with pytest.raises(InvalidSignatureError, match="not yet valid"):
+            await validator.validate(self._token(rsa_key_pair["private_key"], issued_in_s=120))
