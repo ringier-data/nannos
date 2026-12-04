@@ -17,6 +17,22 @@ class OidcConfig(BaseModel):
     client_secret: SecretStr = Field(default_factory=lambda: SecretStr(os.getenv("OIDC_CLIENT_SECRET", "")))
     issuer: str = Field(default_factory=lambda: os.getenv("OIDC_ISSUER", ""))
     scope: str = Field(default="openid profile email offline_access")
+    #: Audiences besides ``client_id`` that a Bearer token may carry and still be accepted.
+    #: For a trusted gateway that calls this backend (its /mcp endpoint included) with
+    #: users' tokens minted for its own client. Comma-separated.
+    bearer_extra_audiences: list[str] = Field(
+        default_factory=lambda: [
+            a.strip() for a in os.getenv("OIDC_BEARER_EXTRA_AUDIENCES", "").split(",") if a.strip()
+        ]
+    )
+    #: ``enforce`` refuses a Bearer token whose audience is not accepted; ``report`` accepts
+    #: it and logs the caller (client, audiences, path), to find callers before enforcing.
+    bearer_audience_mode: str = Field(default_factory=lambda: os.getenv("OIDC_BEARER_AUDIENCE_MODE", "enforce"))
+
+    def accepted_bearer_audiences(self) -> frozenset[str]:
+        """The audiences a Bearer token must carry one of: this backend's own client id,
+        plus any configured extra."""
+        return frozenset(a for a in [self.client_id, *self.bearer_extra_audiences] if a)
 
 
 def _read_cors_allowed_chat_origins() -> list[str]:

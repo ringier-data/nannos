@@ -15,8 +15,12 @@ worst builds one duplicate that is immediately superseded.
 
 from __future__ import annotations
 
+import logging
+
 from ringier_a2a_sdk.auth import JWTValidator
-from ringier_a2a_sdk.auth.jwt_validator import JWKSFetcher
+from ringier_a2a_sdk.auth.jwt_validator import InvalidAudienceError, JWKSFetcher
+
+logger = logging.getLogger(__name__)
 
 _jwks_fetchers: dict[str, JWKSFetcher] = {}
 _validators: dict[tuple[str, tuple[str, ...] | str | None, str | None], JWTValidator] = {}
@@ -54,3 +58,37 @@ def clear_jwt_validator_cache() -> None:
     """Drop all cached fetchers/validators (tests, or an issuer key rollover)."""
     _jwks_fetchers.clear()
     _validators.clear()
+
+
+async def validate_console_bearer(token: str, *, path: str | None = None) -> dict:
+    """Validate a Bearer token presented to this backend and return its claims.
+
+    Beyond issuer, signature and lifetime, the token must be meant for this backend: one
+    of its audiences must be the console's client id or a configured extra
+    (``OIDC_BEARER_EXTRA_AUDIENCES``). A token minted for another client of the same
+    realm would otherwise act here as its user. In ``report`` mode a foreign audience is
+    logged (client, audiences, path; never the token) and accepted.
+
+    Raises:
+        JWTValidationError: the token does not validate, or (enforce mode) its audience
+            is not accepted.
+    """
+    from ..config import config  # noqa: PLC0415 - config imports nothing from here; keep the module light
+
+    payload = await get_jwt_validator(issuer=config.oidc.issuer).validate(token)
+    audiences = payload.get("aud") or []
+    if isinstance(audiences, str):
+        audiences = [audiences]
+    accepted = config.oidc.accepted_bearer_audiences()
+    if accepted.intersection(audiences):
+        return payload
+    client = payload.get("azp") or payload.get("client_id")
+    if config.oidc.bearer_audience_mode == "report":
+        logger.warning(
+            "Bearer token for another audience accepted (report mode): client=%s aud=%s path=%s",
+            client,
+            audiences,
+            path,
+        )
+        return payload
+    raise InvalidAudienceError(f"Token audience {audiences} is not accepted here (client {client})")

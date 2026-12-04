@@ -11,7 +11,7 @@ from .config import config
 from .db.session import DbSession
 from .models.user import User, UserRole, UserStatus
 from .services.user_service import UserService
-from .utils.jwt_validators import get_jwt_validator
+from .utils.jwt_validators import validate_console_bearer
 
 logger = logging.getLogger(__name__)
 
@@ -96,14 +96,9 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
     if auth_header and auth_header.startswith("Bearer "):
         token = auth_header.split(" ", 1)[1]
         try:
-            # Validate the user's access token against OIDC provider.
-            # Don't validate azp/aud - accept any valid token from the issuer
-            # The token could be issued to the frontend, orchestrator, or other clients
-            # TODO: we do not validate the audience here. Consider tightening this in the future.
-            # this requires the sub-agent to exchange the token with agent-console as target audience.
-            validator = get_jwt_validator(issuer=config.oidc.issuer)
-
-            payload = await validator.validate(token)
+            # The token must be meant for this backend (its audience): callers exchange the
+            # user's token for the console's client id before calling.
+            payload = await validate_console_bearer(token, path=request.url.path)
             sub = payload.get("sub")
 
             if not sub:
@@ -131,7 +126,7 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
                     is_service_account=token_is_service_account(payload),
                 )
 
-            logger.info(f"Bearer token validated for user: {user.email} (sub={sub})")
+            logger.info("Bearer token validated for user %s", user.id)
             return user
 
         except JWTValidationError as e:
@@ -219,8 +214,7 @@ async def get_token_claims_from_request(request: Request) -> dict | None:
         return None
     token = auth_header.split(" ", 1)[1]
     try:
-        validator = get_jwt_validator(issuer=config.oidc.issuer)
-        return await validator.validate(token)
+        return await validate_console_bearer(token, path=request.url.path)
     except JWTValidationError:
         return None
 
@@ -341,8 +335,7 @@ async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User
         sub = ""
         if token:
             try:
-                validator = get_jwt_validator(issuer=config.oidc.issuer)
-                payload = await validator.validate(token)
+                payload = await validate_console_bearer(token, path=request.url.path)
                 sub = payload.get("sub", "")
             except JWTValidationError:
                 raise HTTPException(

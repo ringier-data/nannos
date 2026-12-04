@@ -1271,7 +1271,7 @@ class AgentRunner(BaseAgent):
             async with httpx.AsyncClient(timeout=30.0) as client:
                 response = await client.get(
                     f"{_CONSOLE_BACKEND_URL}/api/v1/auth/me",
-                    headers={"Authorization": f"Bearer {user_access_token}"},
+                    headers={"Authorization": f"Bearer {await self._console_bearer(user_access_token)}"},
                 )
                 response.raise_for_status()
                 user_data = response.json()
@@ -1320,7 +1320,7 @@ class AgentRunner(BaseAgent):
             ConsoleContractError: the console does not accept ``version=default`` yet.
         """
         url = f"{_CONSOLE_BACKEND_URL}/api/v1/sub-agents/{sub_agent_id}"
-        headers = {"Authorization": f"Bearer {user_access_token}"}
+        headers = {"Authorization": f"Bearer {await self._console_bearer(user_access_token)}"}
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(url, headers=headers, params={"version": "default"})
             if resp.status_code == 422:
@@ -1806,6 +1806,18 @@ class AgentRunner(BaseAgent):
             task_state,
         )
         return SubAgentRun(message=result_summary, task_state=task_state)
+
+    async def _console_bearer(self, user_access_token: str) -> str:
+        """The token this run was called with, exchanged for the console's audience.
+
+        The caller's token is meant for this runner; the console accepts only tokens meant
+        for it (its client id in ``aud``), so every call to the console API goes through
+        here.
+        """
+        return await self._get_oauth2_client().exchange_token(
+            subject_token=user_access_token,
+            target_client_id=_CONSOLE_BACKEND_CLIENT_ID,
+        )
 
     def _get_oauth2_client(self) -> OidcOAuth2Client:
         """Lazily create an OAuth2 client for outbound A2A agent communication.
