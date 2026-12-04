@@ -6,7 +6,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -18,6 +20,10 @@ interface ConfirmDialogProps {
   variant?: 'default' | 'destructive';
   onConfirm: () => void;
   isLoading?: boolean;
+  /** Shown apart from the description, so a failure never reads as part of the warning. */
+  error?: string | null;
+  /** Anything more to say (counts, a list), below the description. */
+  children?: ReactNode;
 }
 
 export function ConfirmDialog({
@@ -30,6 +36,8 @@ export function ConfirmDialog({
   variant = 'default',
   onConfirm,
   isLoading = false,
+  error,
+  children,
 }: ConfirmDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -38,6 +46,12 @@ export function ConfirmDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
+        {children}
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading}>
             {cancelLabel}

@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from .connection import AuthMode, TokenEndpointAuthMethod, _check_url, _clean_scopes
 
@@ -75,7 +76,6 @@ class _GatewayMcpServerFields(BaseModel):
     #: service checks it instead, naming the header only. See the module docstring.
     shared_headers: dict[str, Any] | None = None
     login: GatewayMcpServerLogin | None = None
-    grants: list[GatewayMcpServerGrant] | None = None
 
     _url = field_validator("url")(_check_url)
 
@@ -89,14 +89,21 @@ class GatewayMcpServerCreate(_GatewayMcpServerFields):
     url: str = Field(min_length=1, max_length=2048)
     transport: McpTransport = "http"
     auth: McpServerAuth = "none"
+    #: Who may use it from the start. Later changes go through the per-grant routes
+    #: (``/admin/groups/{group_id}/tool-grants/{server}``), never through an update.
     grants: list[GatewayMcpServerGrant] = Field(default_factory=list)
 
 
 class GatewayMcpServerUpdate(_GatewayMcpServerFields):
     """A partial update. The name and the gateway are fixed (tool keys and users'
     connections are keyed by the name). ``shared_headers`` omitted keeps the stored ones;
-    ``grants`` given replaces every grant; ``login`` given replaces the login settings
-    (``client_secret`` omitted keeps the stored secret)."""
+    ``login`` given replaces the login settings (``client_secret`` omitted keeps the stored
+    secret). Access is not part of an update: a details or login edit never rewrites who
+    may use the server. Grants change one at a time through the per-grant routes."""
+
+    #: Refused when given (the service names the field, never echoes its value); not in the
+    #: schema. A stale client that still sends grants is told, not silently ignored.
+    grants: SkipJsonSchema[Any] = Field(default=None, exclude=True)
 
     #: Confirms that switching the login's OAuth mode may make connected users connect again.
     confirm_reconnect: bool = False
@@ -173,6 +180,9 @@ class ToolGatewayInfo(BaseModel):
 class GatewayMcpServerList(BaseModel):
     gateways: list[ToolGatewayInfo]
     servers: list[GatewayMcpServer]
+    #: The redirect URI a provider's OAuth app must allow, with ``{name}`` for the server's
+    #: name. The one source the console shows it from (never rebuilt in the browser).
+    redirect_uri_template: str = ""
 
 
 class GatewayMcpServerTool(BaseModel):

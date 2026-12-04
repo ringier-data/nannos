@@ -497,25 +497,22 @@ async def test_switching_to_a_per_user_login_and_back(admin_service, pg_session,
 
 
 @pytest.mark.asyncio
-async def test_grants_given_on_update_replace_the_old_ones(admin_service, pg_session, admin, group):
-    other = (await pg_session.execute(text("INSERT INTO user_groups (name) VALUES ('Ops') RETURNING id"))).scalar_one()
+async def test_an_update_cannot_carry_grants(admin_service, pg_session, admin, group):
+    """A details or login edit must never rewrite access: grants on an update are refused,
+    naming the field, and the server's grants stay as they were."""
     await admin_service.create(
         pg_session,
         admin,
-        GatewayMcpServerCreate(
-            name="crm",
-            display_name="CRM",
-            url="http://c/mcp",
-            grants=[{"group_id": group}],
-        ),
+        GatewayMcpServerCreate(name="crm", display_name="CRM", url="http://c/mcp", grants=[{"group_id": group}]),
     )
-    server = await admin_service.update(
-        pg_session,
-        admin,
-        "crm",
-        GatewayMcpServerUpdate(grants=[{"group_id": other, "tools": ["search"]}]),
-    )
-    assert [(g.group_id, g.tools) for g in server.grants] == [(other, ["search"])]
+    with pytest.raises(McpServerAdminError) as e:
+        await admin_service.update(
+            pg_session, admin, "crm", GatewayMcpServerUpdate(grants=[{"group_id": 99, "tools": ["x"]}])
+        )
+    assert e.value.status_code == 422 and e.value.detail.startswith("grants:") and "99" not in e.value.detail
+    server = await admin_service.update(pg_session, admin, "crm", GatewayMcpServerUpdate(description="new"))
+    assert [g.group_id for g in server.grants] == [group]
+    assert "grants" not in GatewayMcpServerUpdate.model_json_schema()["properties"]
 
 
 @pytest.mark.asyncio

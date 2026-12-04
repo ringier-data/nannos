@@ -2925,10 +2925,6 @@ export type GatewayMcpServerCreate = {
     } | null;
     login?: GatewayMcpServerLogin | null;
     /**
-     * Grants
-     */
-    grants?: Array<GatewayMcpServerGrant>;
-    /**
      * Name
      */
     name: string;
@@ -2936,6 +2932,10 @@ export type GatewayMcpServerCreate = {
      * Gateway
      */
     gateway?: string;
+    /**
+     * Grants
+     */
+    grants?: Array<GatewayMcpServerGrant>;
 };
 
 /**
@@ -3114,6 +3114,10 @@ export type GatewayMcpServerList = {
      * Servers
      */
     servers: Array<GatewayMcpServer>;
+    /**
+     * Redirect Uri Template
+     */
+    redirect_uri_template?: string;
 };
 
 /**
@@ -3255,8 +3259,9 @@ export type GatewayMcpServerTool = {
  *
  * A partial update. The name and the gateway are fixed (tool keys and users'
  * connections are keyed by the name). ``shared_headers`` omitted keeps the stored ones;
- * ``grants`` given replaces every grant; ``login`` given replaces the login settings
- * (``client_secret`` omitted keeps the stored secret).
+ * ``login`` given replaces the login settings (``client_secret`` omitted keeps the stored
+ * secret). Access is not part of an update: a details or login edit never rewrites who
+ * may use the server. Grants change one at a time through the per-grant routes.
  */
 export type GatewayMcpServerUpdate = {
     /**
@@ -3286,10 +3291,6 @@ export type GatewayMcpServerUpdate = {
         [key: string]: unknown;
     } | null;
     login?: GatewayMcpServerLogin | null;
-    /**
-     * Grants
-     */
-    grants?: Array<GatewayMcpServerGrant> | null;
     /**
      * Confirm Reconnect
      */

@@ -1,0 +1,38 @@
+import type { GatewayMcpServer } from '@/api/generated';
+
+/** Copy for a server no group is granted: its tools appear for nobody, admins included. */
+export const NO_ACCESS_TOOLTIP =
+  'No group is granted this server, so its tools appear for nobody. Grant it to a group.';
+
+export function hasNoAccess(server: GatewayMcpServer): boolean {
+  return (server.grants ?? []).length === 0;
+}
+
+/** "3 groups · All tools", "1 group · 5 tools", "2 groups · mixed". */
+export function accessSummary(server: GatewayMcpServer): string {
+  const grants = server.grants ?? [];
+  if (grants.length === 0) return 'No access';
+  const groups = `${grants.length} group${grants.length === 1 ? '' : 's'}`;
+  const all = grants.every((g) => !g.tools);
+  const chosen = grants.every((g) => !!g.tools);
+  if (all) return `${groups} · All tools`;
+  if (chosen && grants.length === 1) {
+    const n = grants[0].tools?.length ?? 0;
+    return `${groups} · ${n} tool${n === 1 ? '' : 's'}`;
+  }
+  return chosen ? `${groups} · chosen tools` : `${groups} · mixed`;
+}
+
+/** The groups and what each may use, for a tooltip. */
+export function accessDetail(server: GatewayMcpServer): string {
+  const grants = server.grants ?? [];
+  if (grants.length === 0) return NO_ACCESS_TOOLTIP;
+  return grants
+    .map((g) => `${g.group_name ?? `#${g.group_id}`}: ${g.tools ? `${g.tools.length} chosen tools` : 'all tools'}`)
+    .join('\n');
+}
+
+/** The server's name to show people. */
+export function serverLabel(server: Pick<GatewayMcpServer, 'name' | 'display_name'>): string {
+  return server.display_name || server.name;
+}

@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Trash2, FlaskConical, Loader2, CheckCircle2, XCircle, ExternalLink, Search, ScrollText } from 'lucide-react';
+import {
+  AlertTriangle,
+  FlaskConical,
+  Loader2,
+  MoreHorizontal,
+  Plus,
+  ScrollText,
+  Search,
+} from 'lucide-react';
 import {
   createMcpServerApiV1AdminMcpServersPostMutation,
   deleteMcpServerApiV1AdminMcpServersNameDeleteMutation,
   disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation,
   enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation,
   discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation,
-  listGroupsApiV1AdminGroupsGetOptions,
   listMcpServersApiV1AdminMcpServersGetOptions,
   listMcpServersApiV1AdminMcpServersGetQueryKey,
   testMcpServerApiV1AdminMcpServersNameTestPostMutation,
@@ -34,6 +41,16 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { TableRowsSkeleton } from '@/components/skeletons';
 import { TableEmptyRow } from '@/components/EmptyState';
 import {
@@ -45,14 +62,21 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
+import { DiscoveryResult } from '@/components/admin/mcp/DiscoveryResult';
+import { RedirectUri } from '@/components/admin/mcp/RedirectUri';
+import { ServerAccessDialog } from '@/components/admin/mcp/ServerAccessDialog';
+import { ServerGroupsSection, type GrantDrafts } from '@/components/admin/mcp/ServerGroupsSection';
+import { TestServerWindow } from '@/components/admin/mcp/TestServerWindow';
+import { accessDetail, accessSummary, hasNoAccess, serverLabel } from '@/components/admin/mcp/access';
+import { applyGrantChanges, draftsOf, draftsProblem } from '@/components/admin/mcp/grants';
 
 type Auth = 'none' | 'shared_key' | 'user_login';
 type Transport = 'http' | 'sse';
 
 const AUTH_LABEL: Record<Auth, string> = {
-  none: 'No login',
-  shared_key: 'Shared key',
-  user_login: "Each user's own login",
+  none: 'No sign-in',
+  shared_key: 'One shared key',
+  user_login: 'Each user signs in',
 };
 
 /** "2h 14m left" / "9m left" / "ending"; `now` and `until` in ms. */
@@ -65,96 +89,23 @@ function timeLeft(until: number, now: number): string {
 }
 
 const CONTENT_LOGGING_HOURS = [1, 4, 24] as const;
+type LoggingHours = (typeof CONTENT_LOGGING_HOURS)[number];
 
-/**
- * Tool-call content logging of one server (ADR-0018 Amendment 3). Off by default: the gateway
- * logs who called which tool, when, and how it ended, never the arguments or the result. An
- * admin can log them, with PII and secrets masked, for 1, 4 or 24 hours; the session then ends
- * by itself. Every switch is audited.
- */
-function ContentLoggingCell({
-  server,
-  now,
-  onChanged,
-}: {
-  server: GatewayMcpServer;
-  now: number;
-  onChanged: () => void;
-}) {
-  const enable = useMutation(enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation());
-  const disable = useMutation(disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation());
-  const [error, setError] = useState<string | null>(null);
-  if (!server.content_logging_supported) {
-    return (
-      <span className="text-xs text-muted-foreground" title="Only servers on LiteLLM can log tool-call content">
-        —
-      </span>
-    );
-  }
-  const session = server.content_logging;
-  const until = session ? new Date(session.until).getTime() : 0;
-  const running = session !== null && session !== undefined && until > now;
-  const busy = enable.isPending || disable.isPending;
-  const run = async (action: () => Promise<unknown>) => {
-    setError(null);
-    try {
-      await action();
-    } catch (e) {
-      setError(formatApiError(e));
-    }
-    onChanged();
-  };
-  return (
-    <div className="space-y-1" data-testid={`content-logging-${server.name}`}>
-      {running ? (
-        <>
-          <Badge
-            variant="destructive"
-            title={`Arguments and results are logged with PII masked, until ${new Date(until).toLocaleString()}${
-              session.enabled_by_name ? `, switched on by ${session.enabled_by_name}` : ''
-            }`}
-          >
-            <ScrollText className="h-3 w-3 mr-1" />
-            Logging content · {timeLeft(until, now)}
-          </Badge>
-          <div>
-            <Button
-              variant="link"
-              size="sm"
-              className="h-auto p-0 text-xs"
-              disabled={busy}
-              onClick={() => void run(() => disable.mutateAsync({ path: { name: server.name } }))}
-            >
-              Stop now
-            </Button>
-          </div>
-        </>
-      ) : (
-        <Select
-          value=""
-          disabled={busy}
-          onValueChange={(hours) =>
-            void run(() =>
-              enable.mutateAsync({ path: { name: server.name }, body: { hours: Number(hours) as 1 | 4 | 24 } }),
-            )
-          }
-        >
-          <SelectTrigger className="h-8 w-36 text-xs" title="Metadata only. Log arguments and results (PII masked) for a while:">
-            <SelectValue placeholder="Metadata only" />
-          </SelectTrigger>
-          <SelectContent>
-            {CONTENT_LOGGING_HOURS.map((h) => (
-              <SelectItem key={h} value={String(h)}>
-                Log content for {h}h
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      )}
-      {error && <p className="text-xs text-destructive">{error}</p>}
-    </div>
-  );
+/** The end of a server's running content-logging session (ms), else null. */
+function loggingUntil(server: GatewayMcpServer, now: number): number | null {
+  const until = server.content_logging ? new Date(server.content_logging.until).getTime() : 0;
+  return until > now ? until : null;
 }
+
+function hostOf(url: string | null | undefined): string {
+  try {
+    return url ? new URL(url).host : '';
+  } catch {
+    return url ?? '';
+  }
+}
+
+type Filter = 'no_access' | 'logging' | 'config';
 
 /** "Header-Name: value" per line; blank lines dropped. Null when a line has no name. */
 function parseSharedHeaders(text: string): Record<string, string> | null {
@@ -172,12 +123,6 @@ function parseSharedHeaders(text: string): Record<string, string> | null {
 /** Space- or comma-separated tokens, de-duplicated. */
 function splitTokens(value: string): string[] {
   return Array.from(new Set(value.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean)));
-}
-
-interface GrantState {
-  checked: boolean;
-  /** Empty: every tool. */
-  tools: string;
 }
 
 interface FormState {
@@ -200,7 +145,8 @@ interface FormState {
   revocationUrl: string;
   tokenAuthMethod: TokenEndpointAuthMethodEnum | 'default';
   scopes: string;
-  grants: Record<number, GrantState>;
+  /** Who may use it. Sent with a new server; for an existing one, written per grant. */
+  grants: GrantDrafts;
 }
 
 function emptyForm(gateway: string): FormState {
@@ -228,8 +174,6 @@ function emptyForm(gateway: string): FormState {
 
 function formFrom(server: GatewayMcpServer): FormState {
   const login = server.login;
-  const grants: Record<number, GrantState> = {};
-  for (const g of server.grants ?? []) grants[g.group_id] = { checked: true, tools: (g.tools ?? []).join(', ') };
   return {
     ...emptyForm(server.gateway),
     name: server.name,
@@ -249,7 +193,7 @@ function formFrom(server: GatewayMcpServer): FormState {
     tokenAuthMethod:
       login && login.auth_mode === 'preregistered' ? (login.token_endpoint_auth_method ?? 'default') : 'default',
     scopes: (login?.scopes ?? []).join(' '),
-    grants,
+    grants: draftsOf(server),
   };
 }
 
@@ -270,12 +214,7 @@ function loginBody(form: FormState, editing: GatewayMcpServer | null): GatewayMc
 }
 
 function grantsBody(form: FormState): GatewayMcpServerGrant[] {
-  return Object.entries(form.grants)
-    .filter(([, g]) => g.checked)
-    .map(([id, g]) => {
-      const tools = splitTokens(g.tools);
-      return { group_id: Number(id), tools: tools.length ? tools : null };
-    });
+  return Object.entries(form.grants).map(([id, g]) => ({ group_id: Number(id), tools: g.tools }));
 }
 
 export function McpServersPage() {
@@ -293,11 +232,15 @@ export function McpServersPage() {
   const [testing, setTesting] = useState<GatewayMcpServer | null>(null);
   const [testResult, setTestResult] = useState<GatewayMcpServerTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
+  const [accessOf, setAccessOf] = useState<GatewayMcpServer | null>(null);
+  const [logging, setLogging] = useState<{ server: GatewayMcpServer; hours: LoggingHours } | null>(null);
+  const [loggingError, setLoggingError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [filters, setFilters] = useState<Set<Filter>>(new Set());
+  const [formTools, setFormTools] = useState<GatewayMcpServerTestResult | null>(null);
 
   const { data, isLoading, error: listError } = useQuery(listMcpServersApiV1AdminMcpServersGetOptions());
-  const { data: groupsData } = useQuery(listGroupsApiV1AdminGroupsGetOptions({ query: { limit: 100 } }));
-  const groups = groupsData?.data ?? [];
-  const servers = data?.servers ?? [];
+  const servers = useMemo(() => data?.servers ?? [], [data]);
   // A clock for the time left of content-logging sessions; a session that ran out is
   // re-read so the page shows "Metadata only" again without a reload.
   const [now, setNow] = useState(() => Date.now());
@@ -306,6 +249,31 @@ export function McpServersPage() {
     return () => window.clearInterval(timer);
   }, []);
   const adminGateways = useMemo(() => (data?.gateways ?? []).filter((g) => g.supports_admin), [data]);
+  // A gateway name is shown only when there is a choice to make.
+  const severalGateways = (data?.gateways ?? []).length > 1;
+  const redirectTemplate = data?.redirect_uri_template ?? '';
+  const withoutAccess = servers.filter(hasNoAccess);
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return servers.filter((s) => {
+      if (filters.has('no_access') && !hasNoAccess(s)) return false;
+      if (filters.has('logging') && loggingUntil(s, now) === null) return false;
+      if (filters.has('config') && s.source !== 'config') return false;
+      return (
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        (s.display_name ?? '').toLowerCase().includes(q) ||
+        (s.url ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [servers, query, filters, now]);
+  const toggleFilter = (f: Filter) =>
+    setFilters((prev) => {
+      const next = new Set(prev);
+      if (next.has(f)) next.delete(f);
+      else next.add(f);
+      return next;
+    });
 
   const refreshList = () =>
     queryClient.invalidateQueries({ queryKey: listMcpServersApiV1AdminMcpServersGetQueryKey() });
@@ -315,14 +283,13 @@ export function McpServersPage() {
   const deleteMutation = useMutation(deleteMcpServerApiV1AdminMcpServersNameDeleteMutation());
   const testMutation = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
   const discoverMutation = useMutation(discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation());
-  const isSaving = createMutation.isPending || updateMutation.isPending;
+  const formToolsMutation = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
+  const enableLogging = useMutation(enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation());
+  const disableLogging = useMutation(disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation());
+  const [writingGrants, setWritingGrants] = useState(false);
+  const isSaving = createMutation.isPending || updateMutation.isPending || writingGrants;
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
-  const setGrant = (groupId: number, patch: Partial<GrantState>) =>
-    setForm((f) => ({
-      ...f,
-      grants: { ...f.grants, [groupId]: { ...(f.grants[groupId] ?? { checked: false, tools: '' }), ...patch } },
-    }));
 
   const openForm = (server: GatewayMcpServer | null) => {
     setEditing(server);
@@ -332,7 +299,41 @@ export function McpServersPage() {
     setDiscoveryError(null);
     setNeedsConfirm(false);
     setConfirmReconnect(false);
+    setFormTools(null);
     setFormOpen(true);
+  };
+
+  // The server's tools for choosing a group's tools in the form: a live list of an existing
+  // server; for a new one, what Check server listed (when it lists without a sign-in).
+  const formToolList = editing
+    ? formTools?.ok
+      ? (formTools.tools ?? [])
+      : null
+    : discovery?.tools
+      ? discovery.tools.map((name) => ({ name }))
+      : null;
+  const wantFormTools = () => {
+    if (!editing || formToolsMutation.isPending || formTools) return;
+    void formToolsMutation.mutateAsync({ path: { name: editing.name } }).then(setFormTools, () => setFormTools(null));
+  };
+
+  const startLogging = async () => {
+    if (!logging) return;
+    setLoggingError(null);
+    try {
+      await enableLogging.mutateAsync({ path: { name: logging.server.name }, body: { hours: logging.hours } });
+      setLogging(null);
+      refreshList();
+    } catch (error) {
+      setLoggingError(formatApiError(error));
+    }
+  };
+  const stopLogging = async (server: GatewayMcpServer) => {
+    try {
+      await disableLogging.mutateAsync({ path: { name: server.name } });
+    } finally {
+      refreshList();
+    }
   };
 
   // Probe the URL and prefill what it tells; the admin reviews and saves. Registers nothing.
@@ -393,6 +394,7 @@ export function McpServersPage() {
     form.url.trim() &&
     headersParsed !== null &&
     !authMethodProblem &&
+    !draftsProblem(form.grants) &&
     (!needsHeaders || Object.keys(headersParsed).length > 0);
 
   const save = async () => {
@@ -406,12 +408,27 @@ export function McpServersPage() {
           url: form.url.trim(),
           transport: form.transport,
           auth: form.auth,
-          grants: grantsBody(form),
         };
         if (form.auth === 'shared_key' && sharedHeaders) body.shared_headers = sharedHeaders;
         if (form.auth === 'user_login') body.login = loginBody(form, editing);
         if (confirmReconnect) body.confirm_reconnect = true;
         await updateMutation.mutateAsync({ path: { name: editing.name }, body });
+        // Access is never part of the details save: each changed grant is written on its own.
+        setWritingGrants(true);
+        try {
+          const results = await applyGrantChanges(editing.name, draftsOf(editing), form.grants);
+          const failed = results.filter((r) => r.error);
+          if (failed.length > 0) {
+            refreshList();
+            setFormError(
+              `Saved, but ${failed.length} access change${failed.length === 1 ? '' : 's'} failed: ` +
+                failed.map((r) => `${r.group}: ${r.error}`).join('; '),
+            );
+            return;
+          }
+        } finally {
+          setWritingGrants(false);
+        }
       } else {
         const body: GatewayMcpServerCreate = {
           gateway: form.gateway,
@@ -467,7 +484,7 @@ export function McpServersPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">MCP Servers</h1>
           <p className="text-muted-foreground">
-            Tool servers served through a gateway: where they run, how users log in, and which groups may use them
+            Tool servers your users' agents can call, who may use them, and how they sign in.
           </p>
         </div>
         <Button onClick={() => openForm(null)} disabled={adminGateways.length === 0}>
@@ -476,7 +493,7 @@ export function McpServersPage() {
         </Button>
       </div>
 
-      {data && (
+      {data && severalGateways && (
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <span>Gateways:</span>
           {data.gateways.map((g) => (
@@ -500,118 +517,209 @@ export function McpServersPage() {
         </Alert>
       )}
 
+      {withoutAccess.length > 0 && (
+        <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="no-access-banner">
+          <AlertTriangle className="h-4 w-4 text-amber-600" />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {withoutAccess.length === 1
+                ? "1 server isn't granted to any group."
+                : `${withoutAccess.length} servers aren't granted to any group.`}{' '}
+              Nobody can use their tools — administrators included.
+            </span>
+            {!filters.has('no_access') && (
+              <Button size="sm" variant="outline" onClick={() => toggleFilter('no_access')}>
+                Show them
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-64 flex-1">
+          <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            className="pl-8"
+            placeholder="Search name or URL…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="Search servers"
+          />
+        </div>
+        {(
+          [
+            ['no_access', `Without access (${withoutAccess.length})`],
+            ['logging', `Logging content (${servers.filter((s) => loggingUntil(s, now) !== null).length})`],
+            ['config', 'Config file'],
+          ] as Array<[Filter, string]>
+        ).map(([f, text]) => (
+          <Button
+            key={f}
+            size="sm"
+            variant={filters.has(f) ? 'default' : 'outline'}
+            onClick={() => toggleFilter(f)}
+            aria-pressed={filters.has(f)}
+          >
+            {text}
+          </Button>
+        ))}
+      </div>
+
       <div className="border rounded-lg">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Server</TableHead>
-              <TableHead>Gateway</TableHead>
-              <TableHead>URL</TableHead>
-              <TableHead>Login</TableHead>
-              <TableHead>Groups</TableHead>
-              <TableHead>Content logging</TableHead>
-              <TableHead className="w-32"></TableHead>
+              <TableHead>Access</TableHead>
+              <TableHead>Sign-in</TableHead>
+              <TableHead className="w-36"></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading ? (
-              <TableRowsSkeleton columns={7} />
+              <TableRowsSkeleton columns={4} />
             ) : servers.length === 0 ? (
-              <TableEmptyRow colSpan={7} title="No servers yet" />
+              <TableEmptyRow
+                colSpan={4}
+                title="No tool servers yet"
+                description="Add a server by its URL — Nannos finds out how to connect and sign in."
+              />
+            ) : shown.length === 0 ? (
+              <TableEmptyRow colSpan={4} title="No server matches" />
             ) : (
-              servers.map((server) => (
-                <TableRow key={`${server.gateway}/${server.name}`}>
-                  <TableCell>
-                    <div className="font-medium">{server.display_name || server.name}</div>
-                    <code className="text-xs text-muted-foreground">{server.name}</code>
-                    {server.description && <p className="text-xs text-muted-foreground mt-0.5">{server.description}</p>}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      <Badge variant="secondary">{server.gateway}</Badge>
-                      {server.source === 'config' && (
-                        <Badge variant="outline" title="From the gateway's configuration file: change it there">
-                          config file
+              shown.map((server) => {
+                const until = loggingUntil(server, now);
+                const fromFile = server.source === 'config';
+                return (
+                  <TableRow key={`${server.gateway}/${server.name}`} data-testid={`server-row-${server.name}`}>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{serverLabel(server)}</span>
+                        {fromFile && (
+                          <Badge variant="outline" title="Defined in the gateway's configuration file">
+                            config file
+                          </Badge>
+                        )}
+                        {severalGateways && <Badge variant="secondary">{server.gateway}</Badge>}
+                        {until !== null && (
+                          <Badge
+                            variant="destructive"
+                            title={`Arguments and results are logged with personal data masked, until ${new Date(
+                              until,
+                            ).toLocaleString()}${
+                              server.content_logging?.enabled_by_name
+                                ? `, switched on by ${server.content_logging.enabled_by_name}`
+                                : ''
+                            }`}
+                          >
+                            <ScrollText className="h-3 w-3 mr-1" />
+                            Logging content · {timeLeft(until, now)}
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        <code>{server.name}</code>
+                        {server.url && ` · ${hostOf(server.url)}`}
+                      </div>
+                      {server.description && <p className="text-xs text-muted-foreground mt-0.5">{server.description}</p>}
+                    </TableCell>
+                    <TableCell>
+                      {hasNoAccess(server) ? (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500 text-amber-700"
+                          title={accessDetail(server)}
+                          data-testid="no-access"
+                        >
+                          No access
                         </Badge>
+                      ) : (
+                        <span className="text-sm" title={accessDetail(server)}>
+                          {accessSummary(server)}
+                        </span>
                       )}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <span className="text-xs font-mono break-all">{server.url}</span>
-                    {server.transport && <span className="text-xs text-muted-foreground"> · {server.transport}</span>}
-                  </TableCell>
-                  <TableCell>
-                    <div className="space-y-0.5">
-                      <Badge variant="outline">{AUTH_LABEL[server.auth]}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      <div className="text-sm">{AUTH_LABEL[server.auth]}</div>
                       {server.auth === 'shared_key' && (server.shared_header_names ?? []).length > 0 && (
-                        <div className="text-xs text-muted-foreground">
-                          {(server.shared_header_names ?? []).join(', ')}
-                        </div>
+                        <div className="text-xs text-muted-foreground">{(server.shared_header_names ?? []).join(', ')}</div>
                       )}
                       {server.login && (
                         <div className="text-xs text-muted-foreground">
-                          {server.login.auth_mode === 'mcp_oauth' ? 'Discovered OAuth' : 'Registered OAuth client'}
-                          {!server.login.revocation_url && server.login.auth_mode === 'preregistered' && ' · no revocation URL'}
+                          {server.login.auth_mode === 'mcp_oauth' ? 'Automatic registration' : 'Own OAuth app'}
+                          {!server.login.revocation_url && server.login.auth_mode === 'preregistered' && (
+                            <span
+                              className="text-amber-700"
+                              title="Without a revocation URL, Nannos can't revoke a user's access at the provider."
+                            >
+                              {' '}
+                              · no revocation URL
+                            </span>
+                          )}
                         </div>
                       )}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      {(server.grants ?? []).length === 0 && <span className="text-xs text-muted-foreground">None</span>}
-                      {(server.grants ?? []).map((g) => (
-                        <Badge
-                          key={g.group_id}
-                          variant="secondary"
-                          title={g.tools ? `Tools: ${g.tools.join(', ')}` : 'Every tool'}
-                        >
-                          {g.group_name ?? `#${g.group_id}`}
-                          {g.tools ? ` (${g.tools.length})` : ''}
-                        </Badge>
-                      ))}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <ContentLoggingCell server={server} now={now} onChanged={refreshList} />
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8"
-                        title="Test: list its tools"
-                        onClick={() => void runTest(server)}
-                      >
-                        <FlaskConical className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8"
-                        title={server.editable ? 'Edit' : 'From the configuration file'}
-                        disabled={!server.editable}
-                        onClick={() => openForm(server)}
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 text-destructive hover:text-destructive"
-                        title={server.editable ? 'Remove' : 'From the configuration file'}
-                        disabled={!server.editable}
-                        onClick={() => {
-                          setDeleteError(null);
-                          setDeleting(server);
-                        }}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center justify-end gap-1">
+                        <Button variant="outline" size="sm" onClick={() => void runTest(server)}>
+                          <FlaskConical className="h-4 w-4 mr-1" />
+                          Test
+                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`More for ${serverLabel(server)}`}>
+                              <MoreHorizontal className="h-4 w-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              disabled={fromFile}
+                              title={fromFile ? "Defined in the gateway's configuration file — change it there." : undefined}
+                              onSelect={() => openForm(server)}
+                            >
+                              Edit details and sign-in
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => setAccessOf(server)}>Manage access</DropdownMenuItem>
+                            {server.content_logging_supported &&
+                              (until !== null ? (
+                                <DropdownMenuItem onSelect={() => void stopLogging(server)}>Stop logging</DropdownMenuItem>
+                              ) : (
+                                <DropdownMenuSub>
+                                  <DropdownMenuSubTrigger>Log tool content…</DropdownMenuSubTrigger>
+                                  <DropdownMenuSubContent>
+                                    {CONTENT_LOGGING_HOURS.map((hours) => (
+                                      <DropdownMenuItem
+                                        key={hours}
+                                        onSelect={() => {
+                                          setLoggingError(null);
+                                          setLogging({ server, hours });
+                                        }}
+                                      >
+                                        For {hours} hour{hours === 1 ? '' : 's'}
+                                      </DropdownMenuItem>
+                                    ))}
+                                  </DropdownMenuSubContent>
+                                </DropdownMenuSub>
+                              ))}
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              disabled={fromFile}
+                              className="text-destructive focus:text-destructive"
+                              onSelect={() => {
+                                setDeleteError(null);
+                                setDeleting(server);
+                              }}
+                            >
+                              Remove…
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })
             )}
           </TableBody>
         </Table>
@@ -623,7 +731,9 @@ export function McpServersPage() {
           <DialogHeader>
             <DialogTitle>{editing ? `Edit ${editing.display_name || editing.name}` : 'Add MCP server'}</DialogTitle>
             <DialogDescription>
-              Registered at the gateway, with its login and the groups that may use it, in one step.
+              {editing
+                ? 'Its details, how users sign in, and who may use it.'
+                : 'Registered with how users sign in and who may use it, in one step.'}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
@@ -641,14 +751,14 @@ export function McpServersPage() {
                 variant="outline"
                 onClick={() => void discover()}
                 disabled={!form.url.trim() || discoverMutation.isPending}
-                title="Probe the URL and fill in what it tells"
+                title="Check the URL and fill in what it tells"
               >
                 {discoverMutation.isPending ? (
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                 ) : (
                   <Search className="h-4 w-4 mr-2" />
                 )}
-                Discover
+                Check server
               </Button>
               <div className="space-y-2">
                 <Label htmlFor="mcp-transport">Transport</Label>
@@ -668,49 +778,9 @@ export function McpServersPage() {
                 <AlertDescription>{discoveryError}</AlertDescription>
               </Alert>
             )}
-            {discovery && (
-              <div className="rounded-md border p-3 space-y-2 text-sm">
-                <div className="font-medium">
-                  Discovered{discovery.server_name ? `: ${discovery.server_name}` : ''}
-                  {discovery.login?.resource_name ? ` (${discovery.login.resource_name})` : ''}
-                </div>
-                <ul className="space-y-0.5 text-xs">
-                  {(discovery.steps ?? [])
-                    .filter((st) => st.step !== 'total')
-                    .map((st) => (
-                      <li key={st.step} className="flex items-start gap-1">
-                        {st.ok ? (
-                          <CheckCircle2 className="h-3 w-3 mt-0.5 text-green-600 shrink-0" />
-                        ) : (
-                          <XCircle className="h-3 w-3 mt-0.5 text-muted-foreground shrink-0" />
-                        )}
-                        <span>
-                          <span className="font-mono">{st.step}</span>: {st.detail}
-                        </span>
-                      </li>
-                    ))}
-                </ul>
-                {discovery.note && <p className="text-xs">{discovery.note}</p>}
-                {discovery.tools && (
-                  <p className="text-xs text-muted-foreground">
-                    {discovery.tools.length} tool(s): {discovery.tools.slice(0, 12).join(', ')}
-                    {discovery.tools.length > 12 ? ', …' : ''}
-                  </p>
-                )}
-                {discovery.login && !discovery.login.registration_supported && (
-                  <p className="text-xs">
-                    The provider doesn't register clients automatically: create an OAuth app at the provider with the
-                    redirect URI{' '}
-                    <code className="break-all">
-                      {discovery.redirect_uri_template.replace('{name}', form.name || 'name')}
-                    </code>
-                    , then enter its client ID and secret below.
-                  </p>
-                )}
-                <p className="text-xs text-muted-foreground">Fields below were filled in; review them before saving.</p>
-              </div>
-            )}
-            <div className="grid grid-cols-2 gap-4">
+            {discovery && <DiscoveryResult discovery={discovery} name={form.name} />}
+            <div className={severalGateways ? 'grid grid-cols-2 gap-4' : ''}>
+              {severalGateways && (
               <div className="space-y-2">
                 <Label htmlFor="mcp-gateway">Gateway</Label>
                 <Select value={form.gateway} onValueChange={(v) => set('gateway', v)} disabled={!!editing}>
@@ -726,6 +796,7 @@ export function McpServersPage() {
                   </SelectContent>
                 </Select>
               </div>
+              )}
               <div className="space-y-2">
                 <Label htmlFor="mcp-name">Name</Label>
                 <Input
@@ -736,9 +807,15 @@ export function McpServersPage() {
                   onChange={(e) => set('name', e.target.value.toLowerCase())}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Lowercase letters, digits and <code>-</code>. Tools are named <code>{form.name || 'name'}/tool</code>;
-                  fixed once added.
+                  Lowercase letters, digits and “-”. Tools appear as <code>{form.name || 'name'}/create_issue</code>.
+                  Users' sign-ins and the redirect URI use this name. It can't be changed later.
                 </p>
+                {!editing && form.name && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(form.name) && (
+                  <p className="text-xs text-destructive">Name: lowercase letters, digits and “-”, starting with a letter or digit.</p>
+                )}
+                {!editing && servers.some((s) => s.name === form.name) && (
+                  <p className="text-xs text-destructive">Name: already used by another server.</p>
+                )}
               </div>
             </div>
             <div className="space-y-2">
@@ -755,15 +832,15 @@ export function McpServersPage() {
               <Input id="mcp-description" value={form.description} onChange={(e) => set('description', e.target.value)} />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="mcp-auth">Login</Label>
+              <Label htmlFor="mcp-auth">How do users sign in?</Label>
               <Select value={form.auth} onValueChange={(v) => set('auth', v as Auth)}>
                 <SelectTrigger id="mcp-auth">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">No login</SelectItem>
-                  <SelectItem value="shared_key">Shared key (the gateway sends it on every call)</SelectItem>
-                  <SelectItem value="user_login">Each user's own login (held by Nannos)</SelectItem>
+                  <SelectItem value="none">No sign-in — the server is open to the gateway</SelectItem>
+                  <SelectItem value="shared_key">One shared key — the gateway sends the same key on every call</SelectItem>
+                  <SelectItem value="user_login">Each user signs in — every user connects their own account</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -790,7 +867,7 @@ export function McpServersPage() {
             {form.auth === 'user_login' && (
               <div className="space-y-3 rounded-md border p-3">
                 <div className="space-y-2">
-                  <Label htmlFor="mcp-login-mode">OAuth</Label>
+                  <Label htmlFor="mcp-login-mode">OAuth app</Label>
                   <Select
                     value={form.loginMode}
                     onValueChange={(v) => set('loginMode', v as AuthModeEnum)}
@@ -799,8 +876,8 @@ export function McpServersPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="preregistered">A client registered at the provider</SelectItem>
-                      <SelectItem value="mcp_oauth">Discovered from the server (MCP OAuth)</SelectItem>
+                      <SelectItem value="preregistered">Your own OAuth app at the provider</SelectItem>
+                      <SelectItem value="mcp_oauth">Automatic registration</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -854,14 +931,15 @@ export function McpServersPage() {
                       <Input id="mcp-token-url" value={form.tokenUrl} onChange={(e) => set('tokenUrl', e.target.value)} />
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="mcp-revocation-url">Revocation URL (recommended)</Label>
+                      <Label htmlFor="mcp-revocation-url">Revocation URL</Label>
                       <Input
                         id="mcp-revocation-url"
                         value={form.revocationUrl}
                         onChange={(e) => set('revocationUrl', e.target.value)}
                       />
                       <p className="text-xs text-muted-foreground">
-                        Without it, Nannos can't revoke a user's access when they disconnect.
+                        Without a revocation URL, Nannos can't revoke a user's access at the provider when they disconnect
+                        or when you remove the server.
                       </p>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
@@ -875,7 +953,7 @@ export function McpServersPage() {
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="default">Default (Basic auth with a secret)</SelectItem>
+                            <SelectItem value="default">Automatic (what the provider supports)</SelectItem>
                             <SelectItem value="client_secret_post">Secret in the body</SelectItem>
                             <SelectItem value="client_secret_basic">Secret as Basic auth</SelectItem>
                             <SelectItem value="none">None (public client)</SelectItem>
@@ -922,45 +1000,26 @@ export function McpServersPage() {
                     they must connect again (you'll be asked to confirm).
                   </p>
                 )}
-                <p className="text-xs text-muted-foreground">
-                  The provider's redirect URI for this server is{' '}
-                  <code className="break-all">
-                    {window.location.origin}/api/v1/connections/{form.name || 'name'}/callback
-                  </code>
-                  .
-                </p>
+                {form.loginMode === 'preregistered' && (
+                  <div className="space-y-1">
+                    <Label className="text-xs font-normal text-muted-foreground">
+                      The redirect URI to set in the provider's OAuth app
+                    </Label>
+                    <RedirectUri template={redirectTemplate} name={form.name} />
+                  </div>
+                )}
               </div>
             )}
 
-            <div className="space-y-2">
-              <Label>Groups</Label>
-              {groups.length === 0 && <p className="text-xs text-muted-foreground">No groups yet.</p>}
-              <div className="space-y-2">
-                {groups.map((group) => {
-                  const grant = form.grants[group.id];
-                  return (
-                    <div key={group.id} className="flex items-center gap-3">
-                      <Checkbox
-                        id={`mcp-group-${group.id}`}
-                        checked={!!grant?.checked}
-                        onCheckedChange={(checked) => setGrant(group.id, { checked: checked === true })}
-                      />
-                      <Label htmlFor={`mcp-group-${group.id}`} className="w-40 shrink-0 font-normal">
-                        {group.name}
-                      </Label>
-                      {grant?.checked && (
-                        <Input
-                          className="h-8 text-xs"
-                          placeholder="Every tool (or list tools: search, read)"
-                          value={grant.tools}
-                          onChange={(e) => setGrant(group.id, { tools: e.target.value })}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            <ServerGroupsSection
+              value={form.grants}
+              onChange={(grants) => set('grants', grants)}
+              serverName={form.displayName || form.name}
+              tools={formToolList}
+              toolsLoading={formToolsMutation.isPending}
+              onWantTools={wantFormTools}
+            />
+            {draftsProblem(form.grants) && <p className="text-xs text-destructive">{draftsProblem(form.grants)}</p>}
 
             {formError && (
               <Alert variant="destructive">
@@ -993,86 +1052,56 @@ export function McpServersPage() {
       </Dialog>
 
       {/* Test: a persistent window with progress and results; closed only by the admin. */}
-      <Dialog open={!!testing} onOpenChange={(open) => !open && !testMutation.isPending && setTesting(null)}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Test {testing?.display_name || testing?.name}</DialogTitle>
-            <DialogDescription>Lists the server's tools through the {testing?.gateway} gateway, as you.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-2 min-h-24">
-            {testMutation.isPending && (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Listing tools…
-              </div>
-            )}
-            {testError && (
-              <Alert variant="destructive">
-                <AlertDescription>{testError}</AlertDescription>
-              </Alert>
-            )}
-            {testResult && !testResult.ok && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-sm">
-                  <XCircle className="h-4 w-4 text-destructive" />
-                  {testResult.error}
-                </div>
-                {testResult.needs_login && testResult.connect_url && (
-                  <Button asChild variant="outline" size="sm">
-                    <a href={testResult.connect_url} target="_blank" rel="noreferrer">
-                      Connect your account
-                      <ExternalLink className="h-3 w-3 ml-2" />
-                    </a>
-                  </Button>
-                )}
-              </div>
-            )}
-            {testResult?.ok && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-sm">
-                  <CheckCircle2 className="h-4 w-4 text-green-600" />
-                  {testResult.tools?.length ?? 0} tool(s) in {testResult.elapsed_ms} ms
-                </div>
-                <ul className="max-h-64 overflow-y-auto space-y-1 text-sm">
-                  {(testResult.tools ?? []).map((tool) => (
-                    <li key={tool.name}>
-                      <code className="text-xs">{tool.name}</code>
-                      {tool.description && <span className="text-xs text-muted-foreground"> — {tool.description}</span>}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            {testing && !testMutation.isPending && (
-              <Button variant="outline" onClick={() => void runTest(testing)}>
-                Run again
-              </Button>
-            )}
-            <Button onClick={() => setTesting(null)} disabled={testMutation.isPending}>
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <TestServerWindow
+        server={testing}
+        result={testResult}
+        error={testError}
+        running={testMutation.isPending}
+        onRunAgain={() => testing && void runTest(testing)}
+        onClose={() => setTesting(null)}
+        onGrantAccess={() => {
+          const server = testing;
+          setTesting(null);
+          setAccessOf(server);
+        }}
+      />
+
+      <ServerAccessDialog server={accessOf} onClose={() => setAccessOf(null)} onSaved={refreshList} />
+
+      {logging && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => !open && !enableLogging.isPending && setLogging(null)}
+          title={`Log ${serverLabel(logging.server)}'s tool content?`}
+          description={
+            `Log ${serverLabel(logging.server)}'s tool arguments and results, with personal data and secrets ` +
+            `masked, for ${logging.hours} hour${logging.hours === 1 ? '' : 's'}? It stops by itself and is ` +
+            'recorded in the audit log.'
+          }
+          confirmLabel="Start logging"
+          onConfirm={() => void startLogging()}
+          isLoading={enableLogging.isPending}
+          error={loggingError}
+        />
+      )}
 
       {deleting && (
         <ConfirmDialog
           open={!!deleting}
           onOpenChange={(open) => !open && !deleteMutation.isPending && setDeleting(null)}
-          title="Remove MCP server"
+          title={`Remove ${serverLabel(deleting)}?`}
           description={
-            `Remove "${deleting.display_name || deleting.name}" from the ${deleting.gateway} gateway? ` +
-            'Its groups lose access at once' +
-            (deleting.login ? ", and every user's login to it is revoked and deleted" : '') +
-            '. Agents and scheduled jobs that use its tools stop being able to call them.' +
-            (deleteError ? `\n\n${deleteError}` : '')
+            ((deleting.grants ?? []).length > 0
+              ? `${(deleting.grants ?? []).length} group${(deleting.grants ?? []).length === 1 ? '' : 's'} lose access at once. `
+              : 'No group has access. ') +
+            (deleting.login ? "Every user's sign-in is revoked at the provider and deleted. " : '') +
+            'Agents and scheduled jobs that use its tools stop working.'
           }
-          confirmLabel="Remove"
+          confirmLabel="Remove server"
           variant="destructive"
           onConfirm={() => void confirmDelete()}
           isLoading={deleteMutation.isPending}
+          error={deleteError}
         />
       )}
     </div>

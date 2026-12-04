@@ -22,11 +22,11 @@ const CONNECTION: Record<ConnectionState, { label: string; variant: 'secondary' 
 
 function keyLabel(key: GatewayKeyStatus): string {
   if (key.state === 'revoking') return 'Being revoked';
-  return key.projected ? 'Active, up to date' : 'Active, update pending';
+  return key.projected ? 'Active, up to date' : 'Active — applying a change (usually seconds)';
 }
 
 /**
- * What a user can reach through the LiteLLM gateway and why: per server, the tools, the
+ * What a user can use and why: per server, the tools, the
  * groups granting them, and their own login where Nannos holds per-user logins; plus the
  * state of their gateway key (never the key).
  */
@@ -46,8 +46,7 @@ export function UserEffectiveAccessCard({ userId }: { userId: string }) {
       <CardHeader>
         <CardTitle>Effective tool access</CardTitle>
         <CardDescription>
-          What this user can reach through the LiteLLM gateway, and which of their groups grants it. Change it on a
-          group's Tools card.
+          What this user can use, and which of their groups grants it. Change access on a group or a server.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -96,7 +95,7 @@ export function UserEffectiveAccessCard({ userId }: { userId: string }) {
             ) : servers.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={4} className="text-center py-6 text-muted-foreground">
-                  No group grants this user a tool server
+                  None of this user's groups grants a tool server.
                 </TableCell>
               </TableRow>
             ) : (

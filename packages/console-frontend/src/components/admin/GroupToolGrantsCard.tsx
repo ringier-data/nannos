@@ -14,7 +14,6 @@ import type { GatewayMcpServer, GatewayMcpServerTestResult, ToolServerGrant } fr
 import { formatApiError } from '@/api/scheduler';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -30,6 +29,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
+import { ToolChecklist } from '@/components/admin/mcp/ToolChecklist';
 
 type Mode = 'all' | 'chosen';
 
@@ -39,8 +39,8 @@ function splitTools(value: string): string[] {
 }
 
 /**
- * The group's tool grants on the LiteLLM gateway (ADR-0018): which servers its members may
- * use, every tool or a chosen list. Covers every server the gateway serves, config-file
+ * The group's tool grants (ADR-0018): which tool servers its members may use, all of a
+ * server's tools or the ones chosen. Covers every server the console manages, config-file
  * servers included, which the MCP Servers page shows read-only.
  */
 export function GroupToolGrantsCard({ groupId }: { groupId: number }) {
@@ -96,10 +96,10 @@ export function GroupToolGrantsCard({ groupId }: { groupId: number }) {
     if (grant?.tools) void loadTools(grant.server);
   };
 
-  const listed = toolList?.ok ? (toolList.tools ?? []).map((t) => t.name) : [];
-  // Tools granted earlier but no longer listed stay visible, so they can be unticked.
-  const choices = Array.from(new Set([...listed, ...chosen])).sort();
-  const picked = mode === 'all' ? null : Array.from(new Set([...chosen, ...splitTools(typed)]));
+  const listedTools = toolList?.ok ? (toolList.tools ?? []) : [];
+  // Typing names is only the fallback for a list that could not be loaded.
+  const listLoaded = !!toolList?.ok;
+  const picked = mode === 'all' ? null : Array.from(new Set([...chosen, ...(listLoaded ? [] : splitTools(typed))]));
   const canSave = !!server && (picked === null || picked.length > 0);
 
   const save = async () => {
@@ -134,8 +134,8 @@ export function GroupToolGrantsCard({ groupId }: { groupId: number }) {
         <div className="space-y-1.5">
           <CardTitle>Tools</CardTitle>
           <CardDescription>
-            The tool servers this group's members may use through the LiteLLM gateway, every tool or a chosen list.
-            Servers are added on the{' '}
+            Tool servers this group's members can use: all of a server's tools, or the ones you choose. Servers are
+            added on the{' '}
             <Link to="/app/admin/mcp-servers" className="underline">
               MCP Servers
             </Link>{' '}
@@ -173,7 +173,7 @@ export function GroupToolGrantsCard({ groupId }: { groupId: number }) {
             ) : grants.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={3} className="text-center py-6 text-muted-foreground">
-                  No tool servers granted
+                  This group can't use any tool server yet.
                 </TableCell>
               </TableRow>
             ) : (
@@ -207,7 +207,7 @@ export function GroupToolGrantsCard({ groupId }: { groupId: number }) {
                           ))}
                         </div>
                       ) : (
-                        <Badge variant="outline">All tools</Badge>
+                        <Badge variant="outline">All tools (including ones added later)</Badge>
                       )}
                     </TableCell>
                     <TableCell>
@@ -238,10 +238,12 @@ export function GroupToolGrantsCard({ groupId }: { groupId: number }) {
       </CardContent>
 
       <Dialog open={dialogOpen} onOpenChange={(o) => !o && !putMutation.isPending && setDialogOpen(false)}>
-        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{editing ? `Tools of ${label(byName.get(editing.server), editing.server)}` : 'Grant a server'}</DialogTitle>
-            <DialogDescription>Members of this group may use every tool, or only the ones you choose.</DialogDescription>
+            <DialogTitle>
+              {editing ? `Choose ${label(byName.get(editing.server), editing.server)} tools` : 'Grant a tool server'}
+            </DialogTitle>
+            <DialogDescription>Members of this group can use all of its tools, or only the ones you choose.</DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="space-y-2">
@@ -283,7 +285,7 @@ export function GroupToolGrantsCard({ groupId }: { groupId: number }) {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All tools (including ones added later)</SelectItem>
-                  <SelectItem value="chosen">Chosen tools</SelectItem>
+                  <SelectItem value="chosen">Only chosen tools</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -305,7 +307,7 @@ export function GroupToolGrantsCard({ groupId }: { groupId: number }) {
                 {toolsMutation.isPending && (
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Listing tools through the gateway…
+                    Listing the server's tools…
                   </div>
                 )}
                 {toolListError && <p className="text-sm text-destructive">{toolListError}</p>}
@@ -315,49 +317,40 @@ export function GroupToolGrantsCard({ groupId }: { groupId: number }) {
                     {toolList.needs_login && toolList.connect_url && (
                       <Button asChild variant="outline" size="sm">
                         <a href={toolList.connect_url} target="_blank" rel="noreferrer">
-                          Connect your account to list them
+                          Connect your own account to list them, then press Reload
                           <ExternalLink className="h-3 w-3 ml-2" />
                         </a>
                       </Button>
                     )}
                   </div>
                 )}
-                <div className="max-h-56 overflow-y-auto space-y-1">
-                  {choices.map((tool) => (
-                    <div key={tool} className="flex items-center gap-2">
-                      <Checkbox
-                        id={`grant-tool-${tool}`}
-                        checked={chosen.has(tool)}
-                        onCheckedChange={(checked) =>
-                          setChosen((prev) => {
-                            const next = new Set(prev);
-                            if (checked === true) next.add(tool);
-                            else next.delete(tool);
-                            return next;
-                          })
-                        }
-                      />
-                      <Label htmlFor={`grant-tool-${tool}`} className="font-mono text-xs font-normal">
-                        {tool}
-                      </Label>
-                      {!listed.includes(tool) && toolList?.ok && (
-                        <span className="text-xs text-muted-foreground">(not listed now)</span>
+                {listLoaded ? (
+                  <>
+                    <ToolChecklist tools={listedTools} selected={chosen} onChange={setChosen} />
+                    <p className="text-xs text-muted-foreground">
+                      {chosen.size} of {listedTools.length} tools. New tools the server adds later stay off for this
+                      group.
+                    </p>
+                  </>
+                ) : (
+                  !toolsMutation.isPending && (
+                    <div className="space-y-1">
+                      {chosen.size > 0 && (
+                        <ToolChecklist tools={[]} selected={chosen} onChange={setChosen} />
                       )}
+                      <Label htmlFor="grant-typed" className="text-xs font-normal text-muted-foreground">
+                        Type tool names (the list could not be loaded; names aren't checked against the server)
+                      </Label>
+                      <Input
+                        id="grant-typed"
+                        className="h-8 text-xs font-mono"
+                        placeholder="search, read"
+                        value={typed}
+                        onChange={(e) => setTyped(e.target.value)}
+                      />
                     </div>
-                  ))}
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="grant-typed" className="text-xs font-normal text-muted-foreground">
-                    Or type tool names
-                  </Label>
-                  <Input
-                    id="grant-typed"
-                    className="h-8 text-xs font-mono"
-                    placeholder="search, read"
-                    value={typed}
-                    onChange={(e) => setTyped(e.target.value)}
-                  />
-                </div>
+                  )
+                )}
               </div>
             )}
 

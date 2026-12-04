@@ -1209,7 +1209,7 @@ function GroupDetail() {
         </CardContent>
       </Card>
 
-      {/* Tool servers on the LiteLLM gateway (ADR-0018 point 5) */}
+      {/* Tool servers managed in the console (ADR-0018 point 5) */}
       <GroupToolGrantsCard groupId={groupId} />
 
       {/* Add Members Dialog */}

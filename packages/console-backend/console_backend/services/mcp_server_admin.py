@@ -419,7 +419,9 @@ class McpServerAdminService:
             (self._view(r, logins, grants, sessions) for r in records),
             key=lambda s: (s.gateway, s.name),
         )
-        return GatewayMcpServerList(gateways=self.gateways(), servers=servers)
+        return GatewayMcpServerList(
+            gateways=self.gateways(), servers=servers, redirect_uri_template=self._redirect_uri_template
+        )
 
     async def _find(self, name: str) -> GatewayServerRecord:
         matches = [r for r in await self._gateway_records() if r.name == name]
@@ -663,6 +665,12 @@ class McpServerAdminService:
             forget()
 
     async def update(self, db: AsyncSession, actor: User, name: str, body: GatewayMcpServerUpdate) -> GatewayMcpServer:
+        if body.grants is not None:
+            raise McpServerAdminError(
+                422,
+                "grants: access is not changed by an update; use PUT/DELETE "
+                "/api/v1/admin/groups/{group_id}/tool-grants/{server}",
+            )
         record = await self._find(name)
         if record.from_config:
             raise McpServerAdminError(
@@ -685,9 +693,6 @@ class McpServerAdminService:
             raise McpServerAdminError(422, "shared_headers: required when auth becomes shared_key")
         if auth == "user_login" and body.login is not None:
             await self._check_registration(name, body.login, current_login.resource_url if current_login else None)
-        if body.grants is not None:
-            await self._check_groups(db, body.grants)
-
         shared_headers = body.shared_headers
         if auth != "shared_key" and record.shared_header_names:
             shared_headers = {}  # leaving shared_key clears the stored headers
@@ -714,8 +719,6 @@ class McpServerAdminService:
             raise McpServerAdminError(502, f"The {record.gateway} gateway refused the change: {e}") from None
         try:
             await self._update_login(db, actor, name, auth, current_login, body)
-            if body.grants is not None:
-                await self._replace_grants(db, actor, name, body.grants)
             await db.commit()
         except Exception as e:
             await db.rollback()
