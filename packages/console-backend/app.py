@@ -535,13 +535,7 @@ async def _handle_list_tools() -> list:
             return all_tools
 
         token = auth_header.split(" ", 1)[1]
-        from console_backend.config import config as app_config
-        from console_backend.utils.jwt_validators import get_jwt_validator, matches_extra_pair, validate_console_bearer
-
-        # A trusted gateway's own token may call only the allowed operations: list just those.
-        claims = await get_jwt_validator(issuer=app_config.oidc.issuer).validate(token)
-        if matches_extra_pair(claims):
-            return [t for t in all_tools if app_config.oidc.extra_audience_allows(t.name)]
+        from console_backend.utils.jwt_validators import validate_console_bearer
 
         # The same rule as every Bearer path (an MCP listing): a token refused there shows
         # nothing here beyond what any caller sees.
@@ -1701,6 +1695,7 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
     from console_backend.services.user_service import EmailOwnedByAnotherUser
     from console_backend.dependencies import is_own_client_credentials
     from console_backend.utils.jwt_validators import (
+        SOCKET_ROUTE,
         bearer_audience_mode,
         console_audience_accepted,
         get_jwt_validator,
@@ -1728,27 +1723,27 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
     session_factory = get_async_session_factory()
     async with session_factory() as db:
         # Embed binding (ADR-0006): azp → sub-agent, or aud → sub-agent for a token the
-        # token broker minted for a host (candidate_client_ids). Looked up first: a bound
-        # host's own token is meant for that host, not for this backend, and is accepted
-        # because of the binding.
+        # token broker minted for a host (candidate_client_ids). It decides which agent the
+        # socket is scoped to; it does not decide whether the token is accepted.
         match = None
         embed_service = getattr(sio.app_instance.state, "embed_binding_service", None)  # type: ignore[attr-defined]
         candidates = candidate_client_ids(claims)
         if embed_service is not None and candidates:
             try:
                 match = await embed_service.bound_sub_agent_for_claims(claims, db)
-            except Exception:  # noqa: BLE001 — judged unbound; the audience rule below decides
+            except Exception:  # noqa: BLE001 — judged unbound; the audience rule decides acceptance
                 logger.exception(f"Embed binding lookup failed for {candidates!r}; treating it as unbound")
                 # A failed statement aborts the transaction; the user lookup below needs it back.
                 await db.rollback()
                 match = None
 
-        # The token must be meant for this backend, like on every REST Bearer path
-        # (validate_console_bearer), or bound to an embedded agent. Decided before any
-        # user row is written.
-        if match is None and not await console_audience_accepted(claims):
+        # The token must be meant for this backend, exactly as on the REST Bearer paths
+        # (validate_console_bearer): the console's own audience, or a token the broker minted
+        # for a registered host (the socket is an embed route). A binding grants nothing here.
+        # Decided before any user row is written.
+        if not await console_audience_accepted(claims, route=SOCKET_ROUTE):
             if bearer_audience_mode() == "report":
-                report_foreign_audience(claims, "socket.io")
+                report_foreign_audience(claims, SOCKET_ROUTE)
             else:
                 logger.warning(
                     "Socket token auth rejected: audience %s not accepted (client %s)",

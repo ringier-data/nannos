@@ -107,27 +107,19 @@ _last_logged: dict[tuple, float] = {}
 _last_report_reminder = float("-inf")
 
 
-def _log_once(kind: str, claims: dict, route: str | None, level: int, operation: str | None = None) -> None:
-    """Log an accepted-by-allowance or foreign-audience token at most once per window per
-    (kind, client, audiences, route template). Never the token, ``sub`` or e-mail."""
+def _log_once(kind: str, claims: dict, route: str | None, level: int) -> None:
+    """Log a broker-minted acceptance or a foreign-audience token at most once per window
+    per (kind, client, audiences, route template). Never the token, ``sub`` or e-mail."""
     global _last_report_reminder
     client = claims.get("azp") or claims.get("client_id")
     audiences = tuple(sorted(_audiences(claims)))
-    key = (kind, client, audiences, route, operation)
+    key = (kind, client, audiences, route)
     now = time.monotonic()
     if now - _last_logged.get(key, -_LOG_WINDOW_S) >= _LOG_WINDOW_S:
         _last_logged[key] = now
         if len(_last_logged) > 4096:
             _last_logged.clear()
-        logger.log(
-            level,
-            "Bearer token %s: client=%s aud=%s route=%s operation=%s",
-            kind,
-            client,
-            list(audiences),
-            route,
-            operation,
-        )
+        logger.log(level, "Bearer token %s: client=%s aud=%s route=%s", kind, client, list(audiences), route)
     if bearer_audience_mode() == "report" and now - _last_report_reminder >= _REPORT_REMINDER_S:
         _last_report_reminder = now
         logger.warning(
@@ -136,27 +128,39 @@ def _log_once(kind: str, claims: dict, route: str | None, level: int, operation:
         )
 
 
-async def console_audience_accepted(
-    claims: dict, *, mcp_operation: str | None = None, route: str | None = None
-) -> bool:
+#: The routes a broker-minted token is for: what the embed SDK calls on behalf of a host
+#: (conversations, message history, uploads, feedback) and its socket. Route templates, as
+#: matched; a minted token is refused anywhere else.
+SOCKET_ROUTE = "socket.io"
+BROKER_MINTED_ROUTES = frozenset(
+    {
+        "/api/v1/conversations/",
+        "/api/v1/conversations/{conversation_id}",
+        "/api/v1/conversations/{conversation_id}/feedback",
+        "/api/v1/conversations/{conversation_id}/messages/{message_id}/feedback",
+        "/api/v1/messages/{conversation_id}",
+        "/api/v1/files/upload",
+        SOCKET_ROUTE,
+    }
+)
+
+
+async def console_audience_accepted(claims: dict, *, route: str | None = None) -> bool:
     """Whether a validated token is meant for this backend:
 
-    - it names the console's client id in ``aud``;
-    - on an allowed route exposed as an MCP tool (``mcp_operation``, its operation id), it is
-      a configured ``(azp, aud)`` extra pair (a trusted gateway's own tokens for its users);
-    - console-backend minted it (``azp`` = the console) for a registered broker client.
-
-    Acceptances through the last two are logged (once per window) so they can be narrowed.
+    - it names the console's client id in ``aud``; or
+    - console-backend minted it (``azp`` = the console) for a registered, enabled broker
+      client, and ``route`` is one of the embed routes such a token is for
+      (``BROKER_MINTED_ROUTES``). Those acceptances are logged (once per window).
     """
     audiences = _audiences(claims)
     if config.oidc.client_id and config.oidc.client_id in audiences:
         return True
-    azp = claims.get("azp")
-    if isinstance(azp, str) and config.oidc.extra_audience_allows(mcp_operation):
-        if any((azp, aud) in config.oidc.extra_audience_pairs() for aud in audiences):
-            _log_once("accepted via an extra audience", claims, route, logging.INFO, mcp_operation)
-            return True
-    if azp == config.oidc.client_id and _registered_minted_audience is not None:
+    if (
+        claims.get("azp") == config.oidc.client_id
+        and route in BROKER_MINTED_ROUTES
+        and _registered_minted_audience is not None
+    ):
         # The host ids a console-minted token can name (never the console's own id).
         from ..services.embed_binding_service import candidate_client_ids  # noqa: PLC0415 - avoids an import cycle
 
@@ -171,27 +175,11 @@ async def console_audience_accepted(
     return False
 
 
-def matches_extra_pair(claims: dict) -> bool:
-    """Whether a token is a configured extra pair's (a trusted gateway's own token),
-    whatever operation it is used for."""
-    azp = claims.get("azp")
-    return isinstance(azp, str) and any((azp, aud) in config.oidc.extra_audience_pairs() for aud in _audiences(claims))
+def report_foreign_audience(claims: dict, route: str | None) -> None:
+    _log_once("for another audience accepted (report mode)", claims, route, logging.WARNING)
 
 
-def report_foreign_audience(claims: dict, route: str | None, operation: str | None = None) -> None:
-    # An extra pair's token outside its allowed operations says so: the operation is missing
-    # from OIDC_BEARER_EXTRA_AUDIENCE_OPERATIONS, not the audience.
-    kind = (
-        "of an extra pair outside its allowed operations accepted (report mode)"
-        if matches_extra_pair(claims)
-        else "for another audience accepted (report mode)"
-    )
-    _log_once(kind, claims, route, logging.WARNING, operation)
-
-
-async def validate_console_bearer(
-    token: str, *, route: str | None = None, mcp_operation: str | None = None
-) -> dict:
+async def validate_console_bearer(token: str, *, route: str | None = None) -> dict:
     """Validate a Bearer token presented to this backend and return its claims.
 
     Beyond issuer, signature and lifetime, the token must be an access token (not an ID
@@ -207,10 +195,10 @@ async def validate_console_bearer(
     payload = await get_jwt_validator(issuer=config.oidc.issuer).validate(token)
     if not is_access_token(payload):
         raise InvalidTokenTypeError(f"Not an access token (typ {payload.get('typ')!r})")
-    if await console_audience_accepted(payload, mcp_operation=mcp_operation, route=route):
+    if await console_audience_accepted(payload, route=route):
         return payload
     if bearer_audience_mode() == "report":
-        report_foreign_audience(payload, route, mcp_operation)
+        report_foreign_audience(payload, route)
         return payload
     client = payload.get("azp") or payload.get("client_id")
     raise InvalidAudienceError(f"Token audience {_audiences(payload)} is not accepted here (client {client})")

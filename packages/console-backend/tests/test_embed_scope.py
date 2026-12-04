@@ -103,9 +103,11 @@ def _token_path_mocks(
 async def test_token_path_binds_azp_and_activates_user():
     import app as app_module
 
+    from console_backend.config import config
+
     bind = AsyncMock(return_value=20)
     validator, factory, db, user, sio = _token_path_mocks(
-        azp="nannos-embedded", bind_result=bind
+        azp="nannos-embedded", aud=[config.oidc.client_id], bind_result=bind  # a host client's token names the console
     )
     with (
         patch(
@@ -146,6 +148,8 @@ async def test_token_path_binds_a_broker_minted_token_by_its_audience():
         ),
         patch("app.get_async_session_factory", return_value=factory),
         patch("app.sio", sio),
+        # The broker client the token was minted for is registered (the socket is an embed route).
+        patch("console_backend.utils.jwt_validators._registered_minted_audience", AsyncMock(return_value=True)),
     ):
         result = await app_module._resolve_socket_user_via_token("a.jwt")
 
@@ -213,9 +217,11 @@ async def test_token_path_unbound_azp_connects_unbound():
 async def test_token_path_binding_failure_does_not_reject_the_login():
     import app as app_module
 
+    from console_backend.config import config
+
     bind = AsyncMock(side_effect=RuntimeError("db hiccup"))
     validator, factory, _, _, sio = _token_path_mocks(
-        azp="nannos-embedded", bind_result=bind
+        azp="nannos-embedded", aud=[config.oidc.client_id], bind_result=bind
     )
     with (
         patch(
@@ -298,6 +304,26 @@ async def test_token_path_refuses_an_id_token():
     ):
         assert await app_module._resolve_socket_user_via_token("a.jwt") is None
     sio.app_instance.state.user_service.upsert_user.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_token_path_a_binding_no_longer_admits_a_token_for_another_audience():
+    """A host client's token that does not name the console is refused even when its client
+    has an embed binding: the socket follows exactly the REST rule."""
+    import app as app_module
+
+    bind = AsyncMock(return_value=20)
+    validator, factory, _, _, sio = _token_path_mocks(
+        azp="nannos-embedded", aud=["some-host"], bind_result=bind, existing_user=False
+    )
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", return_value=validator),
+        patch("app.get_async_session_factory", return_value=factory),
+        patch("app.sio", sio),
+    ):
+        assert await app_module._resolve_socket_user_via_token("a.jwt") is None
+    sio.app_instance.state.user_service.upsert_user.assert_not_awaited()
+    bind.assert_not_awaited()
 
 
 def _conv(conversation_id: str, metadata: dict) -> SimpleNamespace:

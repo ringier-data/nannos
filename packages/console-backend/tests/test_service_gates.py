@@ -94,18 +94,6 @@ async def test_a_users_token_the_voice_agent_exchanged_is_not_the_voice_agent(se
     assert exc.value.status_code == 403
 
 
-@pytest.mark.asyncio
-async def test_an_exchanged_gateway_token_is_refused_by_validation_before_any_gate(monkeypatch):
-    """azp=orchestrator, aud=gatana: not the console's audience and not the gateway's own token."""
-    monkeypatch.setattr(config.oidc, "bearer_extra_audiences", ["gatana"])
-    validator = MagicMock(validate=AsyncMock(return_value=_exchanged("orchestrator", "gatana")))
-    with (
-        patch("console_backend.utils.jwt_validators.get_jwt_validator", MagicMock(return_value=validator)),
-        pytest.raises(JWTValidationError),
-    ):
-        await validate_console_bearer("t", route="/api/mcp/tools/risk-scores", mcp_operation="console_list_sub_agents")
-
-
 def _admin() -> User:
     now = datetime.now(timezone.utc)
     return User(
@@ -143,15 +131,29 @@ async def test_an_empty_client_id_accepts_no_empty_audience(monkeypatch):
         await validate_console_bearer("t")
 
 
-def test_the_route_template_and_mcp_tag_come_from_the_matched_route():
+
+
+
+def test_the_route_template_comes_from_the_matched_route():
     request = MagicMock()
-    request.scope = {
-        "route": SimpleNamespace(
-            path="/api/v1/sub-agents/{sub_agent_id}", tags=["sub-agents", "MCP"], operation_id="console_update_sub_agent"
-        )
-    }
-    assert dependencies.bearer_route(request) == ("/api/v1/sub-agents/{sub_agent_id}", "console_update_sub_agent")
-    request.scope = {"route": SimpleNamespace(path="/api/v1/x", tags=["x"], operation_id="x")}
-    assert dependencies.bearer_route(request) == ("/api/v1/x", None)
+    request.scope = {"route": SimpleNamespace(path="/api/v1/sub-agents/{sub_agent_id}")}
+    assert dependencies.bearer_route(request) == "/api/v1/sub-agents/{sub_agent_id}"
     request.scope = {}
-    assert dependencies.bearer_route(request) == (None, None)
+    assert dependencies.bearer_route(request) is None
+
+
+@pytest.mark.asyncio
+async def test_a_signing_key_outage_is_401_not_500(pg_session):
+    from ringier_a2a_sdk.auth.jwt_validator import SigningKeysUnavailableError
+
+    request = MagicMock()
+    request.state = SimpleNamespace(user=None)
+    request.headers = {"Authorization": "Bearer t"}
+    request.scope = {}
+    validator = MagicMock(validate=AsyncMock(side_effect=SigningKeysUnavailableError("unavailable")))
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", MagicMock(return_value=validator)),
+        pytest.raises(HTTPException) as exc,
+    ):
+        await dependencies.require_auth_or_bearer_token(request, pg_session)
+    assert exc.value.status_code == 401 and exc.value.detail == "Invalid token"

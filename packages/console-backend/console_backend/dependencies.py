@@ -43,17 +43,12 @@ def get_user_service(request: Request) -> UserService:
     return request.app.state.user_service
 
 
-def bearer_route(request: Request) -> tuple[str | None, str | None]:
-    """The matched route's template (never the raw path, which carries ids) and, when the
-    route is exposed as an MCP tool (tagged ``MCP``; tool calls re-enter at the API path), its
-    operation id."""
+def bearer_route(request: Request) -> str | None:
+    """The matched route's template (never the raw path, which carries ids)."""
     scope = getattr(request, "scope", None)
     route = scope.get("route") if isinstance(scope, dict) else None
     path = getattr(route, "path", None)
-    tags = getattr(route, "tags", None)
-    operation = getattr(route, "operation_id", None) or getattr(route, "name", None)
-    mcp = isinstance(tags, (list, tuple, set)) and "MCP" in tags and isinstance(operation, str)
-    return (path if isinstance(path, str) else None), (operation if mcp else None)
+    return path if isinstance(path, str) else None
 
 
 def _admin_mode_allowed(request: Request) -> bool:
@@ -119,8 +114,7 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
         try:
             # The token must be meant for this backend (its audience): callers exchange the
             # user's token for the console's client id before calling.
-            route, mcp_operation = bearer_route(request)
-            payload = await validate_console_bearer(token, route=route, mcp_operation=mcp_operation)
+            payload = await validate_console_bearer(token, route=bearer_route(request))
             request.state.bearer_azp = payload.get("azp") or payload.get("client_id") or ""
             sub = payload.get("sub")
 
@@ -255,8 +249,7 @@ async def get_token_claims_from_request(request: Request) -> dict | None:
         return None
     token = auth_header.split(" ", 1)[1]
     try:
-        route, mcp_operation = bearer_route(request)
-        return await validate_console_bearer(token, route=route, mcp_operation=mcp_operation)
+        return await validate_console_bearer(token, route=bearer_route(request))
     except JWTValidationError:
         return None
 

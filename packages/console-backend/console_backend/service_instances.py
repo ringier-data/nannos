@@ -394,23 +394,12 @@ async def initialize_services(app: "FastAPI") -> None:
     set_minted_audience_check(_is_registered_broker_client)
     _audience_log = logger.warning if bearer_audience_mode() == "report" else logger.info
     _audience_log(
-        "Bearer audience: mode=%s%s; own audience %r; extra (azp, aud) pairs %s for MCP operations %s; "
-        "broker-minted tokens for registered clients",
+        "Bearer audience: mode=%s%s; own audience %r; broker-minted tokens for registered clients "
+        "on the embed routes only",
         bearer_audience_mode().upper(),
         " (tokens for other audiences are ACCEPTED and only logged)" if bearer_audience_mode() == "report" else "",
         config.oidc.client_id,
-        sorted(config.oidc.extra_audience_pairs()),
-        sorted(config.oidc.bearer_extra_audience_operations),
     )
-
-    mcp_operations = {
-        getattr(r, "operation_id", None) or getattr(r, "name", None)
-        for r in app.routes
-        if "MCP" in (getattr(r, "tags", None) or [])
-    }
-    unknown = sorted(set(config.oidc.bearer_extra_audience_operations) - mcp_operations - {"*"})
-    if unknown:
-        logger.warning("OIDC_BEARER_EXTRA_AUDIENCE_OPERATIONS names no MCP operation for %s; ignored", unknown)
 
     app.state.scheduler_engine = SchedulerEngine(
         repo=app.state.scheduled_job_repository,
