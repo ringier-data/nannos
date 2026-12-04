@@ -60,6 +60,7 @@ from ..services.connection_service import (
     ConnectionRefusal,
     ConnectionService,
     ConnectOutcome,
+    UNKNOWN_SERVER,
     NeedCredentialsRefusal,
 )
 
@@ -271,6 +272,13 @@ async def disconnect(
     "/{server}/access-token",
     response_model=AccessTokenResponse,
     responses={
+        404: {
+            "description": (
+                "No enabled connection server by that name: Nannos does not hold this server's logins. "
+                'The body\'s `code` is `"unknown_server"`; callers then call the server without an '
+                "upstream credential."
+            )
+        },
         409: {"model": NeedCredentials, "description": "The user must connect (again); the body says why and where."},
         502: {"description": "The authorization server failed for a reason unrelated to the grant; try again."},
     },
@@ -293,5 +301,11 @@ async def access_token(
             status_code=status.HTTP_409_CONFLICT, content=e.body.model_dump(mode="json"), headers=_NO_STORE
         )
     except ConnectionRefusal as e:
+        if e.code == UNKNOWN_SERVER:
+            # Machine-readable: a caller reads it as "not Nannos-held" and calls on without
+            # an upstream credential (a server without per-user logins).
+            return JSONResponse(
+                status_code=e.status_code, content={"detail": e.detail, "code": e.code}, headers=_NO_STORE
+            )
         raise _refused(e) from e
     return JSONResponse(content=result.model_dump(mode="json"), headers=_NO_STORE)

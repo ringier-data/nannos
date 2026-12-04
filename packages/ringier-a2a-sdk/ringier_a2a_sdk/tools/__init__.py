@@ -28,7 +28,7 @@ from .gateway import (
     parse_litellm_server_names,
     parse_tool_gateways,
 )
-from .nannos_connections import NannosConnectionsProvider, UpstreamCredentialsError
+from .nannos_connections import NannosConnectionsProvider, NotNannosHeld, UpstreamCredentialsError
 from .tool_ref import (
     CONSOLE_SERVER,
     CONSOLE_TOOL_PREFIXES,
@@ -68,6 +68,7 @@ __all__ = [
     "TokenSource",
     "ToolGateway",
     "ToolRef",
+    "NotNannosHeld",
     "UpstreamCredentialsError",
     "UpstreamHeaders",
     "build_gateways",

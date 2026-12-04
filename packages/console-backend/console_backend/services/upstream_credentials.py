@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import config
 from ..models.connection import AccessTokenRequest
 from ..models.user import User, UserStatus
-from .connection_service import ConnectionRefusal, ConnectionService, NeedCredentialsRefusal
+from .connection_service import UNKNOWN_SERVER, ConnectionRefusal, ConnectionService, NeedCredentialsRefusal
 from .tool_gateways import ServerOwners, ToolRoutingError
 from .tool_gateways import owners as default_owners
 from .tool_gateways import registry as default_registry
@@ -99,13 +99,13 @@ class InProcessConnectionsProvider:
                 logger.info("Connection of user %s to %s needs the user (%s)", user.id, server, e.body.reason.value)
                 raise NeedCredentialsError(e.body) from None
             except ConnectionRefusal as e:
+                if e.code == UNKNOWN_SERVER:
+                    # No connection server by that name: Nannos does not hold this server's
+                    # logins (no per-user login, or a shared key the gateway adds), so it is
+                    # called without an upstream credential. Holder-as-data: an admin adding
+                    # a server needs no restart.
+                    return {}
                 logger.warning("No token for user %s on %s (%s)", user.id, server, e.status_code)
-                if e.code == "unknown_server":
-                    # The gateway routes the name here, but no server by that name has
-                    # Nannos-held logins (unknown, or disabled): the tool is not available.
-                    raise UpstreamCredentialsError(
-                        f"'{server}' is not available here: no server by that name is set up for Nannos-held logins"
-                    ) from None
                 raise UpstreamCredentialsError(f"No {server} token could be had ({e.status_code})") from None
         return gateway.upstream_credential_headers(server, served.access_token)
 

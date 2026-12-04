@@ -1,7 +1,9 @@
 """The ``nannos`` upstream-credentials provider (ADR-0018 Contract 4, point 4).
 
 For a server whose ``TOOL_GATEWAYS`` entry says ``connections_holder: nannos``,
-console-backend keeps the user's upstream login. Every call to such a server asks
+console-backend may keep the user's upstream login: it does exactly when an enabled
+connection server is registered there by that name. The answer is data, not
+configuration, so a server an admin adds at runtime is handled without a restart. Every call to such a server asks
 console-backend for a short-lived upstream ACCESS token and hands it to the gateway in
 the header that gateway forwards (LiteLLM: ``x-mcp-<name>-authorization``; a direct
 server: ``Authorization``) — :meth:`ToolGateway.upstream_credential_headers`.
@@ -20,6 +22,10 @@ Answers:
 * ``200`` — the token, cached per ``(user, server)`` until shortly before it expires.
   Every hand-out is an audit row in console-backend; the cache keeps that to one per
   token rather than one per call.
+* ``404`` with ``code: unknown_server`` — no connection server by that name: Nannos does
+  not hold this server's logins, so the call goes on without an upstream credential (a
+  server with no per-user login, or a shared key the gateway adds). Remembered per server
+  for :data:`NOT_HELD_TTL_S`, so such a server costs one lookup a minute, not one a call.
 * ``409`` — the body is a :class:`NeedCredentials`; raised as
   :class:`NeedCredentialsError`, which the auth middleware turns into the sign-in card or
   a parked run (ADR-0009) exactly as a gateway's refusal.
@@ -67,10 +73,19 @@ logger = logging.getLogger(__name__)
 DEFAULT_REFRESH_MARGIN_S = 60.0
 #: Upper bound on cached (user, server) tokens per process.
 DEFAULT_CACHE_SIZE = 4096
+#: How long a server console-backend does not hold logins for is remembered as such. An
+#: admin who registers a connection server for it is followed within this time.
+NOT_HELD_TTL_S = 60.0
+#: The access-token route's refusal code for a server with no enabled connection server.
+UNKNOWN_SERVER = "unknown_server"
 
 
 class UpstreamCredentialsError(RuntimeError):
     """console-backend could not hand out a token for a reason other than the user's login."""
+
+
+class NotNannosHeld(UpstreamCredentialsError):
+    """console-backend holds no logins for this server: it is called without an upstream credential."""
 
 
 @dataclass
@@ -110,6 +125,7 @@ class NannosConnectionsProvider:
         self._cache_size = cache_size
         self._cache: OrderedDict[tuple[str, str], _Cached] = OrderedDict()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._not_held_until: dict[str, float] = {}
 
     # ------------------------------------------------------------------ Contract 4
 
@@ -132,9 +148,16 @@ class NannosConnectionsProvider:
             gateway = await _litellm_owner(registry, server, user_ctx)
         if gateway is None or gateway.connections_holder_for(server) != HOLDER_NANNOS:
             return {}
+        if self._not_held_until.get(server, 0.0) > time.monotonic():
+            return {}
         if force_refresh:
             self.invalidate(server, user_ctx)
-        token = await self.access_token(server, user_ctx, force_refresh=force_refresh)
+        try:
+            token = await self.access_token(server, user_ctx, force_refresh=force_refresh)
+        except NotNannosHeld:
+            self._not_held_until[server] = time.monotonic() + NOT_HELD_TTL_S
+            return {}
+        self._not_held_until.pop(server, None)
         return gateway.upstream_credential_headers(server, token)
 
     def holds(self, server: str) -> bool:
@@ -229,6 +252,8 @@ class NannosConnectionsProvider:
                 need = need.model_copy(update={"server": server})
             logger.info("Connection to %s needs the user (%s)", server, need.reason.value)
             raise NeedCredentialsError(need)
+        if response.status_code == 404 and _refusal_code(response) == UNKNOWN_SERVER:
+            raise NotNannosHeld(f"console-backend holds no logins for {server}")
         if response.status_code != 200:
             logger.warning("access-token for %s answered %s", server, response.status_code)
             raise UpstreamCredentialsError(
@@ -261,6 +286,16 @@ async def _litellm_owner(registry: GatewayRegistry, server: str, user_ctx: Any) 
             if any(s.slug == server for s in servers):
                 return gateway
     return None
+
+
+def _refusal_code(response: httpx.Response) -> str | None:
+    """The ``code`` of a refusal body, or ``None``. Never the body itself (not logged)."""
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    code = data.get("code") if isinstance(data, dict) else None
+    return code if isinstance(code, str) else None
 
 
 def _expiry(data: dict[str, Any]) -> float | None:

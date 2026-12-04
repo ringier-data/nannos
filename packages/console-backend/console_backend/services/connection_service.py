@@ -85,6 +85,11 @@ _FORCE_REFRESH_GRACE = timedelta(seconds=10)
 _RETURN_TO_MAX_LENGTH = 2048
 
 
+#: The refusal code for a server with no enabled connection server: Nannos does not hold
+#: its logins, so callers call it without an upstream credential.
+UNKNOWN_SERVER = "unknown_server"
+
+
 class ConnectionRefusal(Exception):
     """A request that cannot be honoured, with the HTTP status to answer with. *code* is
     the short reason a browser leg passes back to the console page."""
@@ -472,7 +477,7 @@ class ConnectionService:
     async def _server_or_404(self, db: AsyncSession, slug: str, *, enabled_only: bool = True) -> dict[str, Any]:
         row = await self._servers.get_by_slug(db, slug) if is_server_slug(slug) else None
         if row is None or (enabled_only and not row["enabled"]):
-            raise ConnectionRefusal(404, "No Nannos-held connections for this server", code="unknown_server")
+            raise ConnectionRefusal(404, "No Nannos-held connections for this server", code=UNKNOWN_SERVER)
         return row
 
     async def list_connections(self, db: AsyncSession, user: User) -> list[UserConnection]:

@@ -212,16 +212,14 @@ class TestInvoke:
 
 
     @pytest.mark.asyncio
-    async def test_a_server_with_no_nannos_held_logins_is_named_unavailable(self, pg_session, user, provider):
-        """Routed to a Nannos-held gateway, but no connection server by that name exists:
-        say the tool is not available here, not that "no token could be had"."""
-        from console_backend.services.mcp_tool_client import GatewayError
-
+    async def test_a_server_without_a_connection_server_is_called_without_a_credential(self, pg_session, user, provider):
+        """Holder-as-data: Nannos holds a server's logins exactly when a connection server
+        exists for it. With none registered, the call goes on with nothing added (a server
+        an admin added at runtime with no per-user login), instead of failing."""
         with respx.mock(assert_all_called=False) as mock:
             seen = _tool_server(mock, accepts="at-1")
-            with pytest.raises(GatewayError, match="'github' is not available here"):
-                await call_tool("", "github/search_issues", {}, user_ctx=user)
-        assert seen == []
+            call = await call_tool("", "github/search_issues", {}, user_ctx=user)
+        assert seen == [None] and call.is_error  # the tool server itself refuses: no token
 
 # ------------------------------------------------------------------ on the LiteLLM gateway (Amendment 1)
 

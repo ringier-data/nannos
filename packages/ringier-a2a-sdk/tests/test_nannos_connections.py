@@ -245,3 +245,44 @@ async def test_next_to_gatana_the_litellm_server_is_found_through_the_users_key(
     assert await provider("crm-api", _User("u-1")) == {"x-mcp-crm_api-authorization": "Bearer up-crm"}
     assert await provider("gmail", _User("u-1")) == {}
     assert len(seen) == 1
+
+
+# ------------------------------------------------------------------ holder as data
+
+
+def _unknown_server(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(404, json={"detail": "No Nannos-held connections for this server", "code": "unknown_server"})
+
+
+@pytest.mark.asyncio
+async def test_a_server_without_a_connection_server_is_called_without_a_credential():
+    """Nannos holds a server's logins exactly when console-backend has a connection server
+    for it: an ``unknown_server`` 404 means none, so the call goes on with nothing added."""
+    provider, seen = _provider(_unknown_server)
+    assert await provider("fn", _User("u-1")) == {}
+    assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_answer_is_remembered_per_server_for_a_while(monkeypatch):
+    from ringier_a2a_sdk.tools import nannos_connections as nc
+
+    now = [1000.0]
+    monkeypatch.setattr(nc.time, "monotonic", lambda: now[0])
+    answers = [_unknown_server, _ok("up-2")]
+    provider, seen = _provider(lambda request: answers[0](request))
+    assert await provider("fn", _User("u-1")) == {}
+    assert await provider("fn", _User("u-2")) == {}  # any user: the server is not held
+    assert len(seen) == 1
+    # An admin registers a connection server: followed once the minute is up.
+    answers.pop(0)
+    now[0] += nc.NOT_HELD_TTL_S + 1
+    assert await provider("fn", _User("u-1")) == {"Authorization": "Bearer up-2"}
+    assert len(seen) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_404_without_the_code_is_still_an_error():
+    provider, _ = _provider(lambda request: httpx.Response(404, json={"detail": "Not Found"}))
+    with pytest.raises(UpstreamCredentialsError):
+        await provider("fn", _User("u-1"))

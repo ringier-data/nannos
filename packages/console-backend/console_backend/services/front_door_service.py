@@ -711,7 +711,7 @@ class FrontDoorService:
         gateway, slug = tool.gateway, tool.ref.server
         if gateway.connections_holder_for(slug) != HOLDER_NANNOS:
             return {}
-        from .connection_service import ConnectionRefusal, NeedCredentialsRefusal
+        from .connection_service import UNKNOWN_SERVER, ConnectionRefusal, NeedCredentialsRefusal
 
         if self._connections is None:
             raise FrontDoorRefusal("Nannos-held connections are not enabled on this deployment.")
@@ -722,6 +722,8 @@ class FrontDoorService:
         except NeedCredentialsRefusal as e:
             raise NeedCredentialsError(e.body) from None
         except ConnectionRefusal as e:
+            if e.code == UNKNOWN_SERVER:
+                return {}  # not Nannos-held: no connection server by that name (holder-as-data)
             raise FrontDoorRefusal(f"The connection to {slug} is not available: {e.detail}") from None
         return gateway.upstream_credential_headers(slug, token.access_token)
 
