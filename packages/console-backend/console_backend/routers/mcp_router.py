@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from ringier_a2a_sdk.auth.need_credentials import ENVELOPE_KEY, NeedCredentialsError
+from ringier_a2a_sdk.auth.need_credentials import ENVELOPE_KEY, NeedCredentials, NeedCredentialsError
 from ringier_a2a_sdk.tools import (
     CONSOLE_SERVER,
     GatewayConfigError,
@@ -34,6 +34,7 @@ from ..services.mcp_tool_client import (
     call_tool,
     parse_envelope,
     prepare_call,
+    upstream_credentials,
 )
 from ..services.tool_gateways import memoized_token_source, registry
 from ..utils.user_token import exchange_for_audience, get_user_subject_token
@@ -63,10 +64,23 @@ class MCPTool(BaseModel):
     tool: str | None = Field(default=None, description="The tool's own name on its server (for display).")
 
 
+class MCPServerNeedsConnection(BaseModel):
+    """A server whose logins Nannos holds and this user has not connected (or whose
+    connection can no longer be used): its tools are listed only where its gateway lists
+    them without the user's login. Connect at ``connect_url`` to see (and use) them."""
+
+    server: str
+    reason: str
+    connect_url: str | None = None
+    message: str | None = None
+
+
 class MCPToolsResponse(BaseModel):
     """Response model for MCP tools list."""
 
     tools: list[MCPTool]
+    #: Servers the user must connect before their tools can be listed or called.
+    needs_connection: list[MCPServerNeedsConnection] = Field(default_factory=list)
 
 
 class MCPToolInvokeRequest(BaseModel):
@@ -200,7 +214,7 @@ async def grep_mcp_tools(
         f"found {len(filtered_tools)}/{len(all_tools.tools)} matches (top {top_k})"
     )
 
-    return MCPToolsResponse(tools=filtered_tools)
+    return MCPToolsResponse(tools=filtered_tools, needs_connection=all_tools.needs_connection)
 
 
 def rank_mcp_tools(tools: list[MCPTool], query: str, top_k: int) -> list[MCPTool]:
@@ -395,10 +409,56 @@ def _to_mcp_tool(raw: dict[str, Any], ref: ToolRef | None) -> MCPTool:
     )
 
 
+#: Servers left out of a listing for want of the user's connection, by server slug.
+NeedsConnection = dict[str, NeedCredentials]
+
+
+async def _listing_upstream_headers(
+    gateway: ToolGateway,
+    servers: list[str],
+    user_ctx: Any,
+    taken: dict[str, str],
+    needs: NeedsConnection | None,
+) -> dict[str, str]:
+    """The user's upstream credentials for LISTING ``servers`` (ADR-0018 Contract 4).
+
+    A gateway that asks the upstream as the user to list its tools (LiteLLM) lists a server
+    that wants a login for ``tools/list`` (GitHub's) only with the user's token for it, so a
+    listing carries the same ``x-mcp-<name>-authorization`` a call does. Unlike a call, a
+    listing never fails on a credential: a server the user has not connected is noted in
+    ``needs`` and listed without; a credentials store that cannot answer lists without too.
+    Headers the gateway set (``taken``) are never replaced. Gatana: nothing to add.
+    """
+    if user_ctx is None or not gateway.forwards_upstream_credentials or not servers:
+        return {}
+    provider = upstream_credentials()
+
+    async def one(server: str) -> dict[str, str]:
+        try:
+            return await provider(server, user_ctx)
+        except NeedCredentialsError as e:
+            if needs is not None:
+                needs[server] = e.need_credentials
+        except Exception as e:  # noqa: BLE001 - a listing degrades, it never fails on a credential
+            logger.info("Listing %s without the user's upstream credential (%s)", server, type(e).__name__)
+        return {}
+
+    blocked = {k.lower() for k in taken}
+    extra: dict[str, str] = {}
+    for headers in await asyncio.gather(*(one(server) for server in dict.fromkeys(servers))):
+        for key, value in headers.items():
+            if key.lower() not in blocked:
+                extra[key] = value
+    return extra
+
+
 async def list_gateway_raw_tools(
     gateway: ToolGateway,
     token_source: Any,
     server_slug: str | None,
+    *,
+    user_ctx: Any = None,
+    needs: NeedsConnection | None = None,
 ) -> list[tuple[dict[str, Any], ToolRef | None]]:
     """One gateway's tools for this user, as the raw ``tools/list`` entries with their identity.
 
@@ -412,18 +472,37 @@ async def list_gateway_raw_tools(
 
     The raw entry keeps what the console's own model drops (``annotations``), for the MCP
     front door, which serves these tools on to outside clients.
+
+    ``user_ctx`` (the user the listing is for) adds the user's upstream credential for the
+    servers whose logins Nannos holds (:func:`_listing_upstream_headers`); a server the user
+    must connect first is noted in ``needs`` and, listed on its own, left out rather than
+    failing the listing.
     """
     if server_slug is not None:
         endpoint = gateway.endpoint(server_slug)
         headers = {**endpoint.headers, **await gateway.auth_headers(server_slug, token_source)}
-        raw_tools = await _rpc_tools_list(endpoint.url, headers)
+        found: NeedsConnection = {}
+        headers.update(await _listing_upstream_headers(gateway, [server_slug], user_ctx, headers, found))
+        if needs is not None:
+            needs.update(found)
+        try:
+            raw_tools = await _rpc_tools_list(endpoint.url, headers)
+        except httpx.HTTPStatusError:
+            if server_slug in found:
+                # The server wants the login the user has not given it: no tools, not an error.
+                return []
+            raise
         return [(raw, gateway.tool_ref(server_slug, raw["name"])) for raw in raw_tools]
 
     if gateway.has_aggregate_endpoint:
         endpoint = gateway.endpoint(None)
         headers = {**endpoint.headers, **await gateway.auth_headers(None, token_source)}
-        raw_tools = await _rpc_tools_list(endpoint.url, headers)
         slugs: list[str] | None = None
+        if user_ctx is not None and gateway.forwards_upstream_credentials:
+            # Every server of the user's on the one request carries its own credential header.
+            slugs = [s.slug for s in await gateway.list_servers(token_source)]
+            headers.update(await _listing_upstream_headers(gateway, slugs, user_ctx, headers, needs))
+        raw_tools = await _rpc_tools_list(endpoint.url, headers)
         tools: list[tuple[dict[str, Any], ToolRef | None]] = []
         for raw in raw_tools:
             named = raw.get("server") or raw.get("serverName")
@@ -441,7 +520,12 @@ async def list_gateway_raw_tools(
         return tools
 
     servers = await gateway.list_servers(token_source)
-    listings = await asyncio.gather(*(list_gateway_raw_tools(gateway, token_source, s.slug) for s in servers))
+    listings = await asyncio.gather(
+        *(
+            list_gateway_raw_tools(gateway, token_source, s.slug, user_ctx=user_ctx, needs=needs)
+            for s in servers
+        )
+    )
     return [tool for listing in listings for tool in listing]
 
 
@@ -449,9 +533,25 @@ async def _list_gateway_tools(
     gateway: ToolGateway,
     token_source: Any,
     server_slug: str | None,
+    *,
+    user_ctx: Any = None,
+    needs: NeedsConnection | None = None,
 ) -> list[MCPTool]:
     """One gateway's tools for this user, each under its stored key (see ``list_gateway_raw_tools``)."""
-    return [_to_mcp_tool(raw, ref) for raw, ref in await list_gateway_raw_tools(gateway, token_source, server_slug)]
+    listed = await list_gateway_raw_tools(gateway, token_source, server_slug, user_ctx=user_ctx, needs=needs)
+    return [_to_mcp_tool(raw, ref) for raw, ref in listed]
+
+
+def _needs_connection(needs: NeedsConnection) -> list[MCPServerNeedsConnection]:
+    return [
+        MCPServerNeedsConnection(
+            server=server,
+            reason=str(need.reason),
+            connect_url=need.connect_url,
+            message=need.user_message(),
+        )
+        for server, need in sorted(needs.items())
+    ]
 
 
 async def _list_mcp_tools(
@@ -477,6 +577,7 @@ async def _list_mcp_tools(
     token_source = memoized_token_source(_exchange_or_401(subject_token))
 
     gateways = registry()
+    needs: NeedsConnection = {}
     if server_slug:
         gateway = gateways.gateway_for(server_slug)
         if gateway is None:
@@ -485,10 +586,12 @@ async def _list_mcp_tools(
         if gateway is None:
             raise HTTPException(status_code=404, detail=f"No tool gateway serves the server '{server_slug}'")
         logger.info(f"Fetching tools for server '{server_slug}' from the {gateway.name} gateway")
-        tools = await _list_gateway_tools(gateway, token_source, server_slug)
+        tools = await _list_gateway_tools(gateway, token_source, server_slug, user_ctx=user, needs=needs)
     else:
         logger.info("Fetching all tools from %d tool gateway(s)", len(gateways.gateways))
-        listings = await asyncio.gather(*(_list_gateway_tools(g, token_source, None) for g in gateways))
+        listings = await asyncio.gather(
+            *(_list_gateway_tools(g, token_source, None, user_ctx=user, needs=needs) for g in gateways)
+        )
         _refuse_duplicate_servers(list(zip((g.name for g in gateways), listings)))
         tools = [tool for listing in listings for tool in listing]
 
@@ -502,7 +605,7 @@ async def _list_mcp_tools(
             tools.extend(console_tools)
             logger.info(f"Added {len(console_tools)} console backend MCP tools")
 
-    return MCPToolsResponse(tools=tools)
+    return MCPToolsResponse(tools=tools, needs_connection=_needs_connection(needs))
 
 
 def _refuse_duplicate_servers(listings: list[tuple[str, list[MCPTool]]]) -> None:

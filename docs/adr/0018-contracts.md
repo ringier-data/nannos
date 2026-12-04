@@ -135,8 +135,14 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
 - **Listings carry it too.** A gateway may need the user's upstream credential to list a
   server's tools (LiteLLM asks the upstream as the user), so orchestrator discovery,
   sub-agent discovery and agent-runner's catalogue add the same upstream headers to a
-  `tools/list` (`agent_common.core.tool_gateways.listing_upstream_headers`). A listing never
-  fails on them: a `NeedCredentialsError` or an unreachable console-backend lists without.
+  `tools/list` (`agent_common.core.tool_gateways.listing_upstream_headers`), and so do
+  console-backend's own listings (`GET /api/v1/mcp/tools`, its search, the scheduler's
+  catalogue and the MCP front door, through `list_gateway_raw_tools` and the in-process
+  provider). On the aggregate endpoint each of the user's servers adds its own header. A
+  listing never fails on them: a `NeedCredentialsError` or an unreachable console-backend
+  lists without. The console listing names such a server in `needs_connection` (with its
+  connect link), and a server listed on its own endpoint that refuses for want of the login
+  contributes no tools instead of failing the listing.
 - **The `nannos` provider.** `ringier_a2a_sdk.tools.nannos_connections.NannosConnectionsProvider`
   calls the access-token route with `user_ctx.get(<console-backend audience>)`. With several
   dynamically listed gateways (Gatana next to LiteLLM) it asks the LiteLLM gateway, from the

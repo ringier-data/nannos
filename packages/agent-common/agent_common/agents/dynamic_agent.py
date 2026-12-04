@@ -1028,10 +1028,14 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             headers = dict(gateway.endpoint(server).headers)
             if token_source is not None:
                 headers.update(await gateway.auth_headers(server, token_source))
-            if server is not None and self.token_provider is not None:
-                # The user's upstream credential too, where the gateway needs it to list.
+            if self.token_provider is not None:
+                # The user's upstream credential too, where the gateway needs it to list; on
+                # the aggregate endpoint, one header per server of the user's (LiteLLM).
+                servers = [server] if server is not None else []
+                if server is None and token_source is not None and gateway.forwards_upstream_credentials:
+                    servers = [s.slug for s in await gateway.list_servers(token_source)]
                 headers.update(
-                    await listing_upstream_headers([server], self.upstream_headers, self.token_provider, taken=headers)
+                    await listing_upstream_headers(servers, self.upstream_headers, self.token_provider, taken=headers)
                 )
             return headers or None
 

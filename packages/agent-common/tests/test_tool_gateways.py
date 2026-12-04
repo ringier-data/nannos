@@ -233,6 +233,40 @@ class TestSubAgentDiscovery:
         assert tool.name == "github_get_me"
 
     @pytest.mark.asyncio
+    async def test_the_litellm_aggregate_listing_carries_each_servers_upstream_credential(self):
+        """Unmigrated names list on LiteLLM's aggregate endpoint: an upstream that wants a login
+        to list (GitHub) is listed only with the user's token for it, so each of the user's
+        servers adds its credential header, as a call would."""
+        from ringier_a2a_sdk.tools import LiteLLMGateway, LiteLLMUserAccess
+
+        from agent_common.core.token_provider import UserTokenProvider
+
+        async def exchange(*, subject_token, target_client_id, requested_scopes):
+            return f"tok-{target_client_id}"
+
+        async def key_source(token_for):
+            return LiteLLMUserAccess(api_key="sk-user", servers=("github", "hello"))
+
+        async def upstream(server: str, user_ctx: Any) -> dict[str, str]:
+            return {f"x-mcp-{server}-authorization": "Bearer up"} if server == "github" else {}
+
+        runnable = self._runnable(
+            ["github_get_me"],
+            gateways=GatewayRegistry([LiteLLMGateway(url="http://proxy", key_source=key_source)]),
+            provider=UserTokenProvider("user-token", exchange),
+            upstream=upstream,
+        )
+        listed: list[dict[str, str]] = []
+
+        async def fake_fetch(*, server_slug, url, headers, http_client, session_factory, **kw):
+            listed.append(headers)
+            return _catalogue("litellm", ["github-get_me"])
+
+        with patch("agent_common.agents.dynamic_agent.fetch_catalogue", side_effect=fake_fetch):
+            await runnable._discover_mcp_tools()
+        assert listed == [{"x-litellm-api-key": "Bearer sk-user", "x-mcp-github-authorization": "Bearer up"}]
+
+    @pytest.mark.asyncio
     async def test_pre_resolved_tools_are_matched_by_key(self):
         held = _tool("github_get_me", "github/get_me", "github")
         runnable = self._runnable(["github/get_me"], gateways=GatewayRegistry([GatanaGateway(url="https://gw/mcp")]))

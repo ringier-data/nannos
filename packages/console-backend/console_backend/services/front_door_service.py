@@ -276,8 +276,8 @@ def need_credentials_message(need: NeedCredentials) -> str:
 #: Pooled client for forwarded calls; per-call timeouts vary.
 _http = LazyClient(lambda: httpx.AsyncClient())
 
-#: ``list_gateway_raw_tools(gateway, token_source, server)`` (routers/mcp_router.py).
-RawLister = Callable[[ToolGateway, Callable[[str], Awaitable[str]], str | None], Awaitable[list[tuple[dict, Any]]]]
+#: ``list_gateway_raw_tools(gateway, token_source, server, user_ctx=user)`` (routers/mcp_router.py).
+RawLister = Callable[..., Awaitable[list[tuple[dict, Any]]]]
 
 
 class FrontDoorService:
@@ -526,7 +526,10 @@ class FrontDoorService:
     async def _list_uncached(self, db: AsyncSession, user: User, client: ResolvedClient) -> list[ListedTool]:
         source = self._token_source(db, user)
         gateways = list(self._registry())
-        results = await asyncio.gather(*(self._raw_lister(g, source, None) for g in gateways), return_exceptions=True)
+        # With the user, so a server whose logins Nannos holds is listed with their login.
+        results = await asyncio.gather(
+            *(self._raw_lister(g, source, None, user_ctx=user) for g in gateways), return_exceptions=True
+        )
         candidates: list[tuple[ToolGateway, dict[str, Any], ToolRef]] = []
         for gateway, result in zip(gateways, results):
             if isinstance(result, FrontDoorRefusal):

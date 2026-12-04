@@ -79,6 +79,9 @@ export function MCPToolToggleList({ value = [], onChange, disabled = false }: MC
   });
 
   const allTools = ((mcpToolsData as McpToolsResponse)?.tools ?? []) as McpTool[];
+  // Servers whose logins Nannos holds and this user has not connected: their tools show
+  // once the user connects (a server that wants the login even to list shows none before).
+  const needsConnection = (mcpToolsData as McpToolsResponse)?.needs_connection ?? [];
   const enabledSet = useMemo(() => new Set(value), [value]);
 
   // An entry stored under the gateway's old name (one the backend migration could not
@@ -227,6 +230,28 @@ export function MCPToolToggleList({ value = [], onChange, disabled = false }: MC
           className="pl-10"
         />
       </div>
+
+      {needsConnection.length > 0 && (
+        <Alert variant="default" data-testid="mcp-needs-connection">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle>Connect to see their tools</AlertTitle>
+          <AlertDescription>
+            <ul className="space-y-1">
+              {needsConnection.map((need) => (
+                <li key={need.server}>
+                  <span className="font-medium">{need.server}</span>
+                  {need.message ? ` — ${need.message}` : null}{' '}
+                  {need.connect_url && (
+                    <a href={need.connect_url} className="underline">
+                      Connect
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Tools table */}
       {isLoading ? (

@@ -253,6 +253,122 @@ class TestInvoke:
             call = await call_tool("console-token", "github/search_issues", {}, user_ctx=user)
         assert seen == [None] and call.is_error  # the tool server itself refuses: no token
 
+# ------------------------------------------------------------------ listing (tools/list)
+
+
+def _listing_server(mock: respx.MockRouter, accepts: str, *, per_server_refuses: bool = False):
+    """LiteLLM's ``tools/list``: ``github`` (an upstream that wants a login to list, like
+    GitHub's) is listed only with the user's token in its credential header. Without it the
+    aggregate endpoint leaves the server out (LiteLLM logs the upstream 401), and the
+    server's own endpoint answers 401 when ``per_server_refuses``."""
+    seen: list[tuple[str, str | None]] = []
+
+    def answer(request):
+        headers = {k.lower(): v for k, v in request.headers.items()}
+        assert headers["x-litellm-api-key"] == "Bearer sk-watch"
+        assert "authorization" not in headers
+        token = headers.get(CREDENTIAL)
+        seen.append((request.url.path, token))
+        body = json.loads(request.content)
+        assert body["method"] == "tools/list"
+        if token != f"Bearer {accepts}" and per_server_refuses:
+            return respx.MockResponse(401, json={"error": "upstream refused"})
+        tools = [{"name": "github-search_issues", "inputSchema": {"type": "object"}}] if token == f"Bearer {accepts}" else []
+        return respx.MockResponse(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"tools": tools}})
+
+    mock.post(url__startswith=f"{PROXY}/mcp").mock(side_effect=answer)
+    return seen
+
+
+async def _console_source(audience: str) -> str:
+    return "console-token"
+
+
+class TestListing:
+    """A listing carries the user's Nannos-held credential exactly like a call: an upstream
+    that wants a login to list (GitHub) is listed only with it."""
+
+    @staticmethod
+    def _gateway():
+        from console_backend.services.tool_gateways import registry
+
+        return registry().get("litellm")
+
+    @pytest.mark.asyncio
+    async def test_the_aggregate_listing_carries_the_users_connection(self, service, pg_session, github, user, provider):
+        from console_backend.routers.mcp_router import list_gateway_raw_tools
+
+        await _connect(service, pg_session, user)
+        needs: dict = {}
+        with respx.mock(assert_all_called=False) as mock:
+            seen = _listing_server(mock, accepts="at-1")
+            listed = await list_gateway_raw_tools(self._gateway(), _console_source, None, user_ctx=user, needs=needs)
+        assert seen == [("/mcp/", "Bearer at-1")]
+        assert [ref.key for _, ref in listed] == ["github/search_issues"]
+        assert needs == {}
+
+    @pytest.mark.asyncio
+    async def test_a_server_the_user_has_not_connected_is_reported_not_failed(self, github, user, provider):
+        from console_backend.routers.mcp_router import _needs_connection, list_gateway_raw_tools
+
+        needs: dict = {}
+        with respx.mock(assert_all_called=False) as mock:
+            seen = _listing_server(mock, accepts="at-1")
+            listed = await list_gateway_raw_tools(self._gateway(), _console_source, None, user_ctx=user, needs=needs)
+        assert seen == [("/mcp/", None)] and listed == []
+        [note] = _needs_connection(needs)
+        assert note.server == "github" and note.reason == "not_connected"
+        assert note.connect_url == f"{CONSOLE}/api/v1/connections/github/authorize"
+
+    @pytest.mark.asyncio
+    async def test_one_servers_listing_carries_the_connection(self, service, pg_session, github, user, provider):
+        from console_backend.routers.mcp_router import list_gateway_raw_tools
+
+        await _connect(service, pg_session, user)
+        with respx.mock(assert_all_called=False) as mock:
+            seen = _listing_server(mock, accepts="at-1", per_server_refuses=True)
+            listed = await list_gateway_raw_tools(self._gateway(), _console_source, "github", user_ctx=user)
+        assert seen == [("/mcp/github", "Bearer at-1")]
+        assert [ref.key for _, ref in listed] == ["github/search_issues"]
+
+    @pytest.mark.asyncio
+    async def test_one_unconnected_servers_refusal_is_no_tools_not_an_error(self, github, user, provider):
+        from console_backend.routers.mcp_router import list_gateway_raw_tools
+
+        needs: dict = {}
+        with respx.mock(assert_all_called=False) as mock:
+            _listing_server(mock, accepts="at-1", per_server_refuses=True)
+            listed = await list_gateway_raw_tools(
+                self._gateway(), _console_source, "github", user_ctx=user, needs=needs
+            )
+        assert listed == [] and set(needs) == {"github"}
+
+    @pytest.mark.asyncio
+    async def test_a_connected_servers_refusal_still_fails_the_listing(self, service, pg_session, github, user, provider):
+        """Only a server the user must connect first is excused: any other refusal is the
+        gateway's and fails the listing as before."""
+        import httpx
+
+        from console_backend.routers.mcp_router import list_gateway_raw_tools
+
+        await _connect(service, pg_session, user)
+        with respx.mock(assert_all_called=False) as mock:
+            _listing_server(mock, accepts="another-token", per_server_refuses=True)
+            with pytest.raises(httpx.HTTPStatusError):
+                await list_gateway_raw_tools(self._gateway(), _console_source, "github", user_ctx=user)
+
+    @pytest.mark.asyncio
+    async def test_without_a_user_nothing_is_added(self, service, pg_session, github, user, provider):
+        """A listing made as nobody (no ``user_ctx``) is the old listing."""
+        from console_backend.routers.mcp_router import list_gateway_raw_tools
+
+        await _connect(service, pg_session, user)
+        with respx.mock(assert_all_called=False) as mock:
+            seen = _listing_server(mock, accepts="at-1")
+            await list_gateway_raw_tools(self._gateway(), _console_source, None)
+        assert seen == [("/mcp/", None)]
+
+
 # ------------------------------------------------------------------ on the LiteLLM gateway (Amendment 1)
 
 class TestOnLiteLLM:
