@@ -43,6 +43,26 @@ def get_user_service(request: Request) -> UserService:
     return request.app.state.user_service
 
 
+def bearer_route(request: Request) -> tuple[str | None, bool]:
+    """The matched route's template (never the raw path, which carries ids) and whether the
+    route is exposed as an MCP tool (tagged ``MCP``; tool calls re-enter at the API path)."""
+    scope = getattr(request, "scope", None)
+    route = scope.get("route") if isinstance(scope, dict) else None
+    path = getattr(route, "path", None)
+    tags = getattr(route, "tags", None)
+    return (path if isinstance(path, str) else None), (isinstance(tags, (list, tuple, set)) and "MCP" in tags)
+
+
+def _admin_mode_allowed(request: Request) -> bool:
+    """Admin mode is a browser-session affordance. A Bearer request may use it only when its
+    token was issued to a client listed in OIDC_ADMIN_MODE_BEARER_CLIENTS (none by default):
+    a public client's token (an embedded widget, a CLI) must never drive admin branches."""
+    azp = getattr(request.state, "bearer_azp", None)
+    if not isinstance(azp, str):
+        return True  # authenticated by session, not by a Bearer token
+    return azp in config.oidc.admin_mode_bearer_clients
+
+
 def require_auth(request: Request) -> User:
     """Dependency to require authentication.
 
@@ -98,7 +118,9 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
         try:
             # The token must be meant for this backend (its audience): callers exchange the
             # user's token for the console's client id before calling.
-            payload = await validate_console_bearer(token, path=request.url.path)
+            route, mcp_route = bearer_route(request)
+            payload = await validate_console_bearer(token, route=route, mcp_route=mcp_route)
+            request.state.bearer_azp = payload.get("azp") or payload.get("client_id") or ""
             sub = payload.get("sub")
 
             if not sub:
@@ -214,7 +236,8 @@ async def get_token_claims_from_request(request: Request) -> dict | None:
         return None
     token = auth_header.split(" ", 1)[1]
     try:
-        return await validate_console_bearer(token, path=request.url.path)
+        route, mcp_route = bearer_route(request)
+        return await validate_console_bearer(token, route=route, mcp_route=mcp_route)
     except JWTValidationError:
         return None
 
@@ -328,7 +351,9 @@ async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User
     # Check if orchestrator service call (by azp claim). One validation: the claims carry
     # both the caller (azp) and the subject recorded for audit.
     claims = await get_token_claims_from_request(request)
-    client_id = (claims.get("azp") or claims.get("client_id")) if claims else None
+    # Only the orchestrator's OWN client-credentials token: a user's token the orchestrator
+    # exchanged (azp is the orchestrator for those too) must never become this principal.
+    client_id = own_client_credentials_client(claims) if claims else None
     orchestrator_client_id = config.orchestrator.client_id
     if client_id and orchestrator_client_id and client_id == orchestrator_client_id:
         # Orchestrator service — return synthetic user for audit (don't auto-onboard)
@@ -351,7 +376,7 @@ async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User
         user = await require_auth_or_bearer_token(request, db)
     _ensure_active(user)
 
-    admin_mode = get_admin_mode(request)
+    admin_mode = get_admin_mode(request) and _admin_mode_allowed(request)
 
     # Detect privilege escalation attempt: non-admin trying to use admin mode header
     if admin_mode and not user.is_administrator:
@@ -392,7 +417,7 @@ def is_admin_mode(request: Request, user: User) -> bool:
         request.state.original_user if hasattr(request.state, "original_user") and request.state.original_user else user
     )
 
-    admin_mode = get_admin_mode(request)
+    admin_mode = get_admin_mode(request) and _admin_mode_allowed(request)
 
     # Detect privilege escalation attempt
     if admin_mode and not effective_user.is_administrator:

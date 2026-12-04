@@ -281,6 +281,25 @@ async def test_token_path_a_failed_binding_lookup_rolls_back_and_judges_by_audie
     assert result is not None and result.embedded_sub_agent_id is None
 
 
+@pytest.mark.asyncio
+async def test_token_path_refuses_an_id_token():
+    """An ID token (it travels in logout redirects) must never open a socket session."""
+    import app as app_module
+    from console_backend.config import config
+
+    validator, factory, _, _, sio = _token_path_mocks(
+        azp="agent-console", aud=[config.oidc.client_id], bind_result=AsyncMock(return_value=None)
+    )
+    validator.validate.return_value["typ"] = "ID"
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", return_value=validator),
+        patch("app.get_async_session_factory", return_value=factory),
+        patch("app.sio", sio),
+    ):
+        assert await app_module._resolve_socket_user_via_token("a.jwt") is None
+    sio.app_instance.state.user_service.upsert_user.assert_not_awaited()
+
+
 def _conv(conversation_id: str, metadata: dict) -> SimpleNamespace:
     return SimpleNamespace(
         conversation_id=conversation_id,

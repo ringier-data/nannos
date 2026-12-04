@@ -535,11 +535,11 @@ async def _handle_list_tools() -> list:
             return all_tools
 
         token = auth_header.split(" ", 1)[1]
-        from console_backend.config import config as app_config
-        from console_backend.utils.jwt_validators import get_jwt_validator
+        from console_backend.utils.jwt_validators import validate_console_bearer
 
-        validator = get_jwt_validator(issuer=app_config.oidc.issuer)
-        payload = await validator.validate(token)
+        # The same rule as every Bearer path (an MCP listing): a token refused there shows
+        # nothing here beyond what any caller sees.
+        payload = await validate_console_bearer(token, route="/mcp", mcp_route=True)
         sub = payload.get("sub")
         if not sub:
             return all_tools
@@ -1696,12 +1696,15 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
         bearer_audience_mode,
         console_audience_accepted,
         get_jwt_validator,
+        is_access_token,
         report_foreign_audience,
     )
 
     validator = get_jwt_validator(issuer=config.oidc.issuer)
     try:
         claims = await validator.validate(token)
+        if not is_access_token(claims):
+            raise JWTValidationError(f"not an access token (typ {claims.get('typ')!r})")
     except JWTValidationError as e:
         logger.warning(f"Socket token auth rejected: {e}")
         return None

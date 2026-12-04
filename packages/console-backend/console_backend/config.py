@@ -17,22 +17,36 @@ class OidcConfig(BaseModel):
     client_secret: SecretStr = Field(default_factory=lambda: SecretStr(os.getenv("OIDC_CLIENT_SECRET", "")))
     issuer: str = Field(default_factory=lambda: os.getenv("OIDC_ISSUER", ""))
     scope: str = Field(default="openid profile email offline_access")
-    #: Audiences besides ``client_id`` that a Bearer token may carry and still be accepted.
-    #: For a trusted gateway that calls this backend (its /mcp endpoint included) with
-    #: users' tokens minted for its own client. Comma-separated.
+    #: Tokens a trusted gateway obtained for users from its OWN client, accepted on the routes it
+    #: exposes as MCP tools (tagged ``MCP``) only. Comma-separated ``<azp>:<aud>`` pairs: the
+    #: client the token was issued to, and the audience it carries. A bare entry ``x`` means
+    #: ``x:x`` (a client's tokens carrying its own audience).
     bearer_extra_audiences: list[str] = Field(
         default_factory=lambda: [
             a.strip() for a in os.getenv("OIDC_BEARER_EXTRA_AUDIENCES", "").split(",") if a.strip()
         ]
     )
     #: ``enforce`` refuses a Bearer token whose audience is not accepted; ``report`` accepts
-    #: it and logs the caller (client, audiences, path), to find callers before enforcing.
+    #: it and logs the caller (client, audiences, route), to find callers before enforcing.
     bearer_audience_mode: str = Field(default_factory=lambda: os.getenv("OIDC_BEARER_AUDIENCE_MODE", "enforce"))
+    #: Clients whose Bearer tokens may turn on admin mode (``X-Admin-Mode``) for an
+    #: administrator. Empty by default: admin mode is a browser-session affordance, and a
+    #: public client's token (an embedded widget, a CLI) must never drive admin branches.
+    admin_mode_bearer_clients: list[str] = Field(
+        default_factory=lambda: [
+            c.strip() for c in os.getenv("OIDC_ADMIN_MODE_BEARER_CLIENTS", "").split(",") if c.strip()
+        ]
+    )
 
-    def accepted_bearer_audiences(self) -> frozenset[str]:
-        """The audiences a Bearer token must carry one of: this backend's own client id,
-        plus any configured extra."""
-        return frozenset(a for a in [self.client_id, *self.bearer_extra_audiences] if a)
+    def extra_audience_pairs(self) -> frozenset[tuple[str, str]]:
+        """``(azp, aud)`` pairs from ``bearer_extra_audiences``."""
+        pairs = set()
+        for entry in self.bearer_extra_audiences:
+            azp, sep, aud = entry.partition(":")
+            azp, aud = azp.strip(), (aud.strip() if sep else azp.strip())
+            if azp and aud:
+                pairs.add((azp, aud))
+        return frozenset(pairs)
 
 
 def _read_cors_allowed_chat_origins() -> list[str]:

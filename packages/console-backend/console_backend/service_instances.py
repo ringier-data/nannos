@@ -392,10 +392,14 @@ async def initialize_services(app: "FastAPI") -> None:
         return client is not None and client.enabled
 
     set_minted_audience_check(_is_registered_broker_client)
-    logger.info(
-        "Bearer audience: mode=%s, accepted=%s (plus broker-minted tokens for registered clients)",
-        bearer_audience_mode(),
-        sorted(config.oidc.accepted_bearer_audiences()),
+    _audience_log = logger.warning if bearer_audience_mode() == "report" else logger.info
+    _audience_log(
+        "Bearer audience: mode=%s%s; own audience %r; extra (azp, aud) pairs on MCP routes %s; "
+        "broker-minted tokens for registered clients",
+        bearer_audience_mode().upper(),
+        " (tokens for other audiences are ACCEPTED and only logged)" if bearer_audience_mode() == "report" else "",
+        config.oidc.client_id,
+        sorted(config.oidc.extra_audience_pairs()),
     )
 
     app.state.scheduler_engine = SchedulerEngine(

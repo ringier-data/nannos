@@ -36,31 +36,77 @@ async def test_a_token_for_another_audience_is_refused(aud):
 
 
 @pytest.mark.asyncio
-async def test_a_configured_extra_audience_is_accepted(monkeypatch):
+@pytest.mark.parametrize("setting", ["gatana", "gatana:gatana"])
+async def test_an_extra_pair_admits_the_gateways_own_tokens_on_mcp_routes_only(monkeypatch, setting):
+    """A bare entry means azp=aud, so the deployed value keeps working."""
+    monkeypatch.setattr(config.oidc, "bearer_extra_audiences", [setting])
+    gateway = {"sub": "u", "azp": "gatana", "aud": ["gatana"]}
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(gateway)):
+        assert (await validate_console_bearer("t", route="/api/v1/x", mcp_route=True))["sub"] == "u"
+        with pytest.raises(JWTValidationError):
+            await validate_console_bearer("t", route="/api/v1/x", mcp_route=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("azp", ["orchestrator", "voice-agent"])
+async def test_a_token_another_service_exchanged_for_the_gateway_is_refused_even_on_mcp_routes(monkeypatch, azp):
+    """Issued to the orchestrator or the voice agent and sent TO the gateway: not the gateway's."""
     monkeypatch.setattr(config.oidc, "bearer_extra_audiences", ["gatana"])
-    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator({"sub": "u", "aud": ["gatana"]})):
+    exchanged = {"sub": "u", "azp": azp, "aud": ["gatana"], "sid": "s"}
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(exchanged)),
+        pytest.raises(JWTValidationError),
+    ):
+        await validate_console_bearer("t", route="/api/v1/x", mcp_route=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typ", ["ID", "Refresh", "Logout"])
+async def test_a_token_that_is_not_an_access_token_is_refused_in_any_mode(monkeypatch, typ):
+    for mode in ("enforce", "report"):
+        monkeypatch.setattr(config.oidc, "bearer_audience_mode", mode)
+        id_token = {"sub": "u", "aud": config.oidc.client_id, "typ": typ}
+        with (
+            patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(id_token)),
+            pytest.raises(JWTValidationError, match="Not an access token"),
+        ):
+            await validate_console_bearer("t")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typ", ["Bearer", "at+jwt", None])
+async def test_an_access_token_type_or_none_is_accepted(typ):
+    claims = {"sub": "u", "aud": config.oidc.client_id} | ({"typ": typ} if typ else {})
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(claims)):
         assert (await validate_console_bearer("t"))["sub"] == "u"
 
 
 @pytest.mark.asyncio
-async def test_an_empty_client_id_accepts_no_empty_audience(monkeypatch):
-    monkeypatch.setattr(config.oidc, "client_id", "")
-    with (
-        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator({"sub": "u", "aud": [""]})),
-        pytest.raises(JWTValidationError),
-    ):
-        await validate_console_bearer("t")
+async def test_report_mode_logs_the_route_template_once_without_token_sub_or_email(monkeypatch, caplog):
+    monkeypatch.setattr(config.oidc, "bearer_audience_mode", "report")
+    monkeypatch.setattr(jwt_validators, "_last_logged", {})
+    claims = {"sub": "subject-1", "aud": ["gatana"], "azp": "gatana", "email": "person@example.test"}
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(claims)):
+        for _ in range(3):
+            assert await validate_console_bearer("secret-token", route="/api/v1/voice/users/by-phone/{phone}")
+    lines = [r.getMessage() for r in caplog.records if "another audience" in r.getMessage()]
+    assert len(lines) == 1  # once per (client, audiences, route) per window
+    assert "client=gatana" in lines[0] and "/api/v1/voice/users/by-phone/{phone}" in lines[0]
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "secret-token" not in logged and "person@example.test" not in logged and "subject-1" not in logged
+    assert any("REPORT mode" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.asyncio
-async def test_report_mode_accepts_and_names_the_caller_without_the_token(monkeypatch, caplog):
-    monkeypatch.setattr(config.oidc, "bearer_audience_mode", "report")
-    claims = {"sub": "u", "aud": ["gatana"], "azp": "gatana", "email": "person@example.test"}
-    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(claims)):
-        assert (await validate_console_bearer("secret-token", path="/api/v1/x"))["sub"] == "u"
-    logged = " ".join(r.getMessage() for r in caplog.records)
-    assert "client=gatana" in logged and "/api/v1/x" in logged
-    assert "secret-token" not in logged and "person@example.test" not in logged
+async def test_acceptance_through_an_allowance_is_logged_for_narrowing(monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(config.oidc, "bearer_extra_audiences", ["gatana"])
+    monkeypatch.setattr(jwt_validators, "_last_logged", {})
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator({"sub": "u", "azp": "gatana", "aud": ["gatana"]})):
+        await validate_console_bearer("t", route="/api/v1/sub-agents", mcp_route=True)
+    assert any("accepted via an extra audience" in r.getMessage() and "/api/v1/sub-agents" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.asyncio

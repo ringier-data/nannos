@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from ..config import config
 from ..db.session import DbSession
-from ..dependencies import get_token_claims_from_request
+from ..dependencies import get_token_claims_from_request, own_client_credentials_client
 from ..models.sub_agent import SubAgentListItem, SubAgentListResponse
 from ..models.user import User, UserRole
 from ..models.voice_session import (
@@ -74,7 +74,9 @@ async def require_voice_agent_service(request: Request) -> User:
     """
     # One validation: the claims carry both the caller (azp) and the subject.
     claims = await get_token_claims_from_request(request)
-    client_id = (claims.get("azp") or claims.get("client_id")) if claims else None
+    # Only the voice agent's OWN client-credentials token: a user's token it exchanged (azp is
+    # the voice agent for those too) must never become this principal.
+    client_id = own_client_credentials_client(claims) if claims else None
     voice_client_id = config.voice_agent.client_id
 
     if not voice_client_id:

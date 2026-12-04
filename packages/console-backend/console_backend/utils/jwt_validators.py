@@ -16,9 +16,10 @@ worst builds one duplicate that is immediately superseded.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Awaitable, Callable
 
-from ringier_a2a_sdk.auth import JWTValidator
+from ringier_a2a_sdk.auth import JWTValidationError, JWTValidator
 from ringier_a2a_sdk.auth.jwt_validator import InvalidAudienceError, JWKSFetcher
 
 from ..config import config
@@ -85,19 +86,74 @@ def _audiences(claims: dict) -> list[str]:
     return [aud] if isinstance(aud, str) else [a for a in aud if isinstance(a, str)]
 
 
-async def console_audience_accepted(claims: dict) -> bool:
-    """Whether a validated token is meant for this backend: it names the console's client id
-    (or a configured extra audience), or console-backend minted it for a registered client."""
+#: ``typ`` values of an access token (Keycloak writes ``Bearer``; RFC 9068 ``at+jwt``). An ID
+#: token (``ID``) or a refresh token must never authenticate an API call: the ID token travels
+#: in logout redirects and stays valid after logout.
+_ACCESS_TOKEN_TYPES = frozenset({"bearer", "at+jwt"})
+
+
+def is_access_token(claims: dict) -> bool:
+    """False for a token that says it is not an access token (``typ`` present and not an
+    access-token type). An identity provider that writes no ``typ`` is not judged."""
+    typ = claims.get("typ")
+    return typ is None or (isinstance(typ, str) and typ.strip().lower() in _ACCESS_TOKEN_TYPES)
+
+
+# -- logging the allowances, once per (client, audiences, route) per window -------------------
+
+_LOG_WINDOW_S = 600.0
+_REPORT_REMINDER_S = 3600.0
+_last_logged: dict[tuple, float] = {}
+_last_report_reminder = 0.0
+
+
+def _log_once(kind: str, claims: dict, route: str | None, level: int) -> None:
+    """Log an accepted-by-allowance or foreign-audience token at most once per window per
+    (kind, client, audiences, route template). Never the token, ``sub`` or e-mail."""
+    global _last_report_reminder
+    client = claims.get("azp") or claims.get("client_id")
+    audiences = tuple(sorted(_audiences(claims)))
+    key = (kind, client, audiences, route)
+    now = time.monotonic()
+    if now - _last_logged.get(key, -_LOG_WINDOW_S) >= _LOG_WINDOW_S:
+        _last_logged[key] = now
+        if len(_last_logged) > 4096:
+            _last_logged.clear()
+        logger.log(level, "Bearer token %s: client=%s aud=%s route=%s", kind, client, list(audiences), route)
+    if bearer_audience_mode() == "report" and now - _last_report_reminder >= _REPORT_REMINDER_S:
+        _last_report_reminder = now
+        logger.warning(
+            "Bearer audience check is in REPORT mode: tokens for other audiences are accepted. "
+            "Set OIDC_BEARER_AUDIENCE_MODE=enforce once no unexpected client is reported."
+        )
+
+
+async def console_audience_accepted(claims: dict, *, mcp_route: bool = False, route: str | None = None) -> bool:
+    """Whether a validated token is meant for this backend:
+
+    - it names the console's client id in ``aud``;
+    - on a route exposed as an MCP tool, it is a configured ``(azp, aud)`` extra pair (a
+      trusted gateway's own tokens for its users);
+    - console-backend minted it (``azp`` = the console) for a registered broker client.
+
+    Acceptances through the last two are logged (once per window) so they can be narrowed.
+    """
     audiences = _audiences(claims)
-    if config.oidc.accepted_bearer_audiences().intersection(audiences):
+    if config.oidc.client_id and config.oidc.client_id in audiences:
         return True
-    if claims.get("azp") == config.oidc.client_id and _registered_minted_audience is not None:
+    azp = claims.get("azp")
+    if mcp_route and isinstance(azp, str):
+        if any((azp, aud) in config.oidc.extra_audience_pairs() for aud in audiences):
+            _log_once("accepted via an extra audience", claims, route, logging.INFO)
+            return True
+    if azp == config.oidc.client_id and _registered_minted_audience is not None:
         # The host ids a console-minted token can name (never the console's own id).
         from ..services.embed_binding_service import candidate_client_ids  # noqa: PLC0415 - avoids an import cycle
 
         for audience in candidate_client_ids(claims):
             try:
                 if await _registered_minted_audience(audience):
+                    _log_once("accepted as minted for a broker client", claims, route, logging.INFO)
                     return True
             except Exception:  # noqa: BLE001 - a failed lookup is "not shown to be ours", never a 500
                 logger.warning("Broker client lookup failed while judging a token's audience", exc_info=True)
@@ -105,32 +161,34 @@ async def console_audience_accepted(claims: dict) -> bool:
     return False
 
 
-def report_foreign_audience(claims: dict, path: str | None) -> None:
-    logger.warning(
-        "Bearer token for another audience accepted (report mode): client=%s aud=%s path=%s",
-        claims.get("azp") or claims.get("client_id"),
-        _audiences(claims),
-        path,
-    )
+def report_foreign_audience(claims: dict, route: str | None) -> None:
+    _log_once("for another audience accepted (report mode)", claims, route, logging.WARNING)
 
 
-async def validate_console_bearer(token: str, *, path: str | None = None) -> dict:
+async def validate_console_bearer(token: str, *, route: str | None = None, mcp_route: bool = False) -> dict:
     """Validate a Bearer token presented to this backend and return its claims.
 
-    Beyond issuer, signature and lifetime, the token must be meant for this backend
-    (``console_audience_accepted``). A token minted for another client of the same realm
-    would otherwise act here as its user. In ``report`` mode a foreign audience is logged
-    (client, audiences, path; never the token) and accepted.
+    Beyond issuer, signature and lifetime, the token must be an access token (not an ID
+    token) and meant for this backend (``console_audience_accepted``); a token minted for
+    another client of the same realm would otherwise act here as its user. ``route`` is the
+    route template (never the raw path, which carries ids). In ``report`` mode a foreign
+    audience is logged and accepted; a token that is not an access token is always refused.
 
     Raises:
-        JWTValidationError: the token does not validate, or (enforce mode) its audience
-            is not accepted.
+        JWTValidationError: the token does not validate, is not an access token, or (enforce
+            mode) its audience is not accepted.
     """
     payload = await get_jwt_validator(issuer=config.oidc.issuer).validate(token)
-    if await console_audience_accepted(payload):
+    if not is_access_token(payload):
+        raise InvalidTokenTypeError(f"Not an access token (typ {payload.get('typ')!r})")
+    if await console_audience_accepted(payload, mcp_route=mcp_route, route=route):
         return payload
     if bearer_audience_mode() == "report":
-        report_foreign_audience(payload, path)
+        report_foreign_audience(payload, route)
         return payload
     client = payload.get("azp") or payload.get("client_id")
     raise InvalidAudienceError(f"Token audience {_audiences(payload)} is not accepted here (client {client})")
+
+
+class InvalidTokenTypeError(JWTValidationError):
+    """A validly signed token that is not an access token (e.g. an ID token)."""
