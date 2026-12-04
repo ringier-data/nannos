@@ -125,7 +125,16 @@ class ConnectionServerUpdate(_ServerFields):
     null clears ``description``, ``revocation_url`` or ``client_secret``; an omitted field
     keeps its value."""
 
-    auth_mode: AuthMode | None = Field(default=None, description="Must match the stored mode if given.")
+    auth_mode: AuthMode | None = Field(
+        default=None,
+        description=(
+            "A different mode switches the server's OAuth client. Users' connections are kept when "
+            "the authorization server and the client stay the same; otherwise the change needs "
+            "confirm_reconnect, and every connected user must connect again."
+        ),
+    )
+    #: Confirms that a mode change which invalidates users' connections may revoke them.
+    confirm_reconnect: bool = False
 
 
 class ConnectionServer(BaseModel):

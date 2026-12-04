@@ -58,6 +58,8 @@ function connectErrorText(code: string, name: string): string {
       return `${name} did not accept the sign-in. Try again; if it keeps failing, tell your administrator.`;
     case 'unavailable':
       return `Nannos could not reach the sign-in service of ${name}. Try again later, or tell your administrator.`;
+    case 'not_configured':
+      return `Connecting ${name} isn't set up correctly in Nannos yet. Tell your administrator.`;
     case 'not_registered':
       return `The connection settings for ${name} changed while you were signing in. Start again.`;
     case 'impersonation':

@@ -98,6 +98,9 @@ class GatewayMcpServerUpdate(_GatewayMcpServerFields):
     ``grants`` given replaces every grant; ``login`` given replaces the login settings
     (``client_secret`` omitted keeps the stored secret)."""
 
+    #: Confirms that switching the login's OAuth mode may make connected users connect again.
+    confirm_reconnect: bool = False
+
 
 class GatewayMcpServerGrantView(BaseModel):
     group_id: int
@@ -164,3 +167,54 @@ class GatewayMcpServerTestResult(BaseModel):
     needs_login: bool = False
     connect_url: str | None = None
     elapsed_ms: int = 0
+
+
+# --------------------------------------------------------------------- discovery (prefill only)
+
+
+class GatewayMcpServerDiscoverRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class GatewayMcpServerDiscoveryStep(BaseModel):
+    step: str
+    ok: bool
+    #: Why, in our words: a status code or an error class, never a response body.
+    detail: str
+
+
+class GatewayMcpServerDiscoveredLogin(BaseModel):
+    """What the server's OAuth metadata says, to prefill a per-user login."""
+
+    #: ``mcp_oauth`` when the provider offers dynamic client registration, else
+    #: ``preregistered`` (an OAuth app must be created at the provider).
+    auth_mode: AuthMode
+    resource_url: str | None = None
+    resource_name: str | None = None
+    authorization_server: str | None = None
+    authorize_url: str | None = None
+    token_url: str | None = None
+    revocation_url: str | None = None
+    token_endpoint_auth_methods: list[str] = Field(default_factory=list)
+    registration_supported: bool = False
+    scopes_supported: list[str] = Field(default_factory=list)
+
+
+class GatewayMcpServerDiscovery(BaseModel):
+    """A prefill for the form. Nothing is registered by discovering."""
+
+    url: str
+    transport: McpTransport | None = None
+    server_name: str | None = None
+    server_title: str | None = None
+    suggested_name: str | None = None
+    suggested_display_name: str | None = None
+    #: ``None`` when discovery could not tell (see ``note``).
+    auth: McpServerAuth | None = None
+    note: str | None = None
+    login: GatewayMcpServerDiscoveredLogin | None = None
+    #: The tools a server without a login lists (a preview); ``None`` when not listed.
+    tools: list[str] | None = None
+    #: The redirect URI to register at the provider, with ``{name}`` for the server's name.
+    redirect_uri_template: str
+    steps: list[GatewayMcpServerDiscoveryStep] = Field(default_factory=list)

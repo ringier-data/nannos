@@ -88,6 +88,8 @@ _RETURN_TO_MAX_LENGTH = 2048
 #: The refusal code for a server with no enabled connection server: Nannos does not hold
 #: its logins, so callers call it without an upstream credential.
 UNKNOWN_SERVER = "unknown_server"
+#: Connecting cannot work as the server is set up (discovery or registration failed).
+NOT_CONFIGURED = "not_configured"
 
 
 class ConnectionRefusal(Exception):
@@ -295,9 +297,11 @@ class ConnectionService:
         if row is None:
             return None
         check_client_secret(body.client_secret)
-        if body.auth_mode is not None and body.auth_mode != row["auth_mode"]:
-            raise ValueError("auth_mode cannot change; register a new server instead")
         fields: dict[str, Any] = {}
+        reconnect: list[dict[str, Any]] = []
+        if body.auth_mode is not None and body.auth_mode != row["auth_mode"]:
+            reconnect = await self._mode_change(db, row, body)
+            fields["auth_mode"] = body.auth_mode
         for attr in (
             "display_name",
             "resource_url",
@@ -326,9 +330,51 @@ class ConnectionService:
                 await self._servers.update_server(db, actor, server_pk, fields)
         except IntegrityError as e:
             raise ValueError("the change leaves the server without what its auth_mode requires") from e
+        if "auth_mode" in fields:
+            # Revoked with the old client (its registration is still stored), then the old
+            # mode's discovered client is dropped: mcp_oauth discovers and registers anew.
+            for connection in reconnect:
+                await self._revoke(db, row, connection)
+                await self._connections.delete(db, connection["user_id"], server_pk)
+            await self._servers.drop_registration(db, server_pk)
+            logger.info(
+                "Connection server %s switched to %s; %d connection(s) must reconnect",
+                row["server"],
+                fields["auth_mode"],
+                len(reconnect),
+            )
         updated = await self._servers.get_by_id(db, server_pk)
         assert updated is not None
         return self._server_model(updated)
+
+    async def _mode_change(
+        self, db: AsyncSession, row: dict[str, Any], body: ConnectionServerUpdate
+    ) -> list[dict[str, Any]]:
+        """The connections a mode change invalidates (to revoke), or a refusal asking to confirm.
+
+        A connection's tokens stay usable when the same OAuth client keeps talking to the same
+        token endpoint: kept then. Otherwise every connected user must connect again, which
+        needs ``confirm_reconnect``."""
+        connections = await self._connections.list_for_server(db, row["id"])
+        if not connections:
+            return []
+        registration = await self._servers.get_registration(db, row["id"])
+        old_client = row["client_id"] or (registration or {}).get("client_id")
+        old_token = row["token_url"] or (registration or {}).get("token_url")
+        new_client = body.client_id if body.client_id is not None else row["client_id"]
+        new_token = body.token_url if body.token_url is not None else row["token_url"]
+        if body.auth_mode == "mcp_oauth" and body.client_id is None:
+            new_client = None  # a client registered anew: tokens of the old one are useless
+        if old_client and old_token and new_client == old_client and new_token == old_token:
+            return []
+        if not body.confirm_reconnect:
+            raise ConnectionRefusal(
+                409,
+                f"{len(connections)} user(s) are connected with the current client; switching the "
+                "OAuth mode means they must connect again. Confirm to switch.",
+                code="reconnect_required",
+            )
+        return connections
 
     async def delete_server(self, db: AsyncSession, actor: User, server_pk: int) -> bool:
         """Stop holding a server's connections: every user's connection is revoked upstream
@@ -420,6 +466,25 @@ class ConnectionService:
             resource=registration["resource"],
         )
 
+    async def configuration_problem(self, resource_url: str | None, client_id: str | None) -> str | None:
+        """Why users could not connect an ``mcp_oauth`` server set up like this, or ``None``.
+
+        Runs discovery (protected-resource metadata, then the authorization server's) as a
+        connect would. Without a ``client_id`` the provider must offer dynamic client
+        registration. Never raises; the reason is ours, safe to show an admin."""
+        if not resource_url:
+            return "No resource URL to discover the authorization server from."
+        try:
+            found = await self._oauth.discover(resource_url)
+        except DiscoveryError as e:
+            return str(e)
+        if not client_id and not found.registration_endpoint:
+            return (
+                "The provider doesn't support automatic client registration: register an OAuth app "
+                "at the provider and use a pre-registered client instead."
+            )
+        return None
+
     async def _discover_and_register(
         self, db: AsyncSession, server: dict[str, Any], redirect_uri: str, admin_secret: str | None
     ) -> dict[str, Any]:
@@ -442,8 +507,10 @@ class ConnectionService:
                     "with the upstream and set its client_id on the server"
                 )
         except DiscoveryError as e:
+            # A misconfiguration (no registration offered, no usable metadata), not an outage:
+            # the user is told to ask an admin, the admin's Test shows this reason.
             logger.warning("Connection server %s: discovery failed: %s", slug, e)
-            raise ConnectionRefusal(502, str(e), code="unavailable") from None
+            raise ConnectionRefusal(409, str(e), code=NOT_CONFIGURED) from None
         fields = {
             "issuer": found.issuer,
             "resource": found.resource,

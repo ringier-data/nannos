@@ -39,6 +39,9 @@ from ..models.connection import (
 from ..models.mcp_server_admin import (
     GatewayMcpServer,
     GatewayMcpServerCreate,
+    GatewayMcpServerDiscoveredLogin,
+    GatewayMcpServerDiscovery,
+    GatewayMcpServerDiscoveryStep,
     GatewayMcpServerGrant,
     GatewayMcpServerGrantView,
     GatewayMcpServerList,
@@ -57,6 +60,7 @@ from .connection_service import (
     NeedCredentialsRefusal,
 )
 from .litellm_key_client import LiteLLMKeyClient, LiteLLMProxyError
+from .mcp_server_discovery import DiscoveryRefused, McpServerProber
 from .tool_access_service import ToolAccessService
 
 logger = logging.getLogger(__name__)
@@ -304,6 +308,8 @@ class McpServerAdminService:
         gateway_names: Callable[[], list[str]],
         connections_enabled: Callable[[], bool],
         caller_client_id: str,
+        prober: McpServerProber | None = None,
+        redirect_uri_template: str = "",
     ) -> None:
         self._connections = connections
         self._tool_access = tool_access
@@ -311,6 +317,8 @@ class McpServerAdminService:
         self._gateway_names = gateway_names
         self._connections_enabled = connections_enabled
         self._caller = caller_client_id
+        self._prober = prober
+        self._redirect_uri_template = redirect_uri_template
 
     # ------------------------------------------------------------------ reads
 
@@ -404,6 +412,43 @@ class McpServerAdminService:
         record = await self._find(name)
         return self._view(record, await self._logins(db), await self._grants(db))
 
+    async def discover(self, url: str) -> GatewayMcpServerDiscovery:
+        """Probe ``url`` and suggest the form's fields. Registers nothing."""
+        if self._prober is None:
+            raise McpServerAdminError(503, "Discovery is not available")
+        try:
+            found = await self._prober.discover(url)
+        except DiscoveryRefused as e:
+            raise McpServerAdminError(422, str(e)) from None
+        login = None
+        if found.auth == "user_login" and (found.authorize_url or found.authorization_server):
+            login = GatewayMcpServerDiscoveredLogin(
+                auth_mode="mcp_oauth" if found.registration_supported else "preregistered",
+                resource_url=found.resource_url,
+                resource_name=found.resource_name,
+                authorization_server=found.authorization_server,
+                authorize_url=found.authorize_url,
+                token_url=found.token_url,
+                revocation_url=found.revocation_url,
+                token_endpoint_auth_methods=found.token_endpoint_auth_methods,
+                registration_supported=found.registration_supported,
+                scopes_supported=found.scopes_supported,
+            )
+        return GatewayMcpServerDiscovery(
+            url=found.url,
+            transport=found.transport if found.transport in ("http", "sse") else None,  # type: ignore[arg-type]
+            server_name=found.server_name,
+            server_title=found.server_title,
+            suggested_name=found.suggested_name,
+            suggested_display_name=found.suggested_display_name,
+            auth=found.auth,  # type: ignore[arg-type]
+            note=found.note,
+            login=login,
+            tools=found.tools,
+            redirect_uri_template=self._redirect_uri_template,
+            steps=[GatewayMcpServerDiscoveryStep(step=s.step, ok=s.ok, detail=s.detail) for s in found.steps],
+        )
+
     # ------------------------------------------------------------------ writes
 
     async def _check_groups(self, db: AsyncSession, grants: list[GatewayMcpServerGrant]) -> None:
@@ -457,6 +502,24 @@ class McpServerAdminService:
             raise McpServerAdminError(422, f"login: {e}") from None
         return body
 
+    def redirect_uri(self, name: str) -> str:
+        return self._redirect_uri_template.replace("{name}", name)
+
+    async def _check_registration(
+        self, name: str, login: GatewayMcpServerLogin, current_resource_url: str | None
+    ) -> None:
+        """An ``mcp_oauth`` login is checked at save, as a connect would: discovery, and
+        without a client of its own, dynamic registration at the provider."""
+        if login.auth_mode != "mcp_oauth" or login.client_id:
+            return
+        problem = await self._connections.configuration_problem(login.resource_url or current_resource_url, None)
+        if problem:
+            raise McpServerAdminError(
+                422,
+                f"login.auth_mode: {problem} Choose a client registered at the provider, and register an "
+                f"OAuth app there with the redirect URI {self.redirect_uri(name)}.",
+            )
+
     async def create(self, db: AsyncSession, actor: User, body: GatewayMcpServerCreate) -> GatewayMcpServer:
         connector = self._connector(body.gateway)
         self._check_login(body.auth, body.login)
@@ -464,6 +527,8 @@ class McpServerAdminService:
         if body.auth != "shared_key" and body.shared_headers:
             raise McpServerAdminError(422, "shared_headers: only for auth shared_key")
         await self._check_groups(db, body.grants)
+        if body.login is not None:
+            await self._check_registration(body.name, body.login, None)
         login_body = (
             self._login_create(body.name, body.display_name, body.description, body.login)
             if body.login is not None
@@ -554,11 +619,8 @@ class McpServerAdminService:
             _check_shared_headers(body.shared_headers, required=auth == "shared_key")
         if auth == "shared_key" and not record.shared_header_names and body.shared_headers is None:
             raise McpServerAdminError(422, "shared_headers: required when auth becomes shared_key")
-        if body.login is not None and current_login is not None and body.login.auth_mode != current_login.auth_mode:
-            raise McpServerAdminError(
-                409,
-                "login.auth_mode: cannot change; switch auth to none and back to register a new login",
-            )
+        if auth == "user_login" and body.login is not None:
+            await self._check_registration(name, body.login, current_login.resource_url if current_login else None)
         if body.grants is not None:
             await self._check_groups(db, body.grants)
 
@@ -643,9 +705,14 @@ class McpServerAdminService:
             if body.login.client_secret is None:
                 login.pop("client_secret", None)  # omitted keeps the stored secret
             fields.update(login)
+            if body.login.auth_mode != current.auth_mode:
+                fields["auth_mode"] = body.login.auth_mode
+                fields["confirm_reconnect"] = body.confirm_reconnect
         if fields:
             try:
                 await self._connections.update_server(db, actor, current.id, ConnectionServerUpdate(**fields))
+            except ConnectionRefusal as e:
+                raise McpServerAdminError(e.status_code, f"login.auth_mode: {e.detail}") from None
             except ValueError as e:
                 raise McpServerAdminError(422, f"login: {e}") from None
 
@@ -701,6 +768,14 @@ class McpServerAdminService:
             raise McpServerAdminError(422, f"gateway: '{record.gateway}' cannot be tested from the console")
         headers: dict[str, str] = {}
         login = (await self._logins(db)).get(name)
+        if login is not None and login.auth_mode == "mcp_oauth" and not login.client_id:
+            problem = await self._connections.configuration_problem(login.resource_url, None)
+            if problem:
+                return GatewayMcpServerTestResult(
+                    ok=False,
+                    error=f"Users can't connect: {problem} Redirect URI to register: {self.redirect_uri(name)}",
+                    elapsed_ms=int((time.perf_counter() - started) * 1000),
+                )
         if login is not None:
             try:
                 served = await self._connections.access_token(db, actor, name, AccessTokenRequest(), self._caller)

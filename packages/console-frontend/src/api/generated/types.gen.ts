@@ -1938,9 +1938,13 @@ export type ConnectionServerUpdate = {
     /**
      * Auth Mode
      *
-     * Must match the stored mode if given.
+     * A different mode switches the server's OAuth client. Users' connections are kept when the authorization server and the client stay the same; otherwise the change needs confirm_reconnect, and every connected user must connect again.
      */
     auth_mode?: AuthModeEnum | null;
+    /**
+     * Confirm Reconnect
+     */
+    confirm_reconnect?: boolean;
 };
 
 /**
@@ -2898,6 +2902,132 @@ export type GatewayMcpServerCreate = {
 };
 
 /**
+ * GatewayMcpServerDiscoverRequest
+ */
+export type GatewayMcpServerDiscoverRequest = {
+    /**
+     * Url
+     */
+    url: string;
+};
+
+/**
+ * GatewayMcpServerDiscoveredLogin
+ *
+ * What the server's OAuth metadata says, to prefill a per-user login.
+ */
+export type GatewayMcpServerDiscoveredLogin = {
+    auth_mode: AuthModeEnum;
+    /**
+     * Resource Url
+     */
+    resource_url?: string | null;
+    /**
+     * Resource Name
+     */
+    resource_name?: string | null;
+    /**
+     * Authorization Server
+     */
+    authorization_server?: string | null;
+    /**
+     * Authorize Url
+     */
+    authorize_url?: string | null;
+    /**
+     * Token Url
+     */
+    token_url?: string | null;
+    /**
+     * Revocation Url
+     */
+    revocation_url?: string | null;
+    /**
+     * Token Endpoint Auth Methods
+     */
+    token_endpoint_auth_methods?: Array<string>;
+    /**
+     * Registration Supported
+     */
+    registration_supported?: boolean;
+    /**
+     * Scopes Supported
+     */
+    scopes_supported?: Array<string>;
+};
+
+/**
+ * GatewayMcpServerDiscovery
+ *
+ * A prefill for the form. Nothing is registered by discovering.
+ */
+export type GatewayMcpServerDiscovery = {
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Transport
+     */
+    transport?: TransportEnum | null;
+    /**
+     * Server Name
+     */
+    server_name?: string | null;
+    /**
+     * Server Title
+     */
+    server_title?: string | null;
+    /**
+     * Suggested Name
+     */
+    suggested_name?: string | null;
+    /**
+     * Suggested Display Name
+     */
+    suggested_display_name?: string | null;
+    /**
+     * Auth
+     */
+    auth?: AuthEnum | null;
+    /**
+     * Note
+     */
+    note?: string | null;
+    login?: GatewayMcpServerDiscoveredLogin | null;
+    /**
+     * Tools
+     */
+    tools?: Array<string> | null;
+    /**
+     * Redirect Uri Template
+     */
+    redirect_uri_template: string;
+    /**
+     * Steps
+     */
+    steps?: Array<GatewayMcpServerDiscoveryStep>;
+};
+
+/**
+ * GatewayMcpServerDiscoveryStep
+ */
+export type GatewayMcpServerDiscoveryStep = {
+    /**
+     * Step
+     */
+    step: string;
+    /**
+     * Ok
+     */
+    ok: boolean;
+    /**
+     * Detail
+     */
+    detail: string;
+};
+
+/**
  * GatewayMcpServerGrant
  *
  * A group that may use the server: every tool (``tools`` null) or the listed ones.
@@ -3119,6 +3249,10 @@ export type GatewayMcpServerUpdate = {
      * Grants
      */
     grants?: Array<GatewayMcpServerGrant> | null;
+    /**
+     * Confirm Reconnect
+     */
+    confirm_reconnect?: boolean;
 };
 
 /**
@@ -12206,6 +12340,31 @@ export type CreateMcpServerApiV1AdminMcpServersPostResponses = {
 };
 
 export type CreateMcpServerApiV1AdminMcpServersPostResponse = CreateMcpServerApiV1AdminMcpServersPostResponses[keyof CreateMcpServerApiV1AdminMcpServersPostResponses];
+
+export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostData = {
+    body: GatewayMcpServerDiscoverRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/discover';
+};
+
+export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostError = DiscoverMcpServerApiV1AdminMcpServersDiscoverPostErrors[keyof DiscoverMcpServerApiV1AdminMcpServersDiscoverPostErrors];
+
+export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServerDiscovery;
+};
+
+export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponse = DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponses[keyof DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponses];
 
 export type DeleteMcpServerApiV1AdminMcpServersNameDeleteData = {
     body?: never;

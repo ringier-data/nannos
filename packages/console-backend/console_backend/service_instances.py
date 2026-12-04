@@ -472,6 +472,7 @@ async def initialize_services(app: "FastAPI") -> None:
     # Registering MCP servers at a gateway from the console (admin "MCP Servers" page):
     # the gateway's server-admin connector, the server's Nannos-held login and its grants.
     from .services.mcp_server_admin import LiteLLMServerAdmin, McpServerAdminService
+    from .services.mcp_server_discovery import McpServerProber
     from .services.tool_gateways import registry as _tool_gateway_registry
 
     def _gateway_names() -> list[str]:
@@ -496,6 +497,8 @@ async def initialize_services(app: "FastAPI") -> None:
         gateway_names=_gateway_names,
         connections_enabled=lambda: bool(config.connections.enabled),
         caller_client_id=config.oidc.client_id,
+        prober=McpServerProber(local=config.is_local()),
+        redirect_uri_template=f"{config.frontend_url}/api/v1/connections/{{name}}/callback",
     )
 
     # The MCP front door for outside chat clients (ADR-0018 point 9): per-client profiles

@@ -22,7 +22,7 @@ from ..models.connection import (
     ConnectionServerUpdate,
 )
 from ..models.user import User
-from ..services.connection_service import ConnectionService
+from ..services.connection_service import ConnectionRefusal, ConnectionService
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +103,8 @@ async def update_connection_server(
     _check_https(body)
     try:
         server = await _service(request).update_server(db, admin, server_pk, body)
+    except ConnectionRefusal as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from e
     if server is None:

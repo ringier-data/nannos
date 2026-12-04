@@ -499,7 +499,30 @@ class TestMcpOAuthDiscovery:
             self._mock_upstream(mock, s256=False)
             with pytest.raises(ConnectionRefusal) as exc:
                 await service.begin_connect(pg_session, user, "tracker", f"{CONSOLE}/app/connections")
-        assert exc.value.status_code == 502 and "S256" in exc.value.detail
+        # A misconfiguration, not an outage: the user is told to ask an admin.
+        assert (exc.value.status_code, exc.value.code) == (409, "not_configured") and "S256" in exc.value.detail
+
+    @pytest.mark.asyncio
+    async def test_a_provider_without_registration_is_not_configured_not_unavailable(
+        self, service, pg_session, mcp_server, user
+    ):
+        with respx.mock(assert_all_called=False) as mock:
+            self._mock_upstream(mock, registration=False)
+            with pytest.raises(ConnectionRefusal) as exc:
+                await service.begin_connect(pg_session, user, "tracker", f"{CONSOLE}/app/connections")
+        assert exc.value.code == "not_configured" and "dynamic registration" in exc.value.detail
+
+    @pytest.mark.asyncio
+    async def test_the_configuration_check_names_the_missing_registration(self, service):
+        with respx.mock(assert_all_called=False) as mock:
+            self._mock_upstream(mock, registration=False)
+            problem = await service.configuration_problem(MCP, None)
+            assert problem is not None and "automatic client registration" in problem
+            assert await service.configuration_problem(MCP, "my-client") is None
+        with respx.mock(assert_all_called=False) as mock:
+            self._mock_upstream(mock)
+            assert await service.configuration_problem(MCP, None) is None
+
 
     @pytest.mark.asyncio
     async def test_no_dynamic_registration_and_no_client_says_what_to_do(self, service, pg_session, mcp_server, user):
@@ -1044,3 +1067,65 @@ class TestKmsEnvelope:
         # The vault reads the same layout.
         tokens = vault.SchedulerTokenService("https://issuer", "c", "s")
         assert await tokens._decrypt_blob(blob) == "refresh-token"
+
+
+_PREREGISTERED = {
+    "auth_mode": "preregistered",
+    "client_id": "nannos-client",
+    "client_secret": "s3cret",
+    "authorize_url": f"{AS}/authorize",
+    "token_url": f"{AS}/token",
+}
+
+class TestModeChange:
+    """Switching a login's OAuth mode keeps connections when the client and token endpoint
+    stay the same, and otherwise needs a confirmation that users must reconnect."""
+
+    @pytest_asyncio.fixture
+    async def tracker(self, service, pg_session, test_admin_user_db):
+        server = await service.create_server(
+            pg_session,
+            test_admin_user_db,
+            ConnectionServerCreate(server="tracker", display_name="Tracker", auth_mode="mcp_oauth", resource_url=MCP),
+        )
+        await pg_session.commit()
+        return server
+
+    @pytest.mark.asyncio
+    async def test_without_connections_the_mode_just_changes(self, service, pg_session, test_admin_user_db, tracker):
+        updated = await service.update_server(
+            pg_session, test_admin_user_db, tracker.id, ConnectionServerUpdate(**_PREREGISTERED)
+        )
+        assert updated.auth_mode == "preregistered" and updated.client_id == "nannos-client"
+
+    @pytest.mark.asyncio
+    async def test_connections_of_another_client_need_a_confirmation(
+        self, service, pg_session, test_admin_user_db, github, user
+    ):
+        await _connect(service, pg_session, user)
+        change = {"auth_mode": "mcp_oauth", "resource_url": MCP}
+        with pytest.raises(ConnectionRefusal) as exc:
+            await service.update_server(pg_session, test_admin_user_db, github.id, ConnectionServerUpdate(**change))
+        assert (exc.value.status_code, exc.value.code) == (409, "reconnect_required")
+        assert await _connection(pg_session, user.id) is not None
+        with respx.mock(assert_all_called=False) as mock:
+            revoke = mock.post(f"{AS}/revoke").respond(200)
+            updated = await service.update_server(
+                pg_session, test_admin_user_db, github.id, ConnectionServerUpdate(**change, confirm_reconnect=True)
+            )
+        assert updated.auth_mode == "mcp_oauth"
+        assert revoke.called and await _connection(pg_session, user.id) is None
+
+    @pytest.mark.asyncio
+    async def test_the_same_client_and_token_endpoint_keep_connections(
+        self, service, pg_session, test_admin_user_db, github, user
+    ):
+        """mcp_oauth with the existing client id: the tokens stay usable, nobody reconnects."""
+        await _connect(service, pg_session, user)
+        updated = await service.update_server(
+            pg_session,
+            test_admin_user_db,
+            github.id,
+            ConnectionServerUpdate(auth_mode="mcp_oauth", resource_url=MCP, client_id="nannos-client"),
+        )
+        assert updated.auth_mode == "mcp_oauth" and await _connection(pg_session, user.id) is not None

@@ -153,7 +153,13 @@ async def test_update_is_partial_and_keeps_headers_unless_given():
 async def test_clearing_the_shared_headers_sends_an_empty_object_not_null():
     """LiteLLM's database refuses ``static_headers: null`` (a 500 from Prisma)."""
     spec = GatewayServerSpec(
-        name="crm-api", display_name=None, description=None, url=None, transport=None, delegated=False, shared_headers={}
+        name="crm-api",
+        display_name=None,
+        description=None,
+        url=None,
+        transport=None,
+        delegated=False,
+        shared_headers={},
     )
     with respx.mock(base_url=PROXY) as mock:
         route = mock.put("/v1/mcp/server").respond(200, json=ROWS[0])
@@ -610,3 +616,104 @@ def test_shared_header_values_are_not_echoed_by_validation():
         shared_headers={"K": 123},
     )
     assert body.shared_headers == {"K": 123}
+
+
+# --------------------------------------------------------------------- mcp_oauth checked at save
+
+
+GH_MCP = "https://api.mcp.example.com/mcp/"
+GH_AS = "https://login.example.com/login/oauth"
+
+
+def _mock_github_like(mock, *, registration: bool) -> None:
+    mock.get("https://api.mcp.example.com/.well-known/oauth-protected-resource/mcp").respond(
+        200, json={"resource": GH_MCP, "authorization_servers": [GH_AS]}
+    )
+    metadata = {
+        "issuer": GH_AS,
+        "authorization_endpoint": f"{GH_AS}/authorize",
+        "token_endpoint": f"{GH_AS}/access_token",
+    }
+    if registration:
+        metadata["registration_endpoint"] = f"{GH_AS}/register"
+    mock.get("https://login.example.com/.well-known/oauth-authorization-server/login/oauth").respond(200, json=metadata)
+
+
+MCP_OAUTH = GatewayMcpServerLogin(auth_mode="mcp_oauth", resource_url=GH_MCP)
+
+
+@pytest.fixture
+def with_redirect(admin_service):
+    admin_service._redirect_uri_template = "https://console.example.test/api/v1/connections/{name}/callback"
+    return admin_service
+
+
+@pytest.mark.asyncio
+async def test_mcp_oauth_without_registration_is_refused_at_save_with_the_redirect_uri(
+    with_redirect, pg_session, admin, connector
+):
+    body = GatewayMcpServerCreate(name="github", display_name="GitHub", url=GH_MCP, auth="user_login", login=MCP_OAUTH)
+    with respx.mock(assert_all_called=False) as mock:
+        _mock_github_like(mock, registration=False)
+        with pytest.raises(McpServerAdminError) as exc:
+            await with_redirect.create(pg_session, admin, body)
+    assert exc.value.status_code == 422 and exc.value.detail.startswith("login.auth_mode:")
+    assert "automatic client registration" in exc.value.detail
+    assert "https://console.example.test/api/v1/connections/github/callback" in exc.value.detail
+    assert connector.calls == []  # nothing registered at the gateway
+
+
+@pytest.mark.asyncio
+async def test_mcp_oauth_with_registration_is_saved(with_redirect, pg_session, admin):
+    body = GatewayMcpServerCreate(name="github", display_name="GitHub", url=GH_MCP, auth="user_login", login=MCP_OAUTH)
+    with respx.mock(assert_all_called=False) as mock:
+        _mock_github_like(mock, registration=True)
+        server = await with_redirect.create(pg_session, admin, body)
+    assert server.login is not None and server.login.auth_mode == "mcp_oauth"
+
+
+@pytest.mark.asyncio
+async def test_test_shows_why_users_cannot_connect(with_redirect, pg_session, admin, monkeypatch):
+    with respx.mock(assert_all_called=False) as mock:
+        _mock_github_like(mock, registration=True)
+        await with_redirect.create(
+            pg_session,
+            admin,
+            GatewayMcpServerCreate(
+                name="github", display_name="GitHub", url=GH_MCP, auth="user_login", login=MCP_OAUTH
+            ),
+        )
+    with respx.mock(assert_all_called=False) as mock:
+        _mock_github_like(mock, registration=False)  # the provider stopped offering it
+        result = await with_redirect.test(pg_session, admin, "github")
+    assert result.ok is False and result.error.startswith("Users can't connect:")
+    assert "automatic client registration" in result.error
+
+
+@pytest.mark.asyncio
+async def test_switching_to_a_preregistered_client_without_connections(with_redirect, pg_session, admin):
+    with respx.mock(assert_all_called=False) as mock:
+        _mock_github_like(mock, registration=True)
+        await with_redirect.create(
+            pg_session,
+            admin,
+            GatewayMcpServerCreate(
+                name="github", display_name="GitHub", url=GH_MCP, auth="user_login", login=MCP_OAUTH
+            ),
+        )
+    server = await with_redirect.update(
+        pg_session,
+        admin,
+        "github",
+        GatewayMcpServerUpdate(
+            login=GatewayMcpServerLogin(
+                auth_mode="preregistered",
+                client_id="gh-app",
+                client_secret="gh-secret",
+                authorize_url=f"{GH_AS}/authorize",
+                token_url=f"{GH_AS}/access_token",
+            )
+        ),
+    )
+    assert server.login is not None and server.login.auth_mode == "preregistered"
+    assert server.login.client_id == "gh-app" and "gh-secret" not in server.model_dump_json()

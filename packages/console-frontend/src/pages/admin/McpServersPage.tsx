@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Trash2, FlaskConical, Loader2, CheckCircle2, XCircle, ExternalLink } from 'lucide-react';
+import { Plus, Pencil, Trash2, FlaskConical, Loader2, CheckCircle2, XCircle, ExternalLink, Search } from 'lucide-react';
 import {
   createMcpServerApiV1AdminMcpServersPostMutation,
   deleteMcpServerApiV1AdminMcpServersNameDeleteMutation,
+  discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation,
   listGroupsApiV1AdminGroupsGetOptions,
   listMcpServersApiV1AdminMcpServersGetOptions,
   listMcpServersApiV1AdminMcpServersGetQueryKey,
@@ -14,6 +15,7 @@ import type {
   AuthModeEnum,
   GatewayMcpServer,
   GatewayMcpServerCreate,
+  GatewayMcpServerDiscovery,
   GatewayMcpServerGrant,
   GatewayMcpServerLogin,
   GatewayMcpServerTestResult,
@@ -176,6 +178,10 @@ export function McpServersPage() {
   const [editing, setEditing] = useState<GatewayMcpServer | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm('litellm'));
   const [formError, setFormError] = useState<string | null>(null);
+  const [discovery, setDiscovery] = useState<GatewayMcpServerDiscovery | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [needsConfirm, setNeedsConfirm] = useState(false);
+  const [confirmReconnect, setConfirmReconnect] = useState(false);
   const [deleting, setDeleting] = useState<GatewayMcpServer | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [testing, setTesting] = useState<GatewayMcpServer | null>(null);
@@ -195,6 +201,7 @@ export function McpServersPage() {
   const updateMutation = useMutation(updateMcpServerApiV1AdminMcpServersNamePatchMutation());
   const deleteMutation = useMutation(deleteMcpServerApiV1AdminMcpServersNameDeleteMutation());
   const testMutation = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
+  const discoverMutation = useMutation(discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation());
   const isSaving = createMutation.isPending || updateMutation.isPending;
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
@@ -208,8 +215,50 @@ export function McpServersPage() {
     setEditing(server);
     setForm(server ? formFrom(server) : emptyForm(adminGateways[0]?.name ?? 'litellm'));
     setFormError(null);
+    setDiscovery(null);
+    setDiscoveryError(null);
+    setNeedsConfirm(false);
+    setConfirmReconnect(false);
     setFormOpen(true);
   };
+
+  // Probe the URL and prefill what it tells; the admin reviews and saves. Registers nothing.
+  const discover = async () => {
+    setDiscovery(null);
+    setDiscoveryError(null);
+    try {
+      const found = await discoverMutation.mutateAsync({ body: { url: form.url.trim() } });
+      setDiscovery(found);
+      setForm((f) => {
+        const next = { ...f };
+        if (!editing && !f.name && found.suggested_name) next.name = found.suggested_name;
+        if (!f.displayName && found.suggested_display_name) next.displayName = found.suggested_display_name;
+        if (found.transport) next.transport = found.transport;
+        if (found.auth) next.auth = found.auth;
+        const login = found.login;
+        if (login) {
+          next.loginMode = login.auth_mode;
+          next.resourceUrl = login.resource_url ?? f.resourceUrl;
+          next.authorizeUrl = login.authorize_url ?? f.authorizeUrl;
+          next.tokenUrl = login.token_url ?? f.tokenUrl;
+          next.revocationUrl = login.revocation_url ?? f.revocationUrl;
+          const methods = login.token_endpoint_auth_methods ?? [];
+          if (methods.includes('client_secret_post')) next.tokenAuthMethod = 'client_secret_post';
+          else if (methods.includes('client_secret_basic')) next.tokenAuthMethod = 'client_secret_basic';
+        }
+        return next;
+      });
+    } catch (error) {
+      setDiscoveryError(formatApiError(error));
+    }
+  };
+
+  const toggleScope = (scope: string) =>
+    setForm((f) => {
+      const scopes = splitTokens(f.scopes);
+      const next = scopes.includes(scope) ? scopes.filter((s) => s !== scope) : [...scopes, scope];
+      return { ...f, scopes: next.join(' ') };
+    });
 
   const headersParsed = parseSharedHeaders(form.sharedHeaders);
   const needsHeaders = form.auth === 'shared_key' && !(editing && editing.auth === 'shared_key');
@@ -235,6 +284,7 @@ export function McpServersPage() {
         };
         if (form.auth === 'shared_key' && sharedHeaders) body.shared_headers = sharedHeaders;
         if (form.auth === 'user_login') body.login = loginBody(form, editing);
+        if (confirmReconnect) body.confirm_reconnect = true;
         await updateMutation.mutateAsync({ path: { name: editing.name }, body });
       } else {
         const body: GatewayMcpServerCreate = {
@@ -254,7 +304,10 @@ export function McpServersPage() {
       setFormOpen(false);
       refreshList();
     } catch (error) {
-      setFormError(formatApiError(error));
+      const message = formatApiError(error);
+      // Switching the OAuth mode would make connected users reconnect: ask before doing it.
+      if (message.includes('Confirm to switch')) setNeedsConfirm(true);
+      setFormError(message);
     }
   };
 
@@ -444,6 +497,89 @@ export function McpServersPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
+            <div className="grid grid-cols-[1fr_auto_8rem] items-end gap-2">
+              <div className="space-y-2">
+                <Label htmlFor="mcp-url">URL</Label>
+                <Input
+                  id="mcp-url"
+                  placeholder="https://tools.example.com/mcp"
+                  value={form.url}
+                  onChange={(e) => set('url', e.target.value)}
+                />
+              </div>
+              <Button
+                variant="outline"
+                onClick={() => void discover()}
+                disabled={!form.url.trim() || discoverMutation.isPending}
+                title="Probe the URL and fill in what it tells"
+              >
+                {discoverMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <Search className="h-4 w-4 mr-2" />
+                )}
+                Discover
+              </Button>
+              <div className="space-y-2">
+                <Label htmlFor="mcp-transport">Transport</Label>
+                <Select value={form.transport} onValueChange={(v) => set('transport', v as Transport)}>
+                  <SelectTrigger id="mcp-transport">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="http">HTTP</SelectItem>
+                    <SelectItem value="sse">SSE</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            {discoveryError && (
+              <Alert variant="destructive">
+                <AlertDescription>{discoveryError}</AlertDescription>
+              </Alert>
+            )}
+            {discovery && (
+              <div className="rounded-md border p-3 space-y-2 text-sm">
+                <div className="font-medium">
+                  Discovered{discovery.server_name ? `: ${discovery.server_name}` : ''}
+                  {discovery.login?.resource_name ? ` (${discovery.login.resource_name})` : ''}
+                </div>
+                <ul className="space-y-0.5 text-xs">
+                  {(discovery.steps ?? [])
+                    .filter((st) => st.step !== 'total')
+                    .map((st) => (
+                      <li key={st.step} className="flex items-start gap-1">
+                        {st.ok ? (
+                          <CheckCircle2 className="h-3 w-3 mt-0.5 text-green-600 shrink-0" />
+                        ) : (
+                          <XCircle className="h-3 w-3 mt-0.5 text-muted-foreground shrink-0" />
+                        )}
+                        <span>
+                          <span className="font-mono">{st.step}</span>: {st.detail}
+                        </span>
+                      </li>
+                    ))}
+                </ul>
+                {discovery.note && <p className="text-xs">{discovery.note}</p>}
+                {discovery.tools && (
+                  <p className="text-xs text-muted-foreground">
+                    {discovery.tools.length} tool(s): {discovery.tools.slice(0, 12).join(', ')}
+                    {discovery.tools.length > 12 ? ', …' : ''}
+                  </p>
+                )}
+                {discovery.login && !discovery.login.registration_supported && (
+                  <p className="text-xs">
+                    The provider doesn't register clients automatically: create an OAuth app at the provider with the
+                    redirect URI{' '}
+                    <code className="break-all">
+                      {discovery.redirect_uri_template.replace('{name}', form.name || 'name')}
+                    </code>
+                    , then enter its client ID and secret below.
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">Fields below were filled in; review them before saving.</p>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="mcp-gateway">Gateway</Label>
@@ -488,30 +624,6 @@ export function McpServersPage() {
               <Label htmlFor="mcp-description">Description (optional)</Label>
               <Input id="mcp-description" value={form.description} onChange={(e) => set('description', e.target.value)} />
             </div>
-            <div className="grid grid-cols-[1fr_8rem] gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="mcp-url">URL</Label>
-                <Input
-                  id="mcp-url"
-                  placeholder="https://tools.example.com/mcp"
-                  value={form.url}
-                  onChange={(e) => set('url', e.target.value)}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="mcp-transport">Transport</Label>
-                <Select value={form.transport} onValueChange={(v) => set('transport', v as Transport)}>
-                  <SelectTrigger id="mcp-transport">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="http">HTTP</SelectItem>
-                    <SelectItem value="sse">SSE</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
             <div className="space-y-2">
               <Label htmlFor="mcp-auth">Login</Label>
               <Select value={form.auth} onValueChange={(v) => set('auth', v as Auth)}>
@@ -552,7 +664,6 @@ export function McpServersPage() {
                   <Select
                     value={form.loginMode}
                     onValueChange={(v) => set('loginMode', v as AuthModeEnum)}
-                    disabled={!!editing?.login}
                   >
                     <SelectTrigger id="mcp-login-mode">
                       <SelectValue />
@@ -645,6 +756,33 @@ export function McpServersPage() {
                     </div>
                   </>
                 )}
+                {(discovery?.login?.scopes_supported ?? []).length > 0 && (
+                  <div className="space-y-1">
+                    <Label className="text-xs font-normal text-muted-foreground">
+                      Scopes the server offers (choose what the tools need)
+                    </Label>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      {(discovery?.login?.scopes_supported ?? []).map((scope) => (
+                        <div key={scope} className="flex items-center gap-1">
+                          <Checkbox
+                            id={`mcp-scope-${scope}`}
+                            checked={splitTokens(form.scopes).includes(scope)}
+                            onCheckedChange={() => toggleScope(scope)}
+                          />
+                          <Label htmlFor={`mcp-scope-${scope}`} className="font-mono text-xs font-normal">
+                            {scope}
+                          </Label>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {editing?.login && editing.login.auth_mode !== form.loginMode && (
+                  <p className="text-xs text-muted-foreground">
+                    Switching the OAuth mode keeps users' connections only when the client stays the same; otherwise
+                    they must connect again (you'll be asked to confirm).
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground">
                   The provider's redirect URI for this server is{' '}
                   <code className="break-all">
@@ -689,6 +827,18 @@ export function McpServersPage() {
               <Alert variant="destructive">
                 <AlertDescription>{formError}</AlertDescription>
               </Alert>
+            )}
+            {needsConfirm && (
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="mcp-confirm-reconnect"
+                  checked={confirmReconnect}
+                  onCheckedChange={(checked) => setConfirmReconnect(checked === true)}
+                />
+                <Label htmlFor="mcp-confirm-reconnect" className="font-normal">
+                  Switch anyway: connected users must connect again
+                </Label>
+              </div>
             )}
           </div>
           <DialogFooter>

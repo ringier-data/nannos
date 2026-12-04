@@ -9,6 +9,7 @@
   DELETE /{name}        — withdraw access, remove the login (users' connections revoked), remove it
                           at the gateway
   POST   /{name}/test   — list its tools through the gateway, as the calling admin
+  POST   /discover      — probe a URL and suggest the form's fields (registers nothing)
 
 Every write is audited through the grant and connection-server repositories. Secrets in a
 request (shared header values, an OAuth client secret) are write-only and never logged.
@@ -23,6 +24,8 @@ from ..dependencies import require_admin
 from ..models.mcp_server_admin import (
     GatewayMcpServer,
     GatewayMcpServerCreate,
+    GatewayMcpServerDiscoverRequest,
+    GatewayMcpServerDiscovery,
     GatewayMcpServerList,
     GatewayMcpServerTestResult,
     GatewayMcpServerUpdate,
@@ -64,6 +67,18 @@ async def create_mcp_server(
 ) -> GatewayMcpServer:
     try:
         return await _service(request).create(db, admin, body)
+    except McpServerAdminError as e:
+        raise _refused(e) from None
+
+
+@router.post("/discover", response_model=GatewayMcpServerDiscovery)
+async def discover_mcp_server(
+    body: GatewayMcpServerDiscoverRequest, request: Request, _: User = Depends(require_admin)
+) -> GatewayMcpServerDiscovery:
+    """Probe a server's URL and suggest the form's fields (transport, name, login, OAuth
+    endpoints, scopes, a tool preview). Registers nothing."""
+    try:
+        return await _service(request).discover(body.url)
     except McpServerAdminError as e:
         raise _refused(e) from None
 
