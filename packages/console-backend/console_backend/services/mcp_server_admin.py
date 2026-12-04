@@ -516,8 +516,8 @@ class McpServerAdminService:
         if problem:
             raise McpServerAdminError(
                 422,
-                f"login.auth_mode: {problem} Choose a client registered at the provider, and register an "
-                f"OAuth app there with the redirect URI {self.redirect_uri(name)}.",
+                f"login.auth_mode: {problem} Register an OAuth app at the provider with the redirect URI "
+                f"{self.redirect_uri(name)}, then choose a client registered at the provider and enter it.",
             )
 
     async def create(self, db: AsyncSession, actor: User, body: GatewayMcpServerCreate) -> GatewayMcpServer:
@@ -773,7 +773,10 @@ class McpServerAdminService:
             if problem:
                 return GatewayMcpServerTestResult(
                     ok=False,
-                    error=f"Users can't connect: {problem} Redirect URI to register: {self.redirect_uri(name)}",
+                    error=(
+                        f"Users can't connect: {problem} Register an OAuth app at the provider with the redirect "
+                        f"URI {self.redirect_uri(name)} and switch the login to a client registered at the provider."
+                    ),
                     elapsed_ms=int((time.perf_counter() - started) * 1000),
                 )
         if login is not None:

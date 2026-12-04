@@ -77,7 +77,7 @@ class Found:
 
     @property
     def suggested_name(self) -> str | None:
-        for candidate in (self.server_name, urlsplit(self.url).hostname or ""):
+        for candidate in (self.server_name, self.resource_name, urlsplit(self.url).hostname or ""):
             slug = _SLUG_RE.sub("-", (candidate or "").lower()).strip("-")[:63].strip("-")
             if slug:
                 return slug

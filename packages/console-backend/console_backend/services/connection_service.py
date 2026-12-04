@@ -479,10 +479,7 @@ class ConnectionService:
         except DiscoveryError as e:
             return str(e)
         if not client_id and not found.registration_endpoint:
-            return (
-                "The provider doesn't support automatic client registration: register an OAuth app "
-                "at the provider and use a pre-registered client instead."
-            )
+            return "The provider doesn't support automatic client registration."
         return None
 
     async def _discover_and_register(
