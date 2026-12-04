@@ -81,8 +81,10 @@ def require_auth(request: Request) -> User:
 
 async def _require_bound_host(request: Request, db: AsyncSession, claims: dict) -> None:
     """A host token (utils/embed_host) is confined to its host's bound agent: without a
-    resolved binding (none, or the lookup fails) it is refused (403) before any user row is
-    written. Other tokens are not looked up."""
+    resolved binding it is refused before any user row is written, 403 when there is none and
+    503 when the lookup fails. The resolved sub-agent id is kept on ``request.state`` so the
+    route scopes by the same answer (``embed_bound_sub_agent_id``). Other tokens are not
+    looked up."""
     if not is_embed_host_token(claims):
         return
     embed_service = getattr(request.app.state, "embed_binding_service", None)
@@ -92,12 +94,16 @@ async def _require_bound_host(request: Request, db: AsyncSession, claims: dict) 
             bound = await embed_service.sub_agent_id_for_token_claims(claims, db)
         except Exception:  # noqa: BLE001 - fail closed
             logger.exception("Embed binding lookup failed for a host token; refusing")
-            bound = None
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The embedded host's binding could not be checked; try again",
+            ) from None
     if bound is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This embedded host is not bound to an agent",
         )
+    request.state.embed_bound_sub_agent_id = bound
 
 
 async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:

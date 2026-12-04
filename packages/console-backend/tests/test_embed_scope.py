@@ -567,3 +567,28 @@ async def test_an_unmarked_token_without_a_binding_still_connects_unbound():
     ):
         result = await app_module._resolve_socket_user_via_token("a.jwt")
     assert result == app_module._SocketTokenAuth(http_session_id="stored-1", embedded_sub_agent_id=None)
+
+
+@pytest.mark.asyncio
+async def test_the_list_scopes_a_host_token_by_the_binding_resolved_at_authentication():
+    """No second lookup that could differ (a binding deleted in between would unscope it)."""
+    from console_backend.routers import conversation_router as cr
+
+    conversations = [_conv("mine", {"embedded_sub_agent_id": "20"}), _conv("console", {})]
+    request = MagicMock()
+    request.state.embed_bound_sub_agent_id = 20
+    request.app.state.conversation_service.get_conversations_by_user_id = AsyncMock(return_value=conversations)
+    second = AsyncMock(return_value=None)
+    request.app.state.embed_binding_service.sub_agent_id_for_token_claims = second
+    out = await cr.get_conversations_by_user(
+        request,
+        user_id=None,
+        limit=20,
+        sub_agent_config_hash=None,
+        exclude_playground=False,
+        embedded_sub_agent_id=None,
+        search=None,
+        user=SimpleNamespace(id="user-1"),
+    )
+    assert [c["conversation_id"] for c in out["conversations"]] == ["mine"]
+    second.assert_not_awaited()

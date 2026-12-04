@@ -86,8 +86,13 @@ async def get_conversations_by_user(
         # Embedded hosts (ADR-0006): the scope comes from the bearer token's azp (or, for a
         # token the broker minted for a host, its aud) when that client id is bound to a
         # sub-agent, never from the query string alone.
+        # A host token's binding was resolved (and required) at authentication; scope by that
+        # same answer rather than a second lookup that could differ.
+        host_bound = getattr(request.state, "embed_bound_sub_agent_id", None)
         embed_service = getattr(request.app.state, "embed_binding_service", None)
-        if embed_service is not None:
+        if isinstance(host_bound, int):
+            embedded_sub_agent_id = str(host_bound)
+        elif embed_service is not None:
             bound = await embed_service.sub_agent_id_for_token_claims(await get_token_claims_from_request(request))
             if bound is not None:
                 embedded_sub_agent_id = str(bound)

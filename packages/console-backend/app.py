@@ -1792,8 +1792,10 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
                     embedded_sub_agent_id = await embed_service.bind_connection(db, user=user, azp=match[0])
                     if embedded_sub_agent_id is not None:
                         await db.commit()
-                except Exception:  # noqa: BLE001 — a binding hiccup must not reject the login
-                    logger.exception(f"Embed binding failed for {candidates!r}; connecting unbound")
+                except Exception:  # noqa: BLE001 — an ordinary token connects unbound; a host token is refused below
+                    logger.exception(
+                        f"Embed binding failed for {candidates!r}; {'refusing' if host_token else 'connecting unbound'}"
+                    )
                     embedded_sub_agent_id = None
             else:
                 # Fails open by design: the user is authenticated, which is the gate.
@@ -2586,6 +2588,12 @@ async def handle_send_message(sid: str, json_data: dict[str, Any]) -> dict[str, 
         # outage, timeouts) are NOT ownership violations and propagate to the generic error
         # handler below so they surface as retryable server errors, not "Conversation not found".
         sub_agent_config_hash = metadata.get("subAgentConfigHash") if isinstance(metadata, dict) else None
+        if sid in _socket_owned_sessions:
+            # A token socket forwards no playground header (initialize_client), so its turns
+            # never run a draft config: do not label the conversation as a playground run.
+            sub_agent_config_hash = None
+            if isinstance(metadata, dict):
+                metadata.pop("subAgentConfigHash", None)
         # Embedded turns run execute-only against the sub-agent the CONNECTION is bound to
         # (token azp → embed binding, stamped on the socket session at connect; ADR-0006).
         # The client's own claim is dropped. The id is also stamped on the conversation so

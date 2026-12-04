@@ -21,16 +21,20 @@ def _host_claims(**extra) -> dict:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "lookup",
-    [AsyncMock(return_value=None), AsyncMock(side_effect=RuntimeError("db down"))],
-    ids=["unbound", "lookup-fails"],
-)
-async def test_a_host_token_without_a_binding_is_refused(lookup):
-    service = MagicMock(sub_agent_id_for_token_claims=lookup)
+async def test_a_host_token_without_a_binding_is_refused():
+    service = MagicMock(sub_agent_id_for_token_claims=AsyncMock(return_value=None))
     with pytest.raises(HTTPException) as exc:
         await dependencies._require_bound_host(_request(service), MagicMock(), _host_claims())
     assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_a_failed_binding_lookup_refuses_as_unavailable():
+    """Fails closed, but reads as a transient failure, not a misconfiguration."""
+    service = MagicMock(sub_agent_id_for_token_claims=AsyncMock(side_effect=RuntimeError("db down")))
+    with pytest.raises(HTTPException) as exc:
+        await dependencies._require_bound_host(_request(service), MagicMock(), _host_claims())
+    assert exc.value.status_code == 503
 
 
 @pytest.mark.asyncio
@@ -40,9 +44,12 @@ async def test_a_host_token_without_the_binding_service_is_refused():
 
 
 @pytest.mark.asyncio
-async def test_a_bound_host_token_passes():
+async def test_a_bound_host_token_passes_and_keeps_its_binding_for_the_route():
     service = MagicMock(sub_agent_id_for_token_claims=AsyncMock(return_value=21))
-    await dependencies._require_bound_host(_request(service), MagicMock(), _host_claims())
+    request = _request(service)
+    request.state = SimpleNamespace()
+    await dependencies._require_bound_host(request, MagicMock(), _host_claims())
+    assert request.state.embed_bound_sub_agent_id == 21
 
 
 @pytest.mark.asyncio
