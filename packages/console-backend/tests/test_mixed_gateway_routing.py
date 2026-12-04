@@ -106,7 +106,7 @@ class TestWithTheUsersToken:
     async def test_a_server_no_gateway_lists_is_not_routed(self):
         with respx.mock() as mock:
             _gatana_lists(mock, "github")
-            with pytest.raises(ToolRoutingError, match="No configured tool gateway serves the server 'jira'"):
+            with pytest.raises(ToolRoutingError, match="'jira' is not available here"):
                 await resolve_tool("jira/search", user_id="u1", token_for=_token_for)
 
     @pytest.mark.asyncio
@@ -211,3 +211,30 @@ class TestOneDynamicGatewayIsUnchanged:
             target = await resolve_tool("github/get_me")
             assert not mock.calls
         assert target.gateway.name == "gatana"
+
+
+class TestLiteLLMAlone:
+    """LiteLLM as the only dynamic gateway is named statically, but serves a user only
+    their grant: anything else is not available, said before any call."""
+
+    @pytest.fixture(autouse=True)
+    def litellm_only(self, monkeypatch):
+        monkeypatch.setattr(config.mcp_gateway, "url", "")
+        monkeypatch.setattr(config.mcp_gateway, "gateways", "litellm")
+        tool_gateways._build.cache_clear()
+        owners.clear()
+
+    @pytest.mark.asyncio
+    async def test_a_granted_server_routes_to_litellm(self):
+        target = await resolve_tool("shared/search", user_id="user-1")
+        assert target.gateway.name == "litellm"
+
+    @pytest.mark.asyncio
+    async def test_a_server_outside_the_users_grant_is_not_available(self):
+        with pytest.raises(ToolRoutingError, match="'github' is not available here"):
+            await resolve_tool("github/get_me", user_id="user-1")
+
+    @pytest.mark.asyncio
+    async def test_without_a_user_nothing_is_checked(self):
+        target = await resolve_tool("github/get_me")
+        assert target.gateway.name == "litellm"

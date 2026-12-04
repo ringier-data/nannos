@@ -202,7 +202,8 @@ class LiteLLMServerAdmin:
         if spec.display_name is not None or not partial:
             body["mcp_info"] = {"display_name": spec.display_name}
         if spec.shared_headers is not None:
-            body["static_headers"] = spec.shared_headers or None
+            # ``{}`` clears them: the proxy's column refuses null (Prisma MissingRequiredValueError).
+            body["static_headers"] = dict(spec.shared_headers)
         return body
 
     async def create(self, spec: GatewayServerSpec) -> GatewayServerRecord:
@@ -523,6 +524,10 @@ class McpServerAdminService:
 
     @staticmethod
     def _forget_served(connector: ServerAdminConnector) -> None:
+        # Who may reach which server is cached per user for routing: a change applies now.
+        from .tool_gateways import owners
+
+        owners.clear()
         client = getattr(connector, "client", None)
         forget = getattr(client, "forget_served_servers", None)
         if callable(forget):
@@ -602,6 +607,7 @@ class McpServerAdminService:
                 raise McpServerAdminError(409, str(e)) from None
             raise
         await self._tool_access.after_commit()
+        self._forget_served(connector)
         logger.info("MCP server %s changed at %s by %s", name, record.gateway, actor.id)
         return self._view(updated, await self._logins(db), await self._grants(db))
 

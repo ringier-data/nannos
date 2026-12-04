@@ -150,6 +150,19 @@ async def test_update_is_partial_and_keeps_headers_unless_given():
 
 
 @pytest.mark.asyncio
+async def test_clearing_the_shared_headers_sends_an_empty_object_not_null():
+    """LiteLLM's database refuses ``static_headers: null`` (a 500 from Prisma)."""
+    spec = GatewayServerSpec(
+        name="crm-api", display_name=None, description=None, url=None, transport=None, delegated=False, shared_headers={}
+    )
+    with respx.mock(base_url=PROXY) as mock:
+        route = mock.put("/v1/mcp/server").respond(200, json=ROWS[0])
+        await _connector().update(await _record(), spec)
+    body = json.loads(route.calls[0].request.content)
+    assert body["static_headers"] == {} and body["auth_type"] is None
+
+
+@pytest.mark.asyncio
 async def test_delete_tolerates_a_server_already_gone():
     record = replace(await _record(), server_id="gone")
     with respx.mock(base_url=PROXY) as mock:

@@ -233,6 +233,11 @@ class ServerOwners:
         reg = registry()
         gateway = reg.gateway_for(server)
         if gateway is not None:
+            if isinstance(gateway, LiteLLMGateway) and user_id and _litellm_user_servers is not None:
+                # LiteLLM named statically (the only dynamic gateway) serves only what the
+                # user is granted: anything else is not available to them, said here rather
+                # than by the proxy's "not allowed" after a call.
+                return gateway if server in await self._litellm_servers(user_id) else None
             return gateway
         if token_for is not None:
             return await self._from_listing(reg, server, user_id, token_for)
@@ -304,7 +309,7 @@ async def resolve_tool(tool: str, *, user_id: str | None = None, token_for: Toke
     if ref is not None:
         gateway = await owners.gateway_for(ref.server, user_id=user_id, token_for=token_for)
         if gateway is None:
-            raise ToolRoutingError(f"No configured tool gateway serves the server '{ref.server}'")
+            raise ToolRoutingError(f"'{ref.server}' is not available here: no tool gateway serves it to this user")
         return ToolTarget(gateway=gateway, server=ref.server, call_name=gateway.listed_name(ref), ref=ref)
     gateway = aggregate_gateway()
     if gateway is None:
