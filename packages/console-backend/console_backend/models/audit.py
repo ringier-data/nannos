@@ -42,6 +42,9 @@ class AuditEntityType(str, Enum):
     # An outside chat client (its OAuth client id) of the MCP front door: a user token minted
     # for the tool-gateway on its behalf (Amendment 10); earlier dev records are its tool calls.
     FRONT_DOOR_CLIENT = "front_door_client"
+    SERVICE_ACCOUNT = "service_account"  # Service accounts (ADR-0019)
+    RESOURCE_GRANT = "resource_grant"  # Resource-scoped role grants (ADR-0019)
+    API_REQUEST = "api_request"  # A write a service account made through the API
 
 
 class AuditAction(str, Enum):

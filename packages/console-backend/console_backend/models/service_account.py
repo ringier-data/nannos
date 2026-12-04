@@ -1,0 +1,118 @@
+"""Service accounts and resource-scoped role grants (ADR-0019)."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from enum import Enum
+
+from pydantic import BaseModel, Field, field_validator
+
+#: The identity provider's clientId of a service account: lowercase letters, digits, '-'.
+_CLIENT_ID = re.compile(r"^[a-z][a-z0-9-]{2,62}$")
+#: Every service account's clientId starts with this, so its clients are recognisable in the
+#: identity provider and can never collide with the platform's own.
+SERVICE_ACCOUNT_CLIENT_PREFIX = "sa-"
+
+
+class ServiceAccount(BaseModel):
+    """A service account as the API returns it (never with its secret)."""
+
+    id: int
+    client_id: str
+    name: str
+    description: str | None = None
+    owner_id: str
+    is_administrator: bool
+    enabled: bool
+    last_used_at: datetime | None = None
+    secret_rotated_at: datetime | None = None
+    created_by: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ServiceAccountCreate(BaseModel):
+    """Create a service account. ``slug`` becomes the clientId ``sa-<slug>``."""
+
+    slug: str = Field(min_length=3, max_length=60, description="Lowercase letters, digits and '-'.")
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    owner_id: str | None = Field(default=None, description="The person answerable for it; default the caller.")
+    is_administrator: bool = Field(
+        default=False, description="Platform administrator: every admin route. Prefer resource grants."
+    )
+
+    @field_validator("slug")
+    @classmethod
+    def _slug(cls, value: str) -> str:
+        if not _CLIENT_ID.match(SERVICE_ACCOUNT_CLIENT_PREFIX + value):
+            raise ValueError("slug: lowercase letters, digits and '-', starting with a letter")
+        return value
+
+
+class ServiceAccountUpdate(BaseModel):
+    """Partial update. ``enabled: false`` disables the identity-provider client too."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    owner_id: str | None = None
+    is_administrator: bool | None = None
+    enabled: bool | None = None
+
+
+class ServiceAccountSecret(BaseModel):
+    """Returned once, on create and on rotate. The secret is not stored by Nannos."""
+
+    service_account: ServiceAccount
+    client_id: str
+    client_secret: str
+    token_url: str
+
+
+class ServiceAccountListResponse(BaseModel):
+    service_accounts: list[ServiceAccount]
+
+
+class PrincipalType(str, Enum):
+    USER = "user"
+    GROUP = "group"
+    SERVICE_ACCOUNT = "service_account"
+
+
+class GrantRole(str, Enum):
+    VIEWER = "viewer"
+    MAINTAINER = "maintainer"
+    OWNER = "owner"
+
+
+#: Each role includes the ones before it.
+ROLE_RANK = {GrantRole.VIEWER: 1, GrantRole.MAINTAINER: 2, GrantRole.OWNER: 3}
+
+
+class ResourceType(str, Enum):
+    MCP_SERVER = "mcp_server"
+    SUB_AGENT = "sub_agent"
+
+
+class ResourceGrant(BaseModel):
+    id: int
+    principal_type: PrincipalType
+    principal_id: str
+    role: GrantRole
+    resource_type: ResourceType
+    resource_id: str
+    created_by: str
+    created_at: datetime
+
+
+class ResourceGrantCreate(BaseModel):
+    principal_type: PrincipalType
+    principal_id: str = Field(min_length=1, max_length=200)
+    role: GrantRole
+    resource_type: ResourceType
+    resource_id: str = Field(min_length=1, max_length=500, description="'*' for every resource of the type.")
+
+
+class ResourceGrantListResponse(BaseModel):
+    grants: list[ResourceGrant]

@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..models.service_account import ROLE_RANK, GrantRole, ResourceType
+from ..repositories.service_account_repository import granted_role_for_user
 from ..authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
 from ..config import config
 from ..models.notification import NotificationData, NotificationType
@@ -2899,6 +2901,11 @@ class SubAgentService:
             # Check if user's role allows this action (intersection)
             if check_action_allowed(user_group_role, "sub_agents", required_permission):
                 return True
+
+        # A resource grant (ADR-0019): viewer reads, maintainer and owner write.
+        role = await granted_role_for_user(db, user_id, ResourceType.SUB_AGENT, str(sub_agent_id))
+        if role is not None and (required_permission == "read" or ROLE_RANK[role] >= ROLE_RANK[GrantRole.MAINTAINER]):
+            return True
 
         return False
 

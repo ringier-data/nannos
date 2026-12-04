@@ -455,3 +455,69 @@ class KeycloakAdminService:
             KeycloakSyncError: If synchronization fails
         """
         await self.update_user_attribute(user_sub, "phoneNumberOverride", phone_override)
+
+    # ── Service-account clients (ADR-0019) ────────────────────────────────────────────
+    # Needs the admin client's realm-management role `manage-clients`.
+
+    async def create_service_client(
+        self, client_id: str, name: str, description: str | None, audience: str
+    ) -> tuple[str, str]:
+        """Create a confidential client-credentials client whose tokens carry ``audience``.
+
+        No browser flows, no direct grants: it can only obtain tokens for itself.
+
+        Returns:
+            (the client's internal id, its secret). The secret is not kept here.
+        """
+        payload: dict[str, Any] = {
+            "clientId": client_id,
+            "name": name,
+            "description": description or "",
+            "enabled": True,
+            "protocol": "openid-connect",
+            "publicClient": False,
+            "clientAuthenticatorType": "client-secret",
+            "serviceAccountsEnabled": True,
+            "standardFlowEnabled": False,
+            "implicitFlowEnabled": False,
+            "directAccessGrantsEnabled": False,
+            "attributes": {"nannos.service-account": "true"},
+            "protocolMappers": [
+                {
+                    "name": f"audience-{audience}",
+                    "protocol": "openid-connect",
+                    "protocolMapper": "oidc-audience-mapper",
+                    "config": {
+                        "included.client.audience": audience,
+                        "access.token.claim": "true",
+                        "id.token.claim": "false",
+                    },
+                }
+            ],
+        }
+        try:
+            uuid = await self.admin.a_create_client(payload, skip_exists=False)
+            secret = (await self.admin.a_get_client_secrets(uuid))["value"]
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to create service-account client '{client_id}': {e}") from e
+        logger.info("Created service-account client %s", client_id)
+        return uuid, secret
+
+    async def rotate_client_secret(self, client_uuid: str) -> str:
+        """Issue a new secret; the old one stops working at once."""
+        try:
+            return (await self.admin.a_generate_client_secrets(client_uuid))["value"]
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to rotate the client secret: {e}") from e
+
+    async def set_client_enabled(self, client_uuid: str, enabled: bool) -> None:
+        try:
+            await self.admin.a_update_client(client_uuid, {"enabled": enabled})
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to {'enable' if enabled else 'disable'} the client: {e}") from e
+
+    async def delete_client(self, client_uuid: str) -> None:
+        try:
+            await self.admin.a_delete_client(client_uuid)
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to delete the client: {e}") from e

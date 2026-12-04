@@ -1,0 +1,172 @@
+"""Service accounts: identity-provider clients that console-backend manages (ADR-0019).
+
+The identity provider holds the credential; this service keeps the provider's client and the
+``service_accounts`` row in step. A secret is returned once, on create and on rotate, and is
+never stored or logged here.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+
+from fastapi import HTTPException, status
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..config import config
+from ..models.service_account import (
+    SERVICE_ACCOUNT_CLIENT_PREFIX,
+    PrincipalType,
+    ServiceAccount,
+    ServiceAccountCreate,
+    ServiceAccountSecret,
+    ServiceAccountUpdate,
+)
+from ..models.user import User
+from ..repositories.service_account_repository import ResourceGrantRepository, ServiceAccountRepository
+from .keycloak_admin_service import KeycloakAdminService, KeycloakSyncError
+
+logger = logging.getLogger(__name__)
+
+
+class ServiceAccountService:
+    def __init__(
+        self,
+        accounts: ServiceAccountRepository,
+        grants: ResourceGrantRepository,
+        keycloak: KeycloakAdminService | None,
+    ) -> None:
+        self.accounts = accounts
+        self.grants = grants
+        self.keycloak = keycloak
+
+    def _idp(self) -> KeycloakAdminService:
+        if self.keycloak is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Service accounts need the identity provider's admin client, which is not configured",
+            )
+        return self.keycloak
+
+    @staticmethod
+    def token_url() -> str:
+        return f"{config.oidc.issuer.rstrip('/')}/protocol/openid-connect/token"
+
+    @staticmethod
+    async def _is_platform_client(db: AsyncSession, client_id: str) -> bool:
+        """Whether *client_id* is one of the platform's own clients: this backend, a service
+        whose client-credentials token is a principal here, or a registered broker client.
+        A service account never takes over such an id, so it never gains that client's
+        powers (ADR-0019)."""
+        platform = {
+            config.oidc.client_id,
+            config.orchestrator.client_id,
+            config.voice_agent.client_id,
+            config.mcp_gateway.client_id,
+            config.keycloak_admin.admin_client_id,
+        }
+        if client_id in platform:
+            return True
+        found = await db.execute(text("SELECT 1 FROM broker_clients WHERE client_id = :c"), {"c": client_id})
+        return found.first() is not None
+
+    async def create(self, db: AsyncSession, actor: User, data: ServiceAccountCreate) -> ServiceAccountSecret:
+        client_id = SERVICE_ACCOUNT_CLIENT_PREFIX + data.slug
+        if await self.accounts.get_by_client_id(db, client_id) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=f"Service account {client_id!r} already exists"
+            )
+        if await self._is_platform_client(db, client_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=f"{client_id!r} is one of the platform's own clients"
+            )
+        idp = self._idp()
+        try:
+            uuid, secret = await idp.create_service_client(
+                client_id, data.name, data.description, audience=config.oidc.client_id
+            )
+        except KeycloakSyncError as e:
+            logger.warning("Creating service-account client %s failed: %s", client_id, e)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY, detail="The identity provider refused to create the client"
+            ) from e
+        try:
+            account = await self.accounts.create_account(
+                db,
+                actor,
+                client_id=client_id,
+                idp_client_uuid=uuid,
+                name=data.name,
+                description=data.description,
+                owner_id=data.owner_id or actor.id,
+                is_administrator=data.is_administrator,
+            )
+        except Exception:
+            # Keep the provider and the table in step: no client without its row.
+            try:
+                await idp.delete_client(uuid)
+            except KeycloakSyncError:
+                logger.error("Orphaned service-account client %s left in the identity provider", client_id)
+            raise
+        return ServiceAccountSecret(
+            service_account=account, client_id=client_id, client_secret=secret, token_url=self.token_url()
+        )
+
+    async def _get(self, db: AsyncSession, pk: int) -> ServiceAccount:
+        account = await self.accounts.get(db, pk)
+        if account is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Service account not found")
+        return account
+
+    async def rotate(self, db: AsyncSession, actor: User, pk: int) -> ServiceAccountSecret:
+        await self._get(db, pk)
+        uuid = await self.accounts.idp_client_uuid(db, pk)
+        if not uuid:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="The account has no identity-provider client"
+            )
+        try:
+            secret = await self._idp().rotate_client_secret(uuid)
+        except KeycloakSyncError as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY, detail="The identity provider refused to rotate the secret"
+            ) from e
+        account = await self.accounts.update_account(db, actor, pk, {"secret_rotated_at": datetime.now(timezone.utc)})
+        return ServiceAccountSecret(
+            service_account=account, client_id=account.client_id, client_secret=secret, token_url=self.token_url()
+        )
+
+    async def update(self, db: AsyncSession, actor: User, pk: int, data: ServiceAccountUpdate) -> ServiceAccount:
+        current = await self._get(db, pk)
+        fields = {}
+        for attr in ("name", "owner_id", "is_administrator", "enabled"):
+            value = getattr(data, attr)
+            if value is not None:
+                fields[attr] = value
+        if "description" in data.model_fields_set:
+            fields["description"] = data.description
+        if "enabled" in fields and fields["enabled"] != current.enabled:
+            uuid = await self.accounts.idp_client_uuid(db, pk)
+            if uuid:
+                try:
+                    await self._idp().set_client_enabled(uuid, fields["enabled"])
+                except KeycloakSyncError as e:
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY, detail="The identity provider refused the change"
+                    ) from e
+        if not fields:
+            return current
+        return await self.accounts.update_account(db, actor, pk, fields)
+
+    async def delete(self, db: AsyncSession, actor: User, pk: int) -> None:
+        await self._get(db, pk)
+        uuid = await self.accounts.idp_client_uuid(db, pk)
+        await self.grants.delete_for_principal(db, actor, PrincipalType.SERVICE_ACCOUNT, str(pk))
+        await self.accounts.delete_account(db, actor, pk)
+        if uuid:
+            try:
+                await self._idp().delete_client(uuid)
+            except KeycloakSyncError:
+                # The row is gone, so the client's tokens no longer resolve to an account.
+                logger.error("Service account %s deleted; its identity-provider client could not be", pk)

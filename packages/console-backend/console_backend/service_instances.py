@@ -18,6 +18,8 @@ from .config import config
 from .utils.jwt_validators import bearer_audience_mode
 from .db.connection import get_async_session_factory, get_sync_session_factory
 from .repositories.broker_client_repository import BrokerClientRepository
+from .repositories.service_account_repository import ResourceGrantRepository, ServiceAccountRepository
+from .services.service_account_service import ServiceAccountService
 from .repositories.broker_login_request_repository import BrokerLoginRequestRepository
 from .repositories.connection_repository import ConnectionServerRepository, UserConnectionRepository
 from .repositories.bug_report_repository import BugReportRepository
@@ -222,6 +224,18 @@ async def initialize_services(app: "FastAPI") -> None:
     else:
         logger.warning("Keycloak Admin credentials not set — group sync disabled")
         app.state.keycloak_admin_service = None
+
+    # Service accounts and resource grants (ADR-0019). Creating accounts needs the Keycloak
+    # admin client; without it the routes answer 503 and existing accounts keep resolving.
+    app.state.service_account_repository = ServiceAccountRepository()
+    app.state.service_account_repository.set_audit_service(app.state.audit_service)
+    app.state.resource_grant_repository = ResourceGrantRepository()
+    app.state.resource_grant_repository.set_audit_service(app.state.audit_service)
+    app.state.service_account_service = ServiceAccountService(
+        accounts=app.state.service_account_repository,
+        grants=app.state.resource_grant_repository,
+        keycloak=app.state.keycloak_admin_service,
+    )
 
     # Initialize outbound SCIM services (push provisioning to external IdPs)
     app.state.outbound_scim_endpoint_service = OutboundScimEndpointService()

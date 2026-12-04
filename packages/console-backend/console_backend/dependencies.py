@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
 from .config import config
 from .db.session import DbSession
+from .models.service_account import SERVICE_ACCOUNT_CLIENT_PREFIX, ServiceAccount
 from .models.user import User, UserRole, UserStatus
 from .services.user_service import EmailOwnedByAnotherUser, UserService
 from .utils.embed_host import is_embed_host_token
@@ -250,14 +251,13 @@ def is_own_client_credentials(claims: dict, client_id: str | None) -> bool:
     return username == f"{_SERVICE_ACCOUNT_USERNAME_PREFIX}{client_id}".lower()
 
 
-def own_client_credentials_client(claims: dict) -> str | None:
+def _own_console_client_credentials(claims: dict) -> str | None:
     """The client of *claims* when they are its own client-credentials token (see
-    ``is_own_client_credentials``) addressed to this backend, else None.
+    ``is_own_client_credentials``) whose ``aud`` names this backend, else None, in any
+    ``OIDC_BEARER_AUDIENCE_MODE``.
 
     The audience matters because such a token is also what the client sends to other
-    services (the orchestrator), and a token minted for one of them must not act here.
-    The gate for every client-to-backend call with a write effect: the token broker and
-    the delivery reports."""
+    services (the orchestrator), and a token minted for one of them must not act here."""
     client_id = claims.get("azp") or claims.get("client_id")
     audiences = claims.get("aud") or []
     if isinstance(audiences, str):
@@ -265,6 +265,37 @@ def own_client_credentials_client(claims: dict) -> str | None:
     if not is_own_client_credentials(claims, client_id) or config.oidc.client_id not in audiences:
         return None
     return client_id
+
+
+def names_service_account(claims: dict) -> bool:
+    """Whether *claims* name a Nannos-managed service account as their client (``azp``
+    starting ``sa-``, ADR-0019). Such a token acts only as that account: it must be the
+    account's own client-credentials token for this backend, and the account must exist and
+    be enabled (``BearerPrincipalMiddleware``); anything else is refused."""
+    client_id = claims.get("azp") or claims.get("client_id")
+    return isinstance(client_id, str) and client_id.startswith(SERVICE_ACCOUNT_CLIENT_PREFIX)
+
+
+def own_client_credentials_client(claims: dict) -> str | None:
+    """The platform client of *claims* when they are its own client-credentials token
+    addressed to this backend, else None.
+
+    The gate for every client-to-backend call with a write effect: the token broker, the
+    delivery reports, and the orchestrator and voice-agent service principals. A managed
+    service account (``names_service_account``) is never such a client: it has the grants and
+    the administrator flag Nannos gives it (ADR-0019), never a platform service's powers."""
+    if names_service_account(claims):
+        return None
+    return _own_console_client_credentials(claims)
+
+
+def managed_service_account_client(claims: dict) -> str | None:
+    """The client id when *claims* are a managed service account's own client-credentials
+    token addressed to this backend (ADR-0019), else None. Whether that account exists and
+    is enabled is the caller's lookup."""
+    if not names_service_account(claims):
+        return None
+    return _own_console_client_credentials(claims)
 
 
 async def get_token_claims_from_request(request: Request) -> dict | None:
@@ -323,6 +354,30 @@ def _ensure_active(user: User) -> User:
     return user
 
 
+def _service_account_admin(request: Request) -> User | None:
+    """The managed service account calling with a Bearer token (resolved and checked enabled
+    by ``BearerPrincipalMiddleware``), as its user row, when it is marked administrator.
+    None when the request is not such an account's. 403 for an account that is not marked
+    administrator: it reaches resources through its grants only (ADR-0019).
+
+    The admin-mode header plays no part: it is never honoured for a Bearer token. A person's
+    Bearer token never reaches an admin route this way: it may be one the token broker minted
+    for a client (``azp`` is then the console's own), held by that client."""
+    account = getattr(request.state, "service_account", None)
+    bearer = getattr(request.state, "bearer_user", None)
+    if not isinstance(account, ServiceAccount) or not isinstance(bearer, User):
+        return None
+    if getattr(request.state, "user", None):
+        return None  # a browser session decides as before
+    _ensure_active(bearer)
+    if not account.is_administrator:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This service account is not a platform administrator; use resource grants",
+        )
+    return bearer
+
+
 def require_admin(request: Request) -> User:
     """Dependency to require admin authentication with admin mode enabled.
 
@@ -333,6 +388,10 @@ def require_admin(request: Request) -> User:
 
     This allows admin users to operate as regular users when admin mode is disabled.
 
+    The one Bearer principal admitted is a managed service account marked administrator
+    (ADR-0019, ``_service_account_admin``); the header plays no part for it. Any other Bearer
+    token (a person's, a platform service's) has no session and is 401.
+
     NOTE: When impersonating, this returns the ORIGINAL ADMIN user, not the impersonated user.
     This ensures admin-only endpoints remain accessible during impersonation.
 
@@ -340,13 +399,20 @@ def require_admin(request: Request) -> User:
     Raises HTTPException 403 if:
         - User is not an administrator, or
         - Admin mode header is not enabled, or
-        - Non-admin attempts to use admin mode header (privilege escalation)
+        - Non-admin attempts to use admin mode header (privilege escalation), or
+        - A service account is not marked administrator
 
     Usage:
         @app.post("/admin/users")
         async def create_user(user: User = Depends(require_admin)):
             return {"created_by": user.email}
     """
+    # A managed service account (no session) is decided by its administrator flag alone
+    # (ADR-0019); any other Bearer token has no session user and is 401 below.
+    account_user = _service_account_admin(request)
+    if account_user is not None:
+        return account_user
+
     # Check if currently impersonating - if so, use the original admin user
     if hasattr(request.state, "original_user") and request.state.original_user:
         user = request.state.original_user
@@ -408,6 +474,11 @@ async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User
             is_administrator=True,
             role=UserRole.ADMIN,
         )
+
+    # A managed service account marked administrator (ADR-0019), never through admin mode.
+    account_user = _service_account_admin(request)
+    if account_user is not None:
+        return account_user
 
     # Fall back to admin check (same guards as require_admin)
     # Check if currently impersonating - if so, use the original admin user
