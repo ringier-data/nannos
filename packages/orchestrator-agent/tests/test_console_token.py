@@ -49,3 +49,25 @@ async def test_the_entitlement_stamp_is_fetched_with_the_exchanged_token():
     registry.set_console_tokens(ConsoleTokens(AsyncMock(return_value=console), "agent-console"))
     await registry.get_user_stamps("orchestrator-audience-token")
     assert seen == [f"Bearer {console}"]
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_caller_leaves_the_exchange_running_for_the_next():
+    """The stamps fetch gives up at its budget; get_user then joins the same exchange."""
+    import asyncio
+
+    console = _jwt("u", "agent-console")
+    started = asyncio.Event()
+
+    async def slow_exchange(**_kwargs):
+        started.set()
+        await asyncio.sleep(0.2)
+        return console
+
+    exchange = AsyncMock(side_effect=slow_exchange)
+    tokens = ConsoleTokens(exchange, "agent-console")
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await tokens.get("user-token")
+    assert await tokens.get("user-token") == console
+    exchange.assert_awaited_once()

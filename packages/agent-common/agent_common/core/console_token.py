@@ -8,6 +8,7 @@ exchanged token until it nears expiry, so a turn's several console calls cost on
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 
@@ -22,10 +23,14 @@ class ConsoleTokens:
         self._audience = audience
         self._max = max_users
         self._providers: OrderedDict[str, UserTokenProvider] = OrderedDict()
+        self._inflight: dict[str, asyncio.Future[str]] = {}
 
     async def get(self, user_token: str) -> str:
         """The console-audience token for ``user_token``. Without an OAuth client (a local
-        stack without OIDC) the token is returned as it came."""
+        stack without OIDC) the token is returned as it came.
+
+        A caller that times out stops waiting, but the exchange it started runs on, so the
+        next caller in the same turn joins it instead of starting a second one."""
         if self._exchange is None or not user_token:
             return user_token
         provider = self._providers.get(user_token)
@@ -36,4 +41,9 @@ class ConsoleTokens:
                 self._providers.popitem(last=False)
         else:
             self._providers.move_to_end(user_token)
-        return await provider.get(self._audience)
+        task = self._inflight.get(user_token)
+        if task is None:
+            task = asyncio.ensure_future(provider.get(self._audience))
+            self._inflight[user_token] = task
+            task.add_done_callback(lambda _t, key=user_token: self._inflight.pop(key, None))
+        return await asyncio.shield(task)

@@ -20,7 +20,8 @@ class OidcConfig(BaseModel):
     #: Tokens a trusted gateway obtained for users from its OWN client, accepted on the routes it
     #: exposes as MCP tools (tagged ``MCP``) only. Comma-separated ``<azp>:<aud>`` pairs: the
     #: client the token was issued to, and the audience it carries. A bare entry ``x`` means
-    #: ``x:x`` (a client's tokens carrying its own audience).
+    #: ``x:x`` (a client's tokens carrying its own audience). Client ids and audiences must not
+    #: contain ``:`` (URI-style ids are not supported here).
     bearer_extra_audiences: list[str] = Field(
         default_factory=lambda: [
             a.strip() for a in os.getenv("OIDC_BEARER_EXTRA_AUDIENCES", "").split(",") if a.strip()
@@ -29,15 +30,6 @@ class OidcConfig(BaseModel):
     #: ``enforce`` refuses a Bearer token whose audience is not accepted; ``report`` accepts
     #: it and logs the caller (client, audiences, route), to find callers before enforcing.
     bearer_audience_mode: str = Field(default_factory=lambda: os.getenv("OIDC_BEARER_AUDIENCE_MODE", "enforce"))
-    #: Clients whose Bearer tokens may turn on admin mode (``X-Admin-Mode``) for an
-    #: administrator. Empty by default: admin mode is a browser-session affordance, and a
-    #: public client's token (an embedded widget, a CLI) must never drive admin branches.
-    admin_mode_bearer_clients: list[str] = Field(
-        default_factory=lambda: [
-            c.strip() for c in os.getenv("OIDC_ADMIN_MODE_BEARER_CLIENTS", "").split(",") if c.strip()
-        ]
-    )
-
     def extra_audience_pairs(self) -> frozenset[tuple[str, str]]:
         """``(azp, aud)`` pairs from ``bearer_extra_audiences``."""
         pairs = set()

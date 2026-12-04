@@ -85,6 +85,7 @@ async def test_an_access_token_type_or_none_is_accepted(typ):
 async def test_report_mode_logs_the_route_template_once_without_token_sub_or_email(monkeypatch, caplog):
     monkeypatch.setattr(config.oidc, "bearer_audience_mode", "report")
     monkeypatch.setattr(jwt_validators, "_last_logged", {})
+    monkeypatch.setattr(jwt_validators, "_last_report_reminder", float("-inf"))
     claims = {"sub": "subject-1", "aud": ["gatana"], "azp": "gatana", "email": "person@example.test"}
     with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(claims)):
         for _ in range(3):

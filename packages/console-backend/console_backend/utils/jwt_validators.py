@@ -104,7 +104,7 @@ def is_access_token(claims: dict) -> bool:
 _LOG_WINDOW_S = 600.0
 _REPORT_REMINDER_S = 3600.0
 _last_logged: dict[tuple, float] = {}
-_last_report_reminder = 0.0
+_last_report_reminder = float("-inf")
 
 
 def _log_once(kind: str, claims: dict, route: str | None, level: int) -> None:

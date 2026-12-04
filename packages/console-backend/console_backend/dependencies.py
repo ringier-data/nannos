@@ -54,13 +54,11 @@ def bearer_route(request: Request) -> tuple[str | None, bool]:
 
 
 def _admin_mode_allowed(request: Request) -> bool:
-    """Admin mode is a browser-session affordance. A Bearer request may use it only when its
-    token was issued to a client listed in OIDC_ADMIN_MODE_BEARER_CLIENTS (none by default):
-    a public client's token (an embedded widget, a CLI) must never drive admin branches."""
-    azp = getattr(request.state, "bearer_azp", None)
-    if not isinstance(azp, str):
-        return True  # authenticated by session, not by a Bearer token
-    return azp in config.oidc.admin_mode_bearer_clients
+    """Admin mode is a browser-session affordance and is never honoured for a Bearer token:
+    a public client's token (an embedded widget, a CLI) must not drive admin branches, and a
+    client id cannot tell a first-party caller from a broker-minted token (both carry the
+    console's own client as ``azp``)."""
+    return not isinstance(getattr(request.state, "bearer_azp", None), str)
 
 
 def require_auth(request: Request) -> User:

@@ -123,14 +123,9 @@ def _admin_mode_request(bearer_azp: str | None) -> MagicMock:
     return request
 
 
-@pytest.mark.parametrize("azp", ["nannos-cli", "nannos-embedded", "orchestrator"])
+@pytest.mark.parametrize("azp", ["nannos-cli", "nannos-embedded", "orchestrator", "agent-console"])
 def test_a_bearer_token_does_not_turn_on_admin_mode(azp):
     assert dependencies.is_admin_mode(_admin_mode_request(azp), _admin()) is False
-
-
-def test_an_allowed_client_may_turn_on_admin_mode(monkeypatch):
-    monkeypatch.setattr(config.oidc, "admin_mode_bearer_clients", ["ops-console"])
-    assert dependencies.is_admin_mode(_admin_mode_request("ops-console"), _admin()) is True
 
 
 def test_a_session_login_keeps_admin_mode():
