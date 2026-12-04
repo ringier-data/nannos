@@ -61,6 +61,34 @@ def check_client_secret(value: str | None) -> None:
         raise ValueError("client_secret must be 1 to 4096 characters")
 
 
+#: The client authentications that need a client secret.
+SECRET_AUTH_METHODS = ("client_secret_post", "client_secret_basic")
+
+
+def default_auth_method(has_secret: bool, supported: list[str] | None = None) -> str:
+    """The token-endpoint authentication for a client: from the provider's
+    ``token_endpoint_auth_methods_supported`` when it says (a secret-based one for a client
+    with a secret, ``none`` only for a public client), else RFC 8414's default,
+    ``client_secret_basic``, for a client with a secret."""
+    if not has_secret:
+        return "none"
+    for method in ("client_secret_post", "client_secret_basic"):
+        if supported and method in supported:
+            return method
+    return "client_secret_basic"
+
+
+def check_auth_method(method: str | None, has_secret: bool) -> None:
+    """A method that contradicts the secret. Names the field, never a value."""
+    if method == "none" and has_secret:
+        raise ValueError(
+            "token_endpoint_auth_method: none is for a public client without a secret; "
+            "choose client_secret_post or client_secret_basic, or remove the client secret"
+        )
+    if method in SECRET_AUTH_METHODS and not has_secret:
+        raise ValueError(f"token_endpoint_auth_method: {method} needs a client secret")
+
+
 def _clean_scopes(values: list[str] | None) -> list[str] | None:
     if values is None:
         return None
@@ -115,8 +143,7 @@ class ConnectionServerCreate(_ServerFields):
             missing = [f for f in ("client_id", "authorize_url", "token_url") if not getattr(self, f)]
             if missing:
                 raise ValueError(f"required for auth_mode preregistered: {', '.join(missing)}")
-            if self.token_endpoint_auth_method not in (None, "none") and not self.client_secret:
-                raise ValueError("client_secret is required unless token_endpoint_auth_method is none")
+            check_auth_method(self.token_endpoint_auth_method, bool(self.client_secret))
 
 
 class ConnectionServerUpdate(_ServerFields):

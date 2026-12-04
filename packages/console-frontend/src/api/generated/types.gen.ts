@@ -2954,6 +2954,10 @@ export type GatewayMcpServerDiscoveredLogin = {
      * Scopes Supported
      */
     scopes_supported?: Array<string>;
+    /**
+     * Suggested Token Endpoint Auth Method
+     */
+    suggested_token_endpoint_auth_method?: TokenEndpointAuthMethodEnum | null;
 };
 
 /**

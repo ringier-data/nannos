@@ -18,9 +18,9 @@ import base64
 import hashlib
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
-from urllib.parse import urlencode, urlsplit, urlunsplit, quote
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -32,6 +32,7 @@ _KNOWN_ERRORS = frozenset(
     {
         "invalid_request",
         "invalid_client",
+        "incorrect_client_credentials",  # GitHub's invalid_client
         "invalid_grant",
         "unauthorized_client",
         "unsupported_grant_type",
@@ -112,6 +113,15 @@ class TokenSet:
     expires_in: int | None
     refresh_expires_in: int | None
     scopes: list[str] | None
+    #: The client authentication the token endpoint accepted, when it was not the configured
+    #: one (the configured one was refused as an invalid client): the caller remembers it.
+    auth_method_switched_to: str | None = None
+
+
+#: The secret-based client authentications one can stand in for the other.
+_ALTERNATE_METHOD = {"client_secret_basic": "client_secret_post", "client_secret_post": "client_secret_basic"}
+#: Errors meaning "the client did not authenticate": RFC 6749's, and GitHub's own.
+_CLIENT_AUTH_ERRORS = ("invalid_client", "incorrect_client_credentials")
 
 
 def pkce_challenge(verifier: str) -> str:
@@ -328,6 +338,20 @@ class UpstreamOAuthClient:
         return {}
 
     async def _token_request(self, cfg: OAuthClientConfig, step: str, data: dict[str, str]) -> TokenSet:
+        """A token request. When the endpoint refuses the client's authentication
+        (``invalid_client``), a client with a secret is retried ONCE with the other
+        secret-based method (Basic header vs. form body): providers differ, and metadata
+        often does not say (RFC 8414's default, Basic, is not what every provider takes)."""
+        try:
+            return await self._token_request_once(cfg, step, dict(data))
+        except UpstreamOAuthError as e:
+            alternate = _ALTERNATE_METHOD.get(cfg.auth_method)
+            if not (alternate and cfg.client_secret and e.error in _CLIENT_AUTH_ERRORS and e.status in (400, 401)):
+                raise
+        tokens = await self._token_request_once(replace(cfg, auth_method=alternate), step, dict(data))
+        return replace(tokens, auth_method_switched_to=alternate)
+
+    async def _token_request_once(self, cfg: OAuthClientConfig, step: str, data: dict[str, str]) -> TokenSet:
         headers = {"Accept": "application/json", **self._client_auth(cfg, data)}
         if cfg.resource:
             data["resource"] = cfg.resource

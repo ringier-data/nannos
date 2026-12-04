@@ -717,3 +717,33 @@ async def test_switching_to_a_preregistered_client_without_connections(with_redi
     )
     assert server.login is not None and server.login.auth_mode == "preregistered"
     assert server.login.client_id == "gh-app" and "gh-secret" not in server.model_dump_json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("methods", "suggested"),
+    [(None, "client_secret_basic"), (["client_secret_post"], "client_secret_post")],
+)
+async def test_discovery_suggests_the_client_authentication(admin_service, methods, suggested):
+    """GitHub publishes no token_endpoint_auth_methods_supported: RFC 8414's default then."""
+    import httpx
+
+    from console_backend.services.mcp_server_discovery import McpServerProber
+
+    admin_service._prober = McpServerProber(
+        local=False, client_factory=lambda: httpx.AsyncClient(follow_redirects=False)
+    )
+    metadata = {"authorization_endpoint": f"{GH_AS}/authorize", "token_endpoint": f"{GH_AS}/access_token"}
+    if methods is not None:
+        metadata["token_endpoint_auth_methods_supported"] = methods
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(GH_MCP).respond(401)
+        mock.get("https://api.mcp.example.com/.well-known/oauth-protected-resource/mcp").respond(
+            200, json={"resource": GH_MCP, "authorization_servers": [GH_AS]}
+        )
+        mock.get("https://login.example.com/.well-known/oauth-authorization-server/login/oauth").respond(
+            200, json=metadata
+        )
+        found = await admin_service.discover(GH_MCP)
+    assert found.login is not None and found.login.auth_mode == "preregistered"
+    assert found.login.suggested_token_endpoint_auth_method == suggested

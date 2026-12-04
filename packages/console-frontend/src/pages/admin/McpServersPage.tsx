@@ -141,7 +141,10 @@ function formFrom(server: GatewayMcpServer): FormState {
     authorizeUrl: login?.authorize_url ?? '',
     tokenUrl: login?.token_url ?? '',
     revocationUrl: login?.revocation_url ?? '',
-    tokenAuthMethod: login?.token_endpoint_auth_method ?? 'default',
+    // An mcp_oauth login's stored method belongs to its discovered registration: when the
+    // admin switches to a pre-registered client, it should not reappear as "None".
+    tokenAuthMethod:
+      login && login.auth_mode === 'preregistered' ? (login.token_endpoint_auth_method ?? 'default') : 'default',
     scopes: (login?.scopes ?? []).join(' '),
     grants,
   };
@@ -242,9 +245,10 @@ export function McpServersPage() {
           next.authorizeUrl = login.authorize_url ?? f.authorizeUrl;
           next.tokenUrl = login.token_url ?? f.tokenUrl;
           next.revocationUrl = login.revocation_url ?? f.revocationUrl;
-          const methods = login.token_endpoint_auth_methods ?? [];
-          if (methods.includes('client_secret_post')) next.tokenAuthMethod = 'client_secret_post';
-          else if (methods.includes('client_secret_basic')) next.tokenAuthMethod = 'client_secret_basic';
+          // From the provider's metadata, else RFC 8414's default for a client with a secret.
+          if (login.suggested_token_endpoint_auth_method) {
+            next.tokenAuthMethod = login.suggested_token_endpoint_auth_method;
+          }
         }
         return next;
       });
@@ -261,12 +265,24 @@ export function McpServersPage() {
     });
 
   const headersParsed = parseSharedHeaders(form.sharedHeaders);
+  // Mirrors the save check, so the form says it before the server refuses it.
+  const hasSecret = !!form.clientSecret || !!(editing?.login?.has_client_secret && form.loginMode === 'preregistered');
+  const authMethodProblem =
+    form.auth !== 'user_login' || form.loginMode !== 'preregistered'
+      ? null
+      : form.tokenAuthMethod === 'none' && hasSecret
+        ? '"None" is for a public client without a secret: choose a secret-based method or remove the secret.'
+        : (form.tokenAuthMethod === 'client_secret_post' || form.tokenAuthMethod === 'client_secret_basic') &&
+            !hasSecret
+          ? 'This method needs a client secret.'
+          : null;
   const needsHeaders = form.auth === 'shared_key' && !(editing && editing.auth === 'shared_key');
   const canSave =
     (editing || form.name.trim()) &&
     form.displayName.trim() &&
     form.url.trim() &&
     headersParsed !== null &&
+    !authMethodProblem &&
     (!needsHeaders || Object.keys(headersParsed).length > 0);
 
   const save = async () => {
@@ -699,7 +715,15 @@ export function McpServersPage() {
                           autoComplete="new-password"
                           placeholder={editing?.login?.has_client_secret ? 'Stored. Leave empty to keep.' : ''}
                           value={form.clientSecret}
-                          onChange={(e) => set('clientSecret', e.target.value)}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setForm((f) => ({
+                              ...f,
+                              clientSecret: value,
+                              // A secret makes "none" wrong: back to the default.
+                              tokenAuthMethod: value && f.tokenAuthMethod === 'none' ? 'default' : f.tokenAuthMethod,
+                            }));
+                          }}
                         />
                       </div>
                     </div>
@@ -737,12 +761,13 @@ export function McpServersPage() {
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="default">Default</SelectItem>
+                            <SelectItem value="default">Default (Basic auth with a secret)</SelectItem>
                             <SelectItem value="client_secret_post">Secret in the body</SelectItem>
                             <SelectItem value="client_secret_basic">Secret as Basic auth</SelectItem>
                             <SelectItem value="none">None (public client)</SelectItem>
                           </SelectContent>
                         </Select>
+                        {authMethodProblem && <p className="text-xs text-destructive">{authMethodProblem}</p>}
                       </div>
                       <div className="space-y-2">
                         <Label htmlFor="mcp-scopes">Scopes</Label>

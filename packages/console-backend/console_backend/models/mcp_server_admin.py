@@ -198,6 +198,10 @@ class GatewayMcpServerDiscoveredLogin(BaseModel):
     token_endpoint_auth_methods: list[str] = Field(default_factory=list)
     registration_supported: bool = False
     scopes_supported: list[str] = Field(default_factory=list)
+    #: For a pre-registered client with a secret: from ``token_endpoint_auth_methods``,
+    #: else RFC 8414's default (``client_secret_basic``). ``None`` for ``mcp_oauth`` (the
+    #: dynamic registration settles it).
+    suggested_token_endpoint_auth_method: TokenEndpointAuthMethod | None = None
 
 
 class GatewayMcpServerDiscovery(BaseModel):

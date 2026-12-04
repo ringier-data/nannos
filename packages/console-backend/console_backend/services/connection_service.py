@@ -56,7 +56,9 @@ from ..models.connection import (
     ConnectionState,
     DisconnectResult,
     UserConnection,
+    check_auth_method,
     check_client_secret,
+    default_auth_method,
     is_server_slug,
 )
 from ..models.user import User
@@ -264,7 +266,9 @@ class ConnectionService:
         mode is a ValueError (naming fields, never values)."""
         body.check_mode_requirements()
         now = datetime.now(timezone.utc)
-        method = body.token_endpoint_auth_method or ("client_secret_post" if body.client_secret else "none")
+        if body.client_id:  # a client of its own (always for preregistered)
+            check_auth_method(body.token_endpoint_auth_method, bool(body.client_secret))
+        method = body.token_endpoint_auth_method or default_auth_method(bool(body.client_secret))
         fields: dict[str, Any] = {
             "server": body.server,
             "display_name": body.display_name,
@@ -322,6 +326,22 @@ class ConnectionService:
             fields["client_secret_encrypted"] = (
                 await self._crypto.seal(body.client_secret) if body.client_secret else None
             )
+        # The method follows the secret: refused when set against it, adjusted when it was
+        # only left over (e.g. "none" from an mcp_oauth login now given a client and secret).
+        has_secret = (
+            bool(body.client_secret)
+            if "client_secret" in body.model_fields_set
+            else row["client_secret_encrypted"] is not None
+        )
+        mode = fields.get("auth_mode", row["auth_mode"])
+        has_own_client = bool(fields.get("client_id", row["client_id"]))
+        if mode == "preregistered" or has_own_client:
+            if body.token_endpoint_auth_method is not None:
+                check_auth_method(body.token_endpoint_auth_method, has_secret)
+            else:
+                stored = row["token_endpoint_auth_method"]
+                if (stored == "none") == has_secret:
+                    fields["token_endpoint_auth_method"] = default_auth_method(has_secret)
         if not fields:
             return self._server_model(row)
         fields["updated_at"] = datetime.now(timezone.utc)
@@ -640,6 +660,7 @@ class ConnectionService:
             return failed("not_registered")
         try:
             tokens = await self._oauth.exchange_code(cfg, code=code, verifier=_verifier(login.verifier_salt, state))
+            await self._remember_auth_method(db, server, cfg, tokens)
         except UpstreamOAuthError as e:
             logger.warning(
                 "Connect for user %s, server %s: code exchange failed (status %s, %s)",
@@ -654,6 +675,30 @@ class ConnectionService:
         await db.commit()
         logger.info("Connected: user %s, server %s", login.user_id, slug)
         return ConnectOutcome(slug, login.return_to, login.user_id, connected=True)
+
+    async def _remember_auth_method(
+        self, db: AsyncSession, server: dict[str, Any], cfg: OAuthClientConfig, tokens: TokenSet
+    ) -> None:
+        """The token endpoint took the other secret-based method: use it from now on, for
+        exchanges and refreshes alike, on whichever client the config came from."""
+        method = tokens.auth_method_switched_to
+        if not method:
+            return
+        on_registration = False
+        if server["auth_mode"] != "preregistered":
+            registration = await self._servers.get_registration(db, server["id"])
+            on_registration = bool(
+                registration
+                and registration["client_id"] == cfg.client_id
+                and not (server["client_id"] and server["client_id"] == cfg.client_id)
+            )
+        await self._servers.set_token_auth_method(db, server["id"], method, registration=on_registration)
+        logger.info(
+            "Connection server %s: the token endpoint refused %s and took %s; using it from now on",
+            server["server"],
+            cfg.auth_method,
+            method,
+        )
 
     async def _store_connection(
         self,
@@ -801,6 +846,7 @@ class ConnectionService:
         refresh_token = await self._crypto.unseal(bytes(row["refresh_token_encrypted"]))
         try:
             tokens = await self._oauth.refresh(cfg, refresh_token=refresh_token)
+            await self._remember_auth_method(db, server, cfg, tokens)
         except UpstreamOAuthError as e:
             if e.invalid_grant or e.error == "invalid_client":
                 await self._expire(db, user, slug, server["id"], now, e.error)

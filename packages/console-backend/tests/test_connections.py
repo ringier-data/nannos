@@ -9,6 +9,7 @@ layout against the vault's own.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -331,7 +332,9 @@ class TestConnectFlow:
         assert form["grant_type"] == ["authorization_code"]
         assert form["code"] == ["the-code"]
         assert form["redirect_uri"] == [CALLBACK]
-        assert form["client_id"] == ["nannos-client"] and form["client_secret"] == ["s3cret-client"]
+        # No method set: RFC 8414's default for a client with a secret, HTTP Basic.
+        expected = "Basic " + base64.b64encode(b"nannos-client:s3cret-client").decode()
+        assert route.calls.last.request.headers["authorization"] == expected and "client_secret" not in form
         # The verifier sent now is the one the challenge was made from.
         assert pkce_challenge(form["code_verifier"][0]) == params["code_challenge"][0]
         verifier = form["code_verifier"][0]
@@ -1129,3 +1132,123 @@ class TestModeChange:
             ConnectionServerUpdate(auth_mode="mcp_oauth", resource_url=MCP, client_id="nannos-client"),
         )
         assert updated.auth_mode == "mcp_oauth" and await _connection(pg_session, user.id) is not None
+
+
+class TestTokenEndpointAuthMethod:
+    """Which client authentication the token endpoint gets: a default that follows the
+    secret, settings that contradict it refused, and one fallback between the two
+    secret-based methods when the endpoint refuses the configured one."""
+
+    def test_the_default_follows_the_secret_and_the_providers_metadata(self):
+        from console_backend.models.connection import default_auth_method
+
+        assert default_auth_method(False) == "none"
+        assert default_auth_method(True) == "client_secret_basic"  # RFC 8414's default
+        assert default_auth_method(True, ["client_secret_post"]) == "client_secret_post"
+        assert default_auth_method(True, ["client_secret_basic", "private_key_jwt"]) == "client_secret_basic"
+        assert default_auth_method(True, ["none"]) == "client_secret_basic"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "secret", "field_error"),
+        [("none", "s3cret", "none is for a public client"), ("client_secret_post", None, "needs a client secret")],
+    )
+    async def test_settings_that_contradict_the_secret_are_refused(
+        self, service, pg_session, test_admin_user_db, method, secret, field_error
+    ):
+        body = ConnectionServerCreate(
+            server="crm",
+            display_name="CRM",
+            auth_mode="preregistered",
+            client_id="c",
+            client_secret=secret,
+            authorize_url=f"{AS}/authorize",
+            token_url=f"{AS}/token",
+            token_endpoint_auth_method=method,
+        )
+        with pytest.raises(ValueError) as exc:
+            await service.create_server(pg_session, test_admin_user_db, body)
+        assert str(exc.value).startswith("token_endpoint_auth_method:") and field_error in str(exc.value)
+        assert "s3cret" not in str(exc.value)
+
+    @pytest.mark.asyncio
+    async def test_a_leftover_none_is_adjusted_when_a_client_and_secret_arrive(
+        self, service, pg_session, test_admin_user_db
+    ):
+        """An mcp_oauth login (method "none") switched to a pre-registered client with a secret."""
+        server = await service.create_server(
+            pg_session,
+            test_admin_user_db,
+            ConnectionServerCreate(server="gh", display_name="GH", auth_mode="mcp_oauth", resource_url=MCP),
+        )
+        assert server.token_endpoint_auth_method == "none"
+        updated = await service.update_server(
+            pg_session,
+            test_admin_user_db,
+            server.id,
+            ConnectionServerUpdate(**_PREREGISTERED),
+        )
+        assert updated.token_endpoint_auth_method == "client_secret_basic"
+        with pytest.raises(ValueError, match="token_endpoint_auth_method: none is for a public client"):
+            await service.update_server(
+                pg_session, test_admin_user_db, server.id, ConnectionServerUpdate(token_endpoint_auth_method="none")
+            )
+
+    @staticmethod
+    def _basic_refused(error: str, status: int):
+        def answer(request: httpx.Request) -> httpx.Response:
+            if request.headers.get("authorization", "").startswith("Basic "):
+                return httpx.Response(status, json={"error": error})
+            return httpx.Response(200, json=TOKENS)
+
+        return answer
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [("invalid_client", 401), ("incorrect_client_credentials", 200)],  # RFC 6749, and GitHub's 200
+    )
+    async def test_a_refused_basic_is_retried_once_in_the_body_and_remembered(
+        self, service, pg_session, github, user, error, status
+    ):
+        url, params = await _start(service, pg_session, user)
+        with respx.mock(assert_all_called=False) as mock:
+            route = mock.post(f"{AS}/token").mock(side_effect=self._basic_refused(error, status))
+            outcome = await service.complete_connect(
+                pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
+            )
+        assert outcome.connected and route.call_count == 2
+        retried = parse_qs(route.calls.last.request.content.decode())
+        assert retried["client_secret"] == ["s3cret-client"] and "authorization" not in route.calls.last.request.headers
+        stored = await pg_session.execute(
+            text("SELECT token_endpoint_auth_method FROM connection_servers WHERE server = 'github'")
+        )
+        assert stored.scalar_one() == "client_secret_post"
+
+    @pytest.mark.asyncio
+    async def test_a_refresh_after_the_switch_uses_the_remembered_method(self, service, pg_session, github, user):
+        url, params = await _start(service, pg_session, user)
+        with respx.mock(assert_all_called=False) as mock:
+            mock.post(f"{AS}/token").mock(side_effect=self._basic_refused("invalid_client", 401))
+            await service.complete_connect(
+                pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
+            )
+        await pg_session.commit()
+        await pg_session.execute(
+            text("UPDATE user_connections SET access_expires_at = NOW(), refreshed_at = NOW() - INTERVAL '1 hour'")
+        )
+        await pg_session.commit()
+        with respx.mock(assert_all_called=False) as mock:
+            route = mock.post(f"{AS}/token").respond(200, json={"access_token": "at-2", "expires_in": 600})
+            await service.access_token(pg_session, user, "github", AccessTokenRequest(), "orchestrator")
+        assert route.call_count == 1 and "client_secret" in parse_qs(route.calls.last.request.content.decode())
+
+    @pytest.mark.asyncio
+    async def test_other_errors_are_not_retried(self, service, pg_session, github, user):
+        url, params = await _start(service, pg_session, user)
+        with respx.mock(assert_all_called=False) as mock:
+            route = mock.post(f"{AS}/token").respond(400, json={"error": "invalid_grant"})
+            outcome = await service.complete_connect(
+                pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
+            )
+        assert not outcome.connected and route.call_count == 1

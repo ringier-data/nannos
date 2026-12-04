@@ -97,6 +97,15 @@ class ConnectionServerRepository(AuditedRepository):
             {"server_id": server_pk, **fields},
         )
 
+    async def set_token_auth_method(self, db: AsyncSession, server_pk: int, method: str, *, registration: bool) -> None:
+        """Remember the client authentication the token endpoint accepts (it refused the
+        configured one): on the server's own client, or on its discovered registration."""
+        table, key = ("connection_server_registrations", "server_id") if registration else ("connection_servers", "id")
+        await db.execute(
+            text(f"UPDATE {table} SET token_endpoint_auth_method = :method WHERE {key} = :id"),
+            {"method": method, "id": server_pk},
+        )
+
     async def drop_registration(self, db: AsyncSession, server_pk: int) -> bool:
         result = await db.execute(
             text("DELETE FROM connection_server_registrations WHERE server_id = :id"), {"id": server_pk}

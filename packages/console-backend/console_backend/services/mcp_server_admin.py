@@ -35,6 +35,7 @@ from ..models.connection import (
     ConnectionServer,
     ConnectionServerCreate,
     ConnectionServerUpdate,
+    default_auth_method,
 )
 from ..models.mcp_server_admin import (
     GatewayMcpServer,
@@ -433,6 +434,11 @@ class McpServerAdminService:
                 token_endpoint_auth_methods=found.token_endpoint_auth_methods,
                 registration_supported=found.registration_supported,
                 scopes_supported=found.scopes_supported,
+                suggested_token_endpoint_auth_method=(
+                    None
+                    if found.registration_supported
+                    else default_auth_method(True, found.token_endpoint_auth_methods or None)
+                ),
             )
         return GatewayMcpServerDiscovery(
             url=found.url,
