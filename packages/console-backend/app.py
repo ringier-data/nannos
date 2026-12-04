@@ -72,6 +72,7 @@ from console_backend.routers.admin_connection_server_router import router as adm
 from console_backend.routers.connection_router import router as connection_router
 from console_backend.routers.tool_gateway_router import router as tool_gateway_router
 from console_backend.routers.admin_tool_access_router import router as admin_tool_access_router
+from console_backend.routers.admin_mcp_server_router import router as admin_mcp_server_router
 from console_backend.routers.bug_report_mcp_tools import router as bug_report_mcp_router
 from console_backend.routers.bug_report_router import router as bug_report_router
 from console_backend.routers.catalog_router import router as catalog_router
@@ -477,6 +478,7 @@ app.include_router(connection_router)
 app.include_router(admin_connection_server_router)
 app.include_router(tool_gateway_router)
 app.include_router(admin_tool_access_router)
+app.include_router(admin_mcp_server_router)
 app.include_router(admin_front_door_router)
 app.include_router(conversation_router)
 app.include_router(message_router)

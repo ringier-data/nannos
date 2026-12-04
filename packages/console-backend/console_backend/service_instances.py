@@ -469,6 +469,35 @@ async def initialize_services(app: "FastAPI") -> None:
         # hand (the scheduled-job pre-flight) is answered here, in process.
         set_litellm_user_servers(app.state.tool_access_service.servers_for_user)
 
+    # Registering MCP servers at a gateway from the console (admin "MCP Servers" page):
+    # the gateway's server-admin connector, the server's Nannos-held login and its grants.
+    from .services.mcp_server_admin import LiteLLMServerAdmin, McpServerAdminService
+    from .services.tool_gateways import registry as _tool_gateway_registry
+
+    def _gateway_names() -> list[str]:
+        try:
+            return [g.name for g in _tool_gateway_registry()]
+        except ValueError:  # a misconfigured TOOL_GATEWAYS is reported elsewhere
+            return []
+
+    app.state.mcp_server_admin_service = McpServerAdminService(
+        connections=app.state.connection_service,
+        tool_access=app.state.tool_access_service,
+        connectors=(
+            {
+                "litellm": LiteLLMServerAdmin(
+                    client=app.state.litellm_key_client,
+                    server_names=parse_litellm_server_names(config.mcp_gateway.litellm_server_names),
+                )
+            }
+            if config.mcp_gateway.litellm_enabled
+            else {}
+        ),
+        gateway_names=_gateway_names,
+        connections_enabled=lambda: bool(config.connections.enabled),
+        caller_client_id=config.oidc.client_id,
+    )
+
     # The MCP front door for outside chat clients (ADR-0018 point 9): per-client profiles
     # (routers/admin_front_door_router.py) and the calls (routers/front_door_mcp.py).
     from .routers.mcp_router import list_gateway_raw_tools

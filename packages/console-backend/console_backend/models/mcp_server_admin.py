@@ -1,0 +1,166 @@
+"""Admin models for MCP servers registered through a tool gateway (ADR-0018).
+
+One request registers a server end to end: at the gateway that serves it, optionally its
+Nannos-held per-user login (a connection server), and the groups that may use it.
+
+Secrets — a shared key's header values, an OAuth client secret — are write-only: they go
+to the gateway or the vault, are never returned, never logged and never echoed by a
+validation error (no field constraints on them; checked in code, naming the field only).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+from .connection import AuthMode, TokenEndpointAuthMethod, _check_url, _clean_scopes
+
+#: A server's name as Nannos knows it (tool keys are ``<name>/<tool>``). No ``_``: LiteLLM
+#: refuses ``-`` in its names, so ``-`` is folded to ``_`` there and unfolded on the way
+#: back, which only round-trips when the Nannos name has no ``_`` of its own.
+MCP_SERVER_NAME_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}$"
+
+McpServerAuth = Literal["none", "shared_key", "user_login"]
+McpTransport = Literal["http", "sse"]
+#: ``console``: registered here (editable); ``config``: from the gateway's configuration
+#: file (read-only here; it wins over a same-named registration at LiteLLM).
+McpServerSource = Literal["console", "config"]
+
+
+class GatewayMcpServerLogin(BaseModel):
+    """Each user's own login, held by Nannos: the server's connection server."""
+
+    auth_mode: AuthMode
+    resource_url: str | None = Field(default=None, max_length=2048)
+    client_id: str | None = Field(default=None, min_length=1, max_length=512)
+    #: Write-only. See the module docstring.
+    client_secret: str | None = None
+    authorize_url: str | None = Field(default=None, max_length=2048)
+    token_url: str | None = Field(default=None, max_length=2048)
+    revocation_url: str | None = Field(default=None, max_length=2048)
+    token_endpoint_auth_method: TokenEndpointAuthMethod | None = None
+    scopes: list[str] | None = Field(default=None, max_length=100)
+
+    _urls = field_validator("resource_url", "authorize_url", "token_url", "revocation_url")(_check_url)
+    _scopes = field_validator("scopes")(_clean_scopes)
+
+
+class GatewayMcpServerGrant(BaseModel):
+    """A group that may use the server: every tool (``tools`` null) or the listed ones."""
+
+    group_id: int
+    tools: list[str] | None = None
+
+    @field_validator("tools")
+    @classmethod
+    def _check_tools(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned = list(dict.fromkeys(t.strip() for t in value if t and t.strip()))
+        if not cleaned:
+            raise ValueError("tools must name at least one tool, or be null for every tool")
+        return cleaned
+
+
+class _GatewayMcpServerFields(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    url: str | None = Field(default=None, max_length=2048)
+    transport: McpTransport | None = None
+    auth: McpServerAuth | None = None
+    #: Write-only header name -> value, sent by the gateway on every call (``shared_key``).
+    #: Typed loosely on purpose: a request-validation error would echo a value back; the
+    #: service checks it instead, naming the header only. See the module docstring.
+    shared_headers: dict[str, Any] | None = None
+    login: GatewayMcpServerLogin | None = None
+    grants: list[GatewayMcpServerGrant] | None = None
+
+    _url = field_validator("url")(_check_url)
+
+
+class GatewayMcpServerCreate(_GatewayMcpServerFields):
+    """Register a server at a gateway, with its login and grants."""
+
+    name: str = Field(min_length=1, max_length=63, pattern=MCP_SERVER_NAME_PATTERN)
+    gateway: str = Field(default="litellm", min_length=1, max_length=40)
+    display_name: str = Field(min_length=1, max_length=200)
+    url: str = Field(min_length=1, max_length=2048)
+    transport: McpTransport = "http"
+    auth: McpServerAuth = "none"
+    grants: list[GatewayMcpServerGrant] = Field(default_factory=list)
+
+
+class GatewayMcpServerUpdate(_GatewayMcpServerFields):
+    """A partial update. The name and the gateway are fixed (tool keys and users'
+    connections are keyed by the name). ``shared_headers`` omitted keeps the stored ones;
+    ``grants`` given replaces every grant; ``login`` given replaces the login settings
+    (``client_secret`` omitted keeps the stored secret)."""
+
+
+class GatewayMcpServerGrantView(BaseModel):
+    group_id: int
+    group_name: str | None = None
+    tools: list[str] | None = None
+
+
+class GatewayMcpServerLoginView(BaseModel):
+    """The connection server, without its secret."""
+
+    connection_server_id: int
+    auth_mode: AuthMode
+    enabled: bool
+    resource_url: str | None = None
+    client_id: str | None = None
+    has_client_secret: bool = False
+    authorize_url: str | None = None
+    token_url: str | None = None
+    revocation_url: str | None = None
+    token_endpoint_auth_method: TokenEndpointAuthMethod | None = None
+    scopes: list[str] = Field(default_factory=list)
+
+
+class GatewayMcpServer(BaseModel):
+    name: str
+    gateway: str
+    source: McpServerSource
+    editable: bool
+    display_name: str | None = None
+    description: str | None = None
+    url: str | None = None
+    transport: str | None = None
+    auth: McpServerAuth
+    #: The names of the shared headers the gateway sends, never their values.
+    shared_header_names: list[str] = Field(default_factory=list)
+    login: GatewayMcpServerLoginView | None = None
+    grants: list[GatewayMcpServerGrantView] = Field(default_factory=list)
+    gateway_server_id: str | None = None
+    updated_at: datetime | None = None
+
+
+class ToolGatewayInfo(BaseModel):
+    name: str
+    #: Whether servers can be registered at this gateway from the console.
+    supports_admin: bool
+
+
+class GatewayMcpServerList(BaseModel):
+    gateways: list[ToolGatewayInfo]
+    servers: list[GatewayMcpServer]
+
+
+class GatewayMcpServerTool(BaseModel):
+    name: str
+    description: str | None = None
+
+
+class GatewayMcpServerTestResult(BaseModel):
+    ok: bool
+    tools: list[GatewayMcpServerTool] = Field(default_factory=list)
+    #: Why the test could not list tools; never a secret or a response body.
+    error: str | None = None
+    #: The server needs the testing admin's own login first (``user_login`` not connected).
+    needs_login: bool = False
+    connect_url: str | None = None
+    elapsed_ms: int = 0

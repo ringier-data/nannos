@@ -2765,6 +2765,324 @@ export type GatewayKeyStatusResponse = {
 };
 
 /**
+ * GatewayMcpServer
+ */
+export type GatewayMcpServer = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Gateway
+     */
+    gateway: string;
+    source: SourceEnum2;
+    /**
+     * Editable
+     */
+    editable: boolean;
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Url
+     */
+    url?: string | null;
+    /**
+     * Transport
+     */
+    transport?: string | null;
+    auth: AuthEnum;
+    /**
+     * Shared Header Names
+     */
+    shared_header_names?: Array<string>;
+    login?: GatewayMcpServerLoginView | null;
+    /**
+     * Grants
+     */
+    grants?: Array<GatewayMcpServerGrantView>;
+    /**
+     * Gateway Server Id
+     */
+    gateway_server_id?: string | null;
+    /**
+     * Updated At
+     */
+    updated_at?: string | null;
+};
+
+/**
+ * GatewayMcpServerCreate
+ *
+ * Register a server at a gateway, with its login and grants.
+ */
+export type GatewayMcpServerCreate = {
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Url
+     */
+    url: string;
+    transport?: TransportEnum;
+    auth?: AuthEnum;
+    /**
+     * Shared Headers
+     */
+    shared_headers?: {
+        [key: string]: unknown;
+    } | null;
+    login?: GatewayMcpServerLogin | null;
+    /**
+     * Grants
+     */
+    grants?: Array<GatewayMcpServerGrant>;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Gateway
+     */
+    gateway?: string;
+};
+
+/**
+ * GatewayMcpServerGrant
+ *
+ * A group that may use the server: every tool (``tools`` null) or the listed ones.
+ */
+export type GatewayMcpServerGrant = {
+    /**
+     * Group Id
+     */
+    group_id: number;
+    /**
+     * Tools
+     */
+    tools?: Array<string> | null;
+};
+
+/**
+ * GatewayMcpServerGrantView
+ */
+export type GatewayMcpServerGrantView = {
+    /**
+     * Group Id
+     */
+    group_id: number;
+    /**
+     * Group Name
+     */
+    group_name?: string | null;
+    /**
+     * Tools
+     */
+    tools?: Array<string> | null;
+};
+
+/**
+ * GatewayMcpServerList
+ */
+export type GatewayMcpServerList = {
+    /**
+     * Gateways
+     */
+    gateways: Array<ToolGatewayInfo>;
+    /**
+     * Servers
+     */
+    servers: Array<GatewayMcpServer>;
+};
+
+/**
+ * GatewayMcpServerLogin
+ *
+ * Each user's own login, held by Nannos: the server's connection server.
+ */
+export type GatewayMcpServerLogin = {
+    auth_mode: AuthModeEnum;
+    /**
+     * Resource Url
+     */
+    resource_url?: string | null;
+    /**
+     * Client Id
+     */
+    client_id?: string | null;
+    /**
+     * Client Secret
+     */
+    client_secret?: string | null;
+    /**
+     * Authorize Url
+     */
+    authorize_url?: string | null;
+    /**
+     * Token Url
+     */
+    token_url?: string | null;
+    /**
+     * Revocation Url
+     */
+    revocation_url?: string | null;
+    /**
+     * Token Endpoint Auth Method
+     */
+    token_endpoint_auth_method?: TokenEndpointAuthMethodEnum | null;
+    /**
+     * Scopes
+     */
+    scopes?: Array<string> | null;
+};
+
+/**
+ * GatewayMcpServerLoginView
+ *
+ * The connection server, without its secret.
+ */
+export type GatewayMcpServerLoginView = {
+    /**
+     * Connection Server Id
+     */
+    connection_server_id: number;
+    auth_mode: AuthModeEnum;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Resource Url
+     */
+    resource_url?: string | null;
+    /**
+     * Client Id
+     */
+    client_id?: string | null;
+    /**
+     * Has Client Secret
+     */
+    has_client_secret?: boolean;
+    /**
+     * Authorize Url
+     */
+    authorize_url?: string | null;
+    /**
+     * Token Url
+     */
+    token_url?: string | null;
+    /**
+     * Revocation Url
+     */
+    revocation_url?: string | null;
+    /**
+     * Token Endpoint Auth Method
+     */
+    token_endpoint_auth_method?: TokenEndpointAuthMethodEnum | null;
+    /**
+     * Scopes
+     */
+    scopes?: Array<string>;
+};
+
+/**
+ * GatewayMcpServerTestResult
+ */
+export type GatewayMcpServerTestResult = {
+    /**
+     * Ok
+     */
+    ok: boolean;
+    /**
+     * Tools
+     */
+    tools?: Array<GatewayMcpServerTool>;
+    /**
+     * Error
+     */
+    error?: string | null;
+    /**
+     * Needs Login
+     */
+    needs_login?: boolean;
+    /**
+     * Connect Url
+     */
+    connect_url?: string | null;
+    /**
+     * Elapsed Ms
+     */
+    elapsed_ms?: number;
+};
+
+/**
+ * GatewayMcpServerTool
+ */
+export type GatewayMcpServerTool = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+};
+
+/**
+ * GatewayMcpServerUpdate
+ *
+ * A partial update. The name and the gateway are fixed (tool keys and users'
+ * connections are keyed by the name). ``shared_headers`` omitted keeps the stored ones;
+ * ``grants`` given replaces every grant; ``login`` given replaces the login settings
+ * (``client_secret`` omitted keeps the stored secret).
+ */
+export type GatewayMcpServerUpdate = {
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Url
+     */
+    url?: string | null;
+    /**
+     * Transport
+     */
+    transport?: TransportEnum | null;
+    /**
+     * Auth
+     */
+    auth?: AuthEnum | null;
+    /**
+     * Shared Headers
+     */
+    shared_headers?: {
+        [key: string]: unknown;
+    } | null;
+    login?: GatewayMcpServerLogin | null;
+    /**
+     * Grants
+     */
+    grants?: Array<GatewayMcpServerGrant> | null;
+};
+
+/**
  * GatewayModel
  *
  * A model deployment as reported by the gateway's /model/info.
@@ -8387,6 +8705,20 @@ export type ToolBypassRuleResponse = {
 };
 
 /**
+ * ToolGatewayInfo
+ */
+export type ToolGatewayInfo = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Supports Admin
+     */
+    supports_admin: boolean;
+};
+
+/**
  * ToolRiskScoreResponse
  *
  * Response model for a single tool risk score.
@@ -10281,6 +10613,21 @@ export type MatchKindEnum = 'client_id' | 'redirect_uri_prefix';
 export type StateEnum = 'active' | 'revoking';
 
 /**
+ * Source
+ */
+export type SourceEnum2 = 'console' | 'config';
+
+/**
+ * Auth
+ */
+export type AuthEnum = 'none' | 'shared_key' | 'user_login';
+
+/**
+ * Transport
+ */
+export type TransportEnum = 'http' | 'sse';
+
+/**
  * Role
  */
 export type RoleEnum = 'read' | 'write' | 'manager';
@@ -11342,6 +11689,10 @@ export type AccessTokenApiV1ConnectionsServerAccessTokenPostData = {
 
 export type AccessTokenApiV1ConnectionsServerAccessTokenPostErrors = {
     /**
+     * No enabled connection server by that name: Nannos does not hold this server's logins. The body's `code` is `"unknown_server"`; callers then call the server without an upstream credential.
+     */
+    404: unknown;
+    /**
      * The user must connect (again); the body says why and where.
      */
     409: NeedCredentials;
@@ -11775,6 +12126,167 @@ export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostRespons
 };
 
 export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponse = RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponses[keyof RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponses];
+
+export type ListMcpServersApiV1AdminMcpServersGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/mcp-servers';
+};
+
+export type ListMcpServersApiV1AdminMcpServersGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServerList;
+};
+
+export type ListMcpServersApiV1AdminMcpServersGetResponse = ListMcpServersApiV1AdminMcpServersGetResponses[keyof ListMcpServersApiV1AdminMcpServersGetResponses];
+
+export type CreateMcpServerApiV1AdminMcpServersPostData = {
+    body: GatewayMcpServerCreate;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/mcp-servers';
+};
+
+export type CreateMcpServerApiV1AdminMcpServersPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateMcpServerApiV1AdminMcpServersPostError = CreateMcpServerApiV1AdminMcpServersPostErrors[keyof CreateMcpServerApiV1AdminMcpServersPostErrors];
+
+export type CreateMcpServerApiV1AdminMcpServersPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: GatewayMcpServer;
+};
+
+export type CreateMcpServerApiV1AdminMcpServersPostResponse = CreateMcpServerApiV1AdminMcpServersPostResponses[keyof CreateMcpServerApiV1AdminMcpServersPostResponses];
+
+export type DeleteMcpServerApiV1AdminMcpServersNameDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/{name}';
+};
+
+export type DeleteMcpServerApiV1AdminMcpServersNameDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteMcpServerApiV1AdminMcpServersNameDeleteError = DeleteMcpServerApiV1AdminMcpServersNameDeleteErrors[keyof DeleteMcpServerApiV1AdminMcpServersNameDeleteErrors];
+
+export type DeleteMcpServerApiV1AdminMcpServersNameDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteMcpServerApiV1AdminMcpServersNameDeleteResponse = DeleteMcpServerApiV1AdminMcpServersNameDeleteResponses[keyof DeleteMcpServerApiV1AdminMcpServersNameDeleteResponses];
+
+export type GetMcpServerApiV1AdminMcpServersNameGetData = {
+    body?: never;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/{name}';
+};
+
+export type GetMcpServerApiV1AdminMcpServersNameGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetMcpServerApiV1AdminMcpServersNameGetError = GetMcpServerApiV1AdminMcpServersNameGetErrors[keyof GetMcpServerApiV1AdminMcpServersNameGetErrors];
+
+export type GetMcpServerApiV1AdminMcpServersNameGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServer;
+};
+
+export type GetMcpServerApiV1AdminMcpServersNameGetResponse = GetMcpServerApiV1AdminMcpServersNameGetResponses[keyof GetMcpServerApiV1AdminMcpServersNameGetResponses];
+
+export type UpdateMcpServerApiV1AdminMcpServersNamePatchData = {
+    body: GatewayMcpServerUpdate;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/{name}';
+};
+
+export type UpdateMcpServerApiV1AdminMcpServersNamePatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateMcpServerApiV1AdminMcpServersNamePatchError = UpdateMcpServerApiV1AdminMcpServersNamePatchErrors[keyof UpdateMcpServerApiV1AdminMcpServersNamePatchErrors];
+
+export type UpdateMcpServerApiV1AdminMcpServersNamePatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServer;
+};
+
+export type UpdateMcpServerApiV1AdminMcpServersNamePatchResponse = UpdateMcpServerApiV1AdminMcpServersNamePatchResponses[keyof UpdateMcpServerApiV1AdminMcpServersNamePatchResponses];
+
+export type TestMcpServerApiV1AdminMcpServersNameTestPostData = {
+    body?: never;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/{name}/test';
+};
+
+export type TestMcpServerApiV1AdminMcpServersNameTestPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TestMcpServerApiV1AdminMcpServersNameTestPostError = TestMcpServerApiV1AdminMcpServersNameTestPostErrors[keyof TestMcpServerApiV1AdminMcpServersNameTestPostErrors];
+
+export type TestMcpServerApiV1AdminMcpServersNameTestPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServerTestResult;
+};
+
+export type TestMcpServerApiV1AdminMcpServersNameTestPostResponse = TestMcpServerApiV1AdminMcpServersNameTestPostResponses[keyof TestMcpServerApiV1AdminMcpServersNameTestPostResponses];
 
 export type ListFrontDoorProfilesApiV1AdminFrontDoorProfilesGetData = {
     body?: never;

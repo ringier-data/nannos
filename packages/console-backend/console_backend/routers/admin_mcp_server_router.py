@@ -1,0 +1,113 @@
+"""Admin API for MCP servers registered through a tool gateway (ADR-0018).
+
+``/api/v1/admin/mcp-servers``:
+  GET    ""             — every server the admin-capable gateways serve, with its login and grants,
+                          and which gateways accept registrations
+  POST   ""             — register a server: at its gateway, its per-user login, its grants
+  GET    /{name}        — one server
+  PATCH  /{name}        — change it (name and gateway are fixed)
+  DELETE /{name}        — withdraw access, remove the login (users' connections revoked), remove it
+                          at the gateway
+  POST   /{name}/test   — list its tools through the gateway, as the calling admin
+
+Every write is audited through the grant and connection-server repositories. Secrets in a
+request (shared header values, an OAuth client secret) are write-only and never logged.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+
+from ..db.session import DbSession
+from ..dependencies import require_admin
+from ..models.mcp_server_admin import (
+    GatewayMcpServer,
+    GatewayMcpServerCreate,
+    GatewayMcpServerList,
+    GatewayMcpServerTestResult,
+    GatewayMcpServerUpdate,
+)
+from ..models.user import User
+from ..services.mcp_server_admin import McpServerAdminError, McpServerAdminService
+
+router = APIRouter(prefix="/api/v1/admin/mcp-servers", tags=["admin-mcp-servers"])
+
+
+def _service(request: Request) -> McpServerAdminService:
+    service = getattr(request.app.state, "mcp_server_admin_service", None)
+    if service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server admin is not available",
+        )
+    return service
+
+
+def _refused(e: McpServerAdminError) -> HTTPException:
+    return HTTPException(status_code=e.status_code, detail=e.detail)
+
+
+@router.get("", response_model=GatewayMcpServerList)
+async def list_mcp_servers(request: Request, db: DbSession, _: User = Depends(require_admin)) -> GatewayMcpServerList:
+    try:
+        return await _service(request).list(db)
+    except McpServerAdminError as e:
+        raise _refused(e) from None
+
+
+@router.post("", response_model=GatewayMcpServer, status_code=status.HTTP_201_CREATED)
+async def create_mcp_server(
+    body: GatewayMcpServerCreate,
+    request: Request,
+    db: DbSession,
+    admin: User = Depends(require_admin),
+) -> GatewayMcpServer:
+    try:
+        return await _service(request).create(db, admin, body)
+    except McpServerAdminError as e:
+        raise _refused(e) from None
+
+
+@router.get("/{name}", response_model=GatewayMcpServer)
+async def get_mcp_server(
+    name: str, request: Request, db: DbSession, _: User = Depends(require_admin)
+) -> GatewayMcpServer:
+    try:
+        return await _service(request).get(db, name)
+    except McpServerAdminError as e:
+        raise _refused(e) from None
+
+
+@router.patch("/{name}", response_model=GatewayMcpServer)
+async def update_mcp_server(
+    name: str,
+    body: GatewayMcpServerUpdate,
+    request: Request,
+    db: DbSession,
+    admin: User = Depends(require_admin),
+) -> GatewayMcpServer:
+    try:
+        return await _service(request).update(db, admin, name, body)
+    except McpServerAdminError as e:
+        raise _refused(e) from None
+
+
+@router.delete("/{name}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_mcp_server(
+    name: str, request: Request, db: DbSession, admin: User = Depends(require_admin)
+) -> Response:
+    try:
+        await _service(request).delete(db, admin, name)
+    except McpServerAdminError as e:
+        raise _refused(e) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{name}/test", response_model=GatewayMcpServerTestResult)
+async def test_mcp_server(
+    name: str, request: Request, db: DbSession, admin: User = Depends(require_admin)
+) -> GatewayMcpServerTestResult:
+    try:
+        return await _service(request).test(db, admin, name)
+    except McpServerAdminError as e:
+        raise _refused(e) from None

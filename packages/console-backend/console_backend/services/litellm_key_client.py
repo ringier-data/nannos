@@ -76,10 +76,23 @@ class LiteLLMKeyClient:
             await self._client.aclose()
             self._client = None
 
-    async def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    async def admin_request(
+        self, method: str, path: str, body: dict[str, Any] | None = None, *, headers: dict[str, str] | None = None
+    ) -> Any:
+        """Any proxy-admin call (the MCP server API, ``services/mcp_server_admin.py``). Extra
+        ``headers`` (an upstream credential) never replace the master key."""
+        return await self._call(method, path, body, extra_headers=headers)
+
+    def forget_served_servers(self) -> None:
+        """Drop the cached server list: a server was registered or removed."""
+        self._servers_cache = None
+
+    async def _call(
+        self, method: str, path: str, body: dict[str, Any] | None = None, *, extra_headers: dict[str, str] | None = None
+    ) -> Any:
         if not self.configured:
             raise LiteLLMProxyError("the LiteLLM proxy is not configured (LLM_GATEWAY_URL, LITELLM_MASTER_KEY)")
-        headers = {"Authorization": f"Bearer {self._master_key}"}
+        headers = {**(extra_headers or {}), "Authorization": f"Bearer {self._master_key}"}
         try:
             response = await self._http().request(method, f"{self._base_url}{path}", json=body, headers=headers)
         except httpx.HTTPError as e:
