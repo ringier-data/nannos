@@ -17,6 +17,13 @@
  * that tells the agent to try again — with a ghost "Re-authorize" beside it for
  * the attempt that did not take.
  *
+ * Connecting a Nannos-held server closes the loop by itself: the link carries this page
+ * as `return_to` (console only), console-backend tells the user's sockets when the
+ * connection is made (`connection_updated`), and an open card re-checks the connection
+ * when its window is focused again. Every card waiting on that server then flips to
+ * "Connected", and the open one resumes the paused turn — once across windows — with the
+ * same approved decision "Done, continue" sends. Skip keeps working until then.
+ *
  * The copy is OURS and localized. The wire message that comes with the status
  * is the gateway addressing the agent ("You must tell the end-user to…") —
  * never end-user copy — so it is rendered only when we could not find a URL to
@@ -24,12 +31,14 @@
  * the confirm button sends is agent-facing too, so it stays English and out of
  * the localized strings; the user sees a receipt instead.
  */
-import { useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { CheckIcon, ExternalLinkIcon, ShieldCheckIcon } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
 import { format, useStrings } from '../../react';
 import { useDevMode } from '../dev-mode';
+import { useChatEngineOptional } from '../engine';
+import { AuthCardScopeContext, claimOnce, serverOfAuthUrl, withReturnTo } from './auth-card-scope';
 import type { UseNannosChatValue } from '../hooks/use-nannos-chat';
 import { InterruptActions, InterruptCard, InterruptSection } from './interrupt-card';
 import { receiptHeadline } from './receipt';
@@ -95,6 +104,65 @@ export function AuthRequiredCard({ data, send, className }: AuthRequiredCardProp
   // record of it — and a reload starting over is correct, since a tool that is
   // still unauthorized asks again anyway.
   const [stage, setStage] = useState<'idle' | 'opened' | 'done'>('idle');
+  // The user is connected to the server this card waits on (told by the socket, or
+  // found on a re-check). Only for a Nannos-held server, whose link names it.
+  const [connected, setConnected] = useState(false);
+  const scope = useContext(AuthCardScopeContext);
+  const engine = useChatEngineOptional();
+  const server = serverOfAuthUrl(data.authUrl);
+  const open = !!scope?.open && !!send;
+  const authHref =
+    data.authUrl && typeof window !== 'undefined' ? withReturnTo(data.authUrl, window.location) : data.authUrl;
+
+  // Told by console-backend when the user's connection to `server` changes.
+  useEffect(() => {
+    if (!server || !engine || stage === 'done') return;
+    return engine.client.onEvent('connection_updated', (payload) => {
+      const update = payload as { server?: string; state?: string } | null;
+      if (update?.server !== server) return;
+      setConnected(update.state === 'connected');
+    });
+  }, [engine, server, stage]);
+
+  // The open card asks itself whenever its window comes back into view: the connect may
+  // have finished in another window, or on another replica than this window's socket.
+  useEffect(() => {
+    if (!server || !engine || !open || stage === 'done' || connected) return;
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const resp = await engine.adapter.api.fetch('/api/v1/connections');
+        if (!resp.ok || cancelled) return;
+        const rows = (await resp.json()) as Array<{ server?: string; state?: string }>;
+        if (!cancelled && rows.some((row) => row.server === server && row.state === 'connected')) setConnected(true);
+      } catch {
+        // No answer: the socket or the buttons still move the card on.
+      }
+    };
+    void check();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void check();
+    };
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [engine, server, open, stage, connected]);
+
+  // Connected while the turn waits here: resume it, once across this browser's windows.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (!connected || !open || stage === 'done' || resumed.current || !scope) return;
+    resumed.current = true;
+    void claimOnce(`nannos-auth-resume:${scope.conversationId}:${server}`).then((mine) => {
+      if (mine) answer('approved');
+    });
+    // `answer` is recreated each render; the guard above makes this run once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected, open, stage, scope, server]);
 
   // Answering is the middle of the story, not the end: the receipt rides the
   // turn the answer starts, so the card itself leaves nothing behind.
@@ -127,6 +195,25 @@ export function AuthRequiredCard({ data, send, className }: AuthRequiredCardProp
     setStage('done');
   };
 
+  if (connected) {
+    // Every window that shows the card says so; the one that claimed the resume has
+    // already sent it (and this card is gone there).
+    return (
+      <InterruptCard
+        slot="nannos-auth-required"
+        className={className}
+        icon={<CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />}
+        title={
+          service ? format(strings['auth.connectedService'], { service }) : strings['auth.connected']
+        }
+      >
+        <InterruptSection slot="nannos-auth-connected">
+          <span className="text-xs">{strings['auth.connectedBody']}</span>
+        </InterruptSection>
+      </InterruptCard>
+    );
+  }
+
   return (
     <InterruptCard
       slot="nannos-auth-required"
@@ -151,7 +238,7 @@ export function AuthRequiredCard({ data, send, className }: AuthRequiredCardProp
                 {/* The anchor keeps its native behaviour (new window, middle-click,
                     copy-link); the click only moves the card forward. */}
                 <a
-                  href={data.authUrl}
+                  href={authHref}
                   target="_blank"
                   rel="noreferrer noopener"
                   onClick={() => setStage('opened')}
@@ -185,7 +272,7 @@ export function AuthRequiredCard({ data, send, className }: AuthRequiredCardProp
                 {strings['auth.doneAction']}
               </Button>
               <Button asChild variant="ghost" size="sm" className={ACTION_CLASS} data-slot="nannos-auth-retry">
-                <a href={data.authUrl} target="_blank" rel="noreferrer noopener">
+                <a href={authHref} target="_blank" rel="noreferrer noopener">
                   {strings['auth.retryAction']}
                   <ExternalLinkIcon aria-hidden="true" />
                 </a>

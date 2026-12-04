@@ -32,6 +32,7 @@ import hmac
 import logging
 import os
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -42,6 +43,7 @@ from ringier_a2a_sdk.auth.need_credentials import (
     NeedCredentials,
     NeedCredentialsReason,
 )
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -157,6 +159,20 @@ def _expires_at(now: datetime, seconds: int | None) -> datetime | None:
     return now + timedelta(seconds=seconds) if seconds else None
 
 
+#: What happened to one user's connection: ``connected``, ``refreshed``, ``expired``,
+#: ``disconnected``. Told to listeners after the change is committed.
+ConnectionListener = Callable[[str, str, str], Awaitable[None] | None]
+
+#: A token handed out in process is reused until this long before it expires.
+_CACHE_MARGIN = timedelta(seconds=60)
+
+
+@dataclass
+class _Cached:
+    token: AccessTokenResponse
+    expires_at: datetime
+
+
 class ConnectionService:
     def __init__(
         self,
@@ -172,6 +188,33 @@ class ConnectionService:
         self._audit = audit_service
         self._crypto = crypto
         self._oauth = oauth
+        self._listeners: list[ConnectionListener] = []
+        #: Tokens handed to this process's own callers (the in-process provider, the front
+        #: door), per (user, server, caller), until shortly before they expire. Never logged.
+        self._handed: dict[tuple[str, str, str], _Cached] = {}
+
+    # ------------------------------------------------------------------ change notices
+
+    def add_listener(self, listener: ConnectionListener) -> None:
+        """Be told ``(user_id, server, event)`` after a connection changes (committed)."""
+        self._listeners.append(listener)
+
+    async def _changed(self, user_id: str, slug: str, event: str) -> None:
+        if event != "refreshed":
+            # A refresh puts the new token in the cache itself; every other change makes
+            # the cached tokens of this user on this server wrong.
+            self._forget_handed(user_id, slug)
+        for listener in list(self._listeners):
+            try:
+                result = listener(user_id, slug, event)
+                if result is not None:
+                    await result
+            except Exception as e:  # noqa: BLE001 - a notice must never undo a connect
+                logger.warning("Connection listener failed for user %s, server %s: %s", user_id, slug, type(e).__name__)
+
+    def _forget_handed(self, user_id: str, slug: str) -> None:
+        for key in [k for k in self._handed if k[0] == user_id and k[1] == slug]:
+            del self._handed[key]
 
     # ------------------------------------------------------------------ URLs
 
@@ -674,6 +717,7 @@ class ConnectionService:
         await self._store_connection(db, session_user, server, cfg, tokens, now)
         await db.commit()
         logger.info("Connected: user %s, server %s", login.user_id, slug)
+        await self._changed(login.user_id, slug, "connected")
         return ConnectOutcome(slug, login.return_to, login.user_id, connected=True)
 
     async def _remember_auth_method(
@@ -771,20 +815,71 @@ class ConnectionService:
             if access_token is not None
             else await self._crypto.unseal(bytes(row["access_token_encrypted"]))
         )
-        await self._audit.log_action(
-            db=db,
-            actor=user,
-            entity_type=AuditEntityType.USER_CONNECTION,
-            entity_id=f"{user.id}:{slug}",
-            action=AuditAction.TOKEN_READ,
-            changes={"server": slug, "caller": caller, "refreshed": refreshed, "rotated": rotated},
-        )
+        version = row.get("refreshed_at") or row.get("connected_at")
+        if await self._first_handout(db, user.id, row["server_id"], caller, version):
+            # Audited once per token version and caller: a repeated read of the same token
+            # is no new fact (``user_connection_handouts``). A refresh is a new version.
+            await self._audit.log_action(
+                db=db,
+                actor=user,
+                entity_type=AuditEntityType.USER_CONNECTION,
+                entity_id=f"{user.id}:{slug}",
+                action=AuditAction.TOKEN_READ,
+                changes={
+                    "server": slug,
+                    "caller": caller,
+                    "refreshed": refreshed,
+                    "rotated": rotated,
+                    "token_version": version.isoformat() if version else None,
+                },
+            )
         await db.commit()
         expires_at = row["access_expires_at"]
         expires_in = max(0, int((expires_at - datetime.now(timezone.utc)).total_seconds())) if expires_at else None
         return AccessTokenResponse(
             access_token=token, expires_at=expires_at, expires_in=expires_in, scopes=list(row["scopes"] or [])
         )
+
+    @staticmethod
+    async def _first_handout(
+        db: AsyncSession, user_id: str, server_id: int, caller: str, version: datetime | None
+    ) -> bool:
+        """Record that ``caller`` holds token ``version``; True when it did not already."""
+        if version is None:
+            return True
+        result = await db.execute(
+            text(
+                "INSERT INTO user_connection_handouts (user_id, server_id, caller, token_version) "
+                "VALUES (:user_id, :server_id, :caller, :version) "
+                "ON CONFLICT (user_id, server_id, caller) DO UPDATE "
+                "SET token_version = EXCLUDED.token_version, handed_at = NOW() "
+                "WHERE user_connection_handouts.token_version IS DISTINCT FROM EXCLUDED.token_version "
+                "RETURNING 1"
+            ),
+            {"user_id": user_id, "server_id": server_id, "caller": caller[:255], "version": version},
+        )
+        return result.first() is not None
+
+    async def cached_access_token(
+        self, db: AsyncSession, user: User, slug: str, body: AccessTokenRequest, caller: str
+    ) -> AccessTokenResponse:
+        """:meth:`access_token` for this process's own callers, reusing a token it handed out
+        until shortly before it expires (per user, server and caller). ``force_refresh``
+        always goes to the store. A disconnect, an expiry or a reconnect handled by this
+        process drops the cached token; another replica's is noticed when the upstream
+        refuses the token (refresh-and-retry), as for the agents' own caches."""
+        key = (user.id, slug, caller)
+        now = datetime.now(timezone.utc)
+        margin = max(_CACHE_MARGIN, timedelta(seconds=body.min_ttl_seconds or 0))
+        cached = self._handed.get(key)
+        if not body.force_refresh and cached is not None and cached.expires_at - now >= margin:
+            return cached.token
+        token = await self.access_token(db, user, slug, body, caller)
+        if token.expires_at is not None:
+            self._handed[key] = _Cached(token=token, expires_at=token.expires_at)
+        else:
+            self._handed.pop(key, None)  # unknown lifetime: never reused
+        return token
 
     async def _expire(self, db: AsyncSession, user: User, slug: str, server_id: int, now: datetime, why: str) -> None:
         await self._connections.mark_expired(db, user.id, server_id, now)
@@ -798,6 +893,7 @@ class ConnectionService:
         )
         await db.commit()
         logger.info("Connection of user %s to %s expired (%s)", user.id, slug, why)
+        await self._changed(user.id, slug, "expired")
 
     async def access_token(
         self, db: AsyncSession, user: User, slug: str, body: AccessTokenRequest, caller: str
@@ -868,10 +964,17 @@ class ConnectionService:
             scopes=tokens.scopes,
             now=now,
         )
-        served = {**row, "access_expires_at": access_expires_at, "scopes": tokens.scopes or row["scopes"]}
-        return await self._serve(
+        served = {
+            **row,
+            "access_expires_at": access_expires_at,
+            "scopes": tokens.scopes or row["scopes"],
+            "refreshed_at": now,
+        }
+        response = await self._serve(
             db, user, slug, served, caller, refreshed=True, rotated=rotated, access_token=tokens.access_token
         )
+        await self._changed(user.id, slug, "refreshed")
+        return response
 
     async def disconnect(self, db: AsyncSession, user: User, slug: str) -> DisconnectResult:
         """Delete the user's connection and revoke it upstream where the server supports
@@ -890,6 +993,7 @@ class ConnectionService:
             changes={"server": slug, "why": "user"},
         )
         await db.commit()
+        await self._changed(user.id, slug, "disconnected")
         revoked = await self._revoke(db, server, row)
         logger.info("Disconnected: user %s, server %s (revoked=%s)", user.id, slug, revoked)
         return DisconnectResult(server=slug, revoked=revoked)
@@ -914,6 +1018,7 @@ class ConnectionService:
             )
             if server is not None:
                 await self._revoke(db, server, row)
+            self._forget_handed(user_id, slug)
         if rows:
             logger.info("Deleted %d connection(s) of deleted user %s", len(rows), user_id)
         return len(rows)

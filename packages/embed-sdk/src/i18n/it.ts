@@ -96,6 +96,9 @@ export const it: NannosStrings = {
   'auth.doneAction': 'Fatto, continua',
   'auth.retryAction': 'Autorizza di nuovo',
   'auth.skip': 'Salta',
+  'auth.connectedService': 'Connesso a {service}',
+  'auth.connected': 'Connesso',
+  'auth.connectedBody': 'Connesso. Nannos riprende da dove si era fermato.',
 
   'receipt.approved': '{subject} approvato',
   'receipt.rejected': '{subject} rifiutato',

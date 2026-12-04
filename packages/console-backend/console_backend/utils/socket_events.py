@@ -45,6 +45,10 @@ class SocketEvents:
     # Voice call notifications
     CALL_COMPLETED = "call_completed"
 
+    # A user's Nannos-held connection changed ({server, state}): the chat's authorization
+    # cards waiting on that server flip to "Connected" and resume the paused turn.
+    CONNECTION_UPDATED = "connection_updated"
+
     # Catalog events
     CATALOG_REINDEX_PROGRESS = "catalog_reindex_progress"
     CATALOG_SYNC_PROGRESS = "catalog_sync_progress"

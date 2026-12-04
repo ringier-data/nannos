@@ -426,6 +426,20 @@ async def initialize_services(app: "FastAPI") -> None:
     )
     # A deleted user's connections are revoked and deleted with the account.
     app.state.user_service.set_connection_service(app.state.connection_service)
+
+    async def _tell_sockets(user_id: str, server: str, event: str) -> None:
+        # Every open window of the user: an authorization card waiting on ``server`` flips
+        # and resumes its turn. Per replica, like the scheduler notices; a window whose
+        # socket is elsewhere re-checks the connection when it is focused again.
+        manager = getattr(app.state, "socket_notification_manager", None)
+        if manager is None or event == "refreshed":
+            return
+        from .utils.socket_events import SocketEvents
+
+        state = {"connected": "connected", "expired": "expired"}.get(event, "not_connected")
+        await manager.emit_to_user(user_id, SocketEvents.CONNECTION_UPDATED, {"server": server, "state": state})
+
+    app.state.connection_service.add_listener(_tell_sockets)
     # This backend's own tool calls (watch checks, the console's tool invoke) carry a
     # Nannos-held connection from that service directly, not over HTTP to itself.
     app.state.upstream_credentials = InProcessConnectionsProvider(

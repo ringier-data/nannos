@@ -568,6 +568,60 @@ class TestAccessToken:
         assert "at-1" not in str(audit["changes"])
 
     @pytest.mark.asyncio
+    async def test_a_token_is_audited_once_per_version_and_caller(self, service, pg_session, connected):
+        """Repeated reads of the same token by the same caller are no new fact; another
+        caller, or a new version after a refresh, is."""
+        for _ in range(3):
+            await service.access_token(pg_session, connected, "github", AccessTokenRequest(), "orchestrator")
+        await service.access_token(pg_session, connected, "github", AccessTokenRequest(), "agent-runner")
+        audits = await _audits(pg_session, "token_read")
+        assert [a["changes"]["caller"] for a in audits] == ["orchestrator", "agent-runner"]
+        assert audits[0]["changes"]["token_version"] == audits[1]["changes"]["token_version"]
+
+        await self._expire_access(pg_session)
+        with respx.mock(assert_all_called=False) as mock:
+            mock.post(f"{AS}/token").respond(200, json={"access_token": "at-2", "expires_in": 600})
+            await service.access_token(pg_session, connected, "github", AccessTokenRequest(), "orchestrator")
+        await service.access_token(pg_session, connected, "github", AccessTokenRequest(), "orchestrator")
+        audits = await _audits(pg_session, "token_read")
+        assert len(audits) == 3, "the refreshed token is a new version: audited once"
+        assert audits[2]["changes"]["refreshed"] is True
+        assert audits[2]["changes"]["token_version"] != audits[0]["changes"]["token_version"]
+
+    @pytest.mark.asyncio
+    async def test_the_in_process_cache_reuses_a_token_until_the_connection_changes(
+        self, service, pg_session, connected
+    ):
+        events: list[tuple[str, str, str]] = []
+        service.add_listener(lambda user_id, server, event: events.append((user_id, server, event)))
+        first = await service.cached_access_token(pg_session, connected, "github", AccessTokenRequest(), "console")
+        await pg_session.execute(text("DELETE FROM user_connection_handouts"))
+        await pg_session.commit()
+        again = await service.cached_access_token(pg_session, connected, "github", AccessTokenRequest(), "console")
+        assert again is first
+        rows = await pg_session.execute(text("SELECT COUNT(*) FROM user_connection_handouts"))
+        assert rows.scalar_one() == 0, "served from the cache: the store was not asked"
+
+        with respx.mock(assert_all_called=False):
+            await service.disconnect(pg_session, connected, "github")
+        assert events == [(connected.id, "github", "disconnected")]
+        with pytest.raises(NeedCredentialsRefusal):
+            await service.cached_access_token(pg_session, connected, "github", AccessTokenRequest(), "console")
+
+    @pytest.mark.asyncio
+    async def test_a_forced_refresh_bypasses_the_cache(self, service, pg_session, connected):
+        await service.cached_access_token(pg_session, connected, "github", AccessTokenRequest(), "console")
+        await self._expire_access(pg_session, seconds_left=3600)
+        with respx.mock(assert_all_called=False) as mock:
+            mock.post(f"{AS}/token").respond(200, json={"access_token": "at-2", "expires_in": 600})
+            fresh = await service.cached_access_token(
+                pg_session, connected, "github", AccessTokenRequest(force_refresh=True), "console"
+            )
+        assert fresh.access_token == "at-2"
+        cached = await service.cached_access_token(pg_session, connected, "github", AccessTokenRequest(), "console")
+        assert cached.access_token == "at-2"
+
+    @pytest.mark.asyncio
     async def test_a_token_about_to_expire_is_refreshed_and_a_rotated_refresh_token_stored(
         self, service, pg_session, connected
     ):

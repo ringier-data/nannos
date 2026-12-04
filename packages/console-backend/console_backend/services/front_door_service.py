@@ -719,7 +719,7 @@ class FrontDoorService:
         if self._connections is None:
             raise FrontDoorRefusal("Nannos-held connections are not enabled on this deployment.")
         try:
-            token = await self._connections.access_token(
+            token = await self._connections.cached_access_token(
                 db, user, slug, AccessTokenRequest(tool=tool.ref.tool, force_refresh=force_refresh), "front-door"
             )
         except NeedCredentialsRefusal as e:

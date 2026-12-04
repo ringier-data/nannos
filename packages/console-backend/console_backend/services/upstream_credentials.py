@@ -70,7 +70,8 @@ class InProcessConnectionsProvider:
         return await self._headers(server, user_ctx, force_refresh=True)
 
     def invalidate(self, server: str, user_ctx: Any = None) -> None:
-        """Nothing is cached here: the connections service serves its stored token."""
+        """Nothing to do here: the connections service caches the handed-out token
+        (``cached_access_token``) and drops it on refresh, expiry and disconnect."""
 
     async def _headers(self, server: str, user_ctx: Any, *, force_refresh: bool) -> dict[str, str]:
         gateway = self._registry().gateway_for(server)
@@ -88,7 +89,7 @@ class InProcessConnectionsProvider:
         async with self._session_factory() as db:
             user = await self._user(db, user_ctx)
             try:
-                served = await self._service.access_token(
+                served = await self._service.cached_access_token(
                     db,
                     user,
                     server,

@@ -133,6 +133,9 @@ class FakeConnections:
         self.asked: list[tuple[str, str, str | None]] = []
         self.forced: list[bool] = []
 
+    async def cached_access_token(self, db, user, slug, body, caller):
+        return await self.access_token(db, user, slug, body, caller)
+
     async def access_token(self, db, user, slug, body, caller):
         self.asked.append((user.id, slug, body.tool))
         self.forced.append(body.force_refresh)
