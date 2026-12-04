@@ -175,6 +175,7 @@ def _connection_server(console: Console, issuer: str) -> str:
             "client_secret": DEMO_CLIENT_SECRET,
             "authorize_url": f"{issuer}/authorize",
             "token_url": f"{issuer}/token",
+            "revocation_url": f"{issuer}/revoke",
             "token_endpoint_auth_method": "client_secret_post",
             "scopes": ["openid", "offline_access"],
         },

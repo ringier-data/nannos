@@ -144,7 +144,7 @@ function revocationText(result: DisconnectResult, name: string): { tone: 'ok' | 
   }
   return {
     tone: 'warning',
-    text: `${name} offers no way for Nannos to revoke its access. Nannos no longer holds your connection; remove Nannos from the connected apps in your ${name} account settings to end the grant there too.`,
+    text: `Nannos can't ask ${name} to revoke its access. Nannos no longer holds your connection; remove Nannos from the connected apps in your ${name} account settings to end the grant there too.`,
   };
 }
 
