@@ -1692,7 +1692,12 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
     """
     from ringier_a2a_sdk.auth.jwt_validator import JWTValidationError
 
-    from console_backend.utils.jwt_validators import get_jwt_validator
+    from console_backend.utils.jwt_validators import (
+        bearer_audience_mode,
+        console_audience_accepted,
+        get_jwt_validator,
+        report_foreign_audience,
+    )
 
     validator = get_jwt_validator(issuer=config.oidc.issuer)
     try:
@@ -1711,6 +1716,34 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
 
     session_factory = get_async_session_factory()
     async with session_factory() as db:
+        # Embed binding (ADR-0006): azp → sub-agent, or aud → sub-agent for a token the
+        # token broker minted for a host (candidate_client_ids). Looked up first: a bound
+        # host's own token is meant for that host, not for this backend, and is accepted
+        # because of the binding.
+        match = None
+        embed_service = getattr(sio.app_instance.state, "embed_binding_service", None)  # type: ignore[attr-defined]
+        candidates = candidate_client_ids(claims)
+        if embed_service is not None and candidates:
+            try:
+                match = await embed_service.bound_sub_agent_for_claims(claims, db)
+            except Exception:  # noqa: BLE001 — a binding hiccup must not reject the login
+                logger.exception(f"Embed binding lookup failed for {candidates!r}; connecting unbound")
+                match = None
+
+        # The token must be meant for this backend, like on every REST Bearer path
+        # (validate_console_bearer), or bound to an embedded agent. Decided before any
+        # user row is written.
+        if match is None and not await console_audience_accepted(claims):
+            if bearer_audience_mode() == "report":
+                report_foreign_audience(claims, "socket.io")
+            else:
+                logger.warning(
+                    "Socket token auth rejected: audience %s not accepted (client %s)",
+                    claims.get("aud"),
+                    claims.get("azp"),
+                )
+                return None
+
         user = await sio.app_instance.state.user_service.get_user_by_sub(db, sub)  # type: ignore[attr-defined]
         if not user:
             user = await sio.app_instance.state.user_service.upsert_user(  # type: ignore[attr-defined]
@@ -1727,32 +1760,27 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
             # from get_db_session).
             await db.commit()
 
-        # Embed binding (ADR-0006): azp → sub-agent, or aud → sub-agent for a token the
-        # token broker minted for a host (candidate_client_ids). Activates the user on the
-        # spot so the orchestrator's /activated list contains the agent on their very
-        # first turn.
+        # Activates the user on the spot so the orchestrator's /activated list contains the
+        # agent on their very first turn.
         embedded_sub_agent_id: int | None = None
-        embed_service = getattr(sio.app_instance.state, "embed_binding_service", None)  # type: ignore[attr-defined]
-        candidates = candidate_client_ids(claims)
         if embed_service is not None and candidates:
-            try:
-                match = await embed_service.bound_sub_agent_for_claims(claims, db)
-                if match is not None:
+            if match is not None:
+                try:
                     embedded_sub_agent_id = await embed_service.bind_connection(db, user=user, azp=match[0])
                     if embedded_sub_agent_id is not None:
                         await db.commit()
-                else:
-                    # Fails open by design: the user is authenticated whic is the gate.
-                    # But an unbound host page runs the full
-                    # orchestrator — make the misconfiguration (an azp
-                    # typo, a binding not yet created) visible here.
-                    logger.warning(
-                        f"Embedded socket connect: none of {candidates!r} has an embed binding; "
-                        "connecting unbound (full orchestrator, unscoped conversation list)"
-                    )
-            except Exception:  # noqa: BLE001 — a binding hiccup must not reject the login
-                logger.exception(f"Embed binding lookup failed for {candidates!r}; connecting unbound")
-                embedded_sub_agent_id = None
+                except Exception:  # noqa: BLE001 — a binding hiccup must not reject the login
+                    logger.exception(f"Embed binding failed for {candidates!r}; connecting unbound")
+                    embedded_sub_agent_id = None
+            else:
+                # Fails open by design: the user is authenticated, which is the gate.
+                # But an unbound host page runs the full
+                # orchestrator — make the misconfiguration (an azp
+                # typo, a binding not yet created) visible here.
+                logger.warning(
+                    f"Embedded socket connect: none of {candidates!r} has an embed binding; "
+                    "connecting unbound (full orchestrator, unscoped conversation list)"
+                )
 
     # Cache expiry from the token's own exp so OrchestratorAuth's refresh window is
     # accurate. No refresh_token: an embedded token is short-lived and re-minted by

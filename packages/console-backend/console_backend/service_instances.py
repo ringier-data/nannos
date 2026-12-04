@@ -15,6 +15,7 @@ from ringier_a2a_sdk.oauth.client import OidcOAuth2Client
 
 from .catalog.token_service import CatalogTokenService
 from .config import config
+from .utils.jwt_validators import bearer_audience_mode, set_minted_audience_check
 from .db.connection import get_async_session_factory, get_sync_session_factory
 from .repositories.broker_client_repository import BrokerClientRepository
 from .repositories.broker_login_request_repository import BrokerLoginRequestRepository
@@ -381,6 +382,20 @@ async def initialize_services(app: "FastAPI") -> None:
         login_request_repo=BrokerLoginRequestRepository(),
         user_service=app.state.user_service,
         scheduler_token_service=app.state.scheduler_token_service,
+    )
+
+    # A token the broker minted for a registered client carries that client in `aud`, not the
+    # console's own client id; Bearer validation accepts it through this lookup (cached).
+    async def _is_registered_broker_client(client_id: str) -> bool:
+        async with get_async_session_factory()() as db:
+            client = await app.state.broker_service.resolve_client(db, client_id)
+        return client is not None and client.enabled
+
+    set_minted_audience_check(_is_registered_broker_client)
+    logger.info(
+        "Bearer audience: mode=%s, accepted=%s (plus broker-minted tokens for registered clients)",
+        bearer_audience_mode(),
+        sorted(config.oidc.accepted_bearer_audiences()),
     )
 
     app.state.scheduler_engine = SchedulerEngine(

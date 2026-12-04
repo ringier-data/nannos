@@ -86,7 +86,7 @@ class TestFetchUserIdFromBackend:
         mock_client.get.assert_awaited_once()
         call_kwargs = mock_client.get.call_args
         # Correct Authorization header
-        assert call_kwargs.kwargs["headers"]["Authorization"] == "Bearer my-token"
+        assert call_kwargs.kwargs["headers"]["Authorization"] == "Bearer console:my-token"  # exchanged for the console
         # Hits the /auth/me endpoint
         assert "/api/v1/auth/me" in call_kwargs.args[0]
 

@@ -160,10 +160,12 @@ async def test_token_path_ignores_aud_on_a_token_another_client_minted():
     other client is bound by its azp alone, whatever its aud says."""
     import app as app_module
 
+    from console_backend.config import config
+
     bind = AsyncMock(return_value=21)
     validator, factory, db, _, sio = _token_path_mocks(
         azp="slack-client",
-        aud=["cockpit-embed"],
+        aud=["cockpit-embed", config.oidc.client_id],  # meant for this backend, so it connects
         bind_result=bind,
         bound_client_ids={"cockpit-embed": 21},
     )
@@ -185,9 +187,11 @@ async def test_token_path_ignores_aud_on_a_token_another_client_minted():
 async def test_token_path_unbound_azp_connects_unbound():
     import app as app_module
 
+    from console_backend.config import config
+
     bind = AsyncMock(return_value=None)
     validator, factory, db, _, sio = _token_path_mocks(
-        azp="agent-console", bind_result=bind
+        azp="agent-console", aud=[config.oidc.client_id], bind_result=bind
     )
     with (
         patch(
@@ -225,6 +229,33 @@ async def test_token_path_binding_failure_does_not_reject_the_login():
 
     assert result is not None and result.embedded_sub_agent_id is None
     sio.app_instance.state.session_service.create_session.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["enforce", "report"])
+async def test_token_path_refuses_an_unbound_token_meant_for_another_audience(monkeypatch, mode):
+    """Like every REST Bearer path: a token another client obtained for the user, bound to no
+    embedded agent, is refused before a user row is written (report mode logs and connects)."""
+    import app as app_module
+    from console_backend.config import config
+
+    monkeypatch.setattr(config.oidc, "bearer_audience_mode", mode)
+    bind = AsyncMock(return_value=None)
+    validator, factory, _, _, sio = _token_path_mocks(
+        azp="orchestrator", aud=["orchestrator"], bind_result=bind, existing_user=False, bound_client_ids={}
+    )
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", return_value=validator),
+        patch("app.get_async_session_factory", return_value=factory),
+        patch("app.sio", sio),
+    ):
+        result = await app_module._resolve_socket_user_via_token("a.jwt")
+
+    if mode == "enforce":
+        assert result is None
+        sio.app_instance.state.user_service.upsert_user.assert_not_awaited()
+    else:
+        assert result is not None and result.embedded_sub_agent_id is None
 
 
 def _conv(conversation_id: str, metadata: dict) -> SimpleNamespace:

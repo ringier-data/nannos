@@ -24,14 +24,12 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from ringier_a2a_sdk.auth import JWTValidationError
 
 from ..config import config
 from ..db.session import DbSession
-from ..dependencies import get_client_id_from_request
+from ..dependencies import get_token_claims_from_request
 from ..models.sub_agent import SubAgentListItem, SubAgentListResponse
 from ..models.user import User, UserRole
-from ..utils.jwt_validators import validate_console_bearer
 from ..models.voice_session import (
     VoiceSessionCreate,
     VoiceSessionHandleUpdate,
@@ -74,7 +72,9 @@ async def require_voice_agent_service(request: Request) -> User:
 
     Returns a synthetic User for audit purposes — not persisted to the DB.
     """
-    client_id = await get_client_id_from_request(request)
+    # One validation: the claims carry both the caller (azp) and the subject.
+    claims = await get_token_claims_from_request(request)
+    client_id = (claims.get("azp") or claims.get("client_id")) if claims else None
     voice_client_id = config.voice_agent.client_id
 
     if not voice_client_id:
@@ -84,19 +84,7 @@ async def require_voice_agent_service(request: Request) -> User:
         )
 
     if client_id and client_id == voice_client_id:
-        auth_header = request.headers.get("Authorization", "")
-        token = auth_header.split(" ", 1)[1] if auth_header.startswith("Bearer ") else ""
-        sub = f"service:{client_id}"
-        if token:
-            try:
-                payload = await validate_console_bearer(token, path=request.url.path)
-                sub = payload.get("sub", sub)
-            except JWTValidationError:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid token",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+        sub = (claims.get("sub") if claims else None) or f"service:{client_id}"
         return User(
             id=f"service:{client_id}",
             sub=sub,

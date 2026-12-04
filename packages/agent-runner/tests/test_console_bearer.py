@@ -22,7 +22,9 @@ async def test_the_callers_token_is_exchanged_for_the_console_audience(agent_run
     agent_runner._oauth2_client = oauth
 
     assert await agent_runner._console_bearer("runner-token") == "console-token"
-    oauth.exchange_token.assert_awaited_once_with(subject_token="runner-token", target_client_id="agent-console")
+    oauth.exchange_token.assert_awaited_once()
+    kwargs = oauth.exchange_token.await_args.kwargs
+    assert kwargs["subject_token"] == "runner-token" and kwargs["target_client_id"] == "agent-console"
 
 
 @pytest.mark.asyncio

@@ -144,6 +144,7 @@ class OrchestratorDeepAgentExecutor(AgentExecutor):
         # Read orchestrator thinking configuration from environment
         self.agent = OrchestratorDeepAgent(cost_logger=cost_logger)
         self.registry_service = RegistryService()
+        self.registry_service.set_console_tokens(self.agent.console_tokens)
 
     async def _get_user_from_registry(
         self, sub: str, access_token: str | None = None, sub_agent_config_hash: str | None = None

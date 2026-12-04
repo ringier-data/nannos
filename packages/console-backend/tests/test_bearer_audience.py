@@ -6,7 +6,8 @@ import pytest
 from ringier_a2a_sdk.auth import JWTValidationError
 
 from console_backend.config import config
-from console_backend.utils.jwt_validators import validate_console_bearer
+from console_backend.utils import jwt_validators
+from console_backend.utils.jwt_validators import bearer_audience_mode, validate_console_bearer
 
 
 def _validator(claims: dict) -> MagicMock:
@@ -60,3 +61,40 @@ async def test_report_mode_accepts_and_names_the_caller_without_the_token(monkey
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert "client=gatana" in logged and "/api/v1/x" in logged
     assert "secret-token" not in logged and "person@example.test" not in logged
+
+
+@pytest.mark.asyncio
+async def test_a_token_minted_for_a_registered_client_is_accepted(monkeypatch):
+    """The broker mints with the console as azp and the host client as aud (embedding)."""
+    registered = AsyncMock(side_effect=lambda client_id: client_id == "cockpit-embed")
+    monkeypatch.setattr(jwt_validators, "_registered_minted_audience", registered)
+    minted = {"sub": "u", "azp": config.oidc.client_id, "aud": ["cockpit-embed"]}
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(minted)):
+        assert (await validate_console_bearer("t"))["sub"] == "u"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "claims",
+    [
+        # Minted by the console, but for a client that is not a registered broker client.
+        {"sub": "u", "azp": "__console__", "aud": ["gatana"]},
+        # A registered client's audience on a token another client obtained.
+        {"sub": "u", "azp": "orchestrator", "aud": ["cockpit-embed"]},
+    ],
+)
+async def test_only_console_minted_tokens_for_registered_clients_pass_that_way(monkeypatch, claims):
+    registered = AsyncMock(side_effect=lambda client_id: client_id == "cockpit-embed")
+    monkeypatch.setattr(jwt_validators, "_registered_minted_audience", registered)
+    claims = {**claims, "azp": config.oidc.client_id if claims["azp"] == "__console__" else claims["azp"]}
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(claims)),
+        pytest.raises(JWTValidationError),
+    ):
+        await validate_console_bearer("t")
+
+
+@pytest.mark.parametrize(("raw", "mode"), [(" Report ", "report"), ("REPORT", "report"), ("enforce", "enforce"), ("typo", "enforce")])
+def test_the_mode_tolerates_case_and_spaces_and_defaults_to_enforce(monkeypatch, raw, mode):
+    monkeypatch.setattr(config.oidc, "bearer_audience_mode", raw)
+    assert bearer_audience_mode() == mode

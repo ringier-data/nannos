@@ -325,24 +325,14 @@ async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User
     Raises HTTPException 401 if not authenticated.
     Raises HTTPException 403 if neither admin nor orchestrator.
     """
-    # Check if orchestrator service call (by azp claim)
-    client_id = await get_client_id_from_request(request)
+    # Check if orchestrator service call (by azp claim). One validation: the claims carry
+    # both the caller (azp) and the subject recorded for audit.
+    claims = await get_token_claims_from_request(request)
+    client_id = (claims.get("azp") or claims.get("client_id")) if claims else None
     orchestrator_client_id = config.orchestrator.client_id
     if client_id and orchestrator_client_id and client_id == orchestrator_client_id:
         # Orchestrator service — return synthetic user for audit (don't auto-onboard)
-        auth_header = request.headers.get("Authorization", "")
-        token = auth_header.split(" ", 1)[1] if auth_header.startswith("Bearer ") else ""
-        sub = ""
-        if token:
-            try:
-                payload = await validate_console_bearer(token, path=request.url.path)
-                sub = payload.get("sub", "")
-            except JWTValidationError:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid token",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+        sub = claims.get("sub", "") if claims else ""
         return User(
             id=f"service:{client_id}",
             sub=sub or f"service:{client_id}",

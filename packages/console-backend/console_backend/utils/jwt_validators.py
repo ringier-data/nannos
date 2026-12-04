@@ -16,9 +16,12 @@ worst builds one duplicate that is immediately superseded.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
 from ringier_a2a_sdk.auth import JWTValidator
 from ringier_a2a_sdk.auth.jwt_validator import InvalidAudienceError, JWKSFetcher
+
+from ..config import config
 
 logger = logging.getLogger(__name__)
 
@@ -60,35 +63,67 @@ def clear_jwt_validator_cache() -> None:
     _validators.clear()
 
 
+
+#: Recognises a token console-backend minted for a registered client (the token broker's
+#: hosts): ``azp`` is the console, ``aud`` the host. Installed at startup with the broker's
+#: client lookup; without it such tokens are judged by audience alone.
+_registered_minted_audience: Callable[[str], Awaitable[bool]] | None = None
+
+
+def set_minted_audience_check(check: Callable[[str], Awaitable[bool]] | None) -> None:
+    global _registered_minted_audience
+    _registered_minted_audience = check
+
+
+def bearer_audience_mode() -> str:
+    """``report`` or ``enforce`` (anything else, after trimming and lower-casing, enforces)."""
+    return "report" if config.oidc.bearer_audience_mode.strip().lower() == "report" else "enforce"
+
+
+def _audiences(claims: dict) -> list[str]:
+    aud = claims.get("aud") or []
+    return [aud] if isinstance(aud, str) else [a for a in aud if isinstance(a, str)]
+
+
+async def console_audience_accepted(claims: dict) -> bool:
+    """Whether a validated token is meant for this backend: it names the console's client id
+    (or a configured extra audience), or console-backend minted it for a registered client."""
+    audiences = _audiences(claims)
+    if config.oidc.accepted_bearer_audiences().intersection(audiences):
+        return True
+    if claims.get("azp") == config.oidc.client_id and _registered_minted_audience is not None:
+        for audience in audiences:
+            if await _registered_minted_audience(audience):
+                return True
+    return False
+
+
+def report_foreign_audience(claims: dict, path: str | None) -> None:
+    logger.warning(
+        "Bearer token for another audience accepted (report mode): client=%s aud=%s path=%s",
+        claims.get("azp") or claims.get("client_id"),
+        _audiences(claims),
+        path,
+    )
+
+
 async def validate_console_bearer(token: str, *, path: str | None = None) -> dict:
     """Validate a Bearer token presented to this backend and return its claims.
 
-    Beyond issuer, signature and lifetime, the token must be meant for this backend: one
-    of its audiences must be the console's client id or a configured extra
-    (``OIDC_BEARER_EXTRA_AUDIENCES``). A token minted for another client of the same
-    realm would otherwise act here as its user. In ``report`` mode a foreign audience is
-    logged (client, audiences, path; never the token) and accepted.
+    Beyond issuer, signature and lifetime, the token must be meant for this backend
+    (``console_audience_accepted``). A token minted for another client of the same realm
+    would otherwise act here as its user. In ``report`` mode a foreign audience is logged
+    (client, audiences, path; never the token) and accepted.
 
     Raises:
         JWTValidationError: the token does not validate, or (enforce mode) its audience
             is not accepted.
     """
-    from ..config import config  # noqa: PLC0415 - config imports nothing from here; keep the module light
-
     payload = await get_jwt_validator(issuer=config.oidc.issuer).validate(token)
-    audiences = payload.get("aud") or []
-    if isinstance(audiences, str):
-        audiences = [audiences]
-    accepted = config.oidc.accepted_bearer_audiences()
-    if accepted.intersection(audiences):
+    if await console_audience_accepted(payload):
+        return payload
+    if bearer_audience_mode() == "report":
+        report_foreign_audience(payload, path)
         return payload
     client = payload.get("azp") or payload.get("client_id")
-    if config.oidc.bearer_audience_mode == "report":
-        logger.warning(
-            "Bearer token for another audience accepted (report mode): client=%s aud=%s path=%s",
-            client,
-            audiences,
-            path,
-        )
-        return payload
-    raise InvalidAudienceError(f"Token audience {audiences} is not accepted here (client {client})")
+    raise InvalidAudienceError(f"Token audience {_audiences(payload)} is not accepted here (client {client})")

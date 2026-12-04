@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 from urllib.parse import urljoin
 
 import httpx
@@ -259,6 +259,7 @@ class CostLogger:
         sub_agent_id: Optional[int] = None,
         scheduled_job_id: Optional[int] = None,
         sub_agent_config_version_id: Optional[int] = None,
+        token_exchanger: Optional[Callable[[str], Awaitable[str]]] = None,
     ):
         """
         Initialize the cost logger.
@@ -274,8 +275,12 @@ class CostLogger:
             sub_agent_config_version_id: Optional exact config-version id for cost attribution
                 (can be updated dynamically). Mirrors the gateway spend-log dimension for the
                 manual reporting path (e.g. Foundry agents that call report_llm_usage).
+            token_exchanger: Turns the captured token (meant for the calling agent) into one
+                meant for the console backend, which accepts only tokens for its own audience.
+                Without it the token is sent as captured.
         """
         self.backend_url = backend_url.rstrip("/")
+        self.token_exchanger = token_exchanger
         self.access_token = access_token
         self.access_token_provider = access_token_provider or get_request_access_token
         self.batch_size = batch_size
@@ -353,6 +358,16 @@ class CostLogger:
             # Extract user_sub for context logging
             user_subs = {r.get("user_sub") for r in records}
             user_context = f"users={user_subs}" if len(user_subs) == 1 else f"{len(user_subs)} users"
+
+            if self.token_exchanger is not None:
+                try:
+                    token = await self.token_exchanger(token)
+                except Exception as e:  # noqa: BLE001 - a failed exchange drops this batch, like a 401
+                    logger.error(
+                        f"Cost batch dropped: the token exchange for the console failed "
+                        f"({type(e).__name__}): {len(records)} records ({user_context})"
+                    )
+                    continue
 
             try:
                 url = urljoin(self.backend_url, "/api/v1/usage/batch-log")
