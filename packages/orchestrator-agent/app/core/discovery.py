@@ -13,6 +13,7 @@ import httpx
 from a2a.types import AgentCard
 from agent_common.a2a.config import A2AClientConfig
 from agent_common.a2a.factory import make_a2a_async_runnable
+from agent_common.core.connect_placeholder import connect_placeholder_tool
 from agent_common.core.catalogue_ingest import (
     STATELESS_TIMEOUT_S,
     console_mcp_url,
@@ -31,6 +32,7 @@ from agent_common.core.tool_gateways import (
 from deepagents import CompiledSubAgent
 from google.protobuf.json_format import ParseDict
 from langchain_core.tools import BaseTool
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentials
 from ringier_a2a_sdk.cost_tracking.attribution import context_header
 from ringier_a2a_sdk.oauth import OidcOAuth2Client
 from ringier_a2a_sdk.tools import (
@@ -429,6 +431,8 @@ class ToolDiscoveryService:
             connections: dict[str, Any] = {}
             call_connections: dict[str, Any] = {}
             gateway_of: dict[str, ToolGateway] = {}
+            # Servers the user may use but must connect first: a stand-in each, no listing.
+            to_connect: dict[str, NeedCredentials] = {}
 
             # --- Gateway servers. A gateway that cannot be listed degrades to the others
             # and console (the report keeps the partial result out of the long-lived cache).
@@ -441,8 +445,14 @@ class ToolDiscoveryService:
                 listing = {**endpoint.headers, **(await gateway.auth_headers(server.slug, provider.get))}
                 # The user's upstream credential too, where the gateway needs it to list.
                 listing.update(
-                    await listing_upstream_headers([server.slug], upstream_headers, provider, taken=listing)
+                    await listing_upstream_headers(
+                        [server.slug], upstream_headers, provider, taken=listing, needs=to_connect
+                    )
                 )
+                if server.slug in to_connect:
+                    # Not listed: it would refuse (or show tools that cannot run). The user
+                    # gets ``connect_<server>`` instead, which raises the connect card.
+                    continue
                 # One connection per MCP server, so every tool knows which server it is from.
                 connections[server.slug] = StreamableHttpConnection(url=endpoint.url, headers=listing)
                 call_connections[server.slug] = gateway_connection(
@@ -472,7 +482,22 @@ class ToolDiscoveryService:
                 )
                 logger.debug(f"Added agent-console MCP connection: {console_url}")
 
+            # One stand-in per server to connect first. A whitelist keeps those of the servers
+            # it names (a key is "<server>/<tool>"): the stand-in is never a whitelist entry.
+            wanted_servers = {entry.partition("/")[0] for entry in white_list or [] if "/" in entry}
+            stand_ins = [
+                connect_placeholder_tool(
+                    slug, need, recheck=lambda slug=slug: upstream_headers(slug, provider)
+                )
+                for slug, need in to_connect.items()
+                if not white_list or slug in wanted_servers
+            ]
+            if to_connect:
+                logger.info("Servers to connect first (stand-ins): %s", sorted(to_connect))
+
             if not connections:
+                if stand_ins:
+                    return stand_ins
                 logger.warning("No MCP server connections available, returning empty tool list")
                 return []
 
@@ -570,7 +595,7 @@ class ToolDiscoveryService:
                 tools = list(selected.values())
                 logger.debug(f"Filtered tools based on white list: {len(tools)} tools remain")
 
-            return tools
+            return tools + stand_ins
 
         except GatewayConfigError:
             # A misconfigured deployment (one slug behind two gateways) is not a transient

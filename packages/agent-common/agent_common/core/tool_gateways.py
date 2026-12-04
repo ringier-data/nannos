@@ -37,6 +37,7 @@ from ringier_a2a_sdk.tools import (
     no_upstream_headers,
     sanitize_tool_name,
 )
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
 from ringier_a2a_sdk.utils.mcp_client import McpAuth
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,7 @@ async def listing_upstream_headers(
     user_ctx: Any,
     *,
     taken: Iterable[str] = (),
+    needs: dict[str, NeedCredentials] | None = None,
 ) -> dict[str, str]:
     """The user's upstream credential headers for LISTING ``servers``, best effort.
 
@@ -103,6 +105,8 @@ async def listing_upstream_headers(
     down is listed without, as before — the call raises ``need-credentials`` itself.
     Headers in ``taken`` (the gateway's own, case-insensitive) are never replaced.
     Gatana mode adds nothing: the provider answers ``{}`` for a gateway-held server.
+    ``needs`` collects the servers the user must connect first (their ``NeedCredentials``):
+    discovery lists a connect stand-in for each (``agent_common.core.connect_placeholder``).
     """
     if upstream_headers is None:
         return {}
@@ -111,6 +115,11 @@ async def listing_upstream_headers(
     for server in dict.fromkeys(servers):
         try:
             headers = await upstream_headers(server, user_ctx)
+        except NeedCredentialsError as exc:
+            logger.info("Listing %s without the user's upstream credential (%s)", server, exc.need_credentials.reason)
+            if needs is not None:
+                needs[server] = exc.need_credentials
+            continue
         except Exception as exc:  # noqa: BLE001 - a listing degrades, it never fails on a credential
             logger.info("Listing %s without the user's upstream credential (%s)", server, type(exc).__name__)
             continue

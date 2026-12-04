@@ -267,6 +267,36 @@ class TestSubAgentDiscovery:
         assert listed == [{"x-litellm-api-key": "Bearer sk-user", "x-mcp-github-authorization": "Bearer up"}]
 
     @pytest.mark.asyncio
+    async def test_a_whitelisted_server_to_connect_first_is_its_stand_in(self):
+        from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
+        from ringier_a2a_sdk.tools import LiteLLMGateway, LiteLLMUserAccess
+
+        from agent_common.core.connect_placeholder import is_connect_placeholder
+        from agent_common.core.token_provider import UserTokenProvider
+
+        async def exchange(*, subject_token, target_client_id, requested_scopes):
+            return f"tok-{target_client_id}"
+
+        async def key_source(token_for):
+            return LiteLLMUserAccess(api_key="sk-user", servers=("github",))
+
+        need = NeedCredentials(server="github", reason="not_connected", holder="nannos")
+
+        async def upstream(server: str, user_ctx: Any) -> dict[str, str]:
+            raise NeedCredentialsError(need)
+
+        runnable = self._runnable(
+            ["github/get_me"],
+            gateways=GatewayRegistry([LiteLLMGateway(url="http://proxy", key_source=key_source)]),
+            provider=UserTokenProvider("user-token", exchange),
+            upstream=upstream,
+        )
+        with patch("agent_common.agents.dynamic_agent.fetch_catalogue") as fetch:
+            (tool,) = await runnable._discover_mcp_tools()
+        fetch.assert_not_called()
+        assert is_connect_placeholder(tool) and tool.name == "connect_github"
+
+    @pytest.mark.asyncio
     async def test_pre_resolved_tools_are_matched_by_key(self):
         held = _tool("github_get_me", "github/get_me", "github")
         runnable = self._runnable(["github/get_me"], gateways=GatewayRegistry([GatanaGateway(url="https://gw/mcp")]))

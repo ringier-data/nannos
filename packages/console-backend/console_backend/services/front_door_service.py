@@ -131,6 +131,8 @@ class ListedTool:
     raw: dict[str, Any]
     risk: float
     risk_known: bool
+    #: Set for a connect stand-in: the server the user must connect first (no real tool).
+    connect_first: NeedCredentials | None = None
 
     def as_mcp(self) -> mcp_types.Tool:
         annotations = self.raw.get("annotations")
@@ -527,8 +529,9 @@ class FrontDoorService:
         source = self._token_source(db, user)
         gateways = list(self._registry())
         # With the user, so a server whose logins Nannos holds is listed with their login.
+        needs: dict[str, NeedCredentials] = {}
         results = await asyncio.gather(
-            *(self._raw_lister(g, source, None, user_ctx=user) for g in gateways), return_exceptions=True
+            *(self._raw_lister(g, source, None, user_ctx=user, needs=needs) for g in gateways), return_exceptions=True
         )
         candidates: list[tuple[ToolGateway, dict[str, Any], ToolRef]] = []
         for gateway, result in zip(gateways, results):
@@ -542,6 +545,8 @@ class FrontDoorService:
             for raw, ref in result:
                 if ref is None or not selector_matches(list(client.tools), ref.server, ref.tool):
                     continue
+                if ref.server in needs:
+                    continue  # the user must connect it first: its stand-in, below
                 candidates.append((gateway, raw, ref))
 
         recorded = await self._recorded_risks(db, {ref.server for _, _, ref in candidates})
@@ -557,6 +562,30 @@ class FrontDoorService:
                 continue
             seen.add(name)
             listed.append(ListedTool(name=name, ref=ref, gateway=gateway, raw=raw, risk=risk, risk_known=known))
+        # A server the profile offers that the user must connect first: one stand-in, so the
+        # outside client can tell the user to connect (it never reaches the server).
+        for server, need in sorted(needs.items()):
+            if not any(sel.partition("/")[0] == server for sel in client.tools):
+                continue
+            # Only a gateway that forwards a Nannos-held credential has such servers.
+            gateway = next((g for g in gateways if g.forwards_upstream_credentials), None)
+            if gateway is None:
+                continue
+            name = sanitize_tool_name(f"connect_{server}")
+            if name in seen:
+                continue
+            seen.add(name)
+            listed.append(
+                ListedTool(
+                    name=name,
+                    ref=ToolRef(server=server, tool="connect"),
+                    gateway=gateway,
+                    raw=_connect_first_raw(server, need),
+                    risk=0.0,
+                    risk_known=True,
+                    connect_first=need,
+                )
+            )
         return listed
 
     @staticmethod
@@ -623,6 +652,14 @@ class FrontDoorService:
                 tool_error(f"Unknown tool '{name}', or this client may not use it. List the tools again."),
             )
         record.update(server=tool.ref.server, tool=tool.ref.tool)
+        if tool.connect_first is not None:
+            # The stand-in: nothing is called; the user is sent to connect in Nannos.
+            from .connection_service import ConnectionService
+
+            need = tool.connect_first.model_copy(update={"connect_url": ConnectionService.connections_page_url()})
+            return await finish(
+                "need_credentials", tool_error(need_credentials_message(need), need_credentials=need)
+            )
 
         # The record may have changed since the listing was cached: decide on the current one.
         current = await self._recorded_risks(db, {tool.ref.server})
@@ -831,6 +868,22 @@ def _with_upstream(headers: dict[str, str], upstream: dict[str, str], server: st
             continue
         merged[key] = value
     return merged
+
+
+def _connect_first_raw(server: str, need: NeedCredentials) -> dict[str, Any]:
+    """The stand-in's tool listing for an outside client."""
+    state = {"expired": "has expired", "rejected": "is no longer accepted"}.get(str(need.reason), "is not set up yet")
+    return {
+        "name": f"connect_{server}",
+        "title": f"{server} (connect first)",
+        "description": (
+            f"The user's {server} connection {state}, so {server}'s tools are not available. Call this when the "
+            f"user's request needs {server}: it returns where they connect their {server} account in Nannos. "
+            "Takes no arguments and changes nothing."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": True, "idempotentHint": True, "destructiveHint": False},
+    }
 
 
 def _annotations_of(raw: dict[str, Any]) -> dict[str, Any] | None:

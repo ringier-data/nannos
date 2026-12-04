@@ -62,6 +62,7 @@ from agent_common.core.tool_risk_cache import ToolRiskCache, ToolRiskEntry
 from agent_common.core.turn_stops import REFUSED_AGAIN_LEAD
 from agent_common.middleware.ptc_guard import PTC_CODE_INTERPRETER_TOOL_NAME
 from agent_common.middleware.tool_status import RISK_ASSESSMENT_STATUS_TOOL, emit_tool_status
+from agent_common.core.connect_placeholder import is_connect_placeholder
 
 logger = logging.getLogger(__name__)
 
@@ -772,6 +773,11 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
                     tool_name,
                 )
                 corrective_messages[idx] = corrective
+                continue
+
+            # 1b''. A connect stand-in only asks the user to connect a server (it raises
+            #       the in-task authorization card and changes nothing): risk 0, no card.
+            if is_connect_placeholder(self._get_tool_instance(tool_name, getattr(runtime, "context", None))):
                 continue
 
             # 1b'. The user refused this very call earlier in the turn: answer the

@@ -113,6 +113,8 @@ from agent_common.core.step_budget import (
 from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalog import TOOL_CATALOG_PROMPT_ADDENDUM, ToolCatalogMiddleware
 from agent_common.core.tool_catalogue import make_lazy_tool
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentials
+from agent_common.core.connect_placeholder import connect_placeholder_tool
 from agent_common.core.tool_gateways import (
     default_gateways,
     default_upstream_headers,
@@ -430,6 +432,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         # exactly like the orchestrator's. Standalone (agent-runner) keeps exchanging directly.
         self.token_provider = token_provider
         self._mcp_auths: dict[str, Any] = {}  # per audience: a run keys its MCP client on the auth
+        # Servers this user must connect first, found while listing: a connect stand-in each.
+        self._to_connect: dict[str, NeedCredentials] = {}
         self._risk_scorer: RiskScorerFn | None = risk_scorer
         self._tool_risk_cache: ToolRiskCache | None = tool_risk_cache
         self._tool_bypass_rules: dict[str, Any] = tool_bypass_rules if tool_bypass_rules is not None else {}
@@ -1035,7 +1039,9 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                 if server is None and token_source is not None and gateway.forwards_upstream_credentials:
                     servers = [s.slug for s in await gateway.list_servers(token_source)]
                 headers.update(
-                    await listing_upstream_headers(servers, self.upstream_headers, self.token_provider, taken=headers)
+                    await listing_upstream_headers(
+                        servers, self.upstream_headers, self.token_provider, taken=headers, needs=self._to_connect
+                    )
                 )
             return headers or None
 
@@ -1139,6 +1145,19 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         # service that noticed it first.
         async with httpx.AsyncClient(timeout=_CATALOGUE_LIST_TIMEOUT_S) as http_client:
             for target in targets:
+                if target.server is not None and target.server in self._to_connect:
+                    # The user must connect it first: one stand-in that asks them to, no listing.
+                    server = target.server
+                    tools.append(
+                        connect_placeholder_tool(
+                            server,
+                            self._to_connect[server],
+                            recheck=(lambda server=server: self.upstream_headers(server, provider))
+                            if self.upstream_headers is not None
+                            else None,
+                        )
+                    )
+                    continue
                 connection = connections[target.name]
                 conn = connection if isinstance(connection, dict) else {}
                 catalogue = await fetch_catalogue(

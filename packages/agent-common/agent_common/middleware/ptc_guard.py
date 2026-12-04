@@ -49,6 +49,7 @@ from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError, detect_n
 from ringier_a2a_sdk.auth.need_credentials import gatana as gatana_need_credentials
 
 from agent_common.core.tool_gateways import tool_ref_of
+from agent_common.core.connect_placeholder import is_connect_placeholder
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -754,7 +755,8 @@ def wrap_tool_for_ptc(
         if turn is not None and call_key in turn.results:
             return turn.results[call_key]
 
-        if risk_scorer is None:
+        # A connect stand-in changes nothing (it only asks the user to connect): risk 0.
+        if risk_scorer is None or is_connect_placeholder(inner):
             return await _execute(runtime, kwargs, server_slug, turn=turn, call_key=call_key)
 
         from agent_common.middleware.conditional_hitl import (

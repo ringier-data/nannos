@@ -139,6 +139,116 @@ class TestLiteLLMDiscovery:
         assert "Authorization" not in seen
 
 
+class TestConnectFirst:
+    """A granted server whose login Nannos holds and the user has not connected: one
+    ``connect_<server>`` stand-in, never listed, raising the connect card when called."""
+
+    @staticmethod
+    def _gateway(servers):
+        from ringier_a2a_sdk.tools import LiteLLMGateway, LiteLLMUserAccess
+
+        async def key_source(token_for):
+            await token_for("agent-console")
+            return LiteLLMUserAccess(api_key="sk-user", servers=servers)
+
+        return LiteLLMGateway(url="http://proxy:4000", key_source=key_source)
+
+    @staticmethod
+    def _upstream(connected: set[str]):
+        from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
+
+        async def upstream(server: str, user_ctx: Any) -> dict[str, str]:
+            if server not in connected:
+                raise NeedCredentialsError(
+                    NeedCredentials(
+                        server=server,
+                        reason="not_connected",
+                        holder="nannos",
+                        connect_url=f"http://console/api/v1/connections/{server}/authorize",
+                    )
+                )
+            return {f"x-mcp-{server}-authorization": "Bearer up"}
+
+        return upstream
+
+    async def _tools(self, servers, connected, catalogues):
+        listed: list[str] = []
+
+        async def fake_fetch(*, server_slug, url, headers, http_client, session_factory, stateless):
+            listed.append(url)
+            return _catalogue(catalogues[url])
+
+        oauth2 = AsyncMock()
+        oauth2.exchange_token = AsyncMock(side_effect=lambda **k: f"tok-{k['target_client_id']}")
+        service = ToolDiscoveryService(
+            _settings(),
+            oauth2,
+            gateways=GatewayRegistry([self._gateway(servers)]),
+            upstream_headers=self._upstream(connected),
+        )
+        reset_stateless_memo()
+        with patch("app.core.discovery.fetch_catalogue", side_effect=fake_fetch):
+            tools = {t.name: t for t in await service.discover_tools("user-token")}
+        return tools, listed
+
+    @pytest.mark.asyncio
+    async def test_an_unconnected_server_is_one_stand_in_and_is_not_listed(self):
+        from agent_common.core.connect_placeholder import is_connect_placeholder
+
+        tools, listed = await self._tools(
+            ("demo-oauth", "hello"), {"hello"}, {"http://proxy:4000/mcp/hello": ["hello-greet"]}
+        )
+        assert set(tools) == {"hello-greet", "connect_demo-oauth"}
+        assert listed == ["http://proxy:4000/mcp/hello"], "the unconnected server is never asked"
+        stand_in = tools["connect_demo-oauth"]
+        assert is_connect_placeholder(stand_in) and "tool_ref" not in stand_in.metadata
+        assert stand_in.metadata["annotations"]["readOnlyHint"] is True
+
+    @pytest.mark.asyncio
+    async def test_calling_the_stand_in_asks_the_user_to_connect(self):
+        from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError
+
+        tools, _ = await self._tools(("demo-oauth",), set(), {})
+        with pytest.raises(NeedCredentialsError) as exc:
+            await tools["connect_demo-oauth"].ainvoke({})
+        need = exc.value.need_credentials
+        assert need.server == "demo-oauth" and need.connect_url.endswith("/connections/demo-oauth/authorize")
+
+    @pytest.mark.asyncio
+    async def test_once_connected_the_real_tools_replace_it(self):
+        tools, _ = await self._tools(
+            ("demo-oauth",), {"demo-oauth"}, {"http://proxy:4000/mcp/demo_oauth": ["demo_oauth-whoami"]}
+        )
+        assert set(tools) == {"demo_oauth-whoami"}
+
+    @pytest.mark.asyncio
+    async def test_a_server_not_granted_gets_nothing(self):
+        tools, listed = await self._tools((), set(), {})
+        assert tools == {} and listed == []
+
+    @pytest.mark.asyncio
+    async def test_a_whitelist_keeps_the_stand_ins_of_the_servers_it_names(self):
+        oauth2 = AsyncMock()
+        oauth2.exchange_token = AsyncMock(side_effect=lambda **k: f"tok-{k['target_client_id']}")
+        service = ToolDiscoveryService(
+            _settings(),
+            oauth2,
+            gateways=GatewayRegistry([self._gateway(("demo-oauth", "other"))]),
+            upstream_headers=self._upstream(set()),
+        )
+        reset_stateless_memo()
+        tools = await service.discover_tools("user-token", white_list=["demo-oauth/whoami"])
+        assert [t.name for t in tools] == ["connect_demo-oauth"]
+
+    @pytest.mark.asyncio
+    async def test_a_whitelist_never_selects_the_stand_in(self):
+        from agent_common.core.tool_gateways import select_by_entries
+
+        tools, _ = await self._tools(("demo-oauth",), set(), {})
+        selected, _ = select_by_entries(["demo-oauth/whoami", "demo-oauth/connect"], list(tools.values()))
+        assert selected == {}
+
+
 class TestMergedDiscovery:
     @pytest.mark.asyncio
     async def test_gateways_merge_and_every_tool_carries_its_key(self):

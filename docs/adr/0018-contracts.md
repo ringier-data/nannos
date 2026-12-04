@@ -184,6 +184,21 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   front door (annotations from its listing; a refresh is the connections service's
   `force_refresh`).
 
+### Servers to connect first: the connect stand-in
+
+A server the user's groups grant, whose login Nannos holds, and which the user has not
+connected (or whose connection expired) is not listed for the agents: it would refuse, or
+show tools that cannot run. Discovery puts one stand-in in its place,
+`connect_<server>` (`agent_common.core.connect_placeholder`): no arguments, read-only, no
+`tool_ref` (so no whitelist, stored selection or risk record names it), risk 0 at both
+approval gates. Calling it raises the server's `NeedCredentials` — the in-task
+authorization card; the card's "continue" re-runs it, and once the user is connected it
+answers that the server is ready. The orchestrator, sub-agents (for servers their whitelist
+names) and the MCP front door (whose stand-in points at the console's Connections page) do
+this; the console's own tool listing reports such servers in `needs_connection` instead. The
+user's connection states are part of the entitlement version, so the next turn lists the
+real tools. Gatana servers and scheduled runs are unchanged.
+
 ## Scheduled-job pre-flight (ADR point 4)
 
 `services/connection_preflight.py`. A job's tools are its watch's `check_tool` and its

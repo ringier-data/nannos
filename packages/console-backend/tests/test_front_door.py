@@ -958,3 +958,33 @@ def test_front_door_routes_come_before_the_console_mcp_mount():
 def test_resolved_client_is_hashable_for_the_listing_cache():
     client = ResolvedClient(1, "c", 2, "p", ("crm/*",), 0.4)
     assert hash((client.profile_id, client.tools, client.risk_ceiling))
+
+
+@pytest.mark.asyncio
+async def test_a_server_to_connect_first_is_one_stand_in_pointing_at_the_connections_page(
+    pg_session, user, test_admin_user_db
+):
+    """Granted, Nannos-held, not connected: the outside client sees ``connect_held`` (risk 0)
+    instead of the server's tools, and calling it says where to connect — nothing is sent."""
+    from ringier_a2a_sdk.auth.need_credentials import NeedCredentials
+
+    need = NeedCredentials(server="held", reason="not_connected", holder="nannos", connect_url="x")
+
+    async def lister(gateway, source, server, *, user_ctx=None, needs=None):
+        needs["held"] = need
+        return [({"name": "held_search_issues", "inputSchema": {"type": "object"}}, ToolRef("held", "search_issues"))]
+
+    service = _service()
+    service._raw_lister = lister
+    await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT))
+    listed = await service.list_tools(pg_session, caller)
+    assert [t.name for t in listed] == ["connect_held"]
+    assert listed[0].risk == 0.0 and listed[0].as_mcp().annotations.readOnlyHint is True
+
+    calls: list[dict] = []
+    with respx.mock(assert_all_called=False) as router:
+        _mock_tools(router, calls)
+        result = await service.call_tool(pg_session, caller, "connect_held", {})
+    assert result.isError and calls == []
+    assert f"{CONSOLE}/app/connections" in result.content[0].text

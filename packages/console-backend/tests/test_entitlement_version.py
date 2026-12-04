@@ -218,6 +218,32 @@ class TestComputeEntitlementVersion:
         )
         assert await _entitlement_version(pg_session, test_user_db.id) != role_changed
 
+    async def test_moves_when_a_connection_is_made_or_lapses_but_not_on_refresh(self, pg_session, test_user_db):
+        """A connect stand-in must turn into the server's real tools on the next turn."""
+        server_id = (
+            await pg_session.execute(
+                text(
+                    "INSERT INTO connection_servers (server, display_name, auth_mode, resource_url, created_by) "
+                    "VALUES ('demo', 'Demo', 'mcp_oauth', 'http://demo/mcp', :u) RETURNING id"
+                ),
+                {"u": test_user_db.id},
+            )
+        ).scalar_one()
+        before = await _entitlement_version(pg_session, test_user_db.id)
+        await pg_session.execute(
+            text(
+                "INSERT INTO user_connections (user_id, server_id, state, holder, oauth_client_id, connected_at) "
+                "VALUES (:u, :s, 'connected', 'nannos', 'c', NOW())"
+            ),
+            {"u": test_user_db.id, "s": server_id},
+        )
+        connected = await _entitlement_version(pg_session, test_user_db.id)
+        assert connected != before
+        await pg_session.execute(text("UPDATE user_connections SET refreshed_at = NOW()"))
+        assert await _entitlement_version(pg_session, test_user_db.id) == connected, "a refresh is no change"
+        await pg_session.execute(text("UPDATE user_connections SET state = 'expired', expired_at = NOW()"))
+        assert await _entitlement_version(pg_session, test_user_db.id) != connected
+
     async def test_touch_group_members_moves_only_members(self, pg_session, test_user_db, test_admin_user_db):
         group_id = await _create_group(pg_session, "touch-group")
         await pg_session.execute(
