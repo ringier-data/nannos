@@ -152,7 +152,8 @@ one standing consent.
      console's). A token of `agent-console` without the marker (a user's session token)
      binds to nothing, whatever its audiences.
    - The mint fails closed: if the realm lacks the scope, Keycloak refuses the exchange and
-     the mint answers 502; an unmarked host token is never minted.
+     the mint answers 502; if the returned token lacks the marker, the mint answers 502 too.
+     An unmarked host token is never handed out.
    - A token minted before the marker carries the host id alone. It still binds by `aud`, but
      the Bearer rule refuses it in enforce mode. Old host tokens (`azp=nannos-embedded`)
      still match; the binding table is unchanged.
@@ -189,8 +190,12 @@ one standing consent.
   BFF is a trusted server, and it reaches only the users who signed in through it.
 - A host token is held by the host *page*, so script injected on the host origin can use it
   for its lifetime (the `agent-console` access-token lifespan), but only on the embed
-  routes and, through the binding, only with the bound agent. The route list must follow
-  the embed SDK: a new SDK call on another route fails for host tokens until it is listed.
+  routes (in enforce mode; report mode accepts it everywhere and logs it). The binding
+  scopes the conversation list and the socket to the bound agent; the by-id embed routes
+  (message history, rename, delete, feedback) check the user only, so the token reaches any
+  of the user's conversations whose id it knows. The scoped list never reveals other ids.
+  An unbound host's token is not confined to any agent. The route list must follow the
+  embed SDK: a new SDK call on another route fails for host tokens until it is listed.
 - A user who edits the console's sign-in request to ask for `nannos-embed-host` gets a
   session token that is limited to the embed routes. That limits only that user's own
   token, and the console's browser session does not use it as a Bearer.

@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 import httpx
+import jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import config
@@ -43,7 +44,7 @@ from ..models.broker import BrokerClient, BrokerIdentity, BrokerRedemption, Brok
 from ..models.user import User
 from ..repositories.broker_client_repository import BrokerClientRepository
 from ..repositories.broker_login_request_repository import BrokerLoginRequest, BrokerLoginRequestRepository
-from ..utils.embed_host import EMBED_HOST_SCOPE
+from ..utils.embed_host import EMBED_HOST_SCOPE, is_embed_host_token
 from .scheduler_token_service import NoOfflineTokenError, OfflineTokenExpiredError
 
 if TYPE_CHECKING:
@@ -104,6 +105,18 @@ def _minted_scope(client: BrokerClient, audience: str) -> str | None:
     Fail closed: if the realm lacks the scope, Keycloak refuses the exchange and the mint
     answers 502; an unmarked host token is never minted."""
     return EMBED_HOST_SCOPE if _is_host_mint(client, audience) else None
+
+
+def _carries_marker(token: object) -> bool:
+    """Whether a token Keycloak just returned on the back channel is marked as a host token.
+    Its signature is not checked: it came straight from the token endpoint."""
+    if not isinstance(token, str):
+        return False
+    try:
+        claims = jwt.decode(token, options={"verify_signature": False})
+    except jwt.PyJWTError:
+        return False
+    return is_embed_host_token(claims)
 
 
 def _keycloak_error(response: httpx.Response) -> str:
@@ -359,6 +372,17 @@ class BrokerService:
         except Exception:  # noqa: BLE001 — e.g. KMS; same answer as the federated exchange
             logger.exception("Broker mint for client %s, audience %s failed", client.client_id, audience)
             raise BrokerRefusal(502, "Failed to mint a token") from None
+        if _is_host_mint(client, audience) and not _carries_marker(data.get("access_token")):
+            # The realm granted the exchange but the token lacks the marker (the scope is not
+            # included in the token's scope claim): such a token would pass everywhere and bind
+            # to nothing. Fail closed, as when the realm lacks the scope.
+            logger.error(
+                "Broker mint for client %s: Keycloak's host token lacks the %s scope; check that the "
+                "client scope is included in the token scope",
+                client.client_id,
+                EMBED_HOST_SCOPE,
+            )
+            raise BrokerRefusal(502, "Failed to mint a token")
         return BrokerTokenResponse(
             access_token=data["access_token"],
             expires_in=int(data.get("expires_in") or _DEFAULT_EXPIRES_IN),

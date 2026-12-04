@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import jwt as pyjwt
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
@@ -42,6 +43,18 @@ def _keycloak_error(status_code: int, error: str) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError(error, request=request, response=response)
 
 
+def _jwt(claims: dict) -> str:
+    return pyjwt.encode(claims, "k" * 32, algorithm="HS256")
+
+
+async def _exchange(db, user_id, audience, scope=None) -> dict:
+    """Keycloak's answer: an opaque stand-in, or for a host mint a token carrying the marker."""
+    if scope is None:
+        return {"access_token": "minted", "expires_in": 7200}
+    claims = {"azp": config.oidc.client_id, "aud": audience, "scope": f"{scope} profile email"}
+    return {"access_token": _jwt(claims), "expires_in": 7200}
+
+
 @pytest_asyncio.fixture
 async def client_repo(pg_session, test_admin_user_db) -> BrokerClientRepository:
     repo = BrokerClientRepository()
@@ -71,7 +84,7 @@ async def client_repo(pg_session, test_admin_user_db) -> BrokerClientRepository:
 @pytest.fixture
 def tokens() -> MagicMock:
     service = MagicMock()
-    service.get_exchanged_token_response = AsyncMock(return_value={"access_token": "minted", "expires_in": 7200})
+    service.get_exchanged_token_response = AsyncMock(side_effect=_exchange)
     service.mark_expired = AsyncMock()
     return service
 
@@ -248,7 +261,7 @@ class TestMint:
 
         for audience in ("orchestrator", "agent-console", "cockpit-embed"):
             minted = await broker.mint(pg_session, cockpit, "test-user-sub", audience, secret)
-            assert minted.access_token == "minted"
+            assert minted.access_token
         # Its own id is minted together with the console's audience (one exchange, two
         # audiences); every other audience alone.
         requested = [(c.args[2], c.kwargs.get("scope")) for c in tokens.get_exchanged_token_response.await_args_list]
@@ -321,6 +334,38 @@ class TestMint:
         line = next(r.getMessage() for r in caplog.records if "Broker mint for client cockpit-embed" in r.getMessage())
         assert str(["cockpit-embed", config.oidc.client_id]) in line and "nannos-embed-host" in line
         assert "Requested audience not available: agent-console" in line
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "returned",
+        [
+            {"azp": "__console__", "aud": ["cockpit-embed", "__console__"], "scope": "profile email"},
+            None,  # not a JWT at all
+        ],
+    )
+    async def test_a_host_mint_fails_closed_when_the_returned_token_lacks_the_marker(
+        self, broker, tokens, pg_session, test_user_db, returned, caplog
+    ):
+        """The realm granted the exchange but left the scope out of the token's scope claim."""
+        _, code = await _signed_in(
+            broker, pg_session, test_user_db, "cockpit-embed", "https://pr-7-riad.d.alloy.ch/nannos-auth-callback.html"
+        )
+        cockpit = await broker.resolve_client(pg_session, "cockpit-embed")
+        secret = (await broker.redeem(pg_session, cockpit, code)).binding_secret
+        if returned is None:
+            token = "opaque"
+        else:
+            own = config.oidc.client_id
+            token = _jwt({**returned, "azp": own, "aud": ["cockpit-embed", own]})
+        tokens.get_exchanged_token_response.side_effect = None
+        tokens.get_exchanged_token_response.return_value = {"access_token": token, "expires_in": 7200}
+
+        with pytest.raises(BrokerRefusal) as exc:
+            await broker.mint(pg_session, cockpit, "test-user-sub", "cockpit-embed", secret)
+
+        assert exc.value.status_code == 502
+        assert any("lacks the nannos-embed-host scope" in r.getMessage() for r in caplog.records)
+        assert token not in caplog.text
 
     @pytest.mark.asyncio
     async def test_a_host_mint_fails_closed_when_the_realm_lacks_the_marker_scope(
