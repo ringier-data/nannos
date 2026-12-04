@@ -68,6 +68,7 @@ from .services.mcp_gateway_server_access_service import McpGatewayServerAccessSe
 from .services.sub_agent_service import SubAgentService
 from .services.tool_risk_service import ToolRiskService
 from .services.usage_service import UsageService
+from .services.voice_call_service import VoiceCallService
 from .services.voice_session_service import VoiceSessionService
 from .services.user_group_service import UserGroupService
 from .services.user_settings_service import UserSettingsService
@@ -343,6 +344,7 @@ async def initialize_services(app: "FastAPI") -> None:
     app.state.voice_session_repository.set_audit_service(app.state.audit_service)
     app.state.voice_session_service = VoiceSessionService()
     app.state.voice_session_service.set_repository(app.state.voice_session_repository)
+    app.state.voice_call_service = VoiceCallService()
 
     # Initialize feedback repository and service
     app.state.feedback_repository = FeedbackRepository()

@@ -60,6 +60,7 @@ class AuditAction(str, Enum):
     SUBSCRIBE = "subscribe"
     UNSUBSCRIBE = "unsubscribe"
     RESET_OVERRIDES = "reset_overrides"
+    ISSUE_TOKEN = "issue_token"  # A user-scoped token handed to a service (e.g. an inbound call)
 
 
 class AuditLog(BaseModel):

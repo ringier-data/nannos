@@ -91,6 +91,7 @@ from voice_agent.call_bridge import (
     send_sms,
     build_effective_prompt
 )
+from voice_agent.redact import exc_kind
 
 _CONSOLE_BACKEND_URL = os.getenv("CONSOLE_BACKEND_URL", "http://localhost:5001")
 _CONSOLE_FRONTEND_URL = os.getenv("CONSOLE_FRONTEND_URL", "http://localhost:5173")
@@ -1033,7 +1034,7 @@ class VoiceAgent(BaseAgent):
         try:
             user = await lookup_user_by_phone(phone_number)
         except Exception as exc:
-            logger.warning("Outbound voice session: phone lookup failed (%s)", exc)
+            logger.warning("Outbound voice session: phone lookup failed (%s)", exc_kind(exc))
             user = None
         if user is None:
             logger.warning(

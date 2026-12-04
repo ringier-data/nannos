@@ -19,6 +19,8 @@ import os
 
 from pydantic import BaseModel
 
+from voice_agent.redact import mask_phone
+
 logger = logging.getLogger(__name__)
 
 
@@ -113,9 +115,9 @@ def make_outbound_call(to_number: str, public_url: str) -> str:
     client = Client(api_key, api_secret, account_sid, **kwargs)
     call = client.calls.create(to=to_number, from_=from_number, url=twiml_url)
     if not call.sid:
-        logger.error("Failed to initiate call to=%s: %s", to_number, call)
-        raise Exception(f"Failed to initiate call: {call}")
-    logger.info("Outbound call initiated to=%s call_sid=%s", to_number, call.sid)
+        logger.error("Failed to initiate call to=%s", mask_phone(to_number))
+        raise Exception("Failed to initiate call: Twilio returned no call SID")
+    logger.info("Outbound call initiated to=%s call_sid=%s", mask_phone(to_number), call.sid)
     return call.sid
 
 
@@ -134,8 +136,8 @@ def send_sms(to_number: str, body: str) -> str:
 
     client = Client(api_key, api_secret, account_sid, region="us1", edge="ashburn")
     message = client.messages.create(to=to_number, from_=from_number, body=body)
-    logger.info("SMS sent to=%s message_sid=%s", to_number, message.sid)
     if not message.sid:
-        logger.error("Failed to send SMS to=%s: %s", to_number, message)
-        raise Exception(f"Failed to send SMS: {message}")
+        logger.error("Failed to send SMS to=%s", mask_phone(to_number))
+        raise Exception("Failed to send SMS: Twilio returned no message SID")
+    logger.info("SMS sent to=%s message_sid=%s", mask_phone(to_number), message.sid)
     return message.sid
