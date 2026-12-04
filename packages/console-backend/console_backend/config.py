@@ -374,6 +374,11 @@ class VoiceAgentConfig(BaseModel):
     """Voice-agent service principal configuration."""
 
     client_id: str = Field(default_factory=lambda: os.getenv("VOICE_AGENT_CLIENT_ID", "voice-agent"))
+    #: How long after it was registered an inbound call can still have a gateway token minted
+    #: for it. Covers a call whose end the voice-agent never reported.
+    inbound_call_max_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("VOICE_INBOUND_CALL_MAX_SECONDS", "7200"))
+    )
 
 
 class BrokerConfig(BaseModel):

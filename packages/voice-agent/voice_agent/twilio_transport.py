@@ -61,6 +61,7 @@ from voice_agent.call_bridge import (
     _PENDING_CALLS,
     build_effective_prompt,
 )
+from voice_agent.console_client import end_inbound_call
 from voice_agent.inbound import build_inbound_init_config, pop_inbound_state
 
 logger = logging.getLogger(__name__)
@@ -198,6 +199,8 @@ async def twilio_stream(websocket: WebSocket) -> None:
                             }
                         )
                     elif inbound_state and inbound_state.ready:
+                        # An inbound call: its end is reported to the console below.
+                        state["inbound"] = True
                         logger.info(
                             "Starting inbound A2A voice session (streamSid=%s, callSid=%s, agent=%s)",
                             state["stream_sid"],
@@ -398,6 +401,10 @@ async def twilio_stream(websocket: WebSocket) -> None:
                 pass
 
         logger.info("Twilio stream session ended (streamSid=%s)", state["stream_sid"])
+        if state.get("inbound") and state["call_sid"]:
+            # No further gateway token is minted for this call (the console's maximum call
+            # age covers a lost report, and a call that ended before streaming).
+            await end_inbound_call(state["call_sid"])
 
         # Resolve A2A future if VoiceAgent._stream_phone_call is waiting for this call to end
         call_sid = state.get("call_sid") or ""
