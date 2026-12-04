@@ -13,12 +13,18 @@ import httpx
 from a2a.types import AgentCard
 from agent_common.a2a.config import A2AClientConfig
 from agent_common.a2a.factory import make_a2a_async_runnable
-from agent_common.core.catalogue_ingest import STATELESS_TIMEOUT_S, fetch_catalogue, fetch_with_retry
-from agent_common.core.token_provider import UserTokenProvider, bearer_interceptor
+from agent_common.core.catalogue_ingest import (
+    STATELESS_TIMEOUT_S,
+    console_mcp_url,
+    fetch_catalogue,
+    fetch_with_retry,
+)
+from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalogue import ServerCatalogue, build_lazy_tools
 from agent_common.core.tool_gateways import (
     default_upstream_headers,
-    gateway_interceptor,
+    gateway_call,
+    gateway_connection,
     listing_upstream_headers,
     select_by_entries,
 )
@@ -339,6 +345,19 @@ class ToolDiscoveryService:
         ``return_exceptions=True`` and tolerates a partial catalogue, because a user's turn
         is better served by most of their tools than by an error; a scheduled run does the
         opposite (ADR-0009).
+
+        Args:
+            server_name: Name of the server to get tools from
+            connection: The server's MCP connection (URL + auth headers)
+            http_client: Shared httpx client for the stateless fast path (None = SDK only)
+            max_retries: Maximum number of retry attempts (default: 3)
+            initial_delay: Initial delay between retries in seconds (default: 1.0)
+
+        Returns:
+            The server's catalogue (bytes + cards)
+
+        Raises:
+            Exception: If all retries are exhausted or a non-retryable error occurs
         """
         return await fetch_with_retry(
             lambda: self._ingest_server(server_name, connection, http_client=http_client),
@@ -371,10 +390,12 @@ class ToolDiscoveryService:
 
         Tokens: the user's token is exchanged per audience through a per-user
         :class:`UserTokenProvider`. The exchanged token is used to *list* tools now; the
-        tools themselves are built on token-free connections and a per-call interceptor asks
-        the gateway to identify the user on every call (Gatana: a fresh bearer), so a tool's
-        credential is never older than the provider's leeway — however long the tool object
-        lives (discovery cache, sub-agent hand-over).
+        tools themselves are built on token-free connections: a gateway that identifies the
+        user by a bearer (Gatana) and console-backend mint one on every request through the
+        connection's auth slot, and every gateway call adds the rest of the user's identity
+        and upstream credential per call (``agent_common.core.tool_gateways.gateway_call``).
+        So a tool's credential is never older than the provider's leeway — however long the
+        tool object lives (discovery cache, sub-agent hand-over).
 
         Args:
             token: User's access token from the orchestrator
@@ -395,9 +416,17 @@ class ToolDiscoveryService:
         logger.debug("Discovering tools for orchestrator deep agent")
         try:
             provider = token_provider or self.make_token_provider(token)
+            upstream_headers = self.upstream_headers
+            # One McpAuth per audience for this user, shared by every connection: a run keeps
+            # one client per (server, auth), so per-server auths would still be one client each.
+            auths: dict[str, Any] = {}
+
+            def bearer_auth_for(audience: str) -> Any:
+                return auths.setdefault(audience, bearer_auth(provider, audience))
+
             # `connections` carry the credential for *listing* (this request);
-            # `call_connections` are what the built tools keep — token-free (identity is
-            # added per call by the interceptors) but with the endpoint's static headers.
+            # `call_connections` are what the built tools keep — token-free (see above) but
+            # with the endpoint's static headers.
             connections: dict[str, Any] = {}
             call_connections: dict[str, Any] = {}
             gateway_of: dict[str, ToolGateway] = {}
@@ -410,22 +439,20 @@ class ToolDiscoveryService:
                 logger.debug(f"Filtered to {len(servers)} servers: {[s.slug for _, s in servers]}")
             for gateway, server in servers:
                 endpoint = gateway.endpoint(server.slug)
-                static = dict(endpoint.headers)
-                listing = {**static, **(await gateway.auth_headers(server.slug, provider.get))}
+                listing = {**endpoint.headers, **(await gateway.auth_headers(server.slug, provider.get))}
                 # The user's upstream credential too, where the gateway needs it to list.
                 listing.update(
-                    await listing_upstream_headers([server.slug], self.upstream_headers, provider, taken=listing)
+                    await listing_upstream_headers([server.slug], upstream_headers, provider, taken=listing)
                 )
                 # One connection per MCP server, so every tool knows which server it is from.
-                connections[server.slug] = StreamableHttpConnection(
-                    transport="streamable_http",
-                    url=endpoint.url,
-                    headers=listing,
+                connections[server.slug] = StreamableHttpConnection(url=endpoint.url, headers=listing)
+                call_connections[server.slug] = gateway_connection(
+                    gateway,
+                    server.slug,
+                    bearer_auth_for=bearer_auth_for,
+                    upstream_headers=upstream_headers,
+                    user_ctx=provider,
                 )
-                call_connection = StreamableHttpConnection(transport="streamable_http", url=endpoint.url)
-                if static:
-                    call_connection["headers"] = static
-                call_connections[server.slug] = call_connection
                 gateway_of[server.slug] = gateway
 
             # Add agent-console backend as an additional MCP server
@@ -434,35 +461,23 @@ class ToolDiscoveryService:
                 console_url = console_mcp_url(self.config.CONSOLE_BACKEND_URL)
                 console_token = await provider.get(self.config.CONSOLE_BACKEND_CLIENT_ID)
                 connections[CONSOLE_SERVER] = StreamableHttpConnection(
-                    transport="streamable_http",
                     url=console_url,
                     headers={"Authorization": f"Bearer {console_token}"},
                 )
+                # ``call_headers``: the cost attribution (conversation, sub-agent) of the calling task,
+                # read per call because these tools outlive the conversation that discovered them.
                 call_connections[CONSOLE_SERVER] = StreamableHttpConnection(
-                    transport="streamable_http", url=console_mcp_url
+                    url=console_url,
+                    auth=bearer_auth_for(self.config.CONSOLE_BACKEND_CLIENT_ID),
+                    call_headers=context_header,
                 )
-                logger.debug(f"Added agent-console MCP connection: {console_mcp_url}")
+                logger.debug(f"Added agent-console MCP connection: {console_url}")
 
             if not connections:
                 logger.warning("No MCP server connections available, returning empty tool list")
                 return []
 
             logger.debug(f"Created {len(connections)} MCP server connections: {list(connections.keys())}")
-
-            # Create client with per-server connections
-            # (langchain_mcp_adapters does NOT store server_name
-            # in tool.metadata automatically — it only captures it in call_tool closures)
-            client = MultiServerMCPClient(
-                connections=connections,
-                callbacks=Callbacks(on_progress=on_mcp_progress),
-            )
-            # Console tools: a fresh bearer for the console audience per call, then
-            # x-nannos-context (conversation_id, …) so console-backend tools that hit the
-            # gateway (console_web_search) bill to the right conversation.
-            console_interceptors = [
-                bearer_interceptor(provider, lambda _server: self.config.CONSOLE_BACKEND_CLIENT_ID),
-                _console_attribution_interceptor,
-            ]
 
             # Gather tools from all servers with retry logic.
             # Use asyncio.gather with return_exceptions=True to handle partial failures gracefully.
@@ -496,7 +511,8 @@ class ToolDiscoveryService:
 
             # Process results - filter out exceptions and log failures. Each catalogue
             # is wrapped into per-user LazyMcpTools bound to this user's connection
-            # (token-free: identity is added per call via the interceptors).
+            # (token-free: identity is added per request and per call, see above); the
+            # catalogue bytes themselves are shared across users via the store.
             tools: list[BaseTool] = []
             failed_servers = []
             source_by_server: dict[str, str] = {}
@@ -509,36 +525,24 @@ class ToolDiscoveryService:
                     source_by_server[slug] = result.source
                     gateway = gateway_of.get(slug)
                     if gateway is None:  # console-backend's own tools: no ToolRef, names are keys
-                        tools.extend(
-                            build_lazy_tools(
-                                result,
-                                connection=call_connections[slug],
-                                callbacks=client.callbacks,
-                                tool_interceptors=console_interceptors,
-                            )
-                        )
+                        tools.extend(build_lazy_tools(result, connection=call_connections[slug]))
                         continue
                     # Tag direct-server tools: they have no per-user registry entry,
                     # so the orchestrator auto-whitelists them (see build_runtime_context).
                     extra_metadata = {"direct_server": True} if gateway.name == "direct" else None
-                    interceptors = [
-                        gateway_interceptor(
-                            gateway,
-                            slug,
-                            provider.get,
-                            upstream_headers=self.upstream_headers,
-                            user_ctx=provider,
-                        ),
-                        _console_attribution_interceptor,
-                    ]
                     tools.extend(
                         build_lazy_tools(
                             result,
                             connection=call_connections[slug],
-                            callbacks=client.callbacks,
-                            tool_interceptors=interceptors,
                             extra_metadata=extra_metadata,
                             ref_for=lambda entry, g=gateway, s=slug: g.tool_ref(s, entry.call_name),
+                            gateway_call=gateway_call(
+                                gateway,
+                                slug,
+                                provider.get,
+                                upstream_headers=upstream_headers,
+                                user_ctx=provider,
+                            ),
                         )
                     )
 

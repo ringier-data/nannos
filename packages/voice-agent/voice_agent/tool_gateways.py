@@ -31,7 +31,7 @@ from collections.abc import AsyncGenerator, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-import httpx
+import httpx2
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError
 from ringier_a2a_sdk.tools import (
     GatanaGateway,
@@ -201,7 +201,7 @@ class VoiceUserTokens:
         return self._minted[audience]
 
 
-class UpstreamCredentialsAuth(httpx.Auth):
+class UpstreamCredentialsAuth(httpx2.Auth):
     """Adds a Nannos-held server's upstream credential to every request of its session.
 
     Evaluated per request, so a token refreshed after a rejection (the provider's cache)
@@ -215,12 +215,17 @@ class UpstreamCredentialsAuth(httpx.Auth):
         self.provider = provider
         self.user_ctx = user_ctx
 
-    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
+    async def async_auth_flow(self, request: httpx2.Request) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
         try:
             extra = await self.provider(self.server, self.user_ctx)
         except (NeedCredentialsError, UpstreamCredentialsError):
             extra = {}
-        for key, value in extra.items():
-            if key not in request.headers:
-                request.headers[key] = value
-        yield request
+        added = [key for key in extra if key not in request.headers]
+        try:
+            for key in added:
+                request.headers[key] = extra[key]
+            yield request
+        finally:
+            # httpx2 attaches the request to the errors it raises: they must not carry the token.
+            for key in added:
+                request.headers.pop(key, None)

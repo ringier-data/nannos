@@ -116,7 +116,8 @@ from agent_common.core.tool_catalogue import make_lazy_tool
 from agent_common.core.tool_gateways import (
     default_gateways,
     default_upstream_headers,
-    gateway_interceptor,
+    gateway_call,
+    gateway_connection,
     listing_upstream_headers,
     select_by_entries,
 )
@@ -198,7 +199,7 @@ class _DiscoveryTarget:
     __slots__ = ("name", "gateway", "server", "entries")
 
     def __init__(self, name: str, gateway: ToolGateway | None, server: str | None, entries: set[str]) -> None:
-        self.name = name  # connection name (MultiServerMCPClient key)
+        self.name = name  # connection name (key of the listing connections)
         self.gateway = gateway  # None: console-backend
         self.server = server  # None: the gateway's aggregate endpoint (legacy names)
         self.entries = entries
@@ -851,12 +852,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                     logger.warning(f"No MCP connections to establish for {self.name}")
                     return []
 
-                client = MultiServerMCPClient(
-                    connections=connections,
-                    callbacks=Callbacks(on_progress=on_mcp_progress),
-                )
-
-                tools = await self._resolve_catalogue_tools(client, connections, targets)
+                tools = await self._resolve_catalogue_tools(connections, targets)
                 logger.info(f"Filtered to {len(tools)} tools based on whitelist for {self.name}")
 
                 # Validate tool schemas to prevent OpenAI API errors
@@ -1090,27 +1086,30 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         made on this agent's connection with this user's identity and never served from
         another run's listing. Each page is flattened to bytes as it arrives (pydantic objects
         dropped) and every returned tool is a :class:`LazyMcpTool` bound to *this agent's*
-        connection — token-free with a per-call identity interceptor when a token provider is
-        configured, else carrying this agent's own exchanged token (standalone execution).
+        connection — token-free when a token provider is configured (a bearer is minted per
+        request in the connection's auth slot, and a gateway call adds the rest of the user's
+        identity and upstream credential per call), else carrying this agent's own exchanged
+        token (standalone execution).
         """
         tools: list[BaseTool] = []
         provider = self.token_provider
         console_audience = self.console_backend_client_id or "agent-console"
 
-        def _interceptors(target: _DiscoveryTarget) -> list[Any] | None:
-            if target.gateway is None:  # console
-                if provider is None:
-                    return None
-                return [bearer_interceptor(provider, lambda _server: console_audience)]
-            return [
-                gateway_interceptor(
-                    target.gateway,
-                    target.server,
-                    provider.get if provider is not None else None,
-                    upstream_headers=self.upstream_headers,
-                    user_ctx=provider,
-                )
-            ]
+        def bearer_auth_for(audience: str) -> Any:
+            assert provider is not None
+            # One per audience: a run keys its MCP client on the auth, so one client per server.
+            return self._mcp_auths.setdefault(audience, bearer_auth(provider, audience))
+
+        def _gateway_call(target: _DiscoveryTarget) -> Any:
+            if target.gateway is None:  # console: the connection carries everything
+                return None
+            return gateway_call(
+                target.gateway,
+                target.server,
+                provider.get if provider is not None else None,
+                upstream_headers=self.upstream_headers,
+                user_ctx=provider,
+            )
 
         def _call_connection(target: _DiscoveryTarget, connection: Any) -> Any:
             """The connection tools keep: the listing one, minus the identity a provider re-mints."""
@@ -1118,11 +1117,14 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                 return connection
             if target.gateway is None:
                 headers = {k: v for k, v in (connection.get("headers") or {}).items() if k.lower() != "authorization"}
-            else:
-                headers = dict(target.gateway.endpoint(target.server).headers)
-            base = {k: v for k, v in connection.items() if k != "headers"}
-            # Drop the key when empty: the adapter merges call headers via {**connection.get("headers", {})}.
-            return {**base, "headers": headers} if headers else base
+                return {**connection, "headers": headers, "auth": bearer_auth_for(console_audience)}
+            return gateway_connection(
+                target.gateway,
+                target.server,
+                bearer_auth_for=bearer_auth_for,
+                upstream_headers=self.upstream_headers,
+                user_ctx=provider,
+            )
 
         # The listing goes through ``fetch_catalogue``, which tries a stateless tools/list
         # POST before opening an SDK session and remembers per URL whether that worked.
@@ -1134,10 +1136,6 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         async with httpx.AsyncClient(timeout=_CATALOGUE_LIST_TIMEOUT_S) as http_client:
             for target in targets:
                 connection = connections[target.name]
-
-                def _open_session(name: str = target.name) -> Any:
-                    return client.session(name)
-
                 conn = connection if isinstance(connection, dict) else {}
                 catalogue = await fetch_catalogue(
                     server_slug=target.server or target.name,
@@ -1146,7 +1144,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                     http_client=http_client if conn.get("url") else None,
                     session_factory=lambda connection=connection: mcp_client(connection),
                 )
-                interceptors = _interceptors(target)
+                call = _gateway_call(target)
+                # One connection, so one auth, per server: a run's client is keyed on it.
                 call_connection = _call_connection(target, connection)
                 normalized = {normalize_tool_entry(e) for e in target.entries}
                 for entry in catalogue.tools.values():
@@ -1165,9 +1164,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                             entry,
                             server_name="console" if target.gateway is None else (target.server or target.name),
                             connection=call_connection,
-                            callbacks=callbacks,
-                            tool_interceptors=interceptors,
                             tool_ref=ref,
+                            gateway_call=call,
                         )
                     )
         wanted = sum(len(t.entries) for t in targets)
@@ -1274,13 +1272,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                     headers=console_headers if console_headers else None,
                 ),
             }
-            client = MultiServerMCPClient(
-                connections=connections,
-                callbacks=Callbacks(on_progress=on_mcp_progress),
-            )
-
             tools = await self._resolve_catalogue_tools(
-                client, connections, [_DiscoveryTarget("console", None, None, set(missing))]
+                connections, [_DiscoveryTarget("console", None, None, set(missing))]
             )
             validated = [_validate_tool_schema(t) for t in tools]
 

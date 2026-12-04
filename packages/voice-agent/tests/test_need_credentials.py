@@ -32,10 +32,10 @@ async def _call(
 ) -> tuple[str, list[dict]]:
     """Register one MCP tool on a fresh agent, call it, return (reply, events)."""
     session = MagicMock()
-    session.list_tools = AsyncMock(
-        return_value=SimpleNamespace(tools=[SimpleNamespace(name=tool_name, description="d", inputSchema={})])
+    session.list_tools_mcp = AsyncMock(
+        return_value=SimpleNamespace(tools=[SimpleNamespace(name=tool_name, description="d", input_schema={})])
     )
-    session.call_tool = AsyncMock(return_value=result)
+    session.call_tool_mcp = AsyncMock(return_value=result)
     agent = GeminiLiveAgent(tool_map={}, mcp_tool_filter=mcp_tools)
     events: asyncio.Queue[dict] = asyncio.Queue()
     with patch("voice_agent.agent._score_tool_risk", AsyncMock(return_value=0.0)):
@@ -49,7 +49,7 @@ async def _call(
 
 @pytest.mark.asyncio
 async def test_gatana_refusal_sends_the_authorize_link():
-    reply, events = await _call(SimpleNamespace(isError=True, content=[_text(GATANA)]))
+    reply, events = await _call(SimpleNamespace(is_error=True, content=[_text(GATANA)]))
     assert reply.startswith("TOOL_AUTH_REQUIRED")
     assert events == [
         {
@@ -64,7 +64,7 @@ async def test_gatana_refusal_sends_the_authorize_link():
 async def test_litellm_refusal_is_recognised_without_a_link():
     # Without mcp_tools naming servers the voice agent cannot tell the server behind a
     # tool name, so no link is built.
-    result = SimpleNamespace(isError=True, content=[_text("Error: upstream authentication required (HTTP 401)")])
+    result = SimpleNamespace(is_error=True, content=[_text("Error: upstream authentication required (HTTP 401)")])
     reply, events = await _call(result, "github-get_me")
     assert reply.startswith("TOOL_AUTH_REQUIRED")
     assert events[0]["type"] == "mcp_auth_failed"
@@ -73,7 +73,7 @@ async def test_litellm_refusal_is_recognised_without_a_link():
 
 @pytest.mark.asyncio
 async def test_function_runtime_marker_is_recognised():
-    result = SimpleNamespace(isError=True, content=[_text(json.dumps({"errorCode": "credentials-rejected"}))])
+    result = SimpleNamespace(is_error=True, content=[_text(json.dumps({"errorCode": "credentials-rejected"}))])
     reply, events = await _call(result)
     assert reply.startswith("TOOL_AUTH_REQUIRED")
     assert "Reconnect" in events[0]["message"]
@@ -81,7 +81,7 @@ async def test_function_runtime_marker_is_recognised():
 
 @pytest.mark.asyncio
 async def test_ordinary_tool_error_is_not_an_auth_failure():
-    result = SimpleNamespace(isError=True, content=[_text("Error: need-credentials is mentioned in prose only")])
+    result = SimpleNamespace(is_error=True, content=[_text("Error: need-credentials is mentioned in prose only")])
     reply, events = await _call(result)
     assert reply.startswith("Tool error:")
     assert events == []
@@ -92,7 +92,7 @@ async def test_litellm_refusal_gets_a_link_when_mcp_tools_name_the_server(monkey
     monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
     monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
     monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
-    result = SimpleNamespace(isError=True, content=[_text("Error: upstream authentication required (HTTP 401)")])
+    result = SimpleNamespace(is_error=True, content=[_text("Error: upstream authentication required (HTTP 401)")])
     reply, events = await _call(result, "alloy-riad_getHealth", mcp_tools=["alloy-riad/getHealth"])
     assert reply.startswith("TOOL_AUTH_REQUIRED")
     assert events[0]["authorize_url"] == "https://console.example/api/v1/connections/alloy-riad/authorize"

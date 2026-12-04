@@ -82,7 +82,7 @@ async def _discover(config: Mock, client, servers: list[dict]) -> list[BaseTool]
     service.fetch_available_servers = AsyncMock(
         return_value=[(gatana, GatewayServer(slug=s["slug"], gateway="gatana")) for s in servers]
     )
-    with patch("app.core.discovery.MultiServerMCPClient", return_value=client):
+    with patch("app.core.discovery.mcp_client", client):
         return await service.discover_tools("user_token")
 
 
@@ -198,7 +198,8 @@ class TestDiscoveryIngestPaths:
         oauth2 = AsyncMock()
         oauth2.exchange_token = AsyncMock(side_effect=lambda **kw: f"token-for-{kw['target_client_id']}")
         service = ToolDiscoveryService(config, oauth2)
-        service.fetch_available_servers = AsyncMock(return_value=[{"slug": "s1"}])
+        gatana = service.gateways.get("gatana")
+        service.fetch_available_servers = AsyncMock(return_value=[(gatana, GatewayServer(slug="s1", gateway="gatana"))])
         with patch("app.core.discovery.mcp_client", _mcp_client([])):
             tools = {t.name: t._connection for t in await service.discover_tools("user_token")}
 

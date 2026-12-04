@@ -619,12 +619,13 @@ class TestToolIdentity:
 
         seen: dict[str, str] = {}
 
-        async def handler(req: Req) -> str:
-            seen.update(req.headers)
+        async def send(extra) -> str:
+            seen.update(extra)
             return "ok"
 
-        await tool._interceptors[0](Req(server_name="github", headers=None), handler)
+        await tool._gateway_call(send, listed_name="github_search")
         # Once for the listing (a gateway may need the credential to list) and once for the call.
         assert calls == [("github", provider), ("github", provider)]
-        assert seen["Authorization"].startswith("Bearer ")
-        assert seen["x-mcp-github-authorization"] == "Bearer upstream"
+        # Gatana's bearer is the connection's auth slot, minted per request; the call adds the rest.
+        assert "Authorization" not in seen and (await tool._connection["auth"].token(None))
+        assert seen == {"x-mcp-github-authorization": "Bearer upstream"}

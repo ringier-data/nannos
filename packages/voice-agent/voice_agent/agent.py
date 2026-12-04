@@ -42,8 +42,6 @@ from google import genai
 from google.genai import types
 from ringier_a2a_sdk.utils.mcp_client import mcp_client
 from langsmith import trace, traceable
-from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError, detect_need_credentials
 from ringier_a2a_sdk.tools import (
     ToolRef,
@@ -806,7 +804,7 @@ class ToolSession:
     """An initialised MCP session: the aggregate endpoint's (``endpoint`` None) or one
     server's own (a gateway without an aggregate endpoint)."""
 
-    session: ClientSession
+    session: Client
     endpoint: ServerEndpoint | None = None
 
 
@@ -817,7 +815,7 @@ class _ListedTool:
     tool: Any
     #: The name the model is shown (the listed one on the aggregate endpoint).
     name: str
-    session: ClientSession
+    session: Client
     #: Its identity, when its session is a server's own.
     ref: ToolRef | None = None
 
@@ -940,24 +938,14 @@ class GeminiLiveAgent:
         A Nannos-held server's requests carry the caller's upstream token."""
         sessions: list[ToolSession] = []
         if self.mcp_gateway_url:
-            read, write, _ = await stack.enter_async_context(
-                streamablehttp_client(self.mcp_gateway_url, headers=self.mcp_headers, timeout=timeout)
-            )
-            session = await stack.enter_async_context(ClientSession(read, write))
-            await session.initialize()
-            sessions.append(ToolSession(session))
+            # One MCP client per endpoint for the phone call: opened here, closed when the call ends.
+            connection = {"url": self.mcp_gateway_url, "headers": self.mcp_headers or {}, "timeout": timeout}
+            sessions.append(ToolSession(await stack.enter_async_context(mcp_client(connection))))
         for endpoint in self.mcp_endpoints:
-            auth = (
-                UpstreamCredentialsAuth(endpoint.server, self.upstream_headers, self.user_ctx)
-                if self.upstream_headers is not None
-                else None
-            )
-            read, write, _ = await stack.enter_async_context(
-                streamablehttp_client(endpoint.url, headers=endpoint.headers or None, timeout=timeout, auth=auth)
-            )
-            session = await stack.enter_async_context(ClientSession(read, write))
-            await session.initialize()
-            sessions.append(ToolSession(session, endpoint))
+            connection = {"url": endpoint.url, "headers": endpoint.headers or {}, "timeout": timeout}
+            if self.upstream_headers is not None:
+                connection["auth"] = UpstreamCredentialsAuth(endpoint.server, self.upstream_headers, self.user_ctx)
+            sessions.append(ToolSession(await stack.enter_async_context(mcp_client(connection)), endpoint))
         return sessions
 
     async def _call_mcp_tool(self, item: _ListedTool, args: dict) -> Any:
@@ -966,11 +954,12 @@ class GeminiLiveAgent:
         safe (``call_with_upstream_retry``); a missing connection raises
         ``NeedCredentialsError`` before anything is sent."""
         if item.ref is None or self.upstream_headers is None:
-            return await item.session.call_tool(item.tool.name, arguments=args)
+            return await item.session.call_tool_mcp(item.tool.name, args)
         raw = getattr(item.tool, "annotations", None)
-        annotations = raw.model_dump(exclude_none=True) if hasattr(raw, "model_dump") else raw
+        # By alias: the re-run rule reads the wire names (readOnlyHint, idempotentHint).
+        annotations = raw.model_dump(exclude_none=True, by_alias=True) if hasattr(raw, "model_dump") else raw
         return await call_with_upstream_retry(
-            lambda _headers: item.session.call_tool(item.tool.name, arguments=args),
+            lambda _headers: item.session.call_tool_mcp(item.tool.name, args),
             server=item.ref.server,
             upstream_headers=self.upstream_headers,
             user_ctx=self.user_ctx,
@@ -980,13 +969,13 @@ class GeminiLiveAgent:
 
     async def _init_mcp_tools(
         self,
-        sessions: ClientSession | list[ToolSession],
+        sessions: Client | list[ToolSession],
         event_out: asyncio.Queue[dict],
         client: genai.Client,
     ) -> list[types.FunctionDeclaration]:
         """Discover tools from already-initialised MCP sessions.
 
-        ``sessions`` is the aggregate endpoint's session alone (a bare ``ClientSession``)
+        ``sessions`` is the aggregate endpoint's client alone (a bare FastMCP ``Client``)
         or one :class:`ToolSession` per endpoint: the aggregate one and one per server
         that has a session of its own (ADR-0018, ``voice_agent.tool_gateways``).
 
@@ -998,7 +987,7 @@ class GeminiLiveAgent:
             sessions = [ToolSession(sessions)]
         listed: list[_ListedTool] = []
         for tool_session in sessions:
-            for tool in (await tool_session.session.list_tools()).tools:
+            for tool in (await tool_session.session.list_tools_mcp()).tools:
                 endpoint = tool_session.endpoint
                 if endpoint is None:
                     listed.append(_ListedTool(tool, tool.name, tool_session.session))
@@ -1039,7 +1028,7 @@ class GeminiLiveAgent:
             await asyncio.gather(
                 *(
                     _score_tool_risk(
-                        client, item.name, item.tool.description or "", dict(item.tool.inputSchema or {}),
+                        client, item.name, item.tool.description or "", dict(item.tool.input_schema or {}),
                         self.risk_scorer_usage,
                     )
                     for item in to_score
@@ -1079,7 +1068,7 @@ class GeminiLiveAgent:
                     self.mcp_tool_filter,
                 )
                 continue
-            raw_schema = dict(tool.inputSchema or {})
+            raw_schema = dict(tool.input_schema or {})
             logger.debug("MCP tool schema for %r: %s", item.name, raw_schema)
             # Normally a cache hit from the pre-scoring gather above; still passes the
             # sink because a tool whose pre-score raised (swallowed by
@@ -1139,12 +1128,12 @@ class GeminiLiveAgent:
                     need = exc.need_credentials
                 except UpstreamCredentialsError as exc:
                     return f"Tool error: {exc}"
-                if need is None and result is not None and result.isError:
+                if need is None and result is not None and result.is_error:
                     # Did the gateway answer need-credentials? Whatever its wire format
                     # (Gatana's errorCode payload, the LiteLLM proxy's upstream-auth error),
                     # the Nannos contract reads it (ADR-0018).
                     need = call_need_credentials(result.content, _name, _filter_servers, _item.ref)
-                if need is not None or (result is not None and result.isError):
+                if need is not None or (result is not None and result.is_error):
                     if need is not None:
                         authorize_url = need.connect_url or ""
                         logger.warning(

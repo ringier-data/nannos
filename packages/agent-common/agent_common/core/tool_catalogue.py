@@ -279,6 +279,10 @@ class LazyMcpTool(BaseTool):
     _entry: CatalogueTool = PrivateAttr()
     _connection: Any = PrivateAttr(default=None)
     _mcp_definition: Any = PrivateAttr(default=None)
+    # How a call to a gateway tool is made around the ``tools/call`` (identity + upstream
+    # headers, the single refresh-and-retry; ``agent_common.core.tool_gateways.gateway_call``).
+    # ``None``: the connection alone carries everything (console-backend, a direct server).
+    _gateway_call: Any = PrivateAttr(default=None)
 
     def __getattribute__(self, item: str) -> Any:
         if item == "args_schema":
@@ -350,15 +354,26 @@ class LazyMcpTool(BaseTool):
         # watchdog no longer bounds the call, and the MCP read timeout resets on every byte (a
         # server that keeps pinging never trips it), so the call carries its own deadline. Past
         # it the call ends as a tool error, never a replay: the server may have done the work.
+        definition = self._definition()
+        connection = self._connection
+
+        async def send(extra: Mapping[str, str]) -> Any:
+            # ``extra``: this call's identity and upstream headers (a gateway call), never kept
+            # on the tool's connection.
+            sent = {**connection, "headers": {**(connection.get("headers") or {}), **extra}} if extra else connection
+            return await call_mcp_tool(definition, kwargs, connection=sent, server_name=self.server_name)
+
+        gateway_call = self._gateway_call
+        entry = self._entry
+        call = (
+            send({})
+            if gateway_call is None
+            else gateway_call(send, listed_name=entry.call_name, annotations=entry.annotations or None)
+        )
         deadline = mcp_tool_call_timeout()
         try:
             async with asyncio.timeout(deadline) as scope:
-                return await await_with_keepalive(
-                    call_mcp_tool(
-                        self._definition(), kwargs, connection=self._connection, server_name=self.server_name
-                    ),
-                    source=f"mcp:{self.name}",
-                )
+                return await await_with_keepalive(call, source=f"mcp:{self.name}")
         except TimeoutError:
             if not scope.expired():
                 raise
@@ -374,13 +389,15 @@ def build_lazy_tools(
     connection: Any,
     extra_metadata: Mapping[str, Any] | None = None,
     ref_for: Callable[[CatalogueTool], Any] | None = None,
+    gateway_call: Any = None,
 ) -> list[LazyMcpTool]:
     """Wrap every catalogue entry as a :class:`LazyMcpTool` bound to ``connection``.
 
     Metadata is the tool's ``annotations`` flattened plus ``_meta``, and always carries
     ``server_name`` (discovery previously stamped it after the fact). ``ref_for`` maps an
     entry to its ``ToolRef`` (the gateway's translation of the listed name), stamped as
-    ``metadata["tool_ref"]``; console tools have none.
+    ``metadata["tool_ref"]``; console tools have none. ``gateway_call`` (one per server, see
+    ``agent_common.core.tool_gateways.gateway_call``) wraps every call of these tools.
     """
     return [
         make_lazy_tool(
@@ -389,6 +406,7 @@ def build_lazy_tools(
             connection=connection,
             extra_metadata=extra_metadata,
             tool_ref=ref_for(entry) if ref_for is not None else None,
+            gateway_call=gateway_call,
         )
         for entry in catalogue.tools.values()
     ]
@@ -401,6 +419,7 @@ def make_lazy_tool(
     connection: Any,
     extra_metadata: Mapping[str, Any] | None = None,
     tool_ref: Any = None,
+    gateway_call: Any = None,
 ) -> LazyMcpTool:
     """Wrap one catalogue entry as a :class:`LazyMcpTool` bound to ``connection``.
 
@@ -425,4 +444,5 @@ def make_lazy_tool(
     )
     tool._entry = entry
     tool._connection = connection
+    tool._gateway_call = gateway_call
     return tool

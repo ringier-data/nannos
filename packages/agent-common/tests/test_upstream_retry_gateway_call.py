@@ -1,10 +1,11 @@
 """The single refresh-and-retry on a rejected Nannos-held token, through the agents' tool path.
 
-A ``LazyMcpTool`` bound to a direct server whose logins Nannos holds, with the gateway
-interceptor every agent builds (``gateway_interceptor``), against a mock MCP server that
-refuses the first token. Covers ADR-0018 point 4 ("Retry") end to end in agent-common:
-the interceptor reads the tool's annotations from the call, refreshes through the
-provider, and re-runs once only where that is safe.
+A ``LazyMcpTool`` bound to a direct server whose logins Nannos holds, on the connection and
+gateway call every agent builds (``gateway_connection`` / ``gateway_call``), against a mock
+MCP server that refuses the first token. Covers ADR-0018 point 4 ("Retry") end to end in
+agent-common: a rejection reported in the result is refreshed and re-run once where the
+tool's annotations make that safe; a direct server's HTTP 401 is refreshed by the
+connection's auth slot and resent once.
 """
 
 from __future__ import annotations
@@ -12,14 +13,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from langchain_core.tools import ToolException
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentialsError, NeedCredentialsReason
 from ringier_a2a_sdk.tools import build_gateways
 
 from agent_common.core.tool_catalogue import build_lazy_tools, build_server_catalogue, make_catalogue_tool
-from agent_common.core.tool_gateways import gateway_interceptor
+from agent_common.core.tool_gateways import gateway_call, gateway_connection
 
 DIRECT = '[{"slug":"fn","url":"http://fn/mcp"}]'
 NANNOS_FN = '[{"name": "direct", "connections_holder": "nannos"}]'
@@ -50,15 +51,18 @@ async def _no_identity(audience: str) -> str:  # a direct server identifies no u
     raise AssertionError("a direct server mints nothing")
 
 
-def _server(rejection: str):
-    """A mock MCP server: ``tools/call`` with ``Bearer t-1`` is refused with ``rejection``."""
+def _server(rejection: str | int, *, refuse: tuple[str, ...] = ("Bearer t-1",)):
+    """A mock MCP server: ``tools/call`` with a token in ``refuse`` is refused with ``rejection``
+    (a tool error's text, or an HTTP status answered before anything runs)."""
     calls: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return httpx2.Response(405)
         body = json.loads(request.content or b"{}")
         method = body.get("method")
         if "id" not in body:
-            return httpx.Response(202)
+            return httpx2.Response(202)
         if method == "initialize":
             result: dict[str, Any] = {
                 "protocolVersion": "2025-06-18",
@@ -68,7 +72,9 @@ def _server(rejection: str):
         elif method == "tools/call":
             token = request.headers.get("authorization", "")
             calls.append(token)
-            if token == "Bearer t-1":
+            if token in refuse and isinstance(rejection, int):
+                return httpx2.Response(rejection, text="no")
+            if token in refuse:
                 result = {"content": [{"type": "text", "text": rejection}], "isError": True}
             else:
                 result = {"content": [{"type": "text", "text": "found it"}]}
@@ -76,22 +82,23 @@ def _server(rejection: str):
             result = {"tools": [{"name": "search", "inputSchema": {"type": "object"}}]}
         else:
             result = {}
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={"jsonrpc": "2.0", "id": body["id"], "result": result},
             headers={"content-type": "application/json"},
         )
 
-    def factory(headers=None, timeout=None, auth=None):
-        return httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=headers, timeout=timeout, auth=auth)
+    def factory(**kwargs):
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(handler), **kwargs)
 
     return factory, calls
 
 
-def _tool(rejection: str, annotations: dict[str, Any] | None, provider: Provider):
+def _tool(rejection: str | int, annotations: dict[str, Any] | None, provider: Provider, **server: Any):
     registry = build_gateways(names=NANNOS_FN, direct_servers=DIRECT)
     gateway = registry.get("direct")
-    factory, calls = _server(rejection)
+    factory, calls = _server(rejection, **server)
+    user_ctx = object()
     catalogue = build_server_catalogue(
         "fn",
         [
@@ -105,13 +112,12 @@ def _tool(rejection: str, annotations: dict[str, Any] | None, provider: Provider
         ],
         "mcp",
     )
+    connection = gateway_connection(gateway, "fn", upstream_headers=provider, user_ctx=user_ctx)
     [tool] = build_lazy_tools(
         catalogue,
-        connection={"transport": "streamable_http", "url": "http://fn/mcp", "httpx_client_factory": factory},
-        tool_interceptors=[
-            gateway_interceptor(gateway, "fn", _no_identity, upstream_headers=provider, user_ctx=object())
-        ],
+        connection={**connection, "httpx_client_factory": factory},
         ref_for=lambda entry: gateway.tool_ref("fn", entry.call_name),
+        gateway_call=gateway_call(gateway, "fn", _no_identity, upstream_headers=provider, user_ctx=user_ctx),
     )
     return tool, calls
 
@@ -147,12 +153,32 @@ async def test_a_proxy_401_on_a_tool_that_may_write_asks_the_user_without_a_seco
     assert calls == ["Bearer t-1"] and provider.refreshes == 0
 
 
+@pytest.mark.asyncio
+async def test_a_direct_servers_http_401_is_refreshed_and_resent_once_whatever_the_tool():
+    """Refused before anything ran, so even a tool that may write is safe to send again."""
+    provider = Provider()
+    tool, calls = _tool(401, {"destructiveHint": True}, provider)
+    content, _ = await tool.coroutine()
+    assert "found it" in str(content)
+    assert calls == ["Bearer t-1", "Bearer t-2"] and provider.refreshes == 1
+
+
+@pytest.mark.asyncio
+async def test_a_direct_server_refusing_the_refreshed_token_too_asks_the_user_to_connect_again():
+    provider = Provider()
+    tool, calls = _tool(401, None, provider, refuse=("Bearer t-1", "Bearer t-2"))
+    with pytest.raises(NeedCredentialsError) as exc:
+        await tool.coroutine()
+    need = exc.value.need_credentials
+    assert (need.server, need.tool, need.reason) == ("fn", "search", NeedCredentialsReason.REJECTED)
+    assert calls == ["Bearer t-1", "Bearer t-2"]
+
+
 # ------------------------------------------------------------------ the LiteLLM gateway, as the model calls it
 #
-# langchain-mcp-adapters >= 0.3 returns an MCP ``isError`` result as an error ToolMessage
-# unless ``handle_tool_errors=False``. These go through ``ainvoke`` with a tool call — the
-# ToolNode's path — so a rejection that the retry or the need-credentials detection must
-# see can never come back as a plain message the model reads.
+# These go through ``ainvoke`` with a tool call — the ToolNode's path — so a rejection that
+# the retry or the need-credentials detection must see can never come back as a plain
+# message the model reads (``LazyMcpTool`` raises ``ToolException`` on an ``isError`` result).
 
 LITELLM_HEADER = "x-mcp-crm_api-authorization"
 
@@ -166,10 +192,12 @@ def _litellm_server(rejection: str):
     """LiteLLM's per-server endpoint: the user's key is required; the upstream refuses t-1."""
     seen: list[dict[str, str]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return httpx2.Response(405)
         body = json.loads(request.content or b"{}")
         if "id" not in body:
-            return httpx.Response(202)
+            return httpx2.Response(202)
         method = body.get("method")
         if method == "initialize":
             result: dict[str, Any] = {
@@ -189,14 +217,14 @@ def _litellm_server(rejection: str):
             result = {"tools": [{"name": "crm_api-search", "inputSchema": {"type": "object"}}]}
         else:
             result = {}
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={"jsonrpc": "2.0", "id": body["id"], "result": result},
             headers={"content-type": "application/json"},
         )
 
-    def factory(headers=None, timeout=None, auth=None):
-        return httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=headers, timeout=timeout, auth=auth)
+    def factory(**kwargs):
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(handler), **kwargs)
 
     return factory, seen
 
@@ -229,15 +257,9 @@ def _litellm_tool(rejection: str, annotations: dict[str, Any] | None, provider: 
     )
     [tool] = build_lazy_tools(
         catalogue,
-        connection={
-            "transport": "streamable_http",
-            "url": gateway.endpoint("crm-api").url,
-            "httpx_client_factory": factory,
-        },
-        tool_interceptors=[
-            gateway_interceptor(gateway, "crm-api", token_source, upstream_headers=provider, user_ctx=object())
-        ],
+        connection={**gateway_connection(gateway, "crm-api"), "httpx_client_factory": factory},
         ref_for=lambda entry: gateway.tool_ref("crm-api", entry.call_name),
+        gateway_call=gateway_call(gateway, "crm-api", token_source, upstream_headers=provider, user_ctx=object()),
     )
     return tool, seen
 
@@ -269,9 +291,8 @@ async def test_litellm_a_rejection_that_cannot_be_re_run_raises_need_credentials
 
 @pytest.mark.asyncio
 async def test_litellm_any_other_tool_error_still_raises_tool_exception_through_ainvoke():
-    """With ``handle_tool_errors`` left at the 0.3 default this would be a ToolMessage, and
-    the auth middleware's need-credentials detection (which catches ToolException) would
-    never see a gateway's refusal."""
+    """Returned as a ToolMessage, the auth middleware's need-credentials detection (which
+    catches ToolException) would never see a gateway's refusal."""
     provider = LiteLLMProvider()
     tool, _ = _litellm_tool('{"errorCode": "need-credentials", "authorizeUrl": "https://x/authorize"}', None, provider)
     with pytest.raises(ToolException, match="need-credentials"):

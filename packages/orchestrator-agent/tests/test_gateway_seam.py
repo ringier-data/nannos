@@ -6,7 +6,6 @@ served twice is a configuration error; whitelists are keys.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -87,11 +86,7 @@ async def _discover(gateways: GatewayRegistry, catalogues: dict[str, list[str]],
 
     reset_stateless_memo()
     report = DiscoveryReport()
-    with (
-        patch("app.core.discovery.fetch_catalogue", side_effect=fake_fetch),
-        patch("app.core.discovery.MultiServerMCPClient") as client_cls,
-    ):
-        client_cls.return_value.callbacks = None
+    with patch("app.core.discovery.fetch_catalogue", side_effect=fake_fetch):
         tools = await service.discover_tools("user-token", report=report)
     return {t.name: t for t in tools}, report
 
@@ -126,11 +121,7 @@ class TestLiteLLMDiscovery:
             return _catalogue(["crm_api-find_accounts"])
 
         reset_stateless_memo()
-        with (
-            patch("app.core.discovery.fetch_catalogue", side_effect=fake_fetch),
-            patch("app.core.discovery.MultiServerMCPClient") as client_cls,
-        ):
-            client_cls.return_value.callbacks = None
+        with patch("app.core.discovery.fetch_catalogue", side_effect=fake_fetch):
             tools = {t.name: t for t in await service.discover_tools("user-token")}
 
         assert seen_listing == [
@@ -139,17 +130,13 @@ class TestLiteLLMDiscovery:
         tool = tools["crm_api-find_accounts"]
         assert tool.metadata["tool_ref"] == "crm-api/find_accounts"
 
-        class Req(SimpleNamespace):
-            def override(self, **kw):
-                return Req(**{**self.__dict__, **kw})
-
         seen: dict[str, str] = {}
 
-        async def handler(req):
-            seen.update(req.headers)
+        async def send(extra):
+            seen.update(extra)
             return "ok"
 
-        await tool._interceptors[0](Req(server_name="crm-api", headers=None), handler)
+        await tool._gateway_call(send, listed_name="crm_api-find_accounts")
         assert seen == {"x-litellm-api-key": "Bearer sk-user", "x-mcp-crm_api-authorization": "Bearer up-crm-api"}
         assert "Authorization" not in seen
 
@@ -214,18 +201,15 @@ class TestMergedDiscovery:
         )
         tool = tools["github_get_me"]
 
-        class Req(SimpleNamespace):
-            def override(self, **kw):
-                return Req(**{**self.__dict__, **kw})
-
         seen: dict[str, str] = {}
 
-        async def handler(req):
-            seen.update(req.headers)
+        async def send(extra):
+            seen.update(extra)
             return "ok"
 
-        # The first interceptor is the gateway's: identity + upstream headers for this call.
-        await tool._interceptors[0](Req(server_name="github", headers=None), handler)
+        # The gateway call adds this call's identity (a gateway without a bearer audience
+        # identifies the user per call) and the upstream headers.
+        await tool._gateway_call(send, listed_name="github_get_me")
         assert seen == {"Authorization": "Bearer tok-gw", "x-mcp-github-authorization": "Bearer upstream"}
         # Once for the listing (a gateway may need the credential to list) and once for the call.
         assert [c[0] for c in calls] == ["github", "github"]
@@ -240,11 +224,7 @@ class TestMergedDiscovery:
         async def fake_fetch(**kw):
             return _catalogue(["github_get_me", "github_delete_repo"])
 
-        with (
-            patch("app.core.discovery.fetch_catalogue", side_effect=fake_fetch),
-            patch("app.core.discovery.MultiServerMCPClient") as client_cls,
-        ):
-            client_cls.return_value.callbacks = None
+        with patch("app.core.discovery.fetch_catalogue", side_effect=fake_fetch):
             tools = await service.discover_tools("user-token", white_list=["github/get_me"])
         assert [t.name for t in tools] == ["github_get_me"]
 

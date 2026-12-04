@@ -14,10 +14,10 @@ Now a run has the same shape as an orchestrator sub-agent (see ``agent_common``)
 * **Tools** — :class:`LazyMcpTool` per whitelisted name, so only the tools the run binds
   pay for schema decoding.
 * **Credentials** — a per-run :class:`UserTokenProvider`; tool connections carry no
-  ``Authorization`` header, an interceptor mints one per call (memoised until
+  ``Authorization`` header, :func:`bearer_auth` mints one per request (memoised until
   ``MCP_TOKEN_LEEWAY_SECONDS`` before ``exp``), so a token expiring mid-run is re-minted.
-  For gateway tools that is the gateway's own identification of the user plus the
-  Contract-4 upstream headers (ADR-0018, ``agent_common.core.tool_gateways``).
+  For gateway tools each call adds the rest of the gateway's identification of the user
+  and the Contract-4 upstream headers (ADR-0018, ``agent_common.core.tool_gateways``).
 * **Identity** — every gateway tool carries its ``(server, tool)`` key as
   ``metadata["tool_ref"]``: listing the full catalogue also lists the gateway's servers to
   split the aggregate endpoint's ``<slug>_<tool>`` names.
@@ -41,14 +41,14 @@ from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalogue import ServerCatalogue, make_lazy_tool
 from agent_common.core.tool_gateways import (
     default_upstream_headers,
-    gateway_interceptor,
+    gateway_call,
+    gateway_connection,
     listing_upstream_headers,
     select_by_entries,
 )
 from langchain_core.tools import BaseTool
-from langchain_mcp_adapters.client import MultiServerMCPClient
-from langchain_mcp_adapters.sessions import StreamableHttpConnection
 from ringier_a2a_sdk.tools import ToolGateway, ToolRef, UpstreamHeaders, is_tool_key
+from ringier_a2a_sdk.utils.mcp_client import McpAuth, StreamableHttpConnection, mcp_client
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +121,8 @@ class McpToolResolver:
         self.stats: dict[str, Any] = {}
         # The gateway servers the current listing covers (for their upstream credentials).
         self._listing_slugs: list[str] = []
+        # One auth slot per audience for the run: a run keeps one MCP client per (server, auth).
+        self._auths: dict[str, McpAuth] = {}
 
     # -- identity / connections ----------------------------------------------------------
     def _url(self, server_name: str) -> str:
@@ -139,35 +141,40 @@ class McpToolResolver:
             **(await self.gateway.auth_headers(None, self.token_provider.get)),
         }
 
+    def _bearer_auth(self, audience: str) -> McpAuth:
+        return self._auths.setdefault(audience, bearer_auth(self.token_provider, audience))
+
     def _connection(self, server_name: str, *, headers: dict[str, str] | None = None) -> StreamableHttpConnection:
-        """A connection for ``server_name``; token-free unless ``headers`` is given (listing only)."""
-        connection = StreamableHttpConnection(
-            transport="streamable_http",
-            url=self._url(server_name),
-            timeout=self._timeout,
-            sse_read_timeout=self._timeout,
-        )
-        if server_name != CONSOLE_SERVER and self.gateway is not None:
-            static = dict(self.gateway.endpoint(None).headers)
-            if static:
-                connection["headers"] = static
+        """A connection for ``server_name``: token-free with an auth slot, or ``headers`` (listing only)."""
         if headers is not None:
-            connection["headers"] = headers
+            connection = StreamableHttpConnection(url=self._url(server_name), headers=headers)
+        elif server_name == CONSOLE_SERVER:
+            connection = StreamableHttpConnection(
+                url=self._url(server_name), auth=self._bearer_auth(self.console_client_id)
+            )
+        else:
+            assert self.gateway is not None
+            # The aggregate endpoint: the identity bearer (Gatana) in the auth slot; a
+            # Nannos-held upstream credential is per server, so it is added per call.
+            connection = StreamableHttpConnection(
+                gateway_connection(self.gateway, None, bearer_auth_for=self._bearer_auth)
+            )
+        connection["timeout"] = self._timeout
+        connection["sse_read_timeout"] = self._timeout
         return connection
 
-    def _interceptors(self, server_name: str, ref: ToolRef | None) -> list[Any]:
+    def _gateway_call(self, server_name: str, ref: ToolRef | None) -> Any:
+        """What each call of a gateway tool adds around ``tools/call``; console tools: nothing."""
         if server_name == CONSOLE_SERVER:
-            return [bearer_interceptor(self.token_provider, lambda _server: self.console_client_id)]
+            return None
         assert self.gateway is not None
-        return [
-            gateway_interceptor(
-                self.gateway,
-                ref.server if ref is not None else None,
-                self.token_provider.get,
-                upstream_headers=self._upstream_headers or default_upstream_headers(),
-                user_ctx=self.token_provider,
-            )
-        ]
+        return gateway_call(
+            self.gateway,
+            ref.server if ref is not None else None,
+            self.token_provider.get,
+            upstream_headers=self._upstream_headers or default_upstream_headers(),
+            user_ctx=self.token_provider,
+        )
 
     # -- listing -------------------------------------------------------------------------
     async def _list_server_with_retry(
@@ -217,10 +224,7 @@ class McpToolResolver:
                     taken=headers,
                 )
             )
-        client = MultiServerMCPClient(
-            {server_name: self._connection(server_name, headers=headers)},
-            handle_tool_errors=False,  # see agent_common tool_catalogue: isError must raise ToolException
-        )
+        listing = self._connection(server_name, headers=headers)
         catalogue = await fetch_catalogue(
             server_slug=server_name,
             url=self._url(server_name),
@@ -356,8 +360,8 @@ class McpToolResolver:
                             entry,
                             server_name=server,
                             connection=connection,
-                            tool_interceptors=self._interceptors(server, ref),
                             tool_ref=ref,
+                            gateway_call=self._gateway_call(server, ref),
                         )
                     )
 

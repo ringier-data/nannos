@@ -39,6 +39,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from ringier_a2a_sdk.utils.mcp_client import McpAuth
 

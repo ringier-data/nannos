@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import httpx2
 import pytest
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError, NeedCredentialsReason
 from ringier_a2a_sdk.tools import NannosConnectionsProvider, build_gateways
@@ -138,15 +139,15 @@ class TestCallSetup:
 
 def _direct_session(results: list[Any]) -> tuple[ToolSession, MagicMock]:
     session = MagicMock()
-    session.list_tools = AsyncMock(
+    session.list_tools_mcp = AsyncMock(
         return_value=SimpleNamespace(
             tools=[
-                SimpleNamespace(name="search", description="d", inputSchema={}, annotations=None),
-                SimpleNamespace(name="other", description="d", inputSchema={}, annotations=None),
+                SimpleNamespace(name="search", description="d", input_schema={}, annotations=None),
+                SimpleNamespace(name="other", description="d", input_schema={}, annotations=None),
             ]
         )
     )
-    session.call_tool = AsyncMock(side_effect=results)
+    session.call_tool_mcp = AsyncMock(side_effect=results)
     gateway = _registry().get("direct")
     endpoint = ServerEndpoint(gateway=gateway, server="fn", url="http://fn.test/mcp")
     return ToolSession(session, endpoint), session
@@ -168,7 +169,7 @@ async def _call(provider: Provider, results: list[Any]) -> tuple[str, list[dict]
 class TestNannosHeldCalls:
     @pytest.mark.asyncio
     async def test_tools_of_a_server_session_are_selected_by_key(self):
-        _, _, _, agent = await _call(Provider(), [SimpleNamespace(isError=False, content=[_text("ok")])])
+        _, _, _, agent = await _call(Provider(), [SimpleNamespace(is_error=False, content=[_text("ok")])])
         assert "search" in agent.tool_map and "other" not in agent.tool_map
         assert agent.unknown_tools == {}
 
@@ -178,7 +179,7 @@ class TestNannosHeldCalls:
         assert reply.startswith("TOOL_AUTH_REQUIRED")
         assert events[0]["type"] == "mcp_auth_failed"
         assert events[0]["authorize_url"] == "https://console.test/api/v1/connections/fn/authorize"
-        session.call_tool.assert_not_awaited()
+        session.call_tool_mcp.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_rejected_token_is_refreshed_and_the_call_re_run_once(self):
@@ -186,12 +187,12 @@ class TestNannosHeldCalls:
         reply, events, session, _ = await _call(
             provider,
             [
-                SimpleNamespace(isError=True, content=[_text(MARKER)]),
-                SimpleNamespace(isError=False, content=[_text("ok")]),
+                SimpleNamespace(is_error=True, content=[_text(MARKER)]),
+                SimpleNamespace(is_error=False, content=[_text("ok")]),
             ],
         )
         assert reply == "ok" and events == []
-        assert session.call_tool.await_count == 2 and provider.refreshes == 1
+        assert session.call_tool_mcp.await_count == 2 and provider.refreshes == 1
 
 
 class TestUpstreamAuth:
@@ -200,27 +201,42 @@ class TestUpstreamAuth:
         provider = Provider()
         seen: list[str | None] = []
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             seen.append(request.headers.get("authorization"))
-            return httpx.Response(200)
+            return httpx2.Response(200)
 
         auth = UpstreamCredentialsAuth("fn", provider, object())
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), auth=auth) as client:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), auth=auth) as client:
             await client.post("http://fn.test/mcp")
             await provider.refresh("fn", None)
             await client.post("http://fn.test/mcp")
         assert seen == ["Bearer t-1", "Bearer t-2"]
 
     @pytest.mark.asyncio
+    async def test_the_token_leaves_the_request_once_it_is_sent(self):
+        """httpx2 attaches the request to the errors it raises: they must not carry the token."""
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            assert request.headers.get("authorization") == "Bearer t-1"
+            return httpx2.Response(500)
+
+        auth = UpstreamCredentialsAuth("fn", Provider(), object())
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), auth=auth) as client:
+            response = await client.post("http://fn.test/mcp")
+        with pytest.raises(httpx2.HTTPStatusError) as exc:
+            response.raise_for_status()
+        assert "authorization" not in exc.value.request.headers
+
+    @pytest.mark.asyncio
     async def test_a_user_who_is_not_connected_still_lists(self):
         seen: list[str | None] = []
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             seen.append(request.headers.get("authorization"))
-            return httpx.Response(200)
+            return httpx2.Response(200)
 
         auth = UpstreamCredentialsAuth("fn", Provider(connected=False), object())
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), auth=auth) as client:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), auth=auth) as client:
             await client.post("http://fn.test/mcp")
         assert seen == [None]
 
@@ -301,12 +317,12 @@ class TestLiteLLM:
         user = VoiceUserTokens("h.eyJzdWIiOiJ1LTEifQ.s", MagicMock(exchange_token=AsyncMock(return_value="ex")))
         seen: list[dict[str, str]] = []
 
-        def tool_server(request: httpx.Request) -> httpx.Response:
+        def tool_server(request: httpx2.Request) -> httpx2.Response:
             seen.append(dict(request.headers))
-            return httpx.Response(200)
+            return httpx2.Response(200)
 
         auth = UpstreamCredentialsAuth("crm-api", provider, user)
-        async with httpx.AsyncClient(transport=httpx.MockTransport(tool_server), auth=auth) as client:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(tool_server), auth=auth) as client:
             await client.post("http://proxy:4000/mcp/crm_api", headers={"x-litellm-api-key": "Bearer sk-user"})
         assert seen[0]["x-mcp-crm_api-authorization"] == "Bearer up-crm"
         assert seen[0]["x-litellm-api-key"] == "Bearer sk-user"
@@ -317,19 +333,19 @@ class TestLiteLLM:
         registry, _ = _litellm_registry()
         gateway = registry.get("litellm")
         session = MagicMock()
-        session.list_tools = AsyncMock(
+        session.list_tools_mcp = AsyncMock(
             return_value=SimpleNamespace(
                 tools=[
                     SimpleNamespace(
-                        name="crm_api-search", description="d", inputSchema={}, annotations={"readOnlyHint": True}
+                        name="crm_api-search", description="d", input_schema={}, annotations={"readOnlyHint": True}
                     )
                 ]
             )
         )
-        session.call_tool = AsyncMock(
+        session.call_tool_mcp = AsyncMock(
             side_effect=[
-                SimpleNamespace(isError=True, content=[_text(PROXY_401)]),
-                SimpleNamespace(isError=False, content=[_text("ok")]),
+                SimpleNamespace(is_error=True, content=[_text(PROXY_401)]),
+                SimpleNamespace(is_error=False, content=[_text("ok")]),
             ]
         )
         endpoint = ServerEndpoint(gateway=gateway, server="crm-api", url="http://proxy:4000/mcp/crm_api")
@@ -343,8 +359,8 @@ class TestLiteLLM:
         name = gateway.model_name(gateway.tool_ref("crm-api", "crm_api-search"))
         reply = await agent.tool_map[name]({"q": "x"})
         assert reply == "ok" and events.empty()
-        assert session.call_tool.await_count == 2 and provider.refreshes == 1
-        assert session.call_tool.await_args.args[0] == "crm_api-search"
+        assert session.call_tool_mcp.await_count == 2 and provider.refreshes == 1
+        assert session.call_tool_mcp.await_args.args[0] == "crm_api-search"
 
     @pytest.mark.asyncio
     async def test_call_setup_on_litellm_alone_mints_no_gatana_token(self, monkeypatch):

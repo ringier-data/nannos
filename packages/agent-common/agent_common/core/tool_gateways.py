@@ -4,9 +4,10 @@
 module adapts them to LangChain MCP tools:
 
 * :func:`default_gateways` — the deployment's gateways from the environment;
-* :func:`gateway_interceptor` — a per-call ``langchain_mcp_adapters`` interceptor that
-  identifies the user to the gateway (Gatana: a freshly minted bearer) and adds the
-  Contract-4 upstream headers for the server;
+* :func:`gateway_connection` / :func:`gateway_call` — the token-free connection a gateway
+  tool keeps, and what each call adds to it: the user's identity (Gatana: a bearer in the
+  connection's auth slot; LiteLLM: the user's key header) and the Contract-4 upstream
+  headers, with the single refresh-and-retry around the call;
 * :func:`tool_key` / :func:`tool_matches` / :func:`select_by_entries` — whitelist matching on
   the stored identity rather than on the model-facing name;
 * :func:`risk_identity` — the ``(tool_name, server_slug)`` pair the risk scores and HITL
@@ -22,9 +23,9 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from contextvars import ContextVar
 from typing import Any
 
+from ringier_a2a_sdk.auth.need_credentials import HOLDER_NANNOS, NeedCredentialsError
 from ringier_a2a_sdk.tools import (
     CONSOLE_SERVER,
     GatewayRegistry,
@@ -37,6 +38,8 @@ from ringier_a2a_sdk.tools import (
     no_upstream_headers,
     sanitize_tool_name,
 )
+from ringier_a2a_sdk.tools.upstream_retry import rejected
+from ringier_a2a_sdk.utils.mcp_client import McpAuth, McpAuthRejected
 
 logger = logging.getLogger(__name__)
 
@@ -121,76 +124,150 @@ async def listing_upstream_headers(
     return extra
 
 
-#: The MCP annotations of the tool being called, set by ``LazyMcpTool`` around each call.
-#: The interceptors are bound per server, not per tool, so this is how the single
-#: refresh-and-retry (``call_with_upstream_retry``) learns whether a rejected call is
-#: safe to repeat (``readOnlyHint`` / ``idempotentHint``). Unset: not known safe.
-current_tool_annotations: ContextVar[Mapping[str, Any] | None] = ContextVar("current_tool_annotations", default=None)
+#: How a gateway tool call is made (:func:`gateway_call`): ``call(send, listed_name=…,
+#: annotations=…)`` where ``send(extra_headers)`` performs the ``tools/call`` itself with
+#: ``extra_headers`` added to the tool's connection for that call only.
+GatewayCall = Callable[..., Awaitable[Any]]
+SendCall = Callable[[Mapping[str, str]], Awaitable[Any]]
 
 
-def gateway_interceptor(
+def upstream_in_auth_slot(gateway: ToolGateway, server: str | None) -> bool:
+    """Whether a Nannos-held upstream credential for ``server`` travels as the MCP client's
+    ``Authorization`` (a direct server: the tool server reads the user's token there), so it
+    belongs in the connection's auth slot rather than in per-call headers.
+
+    In the auth slot a 401 is seen by the HTTP client and the token is refreshed and the
+    request resent once, before the server ran anything; a second 401 raises
+    ``McpAuthRejected``, which :func:`gateway_call` reports as ``NeedCredentials(rejected)``.
+    A server whose static headers set ``Authorization`` keeps them: upstream headers never
+    replace a gateway's.
+    """
+    if server is None or not gateway.forwards_upstream_credentials:
+        return False
+    if gateway.connections_holder_for(server) != HOLDER_NANNOS:
+        return False
+    if any(k.lower() == "authorization" for k in gateway.endpoint(server).headers):
+        return False
+    return {k.lower() for k in gateway.upstream_credential_headers(server, "-")} == {"authorization"}
+
+
+def upstream_auth(server: str, upstream_headers: UpstreamHeaders, user_ctx: Any) -> McpAuth:
+    """The auth slot of a connection whose upstream token is its ``Authorization`` (see
+    :func:`upstream_in_auth_slot`): asked on every request, refreshed on a 401."""
+
+    async def token(stale: str | None) -> str:
+        refresh = getattr(upstream_headers, "refresh", None)
+        headers = await (refresh if stale is not None and callable(refresh) else upstream_headers)(server, user_ctx)
+        value = next((v for k, v in headers.items() if k.lower() == "authorization"), "")
+        bearer = value[len("Bearer ") :] if value.startswith("Bearer ") else value
+        if not bearer:
+            raise NeedCredentialsError(rejected(server, None))
+        return bearer
+
+    # The provider caches the token itself: asked on every request, so its refresh holds.
+    return McpAuth(token, memoised=lambda _token: True)
+
+
+def gateway_connection(
+    gateway: ToolGateway,
+    server: str | None,
+    *,
+    bearer_auth_for: Callable[[str], McpAuth] | None = None,
+    upstream_headers: UpstreamHeaders | None = None,
+    user_ctx: Any = None,
+) -> dict[str, Any]:
+    """The token-free connection a gateway tool keeps for ``server``.
+
+    The endpoint's URL and static headers, plus an auth slot when one applies: the user's
+    bearer for a gateway identified by one (``identity_audience``, Gatana;
+    ``bearer_auth_for(audience)`` returns the caller's shared ``McpAuth`` for it, so a run
+    keeps one client per server), or the Nannos-held upstream token of a direct server
+    (:func:`upstream_in_auth_slot`). Everything else a call needs is added per call by
+    :func:`gateway_call`.
+    """
+    endpoint = gateway.endpoint(server)
+    connection: dict[str, Any] = {"url": endpoint.url}
+    if endpoint.headers:
+        connection["headers"] = dict(endpoint.headers)
+    audience = gateway.identity_audience
+    if audience and bearer_auth_for is not None:
+        connection["auth"] = bearer_auth_for(audience)
+    elif upstream_headers is not None and server is not None and upstream_in_auth_slot(gateway, server):
+        connection["auth"] = upstream_auth(server, upstream_headers, user_ctx)
+    return connection
+
+
+def gateway_call(
     gateway: ToolGateway,
     server: str | None,
     token_source: Callable[[str], Awaitable[str]] | None,
     *,
     upstream_headers: UpstreamHeaders | None = None,
     user_ctx: Any = None,
-) -> Callable[[Any, Any], Awaitable[Any]]:
-    """An interceptor adding this call's identity + upstream headers for ``server``.
+) -> GatewayCall:
+    """How one call to a tool of ``server`` is made, around the ``tools/call`` itself.
 
-    Bound to one ``(gateway, server)`` — the connection it is attached to — so it never has
-    to guess the server from ``request.server_name``. The endpoint's static headers are
-    already on the connection and are not repeated. Without a ``token_source`` (standalone
-    execution, a connection already carrying a bearer) the gateway's identity headers are
-    left to the connection and only the upstream headers are added.
+    Bound to one ``(gateway, server)`` — the connection the tool keeps
+    (:func:`gateway_connection`) — so it never guesses the server from a tool name. It adds,
+    for that call only:
 
-    A call to a named server goes through ``call_with_upstream_retry``: when the tool
-    server rejects a Nannos-held token, the token is refreshed and the call re-run once
-    where that is safe, else it raises ``NeedCredentialsError(rejected)`` (ADR-0018
-    point 4). Every agent that calls gateway tools (orchestrator, sub-agents, scheduled
-    runs) builds its interceptors here, so they all get it.
+    * the gateway's identity headers, when the gateway identifies the user by something
+      other than a bearer in the auth slot (LiteLLM: ``x-litellm-api-key``) and a
+      ``token_source`` is given (without one — standalone execution, a connection carrying
+      its own credential — identity stays whatever the connection carries);
+    * the Contract-4 upstream headers, which never replace a header the gateway set.
+
+    A call to a named server goes through ``call_with_upstream_retry``: when the tool server
+    rejects a Nannos-held token the token is refreshed and the call re-run once where that
+    is safe (``annotations``: the tool's MCP annotations), else it raises
+    ``NeedCredentialsError(rejected)`` (ADR-0018 point 4). Every agent that calls gateway
+    tools (orchestrator, sub-agents, scheduled runs) builds its calls here, so they all get it.
     """
+    bearer_identity = gateway.identity_audience is not None
+    in_auth = upstream_headers is not None and server is not None and upstream_in_auth_slot(gateway, server)
 
-    async def _inject(request: Any, handler: Any) -> Any:
-        base: Mapping[str, Any] = request.headers or {}
+    async def call(send: SendCall, *, listed_name: str | None = None, annotations: Mapping[str, Any] | None = None):
         identity: dict[str, str] = {}
-        if token_source is not None:
+        if token_source is not None and not bearer_identity:
             identity = await gateway.call_headers(server, token_source, user_ctx=user_ctx, include_static=False)
-            # Upstream headers never replace a header the gateway set (static or identity).
-            taken = {k.lower() for k in (*gateway.endpoint(server).headers, *identity)}
-        else:
-            # Identity stays whatever the connection carries.
-            taken = {k.lower() for k in base} | {"authorization"}
-
-        async def _send(extra: Mapping[str, str]) -> Any:
-            if not extra:
-                return await handler(request)
-            return await handler(request.override(headers={**base, **extra}))
+        # Upstream headers never replace a header the gateway set (static or identity), nor the
+        # Authorization of the auth slot.
+        taken = {k.lower() for k in (*gateway.endpoint(server).headers, *identity)}
+        if bearer_identity or token_source is None:
+            taken.add("authorization")
 
         if upstream_headers is None or server is None:
-            return await _send(identity)
+            return await send(identity)
 
-        async def _attempt(upstream: Mapping[str, str]) -> Any:
+        tool = gateway.tool_ref(server, listed_name).tool if listed_name else None
+
+        async def attempt(upstream: Mapping[str, str]) -> Any:
             extra = dict(identity)
-            for key, value in upstream.items():
-                if key.lower() in taken:
-                    logger.warning("Upstream header %s for server %s ignored: set by the gateway", key, server)
-                    continue
-                extra[key] = value
-            return await _send(extra)
+            if not in_auth:  # in the auth slot, the upstream token is the connection's own
+                for key, value in upstream.items():
+                    if key.lower() in taken:
+                        logger.warning("Upstream header %s for server %s ignored: set by the gateway", key, server)
+                        continue
+                    extra[key] = value
+            try:
+                return await send(extra)
+            except McpAuthRejected:
+                # The auth slot refreshed the upstream token after a 401 and the server refused
+                # the new one too: the user must connect again.
+                if not in_auth:
+                    raise
+                raise NeedCredentialsError(rejected(server, tool)) from None
 
-        listed = getattr(request, "name", None)
-        tool = gateway.tool_ref(server, listed).tool if isinstance(listed, str) and listed else None
         return await call_with_upstream_retry(
-            _attempt,
+            attempt,
             server=server,
             upstream_headers=upstream_headers,
             user_ctx=user_ctx,
             tool=tool,
-            annotations=current_tool_annotations.get(),
+            annotations=annotations,
         )
 
-    return _inject
+    return call
 
 
 def tool_key(tool: Any) -> str:

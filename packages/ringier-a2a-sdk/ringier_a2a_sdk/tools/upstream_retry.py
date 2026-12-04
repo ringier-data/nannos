@@ -8,7 +8,10 @@ shapes:
 * the function runtime's ``{"errorCode": "credentials-rejected"}`` tool error
   (``CredentialsRejectedError`` in the tool's source);
 * the LiteLLM proxy's ``upstream authentication required (HTTP 401)`` tool error;
-* an HTTP 401 answered by the server itself (a direct server).
+* an HTTP 401 answered by the server itself (a direct server). Through the MCP client
+  (mcp 2.x reports every HTTP error status alike) this one is seen by the connection's auth
+  slot instead: the agents' gateway calls put a direct server's upstream token there, which
+  refreshes it and resends the request once (``agent_common.core.tool_gateways``).
 
 The answer is the same in every caller of gateway tools — the agents' tool interceptor,
 console-backend's watch checks and tool invoke, the voice agent — so it lives here, once:
@@ -51,6 +54,13 @@ from ..utils.mcp_errors import flatten_exceptions
 from .gateway import UpstreamHeaders
 
 logger = logging.getLogger(__name__)
+
+try:  # the MCP client's HTTP stack (the SDK's langgraph extra); console-backend may call with httpx alone
+    import httpx2
+
+    _HTTP_STATUS_ERRORS: tuple[type[BaseException], ...] = (httpx.HTTPStatusError, httpx2.HTTPStatusError)
+except ImportError:  # pragma: no cover - depends on the installed extras
+    _HTTP_STATUS_ERRORS = (httpx.HTTPStatusError,)
 
 #: A tool's MCP annotations, or a way to look them up only when a rejection needs them.
 Annotations = Mapping[str, Any] | Callable[[], Awaitable[Mapping[str, Any] | None]] | None
@@ -114,7 +124,7 @@ def rejection_in_error(error: BaseException) -> Rejection | None:
     for leaf in flatten_exceptions(error):
         if isinstance(leaf, NeedCredentialsError):
             return None
-        if isinstance(leaf, httpx.HTTPStatusError) and leaf.response.status_code == 401:
+        if isinstance(leaf, _HTTP_STATUS_ERRORS) and leaf.response.status_code == 401:  # type: ignore[union-attr]
             return Rejection.HTTP_401
         found = rejection_in_result(str(leaf), is_error=True)
         if found is not None:

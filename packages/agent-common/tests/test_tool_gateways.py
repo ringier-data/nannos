@@ -21,7 +21,8 @@ from agent_common.core.tool_catalogue import build_server_catalogue, make_catalo
 from agent_common.core.tool_gateways import (
     bypass_rule_key,
     default_upstream_headers,
-    gateway_interceptor,
+    gateway_call,
+    gateway_connection,
     risk_identity,
     select_by_entries,
     set_default_upstream_headers,
@@ -36,11 +37,6 @@ def _tool(name: str, ref: str | None = None, server: str | None = None) -> Struc
     if ref:
         metadata["tool_ref"] = ref
     return StructuredTool.from_function(func=lambda: None, name=name, description="d", metadata=metadata)
-
-
-class Req(SimpleNamespace):
-    def override(self, **kw: Any) -> Req:
-        return Req(**{**self.__dict__, **kw})
 
 
 class TestSelection:
@@ -97,45 +93,88 @@ class TestRiskIdentity:
         assert risk_identity("get_campaign", "cockpit") == ("get_campaign", "cockpit")
 
 
-class TestInterceptor:
-    @pytest.mark.asyncio
-    async def test_gatana_identity_and_upstream_headers_per_call(self):
-        minted: list[str] = []
+class TestGatewayCall:
+    """What a gateway call adds to the tool's connection, per call."""
 
-        async def token_for(audience: str) -> str:
-            minted.append(audience)
-            return f"tok-{len(minted)}"
-
-        async def upstream(server: str, user_ctx: Any) -> dict[str, str]:
-            return {"x-mcp-github-authorization": f"Bearer up-{user_ctx}"}
-
-        interceptor = gateway_interceptor(
-            GatanaGateway(url="https://gw/mcp"), "github", token_for, upstream_headers=upstream, user_ctx="u1"
-        )
+    @staticmethod
+    def _recording_send():
         seen: list[dict[str, str]] = []
 
-        async def handler(req: Req) -> str:
-            seen.append(dict(req.headers))
+        async def send(extra):
+            seen.append(dict(extra))
             return "ok"
 
-        await interceptor(Req(server_name="github", headers={"x-nannos-context": "c"}), handler)
-        await interceptor(Req(server_name="github", headers=None), handler)
-        assert minted == ["gatana", "gatana"], "identity is evaluated per call"
-        assert seen[0] == {
-            "x-nannos-context": "c",
-            "Authorization": "Bearer tok-1",
-            "x-mcp-github-authorization": "Bearer up-u1",
-        }
-        assert seen[1]["Authorization"] == "Bearer tok-2"
+        return send, seen
+
+    @pytest.mark.asyncio
+    async def test_gatana_identity_is_in_the_auth_slot_and_upstream_headers_are_per_call(self):
+        from ringier_a2a_sdk.utils.mcp_client import McpAuth
+
+        token_for = AsyncMock(side_effect=AssertionError("Gatana's bearer is minted by the auth slot, not here"))
+
+        async def upstream(server: str, user_ctx: Any) -> dict[str, str]:
+            return {"x-mcp-github-authorization": f"Bearer up-{user_ctx}", "Authorization": "Bearer nope"}
+
+        gateway = GatanaGateway(url="https://gw/mcp")
+        auth = McpAuth(AsyncMock(return_value="tok"))
+        connection = gateway_connection(gateway, "github", bearer_auth_for=lambda audience: auth)
+        assert connection == {"url": "https://gw/mcp?includeOnlyServerSlugs=github", "auth": auth}
+        call = gateway_call(gateway, "github", token_for, upstream_headers=upstream, user_ctx="u1")
+        send, seen = self._recording_send()
+        assert await call(send, listed_name="github_get_me") == "ok"
+        assert await call(send, listed_name="github_get_me") == "ok"
+        # Upstream headers never replace the Authorization the auth slot sets.
+        assert seen == [{"x-mcp-github-authorization": "Bearer up-u1"}] * 2
+
+    @pytest.mark.asyncio
+    async def test_litellm_identity_is_a_per_call_header(self):
+        from ringier_a2a_sdk.tools import LiteLLMGateway, LiteLLMUserAccess
+
+        keys = iter(["sk-1", "sk-2"])
+
+        async def key_source(token_for):
+            await token_for("agent-console")
+            return LiteLLMUserAccess(api_key=next(keys), servers=("crm",))
+
+        gateway = LiteLLMGateway(url="http://proxy:4000", key_source=key_source)
+        connection = gateway_connection(gateway, "crm", bearer_auth_for=lambda a: None)
+        assert connection == {"url": "http://proxy:4000/mcp/crm"}, "no bearer audience: no auth slot"
+        call = gateway_call(gateway, "crm", AsyncMock(return_value="exchanged"))
+        send, seen = self._recording_send()
+        await call(send, listed_name="crm-search")
+        await call(send, listed_name="crm-search")
+        assert seen == [{"x-litellm-api-key": "Bearer sk-1"}, {"x-litellm-api-key": "Bearer sk-2"}]
 
     @pytest.mark.asyncio
     async def test_direct_server_adds_nothing_by_default(self):
         gw = DirectGateway([{"slug": "cockpit", "url": "http://c/mcp", "headers": {"Authorization": "Bearer s"}}])
-        interceptor = gateway_interceptor(gw, "cockpit", AsyncMock(return_value="unused"))
-        req = Req(server_name="cockpit", headers=None)
-        handler = AsyncMock(return_value="ok")
-        await interceptor(req, handler)
-        handler.assert_awaited_once_with(req)  # untouched: the connection carries the static credential
+        assert gateway_connection(gw, "cockpit") == {"url": "http://c/mcp", "headers": {"Authorization": "Bearer s"}}
+        call = gateway_call(gw, "cockpit", AsyncMock(return_value="unused"))
+        send, seen = self._recording_send()
+        await call(send, listed_name="get_campaign")
+        assert seen == [{}], "untouched: the connection carries the static credential"
+
+    @pytest.mark.asyncio
+    async def test_a_nannos_held_direct_server_carries_the_upstream_token_in_the_auth_slot(self):
+        from ringier_a2a_sdk.tools import build_gateways
+        from ringier_a2a_sdk.utils.mcp_client import McpAuth
+
+        registry = build_gateways(
+            names='[{"name": "direct", "connections_holder": "nannos"}]',
+            direct_servers='[{"slug":"fn","url":"http://fn/mcp"}]',
+        )
+        gateway = registry.get("direct")
+
+        async def upstream(server: str, user_ctx: Any) -> dict[str, str]:
+            return {"Authorization": "Bearer up-1"}
+
+        connection = gateway_connection(gateway, "fn", upstream_headers=upstream, user_ctx="u1")
+        assert isinstance(connection["auth"], McpAuth) and "headers" not in connection
+        assert await connection["auth"].token(None) == "up-1"
+        call = gateway_call(gateway, "fn", AsyncMock(), upstream_headers=upstream, user_ctx="u1")
+        send, seen = self._recording_send()
+        await call(send, listed_name="search")
+        assert seen == [{}], "the token is the connection's own, never a per-call header"
 
     def test_process_default_provider(self):
         from ringier_a2a_sdk.tools import no_upstream_headers
@@ -202,11 +241,7 @@ class TestSubAgentDiscovery:
             listed[url] = headers
             return catalogues[url]
 
-        with (
-            patch("agent_common.agents.dynamic_agent.fetch_catalogue", side_effect=fake_fetch),
-            patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as client_cls,
-        ):
-            client_cls.return_value.callbacks = None
+        with patch("agent_common.agents.dynamic_agent.fetch_catalogue", side_effect=fake_fetch):
             tools = {t.name: t for t in await runnable._discover_mcp_tools()}
 
         assert set(tools) == {"github_get_me", "get_campaign"}, "model-facing names are today's"
@@ -227,11 +262,7 @@ class TestSubAgentDiscovery:
             urls.append(url)
             return _catalogue("gatana", ["github_get_me", "jira_x"])
 
-        with (
-            patch("agent_common.agents.dynamic_agent.fetch_catalogue", side_effect=fake_fetch),
-            patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as client_cls,
-        ):
-            client_cls.return_value.callbacks = None
+        with patch("agent_common.agents.dynamic_agent.fetch_catalogue", side_effect=fake_fetch):
             (tool,) = await runnable._discover_mcp_tools()
         assert urls == ["https://gw.example/mcp"]
         assert tool.name == "github_get_me"
@@ -241,9 +272,9 @@ class TestSubAgentDiscovery:
         held = _tool("github_get_me", "github/get_me", "github")
         runnable = self._runnable(["github/get_me"], gateways=GatewayRegistry([GatanaGateway(url="https://gw/mcp")]))
         runnable.pre_resolved_tools = {"github_get_me": held}
-        with patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as client_cls:
+        with patch("agent_common.agents.dynamic_agent.fetch_catalogue") as fetch:
             (tool,) = await runnable._discover_mcp_tools()
-        client_cls.assert_not_called()
+        fetch.assert_not_called()
         assert tool.name == "github_get_me"
 
     @pytest.mark.asyncio
@@ -270,22 +301,22 @@ class TestSubAgentDiscovery:
         async def fake_fetch(**kw):
             return _catalogue("x", ["github_get_me"])
 
-        with (
-            patch("agent_common.agents.dynamic_agent.fetch_catalogue", side_effect=fake_fetch),
-            patch("agent_common.agents.dynamic_agent.MultiServerMCPClient") as client_cls,
-        ):
-            client_cls.return_value.callbacks = None
+        with patch("agent_common.agents.dynamic_agent.fetch_catalogue", side_effect=fake_fetch):
             (tool,) = await runnable._discover_mcp_tools()
 
+        from ringier_a2a_sdk.utils.mcp_client import McpAuth
+
         assert "headers" not in tool._connection, "no credential on the tool's connection"
+        assert isinstance(tool._connection["auth"], McpAuth), "the bearer is minted per request in the auth slot"
+        assert await tool._connection["auth"].token(None) == "tok-gatana"
         seen: dict[str, str] = {}
 
-        async def handler(req: Req) -> str:
-            seen.update(req.headers)
+        async def send(extra):
+            seen.update(extra)
             return "ok"
 
-        await tool._interceptors[0](Req(server_name="github", headers=None), handler)
-        assert seen == {"Authorization": "Bearer tok-gatana", "x-upstream": "1"}
+        await tool._gateway_call(send, listed_name="github_get_me")
+        assert seen == {"x-upstream": "1"}
         # Asked once for the listing (a gateway may need the credential to list) and once per call.
         assert calls == [("github", provider), ("github", provider)]
 

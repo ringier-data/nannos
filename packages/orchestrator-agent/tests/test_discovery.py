@@ -44,6 +44,7 @@ def _mock_mcp_client(tools_by_server=None, on_list=None):
     return client
 
 
+
 def _servers(service, slugs):
     """What ``fetch_available_servers`` returns: (gateway, server) pairs, here all Gatana."""
     gatana = service.gateways.get("gatana")
@@ -342,8 +343,8 @@ class TestToolDiscoveryService:
             in_flight -= 1
 
         reset_stateless_memo()
-        with patch("app.core.discovery.MultiServerMCPClient") as mock_client:
-            mock_client.return_value = _mock_mcp_client(on_list=on_list)
+        with patch("app.core.discovery.mcp_client") as mock_client:
+            mock_client.side_effect = _mock_mcp_client(on_list=on_list)
             service.fetch_available_servers = AsyncMock(return_value=_servers(service, [s["slug"] for s in servers]))
 
             result = await service.discover_tools("test_token")

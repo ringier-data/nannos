@@ -114,6 +114,17 @@ class ToolGateway(ABC):
         """``gateway`` or ``nannos``: who holds the user's login to ``server``."""
         return self.holder_overrides.get(server, self.connections_holder)
 
+    @property
+    def identity_audience(self) -> str | None:
+        """The OAuth audience whose bearer alone identifies the user, else ``None``.
+
+        When set, :meth:`auth_headers` is ``Authorization: Bearer <token for it>``, and an MCP
+        client carries that bearer in its auth slot (``ringier_a2a_sdk.utils.mcp_client.McpAuth``),
+        which re-mints it once on a 401. A gateway that identifies the user otherwise (LiteLLM's
+        per-user key header) or not at all (a direct server) answers ``None``.
+        """
+        return None
+
     def upstream_credential_headers(self, server: str, access_token: str) -> dict[str, str]:
         """The headers carrying a Nannos-held upstream ``access_token`` to ``server``.
 
@@ -259,6 +270,10 @@ class GatanaGateway(ToolGateway):
         if server is None:
             return McpEndpoint(url=self.url)
         return McpEndpoint(url=f"{self.url}?includeOnlyServerSlugs={server}")
+
+    @property
+    def identity_audience(self) -> str | None:
+        return self.audience
 
     async def auth_headers(self, server: str | None, token_for: TokenSource) -> dict[str, str]:
         return {"Authorization": f"Bearer {await token_for(self.audience)}"}

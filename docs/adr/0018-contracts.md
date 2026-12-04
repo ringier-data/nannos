@@ -113,9 +113,13 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
 ## Contract 4: per-call upstream credentials
 
 - **The hook.** `UpstreamHeaders = Callable[[server, user_ctx], Awaitable[dict[str, str]]]`
-  is evaluated per tool call, next to the per-call identity bearer
-  (`ToolGateway.call_headers`, agent-common's `gateway_interceptor`). `user_ctx` is the
-  caller's `UserTokenProvider`. Upstream headers never replace a header the gateway set.
+  is evaluated per tool call, next to the user's identity (`ToolGateway.call_headers`;
+  agent-common's `gateway_connection` / `gateway_call`: a gateway identified by a bearer,
+  Gatana, carries it in the MCP connection's auth slot, minted per request; LiteLLM's key
+  header is added per call). `user_ctx` is the caller's `UserTokenProvider`. Upstream
+  headers never replace a header the gateway set. A Nannos-held token whose header is the
+  server's `Authorization` (a direct server) rides in the connection's auth slot instead, so
+  the MCP client sees the server's 401 (mcp 2.x reports every HTTP error status alike).
   The process default is `agent_common.core.tool_gateways.set_default_upstream_headers`,
   and without one nothing is added (Gatana mode).
 - **Who holds a login.** This is a property of the gateway entry in `TOOL_GATEWAYS`:
@@ -170,9 +174,11 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   or `idempotentHint`. Otherwise, and when the re-run is rejected too, it raises
   `NeedCredentialsError(reason=rejected)`; a refresh console-backend refuses raises its own
   409 (`expired` when the grant is gone). A provider that added no headers (Gatana mode, a
-  shared-key server) leaves the result untouched. Callers: agent-common's
-  `gateway_interceptor` (annotations from the `current_tool_annotations` ContextVar that
-  `LazyMcpTool` sets per call), console-backend's `mcp_tool_client.call_tool` (annotations
+  shared-key server) leaves the result untouched. Callers: agent-common's `gateway_call`
+  (around `call_mcp_tool`; `LazyMcpTool` hands it the tool's annotations; a direct
+  server's HTTP 401 is refreshed and resent once by the auth slot, which is safe whatever the
+  tool because the server refused before running it, and a second 401 is
+  `NeedCredentials(rejected)`), console-backend's `mcp_tool_client.call_tool` (annotations
   looked up with a `tools/list` only when a rejection needs them), the voice agent, the
   front door (annotations from its listing; a refresh is the connections service's
   `force_refresh`).
