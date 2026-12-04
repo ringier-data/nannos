@@ -419,3 +419,15 @@ class TestSigningKeyFailuresFailClosed:
             await self._validator(fetcher).validate("a.b.c")
         assert isinstance(exc.value, JWTValidationError)
         assert "connect timeout" not in str(exc.value)  # no detail of the outage leaks
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [jwt.PyJWKSetError("no usable keys"), ValueError("Expecting value: line 1")])
+    async def test_an_empty_or_malformed_key_set_is_unavailable(self, error):
+        from ringier_a2a_sdk.auth.jwt_validator import SigningKeysUnavailableError
+
+        jwk_client = Mock()
+        jwk_client.get_signing_key_from_jwt.side_effect = error
+        fetcher = Mock(get_jwk_client=AsyncMock(return_value=jwk_client))
+        with pytest.raises(SigningKeysUnavailableError):
+            await self._validator(fetcher).validate("a.b.c")

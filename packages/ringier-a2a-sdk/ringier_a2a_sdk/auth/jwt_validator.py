@@ -200,7 +200,8 @@ class JWTValidator:
                 raise SigningKeysUnavailableError("The issuer's signing keys are unavailable") from e
             try:
                 signing_key = jwk_client.get_signing_key_from_jwt(token)
-            except jwt.PyJWKClientConnectionError as e:
+            except (jwt.PyJWKClientConnectionError, jwt.PyJWKSetError, ValueError) as e:
+                # Unreachable, empty or malformed key set (a 200 with an HTML body is a ValueError).
                 logger.warning(f"Signing keys unavailable: {type(e).__name__}")
                 raise SigningKeysUnavailableError("The issuer's signing keys are unavailable") from e
             except jwt.PyJWKClientError as e:
