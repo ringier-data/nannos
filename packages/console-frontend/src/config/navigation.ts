@@ -22,6 +22,7 @@ import {
   Activity,
   LogIn,
   Plug,
+  Server,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -147,6 +148,11 @@ export const adminNavItems: NavItem[] = [
     title: 'Outbound SCIM',
     url: '/app/admin/outbound-scim',
     icon: Globe,
+  },
+  {
+    title: 'MCP Servers',
+    url: '/app/admin/mcp-servers',
+    icon: Server,
   },
   {
     title: 'Tool Risk Scores',

@@ -1,0 +1,791 @@
+import { useMemo, useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Plus, Pencil, Trash2, FlaskConical, Loader2, CheckCircle2, XCircle, ExternalLink } from 'lucide-react';
+import {
+  createMcpServerApiV1AdminMcpServersPostMutation,
+  deleteMcpServerApiV1AdminMcpServersNameDeleteMutation,
+  listGroupsApiV1AdminGroupsGetOptions,
+  listMcpServersApiV1AdminMcpServersGetOptions,
+  listMcpServersApiV1AdminMcpServersGetQueryKey,
+  testMcpServerApiV1AdminMcpServersNameTestPostMutation,
+  updateMcpServerApiV1AdminMcpServersNamePatchMutation,
+} from '@/api/generated/@tanstack/react-query.gen';
+import type {
+  AuthModeEnum,
+  GatewayMcpServer,
+  GatewayMcpServerCreate,
+  GatewayMcpServerGrant,
+  GatewayMcpServerLogin,
+  GatewayMcpServerTestResult,
+  GatewayMcpServerUpdate,
+  TokenEndpointAuthMethodEnum,
+} from '@/api/generated';
+import { formatApiError } from '@/api/scheduler';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { TableRowsSkeleton } from '@/components/skeletons';
+import { TableEmptyRow } from '@/components/EmptyState';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
+
+type Auth = 'none' | 'shared_key' | 'user_login';
+type Transport = 'http' | 'sse';
+
+const AUTH_LABEL: Record<Auth, string> = {
+  none: 'No login',
+  shared_key: 'Shared key',
+  user_login: "Each user's own login",
+};
+
+/** "Header-Name: value" per line; blank lines dropped. Null when a line has no name. */
+function parseSharedHeaders(text: string): Record<string, string> | null {
+  const headers: Record<string, string> = {};
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const colon = line.indexOf(':');
+    if (colon <= 0) return null;
+    headers[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+  }
+  return headers;
+}
+
+/** Space- or comma-separated tokens, de-duplicated. */
+function splitTokens(value: string): string[] {
+  return Array.from(new Set(value.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean)));
+}
+
+interface GrantState {
+  checked: boolean;
+  /** Empty: every tool. */
+  tools: string;
+}
+
+interface FormState {
+  gateway: string;
+  name: string;
+  displayName: string;
+  description: string;
+  url: string;
+  transport: Transport;
+  auth: Auth;
+  /** Write-only: empty on edit keeps the stored headers. */
+  sharedHeaders: string;
+  loginMode: AuthModeEnum;
+  resourceUrl: string;
+  clientId: string;
+  /** Write-only: empty on edit keeps the stored secret. */
+  clientSecret: string;
+  authorizeUrl: string;
+  tokenUrl: string;
+  revocationUrl: string;
+  tokenAuthMethod: TokenEndpointAuthMethodEnum | 'default';
+  scopes: string;
+  grants: Record<number, GrantState>;
+}
+
+function emptyForm(gateway: string): FormState {
+  return {
+    gateway,
+    name: '',
+    displayName: '',
+    description: '',
+    url: '',
+    transport: 'http',
+    auth: 'none',
+    sharedHeaders: '',
+    loginMode: 'preregistered',
+    resourceUrl: '',
+    clientId: '',
+    clientSecret: '',
+    authorizeUrl: '',
+    tokenUrl: '',
+    revocationUrl: '',
+    tokenAuthMethod: 'default',
+    scopes: '',
+    grants: {},
+  };
+}
+
+function formFrom(server: GatewayMcpServer): FormState {
+  const login = server.login;
+  const grants: Record<number, GrantState> = {};
+  for (const g of server.grants ?? []) grants[g.group_id] = { checked: true, tools: (g.tools ?? []).join(', ') };
+  return {
+    ...emptyForm(server.gateway),
+    name: server.name,
+    displayName: server.display_name ?? '',
+    description: server.description ?? '',
+    url: server.url ?? '',
+    transport: server.transport === 'sse' ? 'sse' : 'http',
+    auth: server.auth,
+    loginMode: login?.auth_mode ?? 'preregistered',
+    resourceUrl: login?.resource_url ?? '',
+    clientId: login?.client_id ?? '',
+    authorizeUrl: login?.authorize_url ?? '',
+    tokenUrl: login?.token_url ?? '',
+    revocationUrl: login?.revocation_url ?? '',
+    tokenAuthMethod: login?.token_endpoint_auth_method ?? 'default',
+    scopes: (login?.scopes ?? []).join(' '),
+    grants,
+  };
+}
+
+function loginBody(form: FormState, editing: GatewayMcpServer | null): GatewayMcpServerLogin {
+  const body: GatewayMcpServerLogin = {
+    auth_mode: form.loginMode,
+    resource_url: form.resourceUrl.trim() || null,
+    client_id: form.clientId.trim() || null,
+    authorize_url: form.authorizeUrl.trim() || null,
+    token_url: form.tokenUrl.trim() || null,
+    revocation_url: form.revocationUrl.trim() || null,
+    token_endpoint_auth_method: form.tokenAuthMethod === 'default' ? null : form.tokenAuthMethod,
+    scopes: splitTokens(form.scopes),
+  };
+  // Write-only: left empty while editing keeps the stored secret.
+  if (form.clientSecret || !editing?.login) body.client_secret = form.clientSecret || null;
+  return body;
+}
+
+function grantsBody(form: FormState): GatewayMcpServerGrant[] {
+  return Object.entries(form.grants)
+    .filter(([, g]) => g.checked)
+    .map(([id, g]) => {
+      const tools = splitTokens(g.tools);
+      return { group_id: Number(id), tools: tools.length ? tools : null };
+    });
+}
+
+export function McpServersPage() {
+  const queryClient = useQueryClient();
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<GatewayMcpServer | null>(null);
+  const [form, setForm] = useState<FormState>(emptyForm('litellm'));
+  const [formError, setFormError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<GatewayMcpServer | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [testing, setTesting] = useState<GatewayMcpServer | null>(null);
+  const [testResult, setTestResult] = useState<GatewayMcpServerTestResult | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+
+  const { data, isLoading, error: listError } = useQuery(listMcpServersApiV1AdminMcpServersGetOptions());
+  const { data: groupsData } = useQuery(listGroupsApiV1AdminGroupsGetOptions({ query: { limit: 100 } }));
+  const groups = groupsData?.data ?? [];
+  const servers = data?.servers ?? [];
+  const adminGateways = useMemo(() => (data?.gateways ?? []).filter((g) => g.supports_admin), [data]);
+
+  const refreshList = () =>
+    queryClient.invalidateQueries({ queryKey: listMcpServersApiV1AdminMcpServersGetQueryKey() });
+
+  const createMutation = useMutation(createMcpServerApiV1AdminMcpServersPostMutation());
+  const updateMutation = useMutation(updateMcpServerApiV1AdminMcpServersNamePatchMutation());
+  const deleteMutation = useMutation(deleteMcpServerApiV1AdminMcpServersNameDeleteMutation());
+  const testMutation = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
+  const isSaving = createMutation.isPending || updateMutation.isPending;
+
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
+  const setGrant = (groupId: number, patch: Partial<GrantState>) =>
+    setForm((f) => ({
+      ...f,
+      grants: { ...f.grants, [groupId]: { ...(f.grants[groupId] ?? { checked: false, tools: '' }), ...patch } },
+    }));
+
+  const openForm = (server: GatewayMcpServer | null) => {
+    setEditing(server);
+    setForm(server ? formFrom(server) : emptyForm(adminGateways[0]?.name ?? 'litellm'));
+    setFormError(null);
+    setFormOpen(true);
+  };
+
+  const headersParsed = parseSharedHeaders(form.sharedHeaders);
+  const needsHeaders = form.auth === 'shared_key' && !(editing && editing.auth === 'shared_key');
+  const canSave =
+    (editing || form.name.trim()) &&
+    form.displayName.trim() &&
+    form.url.trim() &&
+    headersParsed !== null &&
+    (!needsHeaders || Object.keys(headersParsed).length > 0);
+
+  const save = async () => {
+    setFormError(null);
+    const sharedHeaders = headersParsed && Object.keys(headersParsed).length > 0 ? headersParsed : undefined;
+    try {
+      if (editing) {
+        const body: GatewayMcpServerUpdate = {
+          display_name: form.displayName.trim(),
+          description: form.description.trim() || null,
+          url: form.url.trim(),
+          transport: form.transport,
+          auth: form.auth,
+          grants: grantsBody(form),
+        };
+        if (form.auth === 'shared_key' && sharedHeaders) body.shared_headers = sharedHeaders;
+        if (form.auth === 'user_login') body.login = loginBody(form, editing);
+        await updateMutation.mutateAsync({ path: { name: editing.name }, body });
+      } else {
+        const body: GatewayMcpServerCreate = {
+          gateway: form.gateway,
+          name: form.name.trim(),
+          display_name: form.displayName.trim(),
+          description: form.description.trim() || null,
+          url: form.url.trim(),
+          transport: form.transport,
+          auth: form.auth,
+          grants: grantsBody(form),
+        };
+        if (form.auth === 'shared_key') body.shared_headers = sharedHeaders ?? {};
+        if (form.auth === 'user_login') body.login = loginBody(form, null);
+        await createMutation.mutateAsync({ body });
+      }
+      setFormOpen(false);
+      refreshList();
+    } catch (error) {
+      setFormError(formatApiError(error));
+    }
+  };
+
+  const runTest = async (server: GatewayMcpServer) => {
+    setTesting(server);
+    setTestResult(null);
+    setTestError(null);
+    try {
+      setTestResult(await testMutation.mutateAsync({ path: { name: server.name } }));
+    } catch (error) {
+      setTestError(formatApiError(error));
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    setDeleteError(null);
+    try {
+      await deleteMutation.mutateAsync({ path: { name: deleting.name } });
+      setDeleting(null);
+      refreshList();
+    } catch (error) {
+      setDeleteError(formatApiError(error));
+      refreshList();
+    }
+  };
+
+  return (
+    <div className="space-y-6 p-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">MCP Servers</h1>
+          <p className="text-muted-foreground">
+            Tool servers served through a gateway: where they run, how users log in, and which groups may use them
+          </p>
+        </div>
+        <Button onClick={() => openForm(null)} disabled={adminGateways.length === 0}>
+          <Plus className="h-4 w-4 mr-2" />
+          Add server
+        </Button>
+      </div>
+
+      {data && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span>Gateways:</span>
+          {data.gateways.map((g) => (
+            <Badge
+              key={g.name}
+              variant={g.supports_admin ? 'secondary' : 'outline'}
+              title={
+                g.supports_admin ? 'Servers can be added here' : 'Servers are managed in this gateway, not in the console'
+              }
+            >
+              {g.name}
+              {!g.supports_admin && ' (managed there)'}
+            </Badge>
+          ))}
+        </div>
+      )}
+
+      {listError && (
+        <Alert variant="destructive">
+          <AlertDescription>{formatApiError(listError)}</AlertDescription>
+        </Alert>
+      )}
+
+      <div className="border rounded-lg">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Server</TableHead>
+              <TableHead>Gateway</TableHead>
+              <TableHead>URL</TableHead>
+              <TableHead>Login</TableHead>
+              <TableHead>Groups</TableHead>
+              <TableHead className="w-32"></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {isLoading ? (
+              <TableRowsSkeleton columns={6} />
+            ) : servers.length === 0 ? (
+              <TableEmptyRow colSpan={6} title="No servers yet" />
+            ) : (
+              servers.map((server) => (
+                <TableRow key={`${server.gateway}/${server.name}`}>
+                  <TableCell>
+                    <div className="font-medium">{server.display_name || server.name}</div>
+                    <code className="text-xs text-muted-foreground">{server.name}</code>
+                    {server.description && <p className="text-xs text-muted-foreground mt-0.5">{server.description}</p>}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-wrap gap-1">
+                      <Badge variant="secondary">{server.gateway}</Badge>
+                      {server.source === 'config' && (
+                        <Badge variant="outline" title="From the gateway's configuration file: change it there">
+                          config file
+                        </Badge>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <span className="text-xs font-mono break-all">{server.url}</span>
+                    {server.transport && <span className="text-xs text-muted-foreground"> · {server.transport}</span>}
+                  </TableCell>
+                  <TableCell>
+                    <div className="space-y-0.5">
+                      <Badge variant="outline">{AUTH_LABEL[server.auth]}</Badge>
+                      {server.auth === 'shared_key' && (server.shared_header_names ?? []).length > 0 && (
+                        <div className="text-xs text-muted-foreground">
+                          {(server.shared_header_names ?? []).join(', ')}
+                        </div>
+                      )}
+                      {server.login && (
+                        <div className="text-xs text-muted-foreground">
+                          {server.login.auth_mode === 'mcp_oauth' ? 'Discovered OAuth' : 'Registered OAuth client'}
+                          {!server.login.revocation_url && server.login.auth_mode === 'preregistered' && ' · no revocation URL'}
+                        </div>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-wrap gap-1">
+                      {(server.grants ?? []).length === 0 && <span className="text-xs text-muted-foreground">None</span>}
+                      {(server.grants ?? []).map((g) => (
+                        <Badge
+                          key={g.group_id}
+                          variant="secondary"
+                          title={g.tools ? `Tools: ${g.tools.join(', ')}` : 'Every tool'}
+                        >
+                          {g.group_name ?? `#${g.group_id}`}
+                          {g.tools ? ` (${g.tools.length})` : ''}
+                        </Badge>
+                      ))}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        title="Test: list its tools"
+                        onClick={() => void runTest(server)}
+                      >
+                        <FlaskConical className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        title={server.editable ? 'Edit' : 'From the configuration file'}
+                        disabled={!server.editable}
+                        onClick={() => openForm(server)}
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-destructive hover:text-destructive"
+                        title={server.editable ? 'Remove' : 'From the configuration file'}
+                        disabled={!server.editable}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleting(server);
+                        }}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </div>
+
+      {/* Add / Edit */}
+      <Dialog open={formOpen} onOpenChange={(open) => !open && !isSaving && setFormOpen(false)}>
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{editing ? `Edit ${editing.display_name || editing.name}` : 'Add MCP server'}</DialogTitle>
+            <DialogDescription>
+              Registered at the gateway, with its login and the groups that may use it, in one step.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="mcp-gateway">Gateway</Label>
+                <Select value={form.gateway} onValueChange={(v) => set('gateway', v)} disabled={!!editing}>
+                  <SelectTrigger id="mcp-gateway">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(editing ? [{ name: editing.gateway }] : adminGateways).map((g) => (
+                      <SelectItem key={g.name} value={g.name}>
+                        {g.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="mcp-name">Name</Label>
+                <Input
+                  id="mcp-name"
+                  placeholder="e.g. crm-api"
+                  value={form.name}
+                  disabled={!!editing}
+                  onChange={(e) => set('name', e.target.value.toLowerCase())}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Lowercase letters, digits and <code>-</code>. Tools are named <code>{form.name || 'name'}/tool</code>;
+                  fixed once added.
+                </p>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="mcp-display-name">Display name</Label>
+              <Input
+                id="mcp-display-name"
+                placeholder="e.g. CRM"
+                value={form.displayName}
+                onChange={(e) => set('displayName', e.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="mcp-description">Description (optional)</Label>
+              <Input id="mcp-description" value={form.description} onChange={(e) => set('description', e.target.value)} />
+            </div>
+            <div className="grid grid-cols-[1fr_8rem] gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="mcp-url">URL</Label>
+                <Input
+                  id="mcp-url"
+                  placeholder="https://tools.example.com/mcp"
+                  value={form.url}
+                  onChange={(e) => set('url', e.target.value)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="mcp-transport">Transport</Label>
+                <Select value={form.transport} onValueChange={(v) => set('transport', v as Transport)}>
+                  <SelectTrigger id="mcp-transport">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="http">HTTP</SelectItem>
+                    <SelectItem value="sse">SSE</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="mcp-auth">Login</Label>
+              <Select value={form.auth} onValueChange={(v) => set('auth', v as Auth)}>
+                <SelectTrigger id="mcp-auth">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No login</SelectItem>
+                  <SelectItem value="shared_key">Shared key (the gateway sends it on every call)</SelectItem>
+                  <SelectItem value="user_login">Each user's own login (held by Nannos)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {form.auth === 'shared_key' && (
+              <div className="space-y-2">
+                <Label htmlFor="mcp-shared-headers">Headers (one per line: Name: value)</Label>
+                <Textarea
+                  id="mcp-shared-headers"
+                  className="font-mono text-xs"
+                  placeholder={editing?.auth === 'shared_key' ? 'Stored. Leave empty to keep.' : 'X-Api-Key: …'}
+                  value={form.sharedHeaders}
+                  onChange={(e) => set('sharedHeaders', e.target.value)}
+                />
+                {headersParsed === null && (
+                  <p className="text-xs text-destructive">Each line needs a header name, a colon and a value.</p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Sent to the gateway only; Nannos keeps no copy and never shows it again.
+                </p>
+              </div>
+            )}
+
+            {form.auth === 'user_login' && (
+              <div className="space-y-3 rounded-md border p-3">
+                <div className="space-y-2">
+                  <Label htmlFor="mcp-login-mode">OAuth</Label>
+                  <Select
+                    value={form.loginMode}
+                    onValueChange={(v) => set('loginMode', v as AuthModeEnum)}
+                    disabled={!!editing?.login}
+                  >
+                    <SelectTrigger id="mcp-login-mode">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="preregistered">A client registered at the provider</SelectItem>
+                      <SelectItem value="mcp_oauth">Discovered from the server (MCP OAuth)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {form.loginMode === 'mcp_oauth' ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="mcp-resource-url">Resource URL</Label>
+                    <Input
+                      id="mcp-resource-url"
+                      placeholder="The server's MCP URL as its OAuth metadata names it"
+                      value={form.resourceUrl}
+                      onChange={(e) => set('resourceUrl', e.target.value)}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-2">
+                        <Label htmlFor="mcp-client-id">Client ID</Label>
+                        <Input id="mcp-client-id" value={form.clientId} onChange={(e) => set('clientId', e.target.value)} />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="mcp-client-secret">Client secret</Label>
+                        <Input
+                          id="mcp-client-secret"
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={editing?.login?.has_client_secret ? 'Stored. Leave empty to keep.' : ''}
+                          value={form.clientSecret}
+                          onChange={(e) => set('clientSecret', e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="mcp-authorize-url">Authorize URL</Label>
+                      <Input
+                        id="mcp-authorize-url"
+                        value={form.authorizeUrl}
+                        onChange={(e) => set('authorizeUrl', e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="mcp-token-url">Token URL</Label>
+                      <Input id="mcp-token-url" value={form.tokenUrl} onChange={(e) => set('tokenUrl', e.target.value)} />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="mcp-revocation-url">Revocation URL (recommended)</Label>
+                      <Input
+                        id="mcp-revocation-url"
+                        value={form.revocationUrl}
+                        onChange={(e) => set('revocationUrl', e.target.value)}
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        Without it, Nannos can't revoke a user's access when they disconnect.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-2">
+                        <Label htmlFor="mcp-token-auth">Client authentication</Label>
+                        <Select
+                          value={form.tokenAuthMethod}
+                          onValueChange={(v) => set('tokenAuthMethod', v as FormState['tokenAuthMethod'])}
+                        >
+                          <SelectTrigger id="mcp-token-auth">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="default">Default</SelectItem>
+                            <SelectItem value="client_secret_post">Secret in the body</SelectItem>
+                            <SelectItem value="client_secret_basic">Secret as Basic auth</SelectItem>
+                            <SelectItem value="none">None (public client)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="mcp-scopes">Scopes</Label>
+                        <Input
+                          id="mcp-scopes"
+                          placeholder="openid offline_access"
+                          value={form.scopes}
+                          onChange={(e) => set('scopes', e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  The provider's redirect URI for this server is{' '}
+                  <code className="break-all">
+                    {window.location.origin}/api/v1/connections/{form.name || 'name'}/callback
+                  </code>
+                  .
+                </p>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <Label>Groups</Label>
+              {groups.length === 0 && <p className="text-xs text-muted-foreground">No groups yet.</p>}
+              <div className="space-y-2">
+                {groups.map((group) => {
+                  const grant = form.grants[group.id];
+                  return (
+                    <div key={group.id} className="flex items-center gap-3">
+                      <Checkbox
+                        id={`mcp-group-${group.id}`}
+                        checked={!!grant?.checked}
+                        onCheckedChange={(checked) => setGrant(group.id, { checked: checked === true })}
+                      />
+                      <Label htmlFor={`mcp-group-${group.id}`} className="w-40 shrink-0 font-normal">
+                        {group.name}
+                      </Label>
+                      {grant?.checked && (
+                        <Input
+                          className="h-8 text-xs"
+                          placeholder="Every tool (or list tools: search, read)"
+                          value={grant.tools}
+                          onChange={(e) => setGrant(group.id, { tools: e.target.value })}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {formError && (
+              <Alert variant="destructive">
+                <AlertDescription>{formError}</AlertDescription>
+              </Alert>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setFormOpen(false)} disabled={isSaving}>
+              Cancel
+            </Button>
+            <Button onClick={() => void save()} disabled={!canSave || isSaving}>
+              {isSaving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              {isSaving ? 'Saving…' : editing ? 'Save' : 'Add server'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Test: a persistent window with progress and results; closed only by the admin. */}
+      <Dialog open={!!testing} onOpenChange={(open) => !open && !testMutation.isPending && setTesting(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Test {testing?.display_name || testing?.name}</DialogTitle>
+            <DialogDescription>Lists the server's tools through the {testing?.gateway} gateway, as you.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2 min-h-24">
+            {testMutation.isPending && (
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Listing tools…
+              </div>
+            )}
+            {testError && (
+              <Alert variant="destructive">
+                <AlertDescription>{testError}</AlertDescription>
+              </Alert>
+            )}
+            {testResult && !testResult.ok && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm">
+                  <XCircle className="h-4 w-4 text-destructive" />
+                  {testResult.error}
+                </div>
+                {testResult.needs_login && testResult.connect_url && (
+                  <Button asChild variant="outline" size="sm">
+                    <a href={testResult.connect_url} target="_blank" rel="noreferrer">
+                      Connect your account
+                      <ExternalLink className="h-3 w-3 ml-2" />
+                    </a>
+                  </Button>
+                )}
+              </div>
+            )}
+            {testResult?.ok && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm">
+                  <CheckCircle2 className="h-4 w-4 text-green-600" />
+                  {testResult.tools?.length ?? 0} tool(s) in {testResult.elapsed_ms} ms
+                </div>
+                <ul className="max-h-64 overflow-y-auto space-y-1 text-sm">
+                  {(testResult.tools ?? []).map((tool) => (
+                    <li key={tool.name}>
+                      <code className="text-xs">{tool.name}</code>
+                      {tool.description && <span className="text-xs text-muted-foreground"> — {tool.description}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            {testing && !testMutation.isPending && (
+              <Button variant="outline" onClick={() => void runTest(testing)}>
+                Run again
+              </Button>
+            )}
+            <Button onClick={() => setTesting(null)} disabled={testMutation.isPending}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {deleting && (
+        <ConfirmDialog
+          open={!!deleting}
+          onOpenChange={(open) => !open && !deleteMutation.isPending && setDeleting(null)}
+          title="Remove MCP server"
+          description={
+            `Remove "${deleting.display_name || deleting.name}" from the ${deleting.gateway} gateway? ` +
+            'Its groups lose access at once' +
+            (deleting.login ? ", and every user's login to it is revoked and deleted" : '') +
+            '. Agents and scheduled jobs that use its tools stop being able to call them.' +
+            (deleteError ? `\n\n${deleteError}` : '')
+          }
+          confirmLabel="Remove"
+          variant="destructive"
+          onConfirm={() => void confirmDelete()}
+          isLoading={deleteMutation.isPending}
+        />
+      )}
+    </div>
+  );
+}

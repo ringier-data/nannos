@@ -35,6 +35,7 @@ import { ScimTokensPage } from './pages/admin/ScimTokensPage';
 import { BrokerClientsPage } from './pages/admin/BrokerClientsPage';
 import { OutboundScimPage } from './pages/admin/OutboundScimPage';
 import { ToolRiskScoresPage } from './pages/admin/ToolRiskScoresPage';
+import { McpServersPage } from './pages/admin/McpServersPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth();
@@ -219,6 +220,14 @@ function App() {
           element={
             <AdminRoute>
               <ToolRiskScoresPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="admin/mcp-servers"
+          element={
+            <AdminRoute>
+              <McpServersPage />
             </AdminRoute>
           }
         />
