@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable, Callable
 
 from ringier_a2a_sdk.auth import JWTValidationError, JWTValidator
 from ringier_a2a_sdk.auth.jwt_validator import InvalidAudienceError, JWKSFetcher
@@ -65,17 +64,6 @@ def clear_jwt_validator_cache() -> None:
 
 
 
-#: Recognises a token console-backend minted for a registered client (the token broker's
-#: hosts): ``azp`` is the console, ``aud`` the host. Installed at startup with the broker's
-#: client lookup; without it such tokens are judged by audience alone.
-_registered_minted_audience: Callable[[str], Awaitable[bool]] | None = None
-
-
-def set_minted_audience_check(check: Callable[[str], Awaitable[bool]] | None) -> None:
-    global _registered_minted_audience
-    _registered_minted_audience = check
-
-
 def bearer_audience_mode() -> str:
     """``report`` or ``enforce`` (anything else, after trimming and lower-casing, enforces)."""
     return "report" if config.oidc.bearer_audience_mode.strip().lower() == "report" else "enforce"
@@ -108,8 +96,8 @@ _last_report_reminder = float("-inf")
 
 
 def _log_once(kind: str, claims: dict, route: str | None, level: int) -> None:
-    """Log a broker-minted acceptance or a foreign-audience token at most once per window
-    per (kind, client, audiences, route template). Never the token, ``sub`` or e-mail."""
+    """Log a foreign-audience token at most once per window per (kind, client, audiences,
+    route template). Never the token, ``sub`` or e-mail."""
     global _last_report_reminder
     client = claims.get("azp") or claims.get("client_id")
     audiences = tuple(sorted(_audiences(claims)))
@@ -128,51 +116,9 @@ def _log_once(kind: str, claims: dict, route: str | None, level: int) -> None:
         )
 
 
-#: The routes a broker-minted token is for: what the embed SDK calls on behalf of a host
-#: (conversations, message history, uploads, feedback) and its socket. Route templates, as
-#: matched; a minted token is refused anywhere else.
-SOCKET_ROUTE = "socket.io"
-BROKER_MINTED_ROUTES = frozenset(
-    {
-        "/api/v1/conversations/",
-        "/api/v1/conversations/{conversation_id}",
-        "/api/v1/conversations/{conversation_id}/feedback",
-        "/api/v1/conversations/{conversation_id}/messages/{message_id}/feedback",
-        "/api/v1/messages/{conversation_id}",
-        "/api/v1/files/upload",
-        SOCKET_ROUTE,
-    }
-)
-
-
-async def console_audience_accepted(claims: dict, *, route: str | None = None) -> bool:
-    """Whether a validated token is meant for this backend:
-
-    - it names the console's client id in ``aud``; or
-    - console-backend minted it (``azp`` = the console) for a registered, enabled broker
-      client, and ``route`` is one of the embed routes such a token is for
-      (``BROKER_MINTED_ROUTES``). Those acceptances are logged (once per window).
-    """
-    audiences = _audiences(claims)
-    if config.oidc.client_id and config.oidc.client_id in audiences:
-        return True
-    if (
-        claims.get("azp") == config.oidc.client_id
-        and route in BROKER_MINTED_ROUTES
-        and _registered_minted_audience is not None
-    ):
-        # The host ids a console-minted token can name (never the console's own id).
-        from ..services.embed_binding_service import candidate_client_ids  # noqa: PLC0415 - avoids an import cycle
-
-        for audience in candidate_client_ids(claims):
-            try:
-                if await _registered_minted_audience(audience):
-                    _log_once("accepted as minted for a broker client", claims, route, logging.INFO)
-                    return True
-            except Exception:  # noqa: BLE001 - a failed lookup is "not shown to be ours", never a 500
-                logger.warning("Broker client lookup failed while judging a token's audience", exc_info=True)
-                return False
-    return False
+def console_audience_accepted(claims: dict) -> bool:
+    """Whether a validated token is meant for this backend: its ``aud`` names the console."""
+    return bool(config.oidc.client_id) and config.oidc.client_id in _audiences(claims)
 
 
 def report_foreign_audience(claims: dict, route: str | None) -> None:
@@ -195,7 +141,7 @@ async def validate_console_bearer(token: str, *, route: str | None = None) -> di
     payload = await get_jwt_validator(issuer=config.oidc.issuer).validate(token)
     if not is_access_token(payload):
         raise InvalidTokenTypeError(f"Not an access token (typ {payload.get('typ')!r})")
-    if await console_audience_accepted(payload, route=route):
+    if console_audience_accepted(payload):
         return payload
     if bearer_audience_mode() == "report":
         report_foreign_audience(payload, route)

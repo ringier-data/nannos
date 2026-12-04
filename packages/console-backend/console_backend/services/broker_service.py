@@ -83,6 +83,16 @@ def _is_invalid_grant(exc: httpx.HTTPStatusError) -> bool:
         return False
 
 
+def _minted_audiences(client: BrokerClient, audience: str) -> str | list[str]:
+    """The audiences to mint for. A token for the client's own id (the host-binding audience,
+    ADR-0011 point 5) also names the console, so the host's embed calls pass the console's
+    plain audience rule; the binding still finds the host id in ``aud``. Any other audience
+    is minted alone."""
+    if audience == client.client_id and audience != config.oidc.client_id:
+        return [audience, config.oidc.client_id]
+    return audience
+
+
 class BrokerService:
     def __init__(
         self,
@@ -289,7 +299,7 @@ class BrokerService:
         if user is None or not await self._may_act_for(db, client, user.id, binding_secret):
             raise BrokerRefusal(409, "The user has not signed in through this client")
         try:
-            data = await self._tokens.get_exchanged_token_response(db, user.id, audience)
+            data = await self._tokens.get_exchanged_token_response(db, user.id, _minted_audiences(client, audience))
         except OfflineTokenExpiredError as exc:
             # The vaulted token is dead (30 days idle, revoked, or its offline session
             # ended). Marked, so the scheduler and the console see it as absent too; the

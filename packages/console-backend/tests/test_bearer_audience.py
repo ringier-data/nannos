@@ -73,80 +73,10 @@ async def test_report_mode_logs_the_route_template_once_without_token_sub_or_ema
     assert any("REPORT mode" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "claims",
-    [
-        # Minted by the console, but for a client that is not a registered broker client.
-        {"sub": "u", "azp": "__console__", "aud": ["gatana"]},
-        # A registered client's audience on a token another client obtained.
-        {"sub": "u", "azp": "orchestrator", "aud": ["cockpit-embed"]},
-    ],
-)
-async def test_only_console_minted_tokens_for_registered_clients_pass_that_way(monkeypatch, claims):
-    registered = AsyncMock(side_effect=lambda client_id: client_id == "cockpit-embed")
-    monkeypatch.setattr(jwt_validators, "_registered_minted_audience", registered)
-    claims = {**claims, "azp": config.oidc.client_id if claims["azp"] == "__console__" else claims["azp"]}
-    with (
-        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(claims)),
-        pytest.raises(JWTValidationError),
-    ):
-        await validate_console_bearer("t")
-
-
 @pytest.mark.parametrize(("raw", "mode"), [(" Report ", "report"), ("REPORT", "report"), ("enforce", "enforce"), ("typo", "enforce")])
 def test_the_mode_tolerates_case_and_spaces_and_defaults_to_enforce(monkeypatch, raw, mode):
     monkeypatch.setattr(config.oidc, "bearer_audience_mode", raw)
     assert bearer_audience_mode() == mode
-
-
-@pytest.mark.asyncio
-async def test_a_failed_broker_lookup_refuses_instead_of_erroring(monkeypatch):
-    monkeypatch.setattr(jwt_validators, "_registered_minted_audience", AsyncMock(side_effect=RuntimeError("db down")))
-    minted = {"sub": "u", "azp": config.oidc.client_id, "aud": ["cockpit-embed"]}
-    with (
-        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(minted)),
-        pytest.raises(JWTValidationError),
-    ):
-        await validate_console_bearer("t", route="/api/v1/files/upload")
-
-
-
-
-
-
-EMBED_ROUTES = sorted(r for r in jwt_validators.BROKER_MINTED_ROUTES if r != jwt_validators.SOCKET_ROUTE)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("route", EMBED_ROUTES)
-async def test_a_token_minted_for_a_registered_client_is_accepted_on_the_embed_routes(monkeypatch, route):
-    """The broker mints with the console as azp and the host client as aud (embedding)."""
-    registered = AsyncMock(side_effect=lambda client_id: client_id == "cockpit-embed")
-    monkeypatch.setattr(jwt_validators, "_registered_minted_audience", registered)
-    minted = {"sub": "u", "azp": config.oidc.client_id, "aud": ["cockpit-embed"]}
-    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(minted)):
-        assert (await validate_console_bearer("t", route=route))["sub"] == "u"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["/api/v1/sub-agents", "/api/v1/scheduler/jobs", "/api/v1/conversations/_debug/session", None])
-async def test_a_minted_token_is_refused_outside_the_embed_routes(monkeypatch, route):
-    monkeypatch.setattr(jwt_validators, "_registered_minted_audience", AsyncMock(return_value=True))
-    minted = {"sub": "u", "azp": config.oidc.client_id, "aud": ["cockpit-embed"]}
-    with (
-        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(minted)),
-        pytest.raises(JWTValidationError),
-    ):
-        await validate_console_bearer("t", route=route)
-
-
-def test_every_embed_route_is_a_real_route():
-    import app as app_module
-    from fastapi.routing import APIRoute
-
-    paths = {r.path for r in app_module.app.routes if isinstance(r, APIRoute)}
-    assert set(EMBED_ROUTES) <= paths
 
 
 @pytest.mark.asyncio
@@ -159,3 +89,45 @@ async def test_a_token_for_the_gateway_is_refused_everywhere(azp):
         pytest.raises(JWTValidationError),
     ):
         await validate_console_bearer("t", route="/api/v1/sub-agents")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/v1/files/upload", "/api/v1/sub-agents", None])
+async def test_a_dual_audience_host_token_passes_the_plain_rule_on_any_route(route):
+    """The broker mints a host's own audience together with the console's (broker_service)."""
+    minted = {"sub": "u", "azp": config.oidc.client_id, "aud": ["cockpit-embed", config.oidc.client_id]}
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(minted)):
+        assert (await validate_console_bearer("t", route=route))["sub"] == "u"
+
+
+@pytest.mark.asyncio
+async def test_a_single_audience_host_token_is_refused_in_enforce(monkeypatch):
+    """A token minted before the dual-audience mint names only the host: no special path."""
+    monkeypatch.setattr(config.oidc, "bearer_audience_mode", "enforce")
+    cached = {"sub": "u", "azp": config.oidc.client_id, "aud": ["cockpit-embed"]}
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(cached)),
+        pytest.raises(JWTValidationError, match="not accepted here"),
+    ):
+        await validate_console_bearer("t", route="/api/v1/files/upload")
+
+
+@pytest.mark.asyncio
+async def test_a_single_audience_host_token_is_logged_and_accepted_in_report(monkeypatch, caplog):
+    monkeypatch.setattr(config.oidc, "bearer_audience_mode", "report")
+    monkeypatch.setattr(jwt_validators, "_last_logged", {})
+    cached = {"sub": "u", "azp": config.oidc.client_id, "aud": ["cockpit-embed"]}
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(cached)):
+        assert (await validate_console_bearer("t", route="/api/v1/files/upload"))["sub"] == "u"
+    lines = [r.getMessage() for r in caplog.records if "another audience" in r.getMessage()]
+    assert len(lines) == 1 and "aud=['cockpit-embed']" in lines[0] and "/api/v1/files/upload" in lines[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("azp", ["slack-client", "google-chat-client", "agent-runner"])
+async def test_a_chat_clients_token_for_the_console_is_accepted(monkeypatch, azp):
+    """The chat clients exchange for the console's own audience (agent-console)."""
+    monkeypatch.setattr(config.oidc, "bearer_audience_mode", "enforce")
+    exchanged = {"sub": "u", "azp": azp, "aud": config.oidc.client_id}
+    with patch("console_backend.utils.jwt_validators.get_jwt_validator", _validator(exchanged)):
+        assert (await validate_console_bearer("t", route="/api/v1/conversations"))["sub"] == "u"

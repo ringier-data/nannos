@@ -15,7 +15,7 @@ from ringier_a2a_sdk.oauth.client import OidcOAuth2Client
 
 from .catalog.token_service import CatalogTokenService
 from .config import config
-from .utils.jwt_validators import bearer_audience_mode, set_minted_audience_check
+from .utils.jwt_validators import bearer_audience_mode
 from .db.connection import get_async_session_factory, get_sync_session_factory
 from .repositories.broker_client_repository import BrokerClientRepository
 from .repositories.broker_login_request_repository import BrokerLoginRequestRepository
@@ -384,18 +384,9 @@ async def initialize_services(app: "FastAPI") -> None:
         scheduler_token_service=app.state.scheduler_token_service,
     )
 
-    # A token the broker minted for a registered client carries that client in `aud`, not the
-    # console's own client id; Bearer validation accepts it through this lookup (cached).
-    async def _is_registered_broker_client(client_id: str) -> bool:
-        async with get_async_session_factory()() as db:
-            client = await app.state.broker_service.resolve_client(db, client_id)
-        return client is not None and client.enabled
-
-    set_minted_audience_check(_is_registered_broker_client)
     _audience_log = logger.warning if bearer_audience_mode() == "report" else logger.info
     _audience_log(
-        "Bearer audience: mode=%s%s; own audience %r; broker-minted tokens for registered clients "
-        "on the embed routes only",
+        "Bearer audience: mode=%s%s; accepted audience %r",
         bearer_audience_mode().upper(),
         " (tokens for other audiences are ACCEPTED and only logged)" if bearer_audience_mode() == "report" else "",
         config.oidc.client_id,

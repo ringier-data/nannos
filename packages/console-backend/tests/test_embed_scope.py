@@ -130,14 +130,15 @@ async def test_token_path_binds_azp_and_activates_user():
 @pytest.mark.asyncio
 async def test_token_path_binds_a_broker_minted_token_by_its_audience():
     """A token the broker minted for a host carries console-backend's own client as azp
-    and the host's client id in aud. The host id is what the binding is keyed by."""
+    and, in aud, the host's client id together with the console's own (so it passes the
+    plain audience rule). The host id is what the binding is keyed by."""
     import app as app_module
     from console_backend.config import config
 
     bind = AsyncMock(return_value=21)
     validator, factory, db, user, sio = _token_path_mocks(
         azp=config.oidc.client_id,
-        aud=["cockpit-embed", "account"],
+        aud=["cockpit-embed", config.oidc.client_id, "account"],
         bind_result=bind,
         bound_client_ids={"cockpit-embed": 21},
     )
@@ -148,8 +149,6 @@ async def test_token_path_binds_a_broker_minted_token_by_its_audience():
         ),
         patch("app.get_async_session_factory", return_value=factory),
         patch("app.sio", sio),
-        # The broker client the token was minted for is registered (the socket is an embed route).
-        patch("console_backend.utils.jwt_validators._registered_minted_audience", AsyncMock(return_value=True)),
     ):
         result = await app_module._resolve_socket_user_via_token("a.jwt")
 
@@ -324,6 +323,30 @@ async def test_token_path_a_binding_no_longer_admits_a_token_for_another_audienc
         assert await app_module._resolve_socket_user_via_token("a.jwt") is None
     sio.app_instance.state.user_service.upsert_user.assert_not_awaited()
     bind.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_token_path_refuses_a_single_audience_host_token_in_enforce():
+    """A host token minted before the dual-audience mint names only the host: refused on the
+    socket like on REST, even though the host is bound."""
+    import app as app_module
+    from console_backend.config import config
+
+    validator, factory, _, _, sio = _token_path_mocks(
+        azp=config.oidc.client_id,
+        aud=["cockpit-embed"],
+        bind_result=AsyncMock(return_value=21),
+        bound_client_ids={"cockpit-embed": 21},
+        existing_user=False,
+    )
+    with (
+        patch("console_backend.utils.jwt_validators.get_jwt_validator", return_value=validator),
+        patch("app.get_async_session_factory", return_value=factory),
+        patch("app.sio", sio),
+        patch.object(config.oidc, "bearer_audience_mode", "enforce"),
+    ):
+        assert await app_module._resolve_socket_user_via_token("a.jwt") is None
+    sio.app_instance.state.user_service.upsert_user.assert_not_awaited()
 
 
 def _conv(conversation_id: str, metadata: dict) -> SimpleNamespace:

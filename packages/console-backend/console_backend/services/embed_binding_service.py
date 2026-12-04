@@ -101,14 +101,16 @@ def candidate_client_ids(claims: dict[str, Any] | None) -> list[str]:
     Only console-backend can mint a token with its own ``azp`` and a chosen audience, so
     this is as strong as the ``azp`` match it extends.
 
-    What tells a minted token from an ordinary token of console-backend's client is the
-    client's own audience. Every token Keycloak issues to ``agent-console`` by login or
-    refresh carries ``agent-console`` in ``aud`` (the client's audience mapper). The
-    exchange downscopes ``aud`` to the audience the broker asked for and adds nothing
-    (Keycloak, "Standard token exchange": the ``audience`` parameter only filters), so a
-    minted token never carries it. A token of console-backend's client that names
-    console-backend in ``aud`` is therefore a user's own session token and binds to
-    nothing, whatever else its ``aud`` says.
+    What tells a minted host token from an ordinary token of console-backend's client is
+    the shape of ``aud``. The exchange downscopes ``aud`` to exactly the audiences the broker
+    asked for (Keycloak, "Standard token exchange": the ``audience`` parameter only filters).
+    For a host the broker asks for the host's id and the console's own, so the token passes
+    the console's audience rule: ``aud`` names the console and exactly one other client. A
+    user's own session token names the console and every audience its mappers add (the
+    gateway, the orchestrator, the runner, ...), so it binds to nothing. A token minted
+    before the console's audience was added carries the host id alone and binds as before.
+    This relies on the console client's session tokens carrying more than one other
+    audience, as its realm configuration provides.
     """
     if not claims:
         return []
@@ -121,7 +123,10 @@ def candidate_client_ids(claims: dict[str, Any] | None) -> list[str]:
     aud = claims.get("aud")
     entries = [aud] if isinstance(aud, str) else list(aud or [])
     if broker_client_id in entries:
-        return []
+        others = {
+            e for e in entries if isinstance(e, str) and e and e != broker_client_id and e not in _NON_HOST_AUDIENCES
+        }
+        return list(others) if len(others) == 1 else []
     candidates: list[str] = []
     for entry in entries:
         if isinstance(entry, str) and entry and entry not in _NON_HOST_AUDIENCES and entry not in candidates:

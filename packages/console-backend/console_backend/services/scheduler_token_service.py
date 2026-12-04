@@ -258,7 +258,7 @@ class SchedulerTokenService:
         """
         return (await self.get_exchanged_token_response(db, user_id, audience))["access_token"]
 
-    async def get_exchanged_token_response(self, db: AsyncSession, user_id: str, audience: str) -> dict:
+    async def get_exchanged_token_response(self, db: AsyncSession, user_id: str, audience: str | list[str]) -> dict:
         """Like ``get_exchanged_token``, but the whole Keycloak token response.
 
         The token broker needs ``expires_in`` so its clients can cache what they are given.
@@ -284,8 +284,11 @@ class SchedulerTokenService:
         """
         return (await self.exchange_token_response(access_token, audience))["access_token"]
 
-    async def exchange_token_response(self, access_token: str, audience: str) -> dict:
-        """RFC 8693 token exchange, returning the whole Keycloak token response."""
+    async def exchange_token_response(self, access_token: str, audience: str | list[str]) -> dict:
+        """RFC 8693 token exchange, returning the whole Keycloak token response.
+
+        Several audiences go as repeated ``audience`` parameters (standard token exchange
+        accepts more than one); the token then carries exactly those."""
         async with httpx.AsyncClient() as client:
             resp = await client.post(
                 self._token_endpoint,

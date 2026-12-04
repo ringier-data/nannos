@@ -137,15 +137,19 @@ one standing consent.
    forced to sign in again; a drained user becomes scheduler-ready at their next sign-in.
    The cockpit BFF has no old mode: its users sign in once more, through the broker.
 
-5. **An embedded host is bound by `azp` or, for a broker-minted token, `aud`.** The broker
-   mints the cockpit's tokens with audience `cockpit-embed` and its own `azp`
-   (`agent-console`), so ADR-0006's binding also matches on `aud` when `azp` is
-   console-backend's own client. What tells a minted token from a console session token is
-   console-backend's own audience: every login or refresh token of `agent-console` carries
-   `agent-console` in `aud` (its audience mapper), and Keycloak's exchange downscopes `aud`
-   to the requested audience and adds nothing. A token of `agent-console` that names
-   `agent-console` in `aud` therefore binds to nothing, whatever else it carries. Old host
-   tokens (`azp=nannos-embedded`) still match; the binding table is unchanged.
+5. **An embedded host is bound by `azp` or, for a broker-minted token, `aud`.** A token for
+   a client's own id is minted with two audiences in one exchange, the host's id and the
+   console's (`aud=[cockpit-embed, agent-console]`, `azp=agent-console`), so it passes the
+   console's plain Bearer rule (`aud` names the console) on every route, with no special
+   acceptance. ADR-0006's binding also matches on `aud` when `azp` is console-backend's own
+   client. Keycloak's exchange downscopes `aud` to exactly the requested audiences and adds
+   nothing, so what tells a minted host token from a console session token is the shape of
+   `aud`: the console plus exactly one other client (Keycloak's `account` aside). A login
+   or refresh token of `agent-console` carries every audience its mappers add (gateway,
+   orchestrator, runner, ...), so it binds to nothing. A token minted with the host's id
+   alone (before the two-audience mint) still binds, but the Bearer rule refuses it in
+   enforce mode. Old host tokens (`azp=nannos-embedded`) still match; the binding table is
+   unchanged.
 
 6. **A subscription that could not run is not created on.** What a user starts themselves —
    create, subscribe, copy, resume, switch on — is refused with a 400 carrying the console
@@ -178,8 +182,12 @@ one standing consent.
   (point 5), so it acts as a full console session of that user. Accepted: the cockpit
   BFF is a trusted server, and it reaches only the users who signed in through it.
 - A client that needs an audience other than the shared ones and its own id needs a
-  change to the broker. A client's own id is mintable only while Keycloak maps it into
-  `agent-console` tokens, because the exchange can only narrow `aud`.
+  change to the broker. A client's own id is mintable only while Keycloak maps it, and
+  `agent-console` itself, into `agent-console` tokens: the exchange can only narrow `aud`,
+  and Keycloak rejects the whole request if one requested audience is unavailable.
+- The binding's shape test relies on `agent-console` session tokens carrying more than one
+  other audience. A realm whose `agent-console` mappers add only the console and one other
+  client would bind its session tokens to that client.
 - Deleting a broker client removes its user links, so all its users must sign in again,
   also if it is registered again. Switching it off keeps them.
 - Keycloak: the broker callback is a redirect URI of `agent-console`; `email-client` gains

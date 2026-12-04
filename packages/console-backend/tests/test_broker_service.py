@@ -247,6 +247,10 @@ class TestMint:
         for audience in ("orchestrator", "agent-console", "cockpit-embed"):
             minted = await broker.mint(pg_session, cockpit, "test-user-sub", audience, secret)
             assert minted.access_token == "minted"
+        # Its own id is minted together with the console's audience (one exchange, two
+        # audiences); every other audience alone.
+        requested = [c.args[2] for c in tokens.get_exchanged_token_response.await_args_list]
+        assert requested == ["orchestrator", "agent-console", ["cockpit-embed", config.oidc.client_id]]
         with pytest.raises(BrokerRefusal) as exc:
             await broker.mint(pg_session, cockpit, "test-user-sub", "gatana", secret)
         assert exc.value.status_code == 403

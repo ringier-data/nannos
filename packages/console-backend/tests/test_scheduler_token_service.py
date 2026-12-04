@@ -43,6 +43,19 @@ async def test_exchange_returns_the_whole_response_and_the_string_api_is_unchang
 
 
 @pytest.mark.asyncio
+async def test_several_audiences_go_as_repeated_audience_parameters(service):
+    """Standard token exchange takes ``audience`` more than once; the token carries each."""
+    body = {"access_token": "two-aud-token", "expires_in": 300, "token_type": "Bearer"}
+    with respx.mock(assert_all_called=True) as router:
+        route = router.post(TOKEN_URL).mock(return_value=httpx.Response(200, json=body))
+        assert await service.exchange_token_response("subject", audience=["cockpit-embed", "agent-console"]) == body
+
+    form = parse_qs(route.calls[0].request.content.decode())
+    assert form["audience"] == ["cockpit-embed", "agent-console"]
+    assert form["subject_token"] == ["subject"]
+
+
+@pytest.mark.asyncio
 async def test_exchange_errors_still_raise(service):
     with respx.mock() as router:
         router.post(TOKEN_URL).mock(return_value=httpx.Response(403, json={"error": "access_denied"}))
