@@ -610,7 +610,7 @@ export function UserDetailPage() {
         </CardContent>
       </Card>
 
-      <UserEffectiveAccessCard userId={user.id} />
+      <UserEffectiveAccessCard userId={user.id} firstName={user.first_name} groups={user.groups ?? []} />
 
       {confirmDialog && (
         <ConfirmDialog

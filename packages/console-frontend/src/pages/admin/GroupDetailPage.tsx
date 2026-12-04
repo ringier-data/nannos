@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
-import { ArrowLeft, Plus, X, Save, UserPlus, ExternalLink, Server, Trash2, Globe, Search } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Plus, X, Save, UserPlus, ExternalLink, Server, Trash2, Globe, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn, getErrorMessage } from '@/lib/utils';
@@ -38,6 +38,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { GroupToolGrantsCard } from '@/components/admin/GroupToolGrantsCard';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -984,94 +985,6 @@ function GroupDetail() {
         }}
       />
 
-      {/* MCP Gateway Server Access */}
-      {isAdminView && gatewayStatus?.managed && (
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <Server className="h-5 w-5" />
-                MCP Gateway Servers
-              </CardTitle>
-              <CardDescription>Manage which MCP gateway servers this group can access.</CardDescription>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge variant="secondary">Managed</Badge>
-              <Button size="sm" onClick={() => setGrantServerDialogOpen(true)}>
-                <Plus className="h-4 w-4 mr-2" />
-                Grant Access
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="border rounded-lg">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Server</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead className="w-20"></TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {gatewayServersLoading ? (
-                    <TableRow>
-                      <TableCell colSpan={3} className="text-center py-8">
-                        Loading...
-                      </TableCell>
-                    </TableRow>
-                  ) : gatewayPermissions.length === 0 && orgServers.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={3} className="text-center py-8 text-muted-foreground">
-                        No server access configured.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    <>
-                      {orgServers.map((server) => (
-                        <TableRow key={server.name} className="bg-muted/30">
-                          <TableCell className="font-medium">
-                            <span className="flex items-center gap-2">
-                              <Globe className="h-3.5 w-3.5 text-muted-foreground" />
-                              {server.name}
-                            </span>
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant="secondary">organization</Badge>
-                          </TableCell>
-                          <TableCell />
-                        </TableRow>
-                      ))}
-                      {gatewayPermissions
-                        .filter((perm) => !orgServerSlugs.has(perm.server_slug))
-                        .map((perm) => (
-                          <TableRow key={perm.server_slug}>
-                            <TableCell className="font-medium">{perm.server_slug}</TableCell>
-                            <TableCell>
-                              <Badge variant="outline">{perm.role}</Badge>
-                            </TableCell>
-                            <TableCell>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                aria-label="Revoke access"
-                                onClick={() => revokeServerAccessMutation.mutate(perm.server_slug)}
-                                disabled={revokeServerAccessMutation.isPending}
-                              >
-                                <Trash2 className="h-4 w-4 text-destructive" />
-                              </Button>
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                    </>
-                  )}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
@@ -1210,7 +1123,101 @@ function GroupDetail() {
       </Card>
 
       {/* Tool servers managed in the console (ADR-0018 point 5) */}
-      <GroupToolGrantsCard groupId={groupId} />
+      <GroupToolGrantsCard groupId={groupId} groupName={group.name} />
+
+      {/* Servers managed in Gatana: its own access, second and folded away (the tool servers
+          the console manages are the card above). */}
+      {isAdminView && gatewayStatus?.managed && (
+        <Collapsible asChild>
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <CollapsibleTrigger className="text-left group">
+              <CardTitle className="flex items-center gap-2">
+                <ChevronDown className="h-4 w-4 transition-transform group-data-[state=open]:rotate-180" />
+                <Server className="h-5 w-5" />
+                Gatana servers (managed in Gatana)
+              </CardTitle>
+              <CardDescription>Which servers in Gatana this group can use.</CardDescription>
+            </CollapsibleTrigger>
+            <div className="flex items-center gap-2">
+              <Badge variant="secondary">Managed</Badge>
+              <Button size="sm" onClick={() => setGrantServerDialogOpen(true)}>
+                <Plus className="h-4 w-4 mr-2" />
+                Grant Access
+              </Button>
+            </div>
+          </CardHeader>
+          <CollapsibleContent>
+          <CardContent>
+            <div className="border rounded-lg">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Server</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead className="w-20"></TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {gatewayServersLoading ? (
+                    <TableRow>
+                      <TableCell colSpan={3} className="text-center py-8">
+                        Loading...
+                      </TableCell>
+                    </TableRow>
+                  ) : gatewayPermissions.length === 0 && orgServers.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={3} className="text-center py-8 text-muted-foreground">
+                        No server access configured.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    <>
+                      {orgServers.map((server) => (
+                        <TableRow key={server.name} className="bg-muted/30">
+                          <TableCell className="font-medium">
+                            <span className="flex items-center gap-2">
+                              <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+                              {server.name}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="secondary">organization</Badge>
+                          </TableCell>
+                          <TableCell />
+                        </TableRow>
+                      ))}
+                      {gatewayPermissions
+                        .filter((perm) => !orgServerSlugs.has(perm.server_slug))
+                        .map((perm) => (
+                          <TableRow key={perm.server_slug}>
+                            <TableCell className="font-medium">{perm.server_slug}</TableCell>
+                            <TableCell>
+                              <Badge variant="outline">{perm.role}</Badge>
+                            </TableCell>
+                            <TableCell>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label="Revoke access"
+                                onClick={() => revokeServerAccessMutation.mutate(perm.server_slug)}
+                                disabled={revokeServerAccessMutation.isPending}
+                              >
+                                <Trash2 className="h-4 w-4 text-destructive" />
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                    </>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+          </CollapsibleContent>
+        </Card>
+        </Collapsible>
+      )}
 
       {/* Add Members Dialog */}
       <Dialog

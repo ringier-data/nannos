@@ -568,6 +568,15 @@ class TestAccessToken:
         assert "at-1" not in str(audit["changes"])
 
     @pytest.mark.asyncio
+    async def test_a_server_counts_its_connected_and_expired_users(self, service, pg_session, connected):
+        [server] = await service.list_servers(pg_session)
+        assert (server.connection_count, server.connected_count, server.expired_count) == (1, 1, 0)
+        await pg_session.execute(text("UPDATE user_connections SET state = 'expired', expired_at = NOW()"))
+        await pg_session.commit()
+        [server] = await service.list_servers(pg_session)
+        assert (server.connected_count, server.expired_count) == (0, 1)
+
+    @pytest.mark.asyncio
     async def test_a_token_is_audited_once_per_version_and_caller(self, service, pg_session, connected):
         """Repeated reads of the same token by the same caller are no new fact; another
         caller, or a new version after a refresh, is."""

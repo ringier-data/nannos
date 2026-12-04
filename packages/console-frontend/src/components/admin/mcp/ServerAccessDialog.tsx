@@ -1,8 +1,6 @@
-import { useEffect, useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useState } from 'react';
 import { CheckCircle2, Loader2, XCircle } from 'lucide-react';
-import type { GatewayMcpServer, GatewayMcpServerTestResult } from '@/api/generated';
-import { testMcpServerApiV1AdminMcpServersNameTestPostMutation } from '@/api/generated/@tanstack/react-query.gen';
+import type { GatewayMcpServer } from '@/api/generated';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
@@ -13,8 +11,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { ServerGroupsSection, type GrantDrafts } from './ServerGroupsSection';
-import { applyGrantChanges, draftsOf, draftsProblem, type GrantChangeResult } from './grants';
+import { ServerAccessEditor } from './ServerAccessEditor';
+import { applyGrantChanges, draftsOf, type GrantChangeResult, type GrantDrafts } from './grants';
 import { serverLabel } from './access';
 
 /**
@@ -27,24 +25,15 @@ export function ServerAccessDialog({
   onClose,
   onSaved,
 }: {
-  server: GatewayMcpServer | null;
+  /** Mount with `key={server.name}`: the drafts start from its grants. */
+  server: GatewayMcpServer;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [drafts, setDrafts] = useState<GrantDrafts>({});
+  const [drafts, setDrafts] = useState<GrantDrafts>(() => draftsOf(server));
   const [results, setResults] = useState<GrantChangeResult[] | null>(null);
   const [saving, setSaving] = useState(false);
-  const [toolList, setToolList] = useState<GatewayMcpServerTestResult | null>(null);
-  const listTools = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
 
-  useEffect(() => {
-    setDrafts(draftsOf(server));
-    setResults(null);
-    setToolList(null);
-  }, [server]);
-
-  if (!server) return null;
-  const problem = draftsProblem(drafts);
   const failed = (results ?? []).filter((r) => r.error);
 
   const save = async () => {
@@ -59,12 +48,10 @@ export function ServerAccessDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
-      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Who can use {serverLabel(server)}?</DialogTitle>
-          <DialogDescription>
-            A user gets the tools of every group they're in. Changes apply within seconds.
-          </DialogDescription>
+          <DialogDescription>Changes apply within seconds of saving.</DialogDescription>
         </DialogHeader>
         {results ? (
           <div className="space-y-2" data-testid="access-results">
@@ -93,20 +80,13 @@ export function ServerAccessDialog({
             )}
           </div>
         ) : (
-          <ServerGroupsSection
+          <ServerAccessEditor
             value={drafts}
             onChange={setDrafts}
-            serverName={serverLabel(server)}
-            tools={toolList?.ok ? (toolList.tools ?? []) : null}
-            toolsLoading={listTools.isPending}
-            onWantTools={() => {
-              if (!listTools.isPending && !toolList) {
-                void listTools.mutateAsync({ path: { name: server.name } }).then(setToolList, () => setToolList(null));
-              }
-            }}
+            serverName={server.name}
+            serverLabel={serverLabel(server)}
           />
         )}
-        {problem && !results && <p className="text-xs text-destructive">{problem}</p>}
         <DialogFooter>
           {results ? (
             <Button onClick={onClose}>Close</Button>
@@ -115,7 +95,7 @@ export function ServerAccessDialog({
               <Button variant="outline" onClick={onClose} disabled={saving}>
                 Cancel
               </Button>
-              <Button onClick={() => void save()} disabled={saving || !!problem}>
+              <Button onClick={() => void save()} disabled={saving}>
                 {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                 Save access
               </Button>

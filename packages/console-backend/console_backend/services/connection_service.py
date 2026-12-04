@@ -292,6 +292,8 @@ class ConnectionService:
             enabled=row["enabled"],
             registered_at=row.get("registered_at"),
             connection_count=int(row.get("connection_count") or 0),
+            connected_count=int(row.get("connected_count") or 0),
+            expired_count=int(row.get("expired_count") or 0),
             created_by=row["created_by"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],

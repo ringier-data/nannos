@@ -36,3 +36,9 @@ export function accessDetail(server: GatewayMcpServer): string {
 export function serverLabel(server: Pick<GatewayMcpServer, 'name' | 'display_name'>): string {
   return server.display_name || server.name;
 }
+
+/** "All tools (including ones added later)" / "5 of 46 tools" / "5 tools". */
+export function toolsLabel(tools: string[] | null, total?: number | null): string {
+  if (tools === null) return 'All tools (including ones added later)';
+  return total ? `${tools.length} of ${total} tools` : `${tools.length} tool${tools.length === 1 ? '' : 's'}`;
+}

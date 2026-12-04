@@ -281,6 +281,8 @@ def _login_view(server: ConnectionServer) -> GatewayMcpServerLoginView:
         revocation_url=server.revocation_url,
         token_endpoint_auth_method=server.token_endpoint_auth_method,
         scopes=list(server.scopes),
+        connected_users=server.connected_count,
+        expired_users=server.expired_count,
     )
 
 
@@ -359,7 +361,9 @@ class McpServerAdminService:
     async def _grants(self, db: AsyncSession) -> dict[str, list[GatewayMcpServerGrantView]]:
         rows = await db.execute(
             text(
-                "SELECT g.server, g.group_id, g.tools, ug.name AS group_name FROM group_tool_grants g "
+                "SELECT g.server, g.group_id, g.tools, ug.name AS group_name, "
+                "(SELECT COUNT(*) FROM user_group_members m WHERE m.user_group_id = g.group_id) AS member_count "
+                "FROM group_tool_grants g "
                 "LEFT JOIN user_groups ug ON ug.id = g.group_id ORDER BY g.server, ug.name"
             )
         )
@@ -370,6 +374,7 @@ class McpServerAdminService:
                     group_id=row["group_id"],
                     group_name=row["group_name"],
                     tools=list(row["tools"]) if row["tools"] is not None else None,
+                    member_count=row["member_count"] or 0,
                 )
             )
         return grants

@@ -186,6 +186,9 @@ class ConnectionServer(BaseModel):
     registered_at: datetime | None = None
     #: How many users hold a connection (any state) to this server.
     connection_count: int = 0
+    #: Of those, how many are usable, and how many expired (the user must connect again).
+    connected_count: int = 0
+    expired_count: int = 0
     created_by: str
     created_at: datetime
     updated_at: datetime

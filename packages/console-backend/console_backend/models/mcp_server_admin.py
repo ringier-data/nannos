@@ -113,6 +113,8 @@ class GatewayMcpServerGrantView(BaseModel):
     group_id: int
     group_name: str | None = None
     tools: list[str] | None = None
+    #: How many people the grant reaches.
+    member_count: int = 0
 
 
 class GatewayMcpServerLoginView(BaseModel):
@@ -129,6 +131,9 @@ class GatewayMcpServerLoginView(BaseModel):
     revocation_url: str | None = None
     token_endpoint_auth_method: TokenEndpointAuthMethod | None = None
     scopes: list[str] = Field(default_factory=list)
+    #: Users signed in now, and users whose sign-in expired (they must connect again).
+    connected_users: int = 0
+    expired_users: int = 0
 
 
 #: How long a content-logging debug session may run, in hours (ADR-0018 Amendment 3).

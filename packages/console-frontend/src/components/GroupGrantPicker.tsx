@@ -89,9 +89,23 @@ interface GroupGrantPickerProps {
   onGrant: (group: GrantTarget, role: GrantRole) => void;
   /** Shown when the caller has no groups at all (not when a search matches none). */
   emptyMessage: string;
+  /**
+   * The Access cell, for a grant that is not read/write (a tool server's tools): replaces
+   * the role select. `roleOf`/`onGrant` are then unused.
+   */
+  renderAccess?: (group: GrantTarget) => ReactNode;
+  /** The Access column's header, with `renderAccess`. */
+  accessHeader?: ReactNode;
 }
 
-export function GroupGrantPicker({ scope = 'mine', roleOf, onGrant, emptyMessage }: GroupGrantPickerProps) {
+export function GroupGrantPicker({
+  scope = 'mine',
+  roleOf,
+  onGrant,
+  emptyMessage,
+  renderAccess,
+  accessHeader = 'Access',
+}: GroupGrantPickerProps) {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const debouncedSearch = useDebouncedValue(search);
@@ -158,7 +172,7 @@ export function GroupGrantPicker({ scope = 'mine', roleOf, onGrant, emptyMessage
               <TableHeader>
                 <TableRow>
                   <TableHead>Group</TableHead>
-                  <TableHead className="w-[180px]">Access</TableHead>
+                  <TableHead className="w-[180px]">{accessHeader}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -170,8 +184,9 @@ export function GroupGrantPicker({ scope = 'mine', roleOf, onGrant, emptyMessage
                   </TableRow>
                 ) : (
                   groups.map((group) => {
-                    const role = roleOf(group.id);
+                    const role = renderAccess ? undefined : roleOf(group.id);
                     const members = memberLabel(group.member_count);
+                    const target = { id: group.id, name: group.name, memberCount: group.member_count };
                     return (
                       <TableRow key={group.id}>
                         <TableCell>
@@ -183,7 +198,9 @@ export function GroupGrantPicker({ scope = 'mine', roleOf, onGrant, emptyMessage
                           )}
                         </TableCell>
                         <TableCell>
-                          {role ? (
+                          {renderAccess ? (
+                            renderAccess(target)
+                          ) : role ? (
                             // Edited in "Groups with access" above, so there is one
                             // place a grant changes rather than two that must agree.
                             <span className="text-sm text-muted-foreground">

@@ -29,7 +29,11 @@ from .base import AuditedRepository
 
 _SERVER_SELECT = """
     SELECT s.*, r.registered_at,
-           (SELECT COUNT(*) FROM user_connections uc WHERE uc.server_id = s.id) AS connection_count
+           (SELECT COUNT(*) FROM user_connections uc WHERE uc.server_id = s.id) AS connection_count,
+           (SELECT COUNT(*) FROM user_connections uc WHERE uc.server_id = s.id AND uc.state = 'connected')
+               AS connected_count,
+           (SELECT COUNT(*) FROM user_connections uc WHERE uc.server_id = s.id AND uc.state = 'expired')
+               AS expired_count
     FROM connection_servers s
     LEFT JOIN connection_server_registrations r ON r.server_id = s.id
 """

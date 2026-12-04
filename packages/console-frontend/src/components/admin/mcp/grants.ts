@@ -4,13 +4,22 @@ import {
   putToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPut,
 } from '@/api/generated';
 import { formatApiError } from '@/api/scheduler';
-import type { GrantDrafts } from './ServerGroupsSection';
+
+export interface GrantDraft {
+  name: string;
+  /** null: all tools, including ones added later. */
+  tools: string[] | null;
+  memberCount?: number;
+}
+
+/** Grants by group id. */
+export type GrantDrafts = Record<number, GrantDraft>;
 
 /** The server's current grants as drafts. */
 export function draftsOf(server: Pick<GatewayMcpServer, 'grants'> | null | undefined): GrantDrafts {
   const drafts: GrantDrafts = {};
   for (const g of server?.grants ?? []) {
-    drafts[g.group_id] = { name: g.group_name ?? `#${g.group_id}`, tools: g.tools ?? null };
+    drafts[g.group_id] = { name: g.group_name ?? `#${g.group_id}`, tools: g.tools ?? null, memberCount: g.member_count };
   }
   return drafts;
 }

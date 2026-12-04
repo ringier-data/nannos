@@ -283,6 +283,53 @@ export const adminObjectTypes = {
       requireBindingSecret: 'Require binding secret',
     },
   },
+  // A tool server (MCP Servers page). Secrets (client secret, shared header values) are
+  // deliberately absent: credentials never go through the assistant. Access is not a
+  // field here — grants are edited in the access table, one grant at a time.
+  McpServer: {
+    singular: 'MCP server',
+    idShape: 'simple-string',
+    schema: z.object({
+      url: z.string().min(1).describe("The server's MCP URL, e.g. \"https://mcp.example.com/mcp\""),
+      name: z
+        .string()
+        .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
+        .describe('Short name: lowercase letters, digits and "-". Tools appear as <name>/<tool>. Fixed once added'),
+      displayName: z.string().min(1).describe('Name people see, e.g. "GitHub"'),
+      description: z.string().describe('Optional description; empty clears it'),
+      transport: z.enum(['http', 'sse']).describe('MCP transport: "http" (streamable HTTP, the usual) or "sse"'),
+      auth: z
+        .enum(['none', 'shared_key', 'user_login'])
+        .describe(
+          'How users sign in: "none" (open to the gateway), "shared_key" (the gateway sends one key; the admin ' +
+            'types its value) or "user_login" (every user connects their own account)',
+        ),
+      loginMode: z
+        .enum(['mcp_oauth', 'preregistered'])
+        .describe('For user_login: "mcp_oauth" (automatic registration) or "preregistered" (own OAuth app)'),
+      clientId: z.string().describe("Own OAuth app's client ID (preregistered only)"),
+      authorizeUrl: z.string().describe("Provider's authorize endpoint (preregistered only)"),
+      tokenUrl: z.string().describe("Provider's token endpoint (preregistered only)"),
+      revocationUrl: z.string().describe("Provider's revocation endpoint; recommended (preregistered only)"),
+      resourceUrl: z.string().describe("The server's resource URL as its OAuth metadata names it (mcp_oauth only)"),
+      scopes: z.string().describe('Scopes to ask users for, space-separated'),
+    }),
+    highlightLabels: {
+      url: 'Server URL',
+      name: 'Name',
+      displayName: 'Display name',
+      description: 'Description',
+      transport: 'Transport',
+      auth: 'How do users sign in',
+      loginMode: 'OAuth app',
+      clientId: 'Client ID',
+      authorizeUrl: 'Authorize URL',
+      tokenUrl: 'Token URL',
+      revocationUrl: 'Revocation URL',
+      resourceUrl: 'Resource URL',
+      scopes: 'Scopes',
+    },
+  },
   // The bearer token is deliberately absent: credentials never go through the assistant.
   OutboundScimEndpoint: {
     singular: 'Outbound SCIM endpoint',

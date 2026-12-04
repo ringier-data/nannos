@@ -861,3 +861,20 @@ async def test_the_proxy_reads_the_sessions_with_the_gateway_secret(logging_serv
     body = json.loads(response.body)
     assert [s["server"] for s in body["servers"]] == ["from_file"]
     assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_the_view_counts_who_a_grant_reaches_and_who_signed_in(admin_service, pg_session, admin, group):
+    """Remove and the sign-in switch warning say how many people they affect."""
+    member = await _add_user(pg_session, "msa-member")
+    await pg_session.execute(
+        text("INSERT INTO user_group_members (user_group_id, user_id, group_role) VALUES (:g, :u, 'read')"),
+        {"g": group, "u": member.id},
+    )
+    await pg_session.commit()
+    server = await admin_service.create(
+        pg_session,
+        admin,
+        GatewayMcpServerCreate(name="crm", display_name="CRM", url="http://c/mcp", grants=[{"group_id": group}]),
+    )
+    assert [g.member_count for g in server.grants] == [1]

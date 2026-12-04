@@ -1798,6 +1798,14 @@ export type ConnectionServer = {
      */
     connection_count?: number;
     /**
+     * Connected Count
+     */
+    connected_count?: number;
+    /**
+     * Expired Count
+     */
+    expired_count?: number;
+    /**
      * Created By
      */
     created_by: string;
@@ -3100,6 +3108,10 @@ export type GatewayMcpServerGrantView = {
      * Tools
      */
     tools?: Array<string> | null;
+    /**
+     * Member Count
+     */
+    member_count?: number;
 };
 
 /**
@@ -3208,6 +3220,14 @@ export type GatewayMcpServerLoginView = {
      * Scopes
      */
     scopes?: Array<string>;
+    /**
+     * Connected Users
+     */
+    connected_users?: number;
+    /**
+     * Expired Users
+     */
+    expired_users?: number;
 };
 
 /**
