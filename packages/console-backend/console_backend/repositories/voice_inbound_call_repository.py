@@ -56,11 +56,10 @@ class VoiceInboundCallRepository(AuditedRepository):
         )
         await db.commit()
 
-    async def claim_mint(
-        self, db: AsyncSession, actor: User, call_sid: str, user_id: str, *, window_seconds: int, audience: str
-    ) -> bool:
+    async def claim_mint(self, db: AsyncSession, call_sid: str, user_id: str, *, window_seconds: int) -> bool:
         """Use the call's one mint: True when ``call_sid`` is registered for ``user_id``, has not
-        minted yet and was registered within ``window_seconds``. Audited when it succeeds."""
+        minted yet and was registered within ``window_seconds``. Committed at once, so the mint
+        can't happen twice; the outcome is audited by ``record_mint``."""
         claimed = (
             await db.execute(
                 text(
@@ -74,13 +73,19 @@ class VoiceInboundCallRepository(AuditedRepository):
         if claimed is None:
             await db.rollback()
             return False
+        await db.commit()
+        return True
+
+    async def record_mint(
+        self, db: AsyncSession, actor: User, call_sid: str, user_id: str, *, audience: str, outcome: str
+    ) -> None:
+        """Audit a claimed mint's outcome: ``issued`` once the token is in hand, else why not."""
         await self.audit_service.log_action(
             db=db,
             actor=actor,
             entity_type=self.entity_type,
             entity_id=call_sid,
             action=AuditAction.ISSUE_TOKEN,
-            changes={"after": {"call_sid": call_sid, "user_id": user_id, "audience": audience}},
+            changes={"after": {"call_sid": call_sid, "user_id": user_id, "audience": audience, "outcome": outcome}},
         )
         await db.commit()
-        return True
