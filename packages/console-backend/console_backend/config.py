@@ -186,6 +186,13 @@ class MCPGatewayConfig(BaseModel):
     litellm_reconcile_interval_seconds: float = Field(
         default_factory=lambda: float(os.getenv("LITELLM_RECONCILE_INTERVAL_SECONDS", "900"))
     )
+    #: Whether this console may change a group's access to Gatana servers. Every environment
+    #: (dev, staging, prod) shares ONE Gatana organization, so such a write changes it for all
+    #: of them: only the environment that owns the outbound SCIM sync to Gatana sets it
+    #: (``GATANA_ACCESS_WRITABLE=true``). Off, the group page shows Gatana access read-only.
+    gatana_access_writable: bool = Field(
+        default_factory=lambda: os.getenv("GATANA_ACCESS_WRITABLE", "false").strip().lower() in ("1", "true", "yes")
+    )
 
     @property
     def litellm_enabled(self) -> bool:
