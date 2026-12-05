@@ -9,7 +9,7 @@ any other way. What this module adds is the step from a STORED tool name to a ca
   asked for the name it lists the tool under. Which gateway that is depends on the user
   when two gateways list their servers dynamically (Gatana next to LiteLLM, the mixed mode
   servers migrate through): see :class:`ServerOwners`;
-* any other name is a legacy model-facing name (one migration 116 could not split, or an
+* any other name is a legacy model-facing name (one migration 118 could not split, or an
   embedding host's raw name) and is called by that name on the gateway that has an
   aggregate endpoint — exactly what every call did before keys existed.
 """

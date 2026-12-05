@@ -20,9 +20,9 @@ Change one here when you change it in code.
 - Writes of `mcp_tools` (sub-agents, user settings) and a watch's `check_tool` accept a key
   or a console tool name, and are refused with a 422 naming the field path otherwise. A
   value already stored on the record is accepted unchanged.
-- Stored data was migrated once (console-backend migration 116). Names it could not split
+- Stored data was migrated once (console-backend migration 118). Names it could not split
   stay as they were, still match by model-facing name, and are listed in
-  `tool_ref_migration_unresolved`. Migration 120 rewrites the seeded agent-creator and
+  `tool_ref_migration_unresolved`. The same migration rewrites the seeded agent-creator and
   task-scheduler prompts to write keys.
 - LiteLLM refuses server names containing `-`. `ringier_a2a_sdk.tools.LiteLLMServerNames`
   maps a slug to its LiteLLM name (`-` → `_`, or an explicit name per slug) and back through
@@ -211,7 +211,7 @@ is an enabled connection server. Not connected or `expired` is missing.
   without an offline token.
 - Before each run (`SchedulerEngine._subscriber_connected`) a subscriber missing a
   connection has the subscription held with `pause_code = awaiting_connection` and
-  `pause_detail = {"server": ...}` (migration 123); the run is recorded failed without
+  `pause_detail = {"server": ...}` (migration 122); the run is recorded failed without
   counting toward `max_failures`.
 - A completed connect releases the user's `awaiting_connection` holds next to their parked
   runs (`SchedulerService.release_connection_holds`); each is re-checked, and one still
@@ -263,10 +263,10 @@ below). The voice agent's client id must be in `CONNECTIONS_TOKEN_CALLERS` for b
 `{"user_id": <Nannos users.id>, "key_alias": "nannos-tools-<user id>-<8 hex>", "models":
 ["no-default-models"], "allowed_routes": ["mcp_inference_routes"], "object_permission":
 {"mcp_servers": [...], "mcp_tool_permissions": {...}}, "metadata": {"nannos_purpose":
-"tool-gateway"}}`. Stored KMS-encrypted in `user_gateway_keys` (migration 122). No LiteLLM
+"tool-gateway"}}`. Stored KMS-encrypted in `user_gateway_keys` (migration 121). No LiteLLM
 user row is written; no server is `allow_all_keys`.
 
-**Policy** (migration 122, `group_tool_grants`): a group grants a server slug with
+**Policy** (migration 121, `group_tool_grants`): a group grants a server slug with
 `tools` null (every tool) or a non-empty list of upstream tool names. A user's access is the
 union over their live groups (a server is in when any grant names it; every tool when any of
 its grants is unrestricted, else the union of the subsets). Its projection:
@@ -339,7 +339,7 @@ console-backend serves outside chat clients (ChatGPT, claude.ai) at `/mcp/front-
 - **Token.** Issued by the identity provider with `aud` ∋ `FRONT_DOOR_AUDIENCE`, a person's
   `sub` and the client's `azp`. Never forwarded. console-backend's own bearer paths refuse a
   token that carries the front-door audience without also naming console-backend's client.
-- **Client → profile.** `front_door_clients` (migration 125) matches `azp` exactly
+- **Client → profile.** `front_door_clients` (migration 123) matches `azp` exactly
   (`client_id`) or by a prefix every registered redirect URI must start with
   (`redirect_uri_prefix`, read from the identity provider's admin API). No match = no tools.
   Admin API under `/api/v1/admin/front-door`.

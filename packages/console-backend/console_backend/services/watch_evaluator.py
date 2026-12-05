@@ -140,7 +140,7 @@ class WatchOutcome:
 def _need_credentials(content: Any, tool_name: str, is_error: bool) -> NeedCredentials | None:
     """The check result as a ``NeedCredentials``, or None.
 
-    A stored check tool is a ``"<server>/<tool>"`` key (migration 116), so a refusal that
+    A stored check tool is a ``"<server>/<tool>"`` key (migration 118), so a refusal that
     names no server — the LiteLLM proxy's, the function runtime's — is completed with the
     server slug and the upstream tool: the slug is the ``service`` a parked run is released
     by when the owner connects (``ConnectionService.parked_runs_for``), and the connect link

@@ -741,7 +741,7 @@ async def _risk_rows(risk_service: Any, db: Any, tool_name: str) -> list[dict[st
     """The risk scores recorded for a stored tool name.
 
     Scores are keyed (tool_name, server_slug), where a gateway tool's tool_name is its own
-    (folded) name without the server prefix (migration 116). A key therefore looks up its
+    (folded) name without the server prefix (migration 118). A key therefore looks up its
     tool part on its server; a console or legacy name is looked up as it is.
     """
     ref = None if is_console_tool_name(tool_name) else ToolRef.try_parse(tool_name)

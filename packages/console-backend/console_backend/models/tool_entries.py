@@ -7,7 +7,7 @@ with a 422 naming the field path; the submitted value is never echoed into the m
 (or a log), because the request bodies these arrive in are not ours to log.
 
 One exception: a value that is ALREADY stored on the same record is accepted unchanged.
-Migration 116 left the names it could not split as they were (they still work, matched by
+Migration 118 left the names it could not split as they were (they still work, matched by
 name), and a form that re-sends a whole list on an unrelated edit must not be refused for
 an entry the user did not touch.
 """

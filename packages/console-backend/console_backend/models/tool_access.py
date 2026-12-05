@@ -94,7 +94,6 @@ class GatewayKeyStatus(BaseModel):
     """A user's LiteLLM key as admins see it: never the key itself."""
 
     user_id: str | None
-    gateway: Literal["litellm"] = "litellm"
     state: GatewayKeyState
     key_alias: str
     #: Whether the key carries the user's current grant (``False``: a projection is pending).

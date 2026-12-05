@@ -1,5 +1,6 @@
 -- rambler up
--- Stored gateway tool names become (server, tool) identities (ADR-0018, point 2).
+-- ============================================================================
+-- 1. Stored gateway tool names become (server, tool) identities (ADR-0018, point 2).
 --
 -- Until now every stored tool name was the name the MCP gateway (Gatana) showed the
 -- model: `<server>_<tool>`, folded to PTC-safe characters. That name is the gateway's,
@@ -55,10 +56,10 @@ CREATE TABLE tool_ref_migration_unresolved (
 );
 
 COMMENT ON TABLE tool_ref_migration_unresolved IS
-    'Stored tool names migration 116 could not split into <server>/<tool>; left unchanged (they still match by name). For review.';
+    'Stored tool names migration 118 could not split into <server>/<tool>; left unchanged (they still match by name). For review.';
 
 -- The servers this database knows about.
-CREATE TABLE tool_ref_116_slugs AS
+CREATE TABLE tool_ref_118_slugs AS
 SELECT DISTINCT slug
 FROM (
     SELECT server_slug AS slug FROM tool_risk_scores
@@ -73,10 +74,10 @@ WHERE slug IS NOT NULL
   AND position('/' IN slug) = 0;
 
 -- One whitelist entry -> its key, or NULL when it stays as it is.
-CREATE FUNCTION tool_ref_116_key(entry TEXT) RETURNS TEXT
+CREATE FUNCTION tool_ref_118_key(entry TEXT) RETURNS TEXT
 LANGUAGE sql STABLE AS $$
     SELECT s.slug || '/' || substr(entry, length(s.slug) + 2)
-    FROM tool_ref_116_slugs s
+    FROM tool_ref_118_slugs s
     WHERE entry IS NOT NULL
       AND position('/' IN entry) = 0
       AND left(entry, 8) <> 'console_'
@@ -88,7 +89,7 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 -- Whether an entry needs no migration (a key already, or a console tool).
-CREATE FUNCTION tool_ref_116_settled(entry TEXT) RETURNS BOOLEAN
+CREATE FUNCTION tool_ref_118_settled(entry TEXT) RETURNS BOOLEAN
 LANGUAGE sql IMMUTABLE AS $$
     SELECT entry IS NULL
         OR position('/' IN entry) > 0
@@ -102,15 +103,15 @@ INSERT INTO tool_ref_migration_unresolved (source_table, row_id, column_name, na
 SELECT 'sub_agent_config_versions', cv.id::text, 'mcp_tools', e.value #>> '{}'
 FROM sub_agent_config_versions cv, jsonb_array_elements(cv.mcp_tools) e
 WHERE jsonb_typeof(cv.mcp_tools) = 'array'
-  AND NOT tool_ref_116_settled(e.value #>> '{}')
-  AND tool_ref_116_key(e.value #>> '{}') IS NULL;
+  AND NOT tool_ref_118_settled(e.value #>> '{}')
+  AND tool_ref_118_key(e.value #>> '{}') IS NULL;
 
 INSERT INTO tool_ref_migration_unresolved (source_table, row_id, column_name, name)
 SELECT 'user_settings', us.user_id, 'mcp_tools', e.value #>> '{}'
 FROM user_settings us, jsonb_array_elements(us.mcp_tools) e
 WHERE jsonb_typeof(us.mcp_tools) = 'array'
-  AND NOT tool_ref_116_settled(e.value #>> '{}')
-  AND tool_ref_116_key(e.value #>> '{}') IS NULL;
+  AND NOT tool_ref_118_settled(e.value #>> '{}')
+  AND tool_ref_118_key(e.value #>> '{}') IS NULL;
 
 -- Order kept; an entry that now duplicates an earlier one (both spellings were present)
 -- is kept once, at its first position.
@@ -120,7 +121,7 @@ SET mcp_tools = (
     FROM (
         SELECT x.entry, min(x.ord) AS first_ord
         FROM (
-            SELECT coalesce(tool_ref_116_key(e.value #>> '{}'), e.value #>> '{}') AS entry, e.ord
+            SELECT coalesce(tool_ref_118_key(e.value #>> '{}'), e.value #>> '{}') AS entry, e.ord
             FROM jsonb_array_elements(cv.mcp_tools) WITH ORDINALITY AS e(value, ord)
         ) x
         GROUP BY x.entry
@@ -128,7 +129,7 @@ SET mcp_tools = (
 )
 WHERE jsonb_typeof(cv.mcp_tools) = 'array'
   AND EXISTS (
-      SELECT 1 FROM jsonb_array_elements(cv.mcp_tools) e WHERE tool_ref_116_key(e.value #>> '{}') IS NOT NULL
+      SELECT 1 FROM jsonb_array_elements(cv.mcp_tools) e WHERE tool_ref_118_key(e.value #>> '{}') IS NOT NULL
   );
 
 UPDATE user_settings us
@@ -137,7 +138,7 @@ SET mcp_tools = (
     FROM (
         SELECT x.entry, min(x.ord) AS first_ord
         FROM (
-            SELECT coalesce(tool_ref_116_key(e.value #>> '{}'), e.value #>> '{}') AS entry, e.ord
+            SELECT coalesce(tool_ref_118_key(e.value #>> '{}'), e.value #>> '{}') AS entry, e.ord
             FROM jsonb_array_elements(us.mcp_tools) WITH ORDINALITY AS e(value, ord)
         ) x
         GROUP BY x.entry
@@ -145,7 +146,7 @@ SET mcp_tools = (
 )
 WHERE jsonb_typeof(us.mcp_tools) = 'array'
   AND EXISTS (
-      SELECT 1 FROM jsonb_array_elements(us.mcp_tools) e WHERE tool_ref_116_key(e.value #>> '{}') IS NOT NULL
+      SELECT 1 FROM jsonb_array_elements(us.mcp_tools) e WHERE tool_ref_118_key(e.value #>> '{}') IS NOT NULL
   );
 
 -- --- 2. Watch check tools ------------------------------------------------------------
@@ -154,18 +155,18 @@ INSERT INTO tool_ref_migration_unresolved (source_table, row_id, column_name, na
 SELECT 'scheduled_job_definitions', d.id::text, 'check_tool', d.check_tool
 FROM scheduled_job_definitions d
 WHERE d.check_tool IS NOT NULL
-  AND NOT tool_ref_116_settled(d.check_tool)
-  AND tool_ref_116_key(d.check_tool) IS NULL;
+  AND NOT tool_ref_118_settled(d.check_tool)
+  AND tool_ref_118_key(d.check_tool) IS NULL;
 
 UPDATE scheduled_job_definitions
-SET check_tool = tool_ref_116_key(check_tool)
-WHERE tool_ref_116_key(check_tool) IS NOT NULL;
+SET check_tool = tool_ref_118_key(check_tool)
+WHERE tool_ref_118_key(check_tool) IS NOT NULL;
 
 -- --- 3. Risk scores ------------------------------------------------------------------
 -- Rebuilt rather than updated in place: an in-place rename could collide with a row
 -- that is itself about to be renamed.
 
-CREATE TABLE tool_ref_116_scores AS
+CREATE TABLE tool_ref_118_scores AS
 SELECT DISTINCT ON (x.target, x.server_slug)
     x.target AS tool_name, x.server_slug, x.schema_hash, x.base_score, x.risk_factors,
     x.allowed_actions, x.updated_at, x.created_at
@@ -189,7 +190,7 @@ INSERT INTO tool_risk_scores (
     tool_name, server_slug, schema_hash, base_score, risk_factors, allowed_actions, updated_at, created_at
 )
 SELECT tool_name, server_slug, schema_hash, base_score, risk_factors, allowed_actions, updated_at, created_at
-FROM tool_ref_116_scores;
+FROM tool_ref_118_scores;
 
 -- --- 4. HITL bypass rules ------------------------------------------------------------
 -- "<tool>::<server>": the server is after the LAST "::". On a key collision the key that
@@ -217,14 +218,96 @@ SET tool_bypass_rules = (
 WHERE jsonb_typeof(us.tool_bypass_rules) = 'object'
   AND us.tool_bypass_rules <> '{}'::jsonb;
 
-DROP TABLE tool_ref_116_scores;
-DROP FUNCTION tool_ref_116_settled(TEXT);
-DROP FUNCTION tool_ref_116_key(TEXT);
-DROP TABLE tool_ref_116_slugs;
+DROP TABLE tool_ref_118_scores;
+DROP FUNCTION tool_ref_118_settled(TEXT);
+DROP FUNCTION tool_ref_118_key(TEXT);
+DROP TABLE tool_ref_118_slugs;
+
+-- ============================================================================
+-- 2. The seeded prompts follow the keys.
+-- ============================================================================
+-- The seeded agent-creator and task-scheduler prompts name tools the old way.
+--
+-- Since the rename above (ADR-0018) a gateway tool is stored as its key
+-- "<server>/<tool>" — exactly the `name` console_list_mcp_tools and
+-- console_grep_mcp_tools return — and a write of mcp_tools or check_tool that is
+-- neither such a key nor a console tool name is refused with a 422. The seeded
+-- prompts (065, 075, reworded by 085/104) still say "Gatana gateway tools" and
+-- "tool names are exact", which a model reads as the gateway's prefixed name
+-- (`github_get_me`), the one form that is now refused.
+--
+-- Targeted replacements, in the style of 085 and 104, so an operator's edits to
+-- the rest of a prompt survive. Each replace() is a no-op when its text is gone,
+-- the WHERE clauses keep this to the system-owned seeds, and every replacement
+-- text contains a marker the up guard checks, so re-running up never doubles it.
+-- ============================================================================
+
+UPDATE sub_agent_config_versions cv
+SET system_prompt = replace(
+        replace(
+            cv.system_prompt,
+'- console_grep_mcp_tools — Discover available MCP tools that can be assigned to agents',
+'- console_grep_mcp_tools — Discover available MCP tools that can be assigned to agents; each tool''s name is its key "<server>/<tool>"'
+        ),
+'  - Optional: mcp_tools (for Gatana gateway tools), system_tools (for platform management)',
+'  - Optional: mcp_tools (MCP gateway tools, each written as its key "<server>/<tool>" exactly as console_grep_mcp_tools lists it — never the prefixed name the agent sees, such as github_get_me), system_tools (for platform management)'
+    )
+FROM sub_agents sa
+WHERE cv.sub_agent_id = sa.id
+  AND sa.owner_user_id = 'system'
+  AND sa.name = 'agent-creator'
+  AND cv.system_prompt NOT LIKE '%"<server>/<tool>"%';
+
+UPDATE sub_agent_config_versions cv
+SET system_prompt = replace(
+        replace(
+            cv.system_prompt,
+'   - Tool names are EXACT and case-sensitive — copy them exactly',
+'   - Each tool''s name is its key "<server>/<tool>" (e.g. github/get_me), EXACT and case-sensitive — copy it exactly'
+        ),
+'   - Use the EXACT tool name discovered in steps 2-3',
+'   - Set check_tool to the EXACT key "<server>/<tool>" discovered in steps 2-3 (never the prefixed name you call it by, such as github_get_me)'
+    )
+FROM sub_agents sa
+WHERE cv.sub_agent_id = sa.id
+  AND sa.owner_user_id = 'system'
+  AND sa.name = 'task-scheduler'
+  AND cv.system_prompt NOT LIKE '%"<server>/<tool>"%';
 
 -- rambler down
--- Not reversible, by design. The keys this migration wrote — and every key written
--- since — carry the upstream tool name, from which the gateway-shaped name cannot be
+-- In reverse order: the seeded prompts first, then the stored names.
+UPDATE sub_agent_config_versions cv
+SET system_prompt = replace(
+        replace(
+            cv.system_prompt,
+'- console_grep_mcp_tools — Discover available MCP tools that can be assigned to agents; each tool''s name is its key "<server>/<tool>"',
+'- console_grep_mcp_tools — Discover available MCP tools that can be assigned to agents'
+        ),
+'  - Optional: mcp_tools (MCP gateway tools, each written as its key "<server>/<tool>" exactly as console_grep_mcp_tools lists it — never the prefixed name the agent sees, such as github_get_me), system_tools (for platform management)',
+'  - Optional: mcp_tools (for Gatana gateway tools), system_tools (for platform management)'
+    )
+FROM sub_agents sa
+WHERE cv.sub_agent_id = sa.id
+  AND sa.owner_user_id = 'system'
+  AND sa.name = 'agent-creator';
+
+UPDATE sub_agent_config_versions cv
+SET system_prompt = replace(
+        replace(
+            cv.system_prompt,
+'   - Each tool''s name is its key "<server>/<tool>" (e.g. github/get_me), EXACT and case-sensitive — copy it exactly',
+'   - Tool names are EXACT and case-sensitive — copy them exactly'
+        ),
+'   - Set check_tool to the EXACT key "<server>/<tool>" discovered in steps 2-3 (never the prefixed name you call it by, such as github_get_me)',
+'   - Use the EXACT tool name discovered in steps 2-3'
+    )
+FROM sub_agents sa
+WHERE cv.sub_agent_id = sa.id
+  AND sa.owner_user_id = 'system'
+  AND sa.name = 'task-scheduler';
+
+-- The stored-name rewrite is not reversible, by design. The keys this migration wrote —
+-- and every key written since — carry the upstream tool name, from which the gateway-shaped name cannot be
 -- rebuilt without knowing which gateway serves the server. Readers of the previous
 -- release still work for entries this migration left unchanged (see the unresolved
 -- table), not for keys. Only the review table is removed.

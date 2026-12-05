@@ -2782,10 +2782,6 @@ export type GatewayKeyStatus = {
      * User Id
      */
     user_id: string | null;
-    /**
-     * Gateway
-     */
-    gateway?: 'litellm';
     state: StateEnum;
     /**
      * Key Alias
@@ -4958,6 +4954,10 @@ export type NeedCredentials = {
      * Message
      */
     message?: string | null;
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
 };
 
 /**

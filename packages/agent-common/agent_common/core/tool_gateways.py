@@ -271,7 +271,7 @@ def risk_identity(tool_name: str, server_slug: str, tool: Any = None) -> tuple[s
     """The ``(tool_name, server_slug)`` pair risk scores and HITL bypass rules are keyed by.
 
     For a gateway tool that is its ``(server, tool)`` identity, with the tool part folded to
-    its exposed form — the migrated stored form (console-backend migration 116). Console and
+    its exposed form — the migrated stored form (console-backend migration 118). Console and
     in-process tools keep ``(name, server)``. A tool without a ``tool_ref`` on a gateway
     server (a tool built outside discovery) is keyed by its name with the ``<server>_``
     prefix stripped, which is the same identity in the Gatana naming.

@@ -119,7 +119,7 @@ class TestTheAudienceFollowsTheTool:
 
     @pytest.mark.asyncio
     async def test_a_legacy_name_still_goes_to_the_gateway(self):
-        # A name migration 116 could not split keeps working, by name, on the gateway.
+        # A name migration 118 could not split keeps working, by name, on the gateway.
         spy, client_cls = _exchange_spy()
         with patch.object(user_token, "OidcOAuth2Client", client_cls):
             await prepare_call("naonous_get_campaign", "subject")

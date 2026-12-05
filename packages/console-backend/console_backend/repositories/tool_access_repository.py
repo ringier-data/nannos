@@ -124,26 +124,23 @@ def union_of(grants: Any) -> Union:
 
 
 _KEY_COLUMNS = """
-    id, user_id, gateway, state, key_encrypted, key_alias, grant_digest, projected_at,
+    id, user_id, state, key_encrypted, key_alias, grant_digest, projected_at,
     created_at, updated_at, revoke_requested_at, revoke_attempts
 """
 
 
 class UserGatewayKeyRepository:
-    async def lock_user(self, db: AsyncSession, user_id: str, gateway: str = "litellm") -> None:
+    async def lock_user(self, db: AsyncSession, user_id: str) -> None:
         """Serialise mint/rotate/revoke of one user's key across replicas until the transaction ends."""
         await db.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-            {"k": f"nannos.gateway_key:{gateway}:{user_id}"},
+            {"k": f"nannos.gateway_key:litellm:{user_id}"},
         )
 
-    async def get_active(self, db: AsyncSession, user_id: str, gateway: str = "litellm") -> dict[str, Any] | None:
+    async def get_active(self, db: AsyncSession, user_id: str) -> dict[str, Any] | None:
         result = await db.execute(
-            text(
-                f"SELECT {_KEY_COLUMNS} FROM user_gateway_keys "
-                "WHERE user_id = :user_id AND gateway = :gateway AND state = 'active'"
-            ),
-            {"user_id": user_id, "gateway": gateway},
+            text(f"SELECT {_KEY_COLUMNS} FROM user_gateway_keys WHERE user_id = :user_id AND state = 'active'"),
+            {"user_id": user_id},
         )
         row = result.mappings().first()
         return dict(row) if row else None
@@ -163,18 +160,15 @@ class UserGatewayKeyRepository:
         key_encrypted: bytes,
         key_alias: str,
         grant_digest: str,
-        gateway: str = "litellm",
     ) -> int:
         result = await db.execute(
             text("""
-                INSERT INTO user_gateway_keys (user_id, gateway, state, key_encrypted, key_alias, grant_digest,
-                                               projected_at)
-                VALUES (:user_id, :gateway, 'active', :key_encrypted, :key_alias, :grant_digest, NOW())
+                INSERT INTO user_gateway_keys (user_id, state, key_encrypted, key_alias, grant_digest, projected_at)
+                VALUES (:user_id, 'active', :key_encrypted, :key_alias, :grant_digest, NOW())
                 RETURNING id
             """),
             {
                 "user_id": user_id,
-                "gateway": gateway,
                 "key_encrypted": key_encrypted,
                 "key_alias": key_alias,
                 "grant_digest": grant_digest,

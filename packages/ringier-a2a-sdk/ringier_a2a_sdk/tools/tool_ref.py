@@ -139,7 +139,7 @@ def entry_matches(entry: str, *, key: str, model_name: str) -> bool:
     ``key`` is the tool's stored identity (``"<server>/<tool>"`` for a gateway tool, the
     name for a console tool). An entry without a ``/`` additionally matches the tool's
     model-facing name: that is a console tool name (whose key IS its name) or a name the
-    migration could not split (see console-backend migration 116), which keeps meaning
+    migration could not split (see console-backend migration 118), which keeps meaning
     what it meant before. A key never matches a model-facing name.
     """
     normalized = normalize_tool_entry(entry)

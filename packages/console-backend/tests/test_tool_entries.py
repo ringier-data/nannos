@@ -1,4 +1,4 @@
-"""What may be written where a tool is named (ADR-0018, migration 116)."""
+"""What may be written where a tool is named (ADR-0018, migration 118)."""
 
 import pytest
 
@@ -32,7 +32,7 @@ class TestCheckEntries:
         assert "secret_looking_value" not in str(http.detail)
 
     def test_an_entry_already_stored_is_kept(self):
-        # Migration 116 left unsplittable names as they were; a form re-sending the whole
+        # Migration 118 left unsplittable names as they were; a form re-sending the whole
         # list must not be refused for them.
         check_tool_entries(["legacy_name", "github/get_me"], field="mcp_tools", already_stored=["legacy_name"])
 

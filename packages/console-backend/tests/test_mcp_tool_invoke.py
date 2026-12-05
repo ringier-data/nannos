@@ -192,7 +192,7 @@ class TestTruncation:
 
 class TestRiskLookupKeying:
     """Scores are keyed (tool_name, server_slug); a gateway tool's tool_name is its own name
-    without the server prefix (migration 116), so a key looks up its tool part on its server."""
+    without the server prefix (migration 118), so a key looks up its tool part on its server."""
 
     @pytest.mark.asyncio
     async def test_a_key_looks_up_its_tool_on_its_server(self, user, monkeypatch):

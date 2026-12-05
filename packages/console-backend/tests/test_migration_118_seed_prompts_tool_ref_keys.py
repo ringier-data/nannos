@@ -1,8 +1,8 @@
-"""120 rewrites the seeded prompts to name tools by their "<server>/<tool>" key.
+"""118 rewrites the seeded prompts to name tools by their "<server>/<tool>" key.
 
 A ``replace()`` whose search text does not match is a silent no-op, so this reads the
 prompts as the migrated test database actually stores them (065 → 070 → 075 → 085 →
-104 → 120), not the migration's own text.
+104 → 118), not the migration's own text.
 """
 
 import pytest
@@ -26,7 +26,7 @@ async def test_agent_creator_writes_keys(pg_session):
     assert prompts
     for prompt in prompts:
         assert "for Gatana gateway tools" not in prompt
-        assert 'mcp_tools (gateway tools, each written as its key "<server>/<tool>"' in prompt
+        assert 'mcp_tools (MCP gateway tools, each written as its key "<server>/<tool>"' in prompt
         assert prompt.count('"<server>/<tool>"') == 2
 
 
