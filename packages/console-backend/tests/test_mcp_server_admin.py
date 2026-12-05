@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
@@ -642,8 +643,10 @@ MCP_OAUTH = GatewayMcpServerLogin(auth_mode="mcp_oauth", resource_url=GH_MCP)
 
 
 @pytest.fixture
-def with_redirect(admin_service):
-    admin_service._redirect_uri_template = "https://console.example.test/api/v1/connections/{name}/callback"
+def with_redirect(admin_service, monkeypatch):
+    from console_backend.config import config
+
+    monkeypatch.setattr(config, "frontend_url", "https://console.example.test")
     return admin_service
 
 
@@ -658,8 +661,32 @@ async def test_mcp_oauth_without_registration_is_refused_at_save_with_the_redire
             await with_redirect.create(pg_session, admin, body)
     assert exc.value.status_code == 422 and exc.value.detail.startswith("login.auth_mode:")
     assert "automatic client registration" in exc.value.detail
-    assert "https://console.example.test/api/v1/connections/github/callback" in exc.value.detail
+    assert "https://console.example.test/api/v1/connections/callback/cs_" in exc.value.detail
+    assert "github/callback" not in exc.value.detail
     assert connector.calls == []  # nothing registered at the gateway
+
+
+@pytest.mark.asyncio
+async def test_a_reserved_redirect_uri_becomes_the_logins_and_is_shown_in_a_refusal(
+    with_redirect, pg_session, admin
+):
+    """The wizard shows the reserved URI before the server exists (to copy into a provider's
+    OAuth app) and sends its id: the login keeps exactly that URI."""
+    reserved = with_redirect.reserve_redirect_uri()
+    assert reserved.redirect_uri == f"https://console.example.test/api/v1/connections/callback/{reserved.callback_id}"
+    login = MCP_OAUTH.model_copy(update={"callback_id": reserved.callback_id})
+    body = GatewayMcpServerCreate(name="github", display_name="GitHub", url=GH_MCP, auth="user_login", login=login)
+    with respx.mock(assert_all_called=False) as mock:
+        _mock_github_like(mock, registration=False)
+        with pytest.raises(McpServerAdminError) as exc:
+            await with_redirect.create(pg_session, admin, body)
+    assert reserved.redirect_uri in exc.value.detail
+    with respx.mock(assert_all_called=False) as mock:
+        _mock_github_like(mock, registration=True)
+        server = await with_redirect.create(pg_session, admin, body)
+    assert server.login is not None and server.login.redirect_uri == reserved.redirect_uri
+    # Never two reservations alike.
+    assert with_redirect.reserve_redirect_uri().callback_id != reserved.callback_id
 
 
 @pytest.mark.asyncio
@@ -890,3 +917,60 @@ async def test_a_tested_servers_tools_are_remembered(admin_service, pg_session, 
     assert result.ok
     cached = await admin_service.cached_tools(pg_session, "from-file")
     assert cached.listed_at is not None and [t.name for t in cached.tools] == [t.name for t in result.tools]
+
+
+class TestGatanaServers:
+    """``GET /api/v1/admin/mcp-servers/gatana-servers``: Gatana's servers only, never a failure
+    read as "Gatana serves nothing"."""
+
+    @pytest.fixture
+    def gatana(self, monkeypatch):
+        from console_backend.config import config
+        from console_backend.routers import admin_mcp_server_router
+        from console_backend.services import tool_gateways
+
+        monkeypatch.setattr(config.mcp_gateway, "url", "https://gatana.test/mcp")
+        monkeypatch.setattr(config.mcp_gateway, "gateways", "gatana")
+        tool_gateways._build.cache_clear()
+
+        async def token(request, user):
+            return "gatana-token"
+
+        monkeypatch.setattr(admin_mcp_server_router, "get_gatana_token", token)
+        yield admin_mcp_server_router
+        tool_gateways._build.cache_clear()
+
+    @pytest.mark.asyncio
+    async def test_lists_gatanas_servers_with_the_admins_token(self, gatana, admin):
+        with respx.mock() as mock:
+            route = mock.get("https://gatana.test/api/v1/mcp-servers").respond(
+                200,
+                json={
+                    "servers": [
+                        {"slug": "slack-riad", "visibility": "organization", "isEnabled": True},
+                        {"slug": "compression", "visibility": "private", "isEnabled": True},
+                    ]
+                },
+            )
+            listed = await gatana.list_gatana_servers(MagicMock(), admin)
+        assert route.calls.last.request.headers["authorization"] == "Bearer gatana-token"
+        assert listed.available and [s.name for s in listed.servers] == ["compression", "slack-riad"]
+        assert listed.servers[1].visibility == "organization"
+
+    @pytest.mark.asyncio
+    async def test_a_failure_is_unavailable_not_empty(self, gatana, admin):
+        with respx.mock() as mock:
+            mock.get("https://gatana.test/api/v1/mcp-servers").respond(403)
+            listed = await gatana.list_gatana_servers(MagicMock(), admin)
+        assert not listed.available and listed.servers == [] and "403" in (listed.detail or "")
+
+    @pytest.mark.asyncio
+    async def test_without_gatana_there_is_nothing_to_list(self, gatana, admin, monkeypatch):
+        from console_backend.config import config
+        from console_backend.services import tool_gateways
+
+        monkeypatch.setattr(config.mcp_gateway, "url", "")
+        monkeypatch.setattr(config.mcp_gateway, "gateways", "")
+        tool_gateways._build.cache_clear()
+        listed = await gatana.list_gatana_servers(MagicMock(), admin)
+        assert not listed.available and "not configured" in (listed.detail or "")

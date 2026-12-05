@@ -63,7 +63,8 @@ from tests.scheduler_helpers import seed_job, seed_run
 CONSOLE = "https://console.example.test"
 AS = "https://as.example.test"
 MCP = "https://mcp.example.test/mcp"
-CALLBACK = f"{CONSOLE}/api/v1/connections/github/callback"
+GITHUB_CALLBACK_ID = "cs_" + "0123456789abcdef" * 2
+CALLBACK = f"{CONSOLE}/api/v1/connections/callback/{GITHUB_CALLBACK_ID}"
 
 
 class FakeCrypto:
@@ -142,6 +143,7 @@ async def github(service, pg_session, test_admin_user_db):
             token_url=f"{AS}/token",
             revocation_url=f"{AS}/revoke",
             scopes=["repo"],
+            callback_id=GITHUB_CALLBACK_ID,
         ),
     )
     await pg_session.commit()
@@ -162,9 +164,15 @@ async def _connect(service, db, user, *, token_body=None, server="github"):
     with respx.mock(assert_all_called=False) as mock:
         route = mock.post(f"{AS}/token").respond(200, json=token_body or TOKENS)
         outcome = await service.complete_connect(
-            db, slug=server, session_user=user, state=params["state"][0], code="the-code", error=None
+            db, callback_id=await _cb(db, server), session_user=user, state=params["state"][0], code="the-code", error=None
         )
     return params, outcome, route
+
+
+async def _cb(db, server: str) -> str:
+    """The callback id of ``server``: what its redirect URI is keyed on."""
+    result = await db.execute(text("SELECT callback_id FROM connection_servers WHERE server = :s"), {"s": server})
+    return result.scalar_one()
 
 
 async def _connection(db, user_id: str) -> dict | None:
@@ -358,7 +366,7 @@ class TestConnectFlow:
         assert outcome.connected
         with pytest.raises(ConnectionRefusal) as exc:
             await service.complete_connect(
-                pg_session, slug="github", session_user=user, state=params["state"][0], code="again", error=None
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user, state=params["state"][0], code="again", error=None
             )
         assert exc.value.status_code == 400
 
@@ -367,7 +375,7 @@ class TestConnectFlow:
     async def test_an_unknown_state_is_refused(self, service, pg_session, github, user, state):
         with pytest.raises(ConnectionRefusal) as exc:
             await service.complete_connect(
-                pg_session, slug="github", session_user=user, state=state, code="c", error=None
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user, state=state, code="c", error=None
             )
         assert exc.value.status_code == 400
 
@@ -378,7 +386,7 @@ class TestConnectFlow:
         await pg_session.commit()
         with pytest.raises(ConnectionRefusal):
             await service.complete_connect(
-                pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user, state=params["state"][0], code="c", error=None
             )
 
     @pytest.mark.asyncio
@@ -389,7 +397,7 @@ class TestConnectFlow:
         with respx.mock(assert_all_called=False) as mock:
             token = mock.post(f"{AS}/token")
             outcome = await service.complete_connect(
-                pg_session, slug="github", session_user=other, state=params["state"][0], code="c", error=None
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=other, state=params["state"][0], code="c", error=None
             )
             assert not token.called
         assert not outcome.connected and outcome.error == "session_mismatch"
@@ -398,7 +406,7 @@ class TestConnectFlow:
         # And the state is spent.
         with pytest.raises(ConnectionRefusal):
             await service.complete_connect(
-                pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user, state=params["state"][0], code="c", error=None
             )
 
     @pytest.mark.asyncio
@@ -410,7 +418,7 @@ class TestConnectFlow:
         with respx.mock(assert_all_called=False) as mock:
             token = mock.post(f"{AS}/token")
             outcome = await service.complete_connect(
-                pg_session, slug="github", session_user=user, state=params["state"][0], code=None, error=error
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user, state=params["state"][0], code=None, error=error
             )
         assert not token.called
         assert parse_qs(urlsplit(outcome.redirect_url()).query)["connection_error"] == [reported]
@@ -421,7 +429,7 @@ class TestConnectFlow:
         with respx.mock(assert_all_called=False) as mock:
             mock.post(f"{AS}/token").respond(400, json={"error": "invalid_grant", "error_description": "secret stuff"})
             outcome = await service.complete_connect(
-                pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user, state=params["state"][0], code="c", error=None
             )
         assert outcome.error == "exchange_failed"
         assert await _connection(pg_session, user.id) is None
@@ -431,6 +439,73 @@ class TestConnectFlow:
         with pytest.raises(ConnectionRefusal) as exc:
             await service.begin_connect(pg_session, user, "nope", f"{CONSOLE}/app/connections")
         assert exc.value.status_code == 404
+
+
+class TestCallbackId:
+    """The redirect URI is keyed on an immutable, opaque id, not the server's name (RFC 9700
+    mix-up defense without breaking provider registrations on a rename)."""
+
+    @pytest.mark.asyncio
+    async def test_a_new_server_gets_a_random_id_and_its_redirect_uri(self, service, pg_session, test_admin_user_db):
+        server = await service.create_server(
+            pg_session,
+            test_admin_user_db,
+            ConnectionServerCreate(server="tracker", display_name="Tracker", auth_mode="mcp_oauth", resource_url=MCP),
+        )
+        assert server.callback_id.startswith("cs_") and len(server.callback_id) == 35
+        assert "tracker" not in server.callback_id
+        assert server.redirect_uri == f"{CONSOLE}/api/v1/connections/callback/{server.callback_id}"
+
+    @pytest.mark.asyncio
+    async def test_a_reserved_id_is_kept_and_never_changes(self, service, pg_session, github):
+        assert github.callback_id == GITHUB_CALLBACK_ID and github.redirect_uri == CALLBACK
+        with pytest.raises(Exception, match="immutable"):
+            async with pg_session.begin_nested():
+                await pg_session.execute(
+                    text("UPDATE connection_servers SET callback_id = :id WHERE server = 'github'"),
+                    {"id": "cs_" + "f" * 32},
+                )
+
+    @pytest.mark.asyncio
+    async def test_a_login_coming_back_on_another_servers_uri_is_refused(
+        self, service, pg_session, github, user, test_admin_user_db
+    ):
+        other = await service.create_server(
+            pg_session,
+            test_admin_user_db,
+            ConnectionServerCreate(server="tracker", display_name="Tracker", auth_mode="mcp_oauth", resource_url=MCP),
+        )
+        await pg_session.commit()
+        _, params = await _start(service, pg_session, user)  # a GitHub login...
+        with respx.mock(assert_all_called=False) as mock:
+            token = mock.post(f"{AS}/token")
+            with pytest.raises(ConnectionRefusal) as exc:  # ...arriving on the tracker's URI
+                await service.complete_connect(
+                    pg_session, callback_id=other.callback_id, session_user=user, state=params["state"][0], code="c", error=None
+                )
+            assert not token.called
+        assert exc.value.status_code == 400
+        assert await _connection(pg_session, user.id) is None
+
+    @pytest.mark.asyncio
+    async def test_a_malformed_id_is_refused_without_consuming_anything(self, service, pg_session, github, user):
+        _, params = await _start(service, pg_session, user)
+        with pytest.raises(ConnectionRefusal):
+            await service.complete_connect(
+                pg_session, callback_id="github", session_user=user, state=params["state"][0], code="c", error=None
+            )
+        # The login is still in flight: the right URI can finish it.
+        with respx.mock(assert_all_called=False) as mock:
+            mock.post(f"{AS}/token").respond(200, json=TOKENS)
+            outcome = await service.complete_connect(
+                pg_session, callback_id=GITHUB_CALLBACK_ID, session_user=user, state=params["state"][0], code="c", error=None
+            )
+        assert outcome.connected and outcome.server == "github"
+
+    def test_the_route_is_keyed_on_the_id_and_the_name_route_is_gone(self):
+        paths = {(route.path, tuple(sorted(route.methods))) for route in router.router.routes}
+        assert ("/api/v1/connections/callback/{callback_id}", ("GET",)) in paths
+        assert all(not path.endswith("/{server}/callback") for path, _ in paths)
 
 
 class TestMcpOAuthDiscovery:
@@ -479,7 +554,7 @@ class TestMcpOAuthDiscovery:
 
         assert register.call_count == 1
         body = json.loads(register.calls.last.request.content)
-        assert body["redirect_uris"] == [f"{CONSOLE}/api/v1/connections/tracker/callback"]
+        assert body["redirect_uris"] == [f"{CONSOLE}/api/v1/connections/callback/{await _cb(pg_session, 'tracker')}"]
         assert body["token_endpoint_auth_method"] == "client_secret_post"
         assert params["client_id"] == ["dyn-1"]
         assert params["resource"] == [MCP]
@@ -490,7 +565,7 @@ class TestMcpOAuthDiscovery:
         with respx.mock(assert_all_called=False) as mock:
             token = mock.post(f"{AS}/token").respond(200, json=TOKENS)
             outcome = await service.complete_connect(
-                pg_session, slug="tracker", session_user=user, state=params["state"][0], code="c", error=None
+                pg_session, callback_id=await _cb(pg_session, "tracker"), session_user=user, state=params["state"][0], code="c", error=None
             )
         assert outcome.connected
         form = parse_qs(token.calls.last.request.content.decode())
@@ -1301,7 +1376,7 @@ class TestTokenEndpointAuthMethod:
         with respx.mock(assert_all_called=False) as mock:
             route = mock.post(f"{AS}/token").mock(side_effect=self._basic_refused(error, status))
             outcome = await service.complete_connect(
-                pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user, state=params["state"][0], code="c", error=None
             )
         assert outcome.connected and route.call_count == 2
         retried = parse_qs(route.calls.last.request.content.decode())
@@ -1317,7 +1392,7 @@ class TestTokenEndpointAuthMethod:
         with respx.mock(assert_all_called=False) as mock:
             mock.post(f"{AS}/token").mock(side_effect=self._basic_refused("invalid_client", 401))
             await service.complete_connect(
-                pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user, state=params["state"][0], code="c", error=None
             )
         await pg_session.commit()
         await pg_session.execute(
@@ -1335,7 +1410,7 @@ class TestTokenEndpointAuthMethod:
         with respx.mock(assert_all_called=False) as mock:
             route = mock.post(f"{AS}/token").respond(400, json={"error": "invalid_grant"})
             outcome = await service.complete_connect(
-                pg_session, slug="github", session_user=user, state=params["state"][0], code="c", error=None
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user, state=params["state"][0], code="c", error=None
             )
         assert not outcome.connected and route.call_count == 1
 

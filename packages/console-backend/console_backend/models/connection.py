@@ -16,6 +16,7 @@ Two kinds of data:
 from __future__ import annotations
 
 import re
+import secrets
 from datetime import datetime
 from enum import StrEnum
 from typing import Literal
@@ -36,6 +37,23 @@ Holder = Literal["gateway", "nannos"]
 
 def is_server_slug(value: str) -> bool:
     return bool(_SERVER_SLUG_RE.match(value or ""))
+
+
+#: The immutable id a server's OAuth redirect URI is keyed on (migration 125):
+#: ``<console>/api/v1/connections/callback/<callback_id>``. Opaque and random, never the
+#: name, so a rename would not invalidate the URLs registered at providers. Mirrors the
+#: database CHECK on ``connection_servers.callback_id``.
+CALLBACK_ID_PATTERN = r"^cs_[0-9a-f]{32}$"
+_CALLBACK_ID_RE = re.compile(CALLBACK_ID_PATTERN)
+
+
+def new_callback_id() -> str:
+    """A fresh callback id (128 random bits), the shape the database generates."""
+    return f"cs_{secrets.token_hex(16)}"
+
+
+def is_callback_id(value: str) -> bool:
+    return bool(_CALLBACK_ID_RE.match(value or ""))
 
 
 def _check_url(value: str | None) -> str | None:
@@ -131,6 +149,15 @@ class ConnectionServerCreate(_ServerFields):
     server: str = Field(min_length=1, max_length=63, pattern=SERVER_SLUG_PATTERN)
     display_name: str = Field(min_length=1, max_length=200)
     auth_mode: AuthMode
+    callback_id: str | None = Field(
+        default=None,
+        pattern=CALLBACK_ID_PATTERN,
+        description=(
+            "The id reserved for this server's redirect URI (POST /api/v1/admin/mcp-servers/redirect-uri), "
+            "when an OAuth app was registered at the provider with it before the server existed. "
+            "Omitted: a new one is generated. Never changes afterwards."
+        ),
+    )
 
     def check_mode_requirements(self) -> None:
         """What the mode needs. Not a model validator on purpose: a model-level validation
@@ -169,6 +196,11 @@ class ConnectionServer(BaseModel):
 
     id: int
     server: str
+    #: The immutable id of the server's redirect URI.
+    callback_id: str
+    #: The redirect URI every upstream registration must allow:
+    #: ``<console>/api/v1/connections/callback/<callback_id>``.
+    redirect_uri: str
     display_name: str
     description: str | None = None
     auth_mode: AuthMode
@@ -195,10 +227,8 @@ class ConnectionServer(BaseModel):
 
 
 class ConnectionServerListResponse(BaseModel):
+    #: Each with the redirect URI its upstream registration must allow.
     servers: list[ConnectionServer]
-    #: The redirect URI every upstream registration must allow, per server:
-    #: ``<console>/api/v1/connections/<server>/callback``.
-    redirect_uri_template: str
 
 
 # ------------------------------------------------------------------- user connections

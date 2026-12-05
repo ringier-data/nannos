@@ -59,11 +59,8 @@ def _check_https(body: ConnectionServerCreate | ConnectionServerUpdate) -> None:
 async def list_connection_servers(
     request: Request, db: DbSession, _: User = Depends(require_admin)
 ) -> ConnectionServerListResponse:
-    """Every Nannos-held server, and the redirect URI each upstream registration must allow."""
-    return ConnectionServerListResponse(
-        servers=await _service(request).list_servers(db),
-        redirect_uri_template=ConnectionService.redirect_uri("{server}"),
-    )
+    """Every Nannos-held server, each with the redirect URI its upstream registration must allow."""
+    return ConnectionServerListResponse(servers=await _service(request).list_servers(db))
 
 
 @router.post("", response_model=ConnectionServer, status_code=status.HTTP_201_CREATED)

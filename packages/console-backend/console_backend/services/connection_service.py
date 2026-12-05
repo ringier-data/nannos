@@ -11,9 +11,12 @@ The flow, per connect:
    discovery plus dynamic registration, cached per server), records the connect in flight
    (the OAuth state only as a hash; the PKCE verifier not at all, see ``_verifier``) and
    returns the upstream authorize URL.
-2. The authorization server sends the browser to ``GET /connections/{server}/callback``.
-   ``complete_connect`` consumes the connect once, checks that the same console user is
-   signed in, redeems the code with the verifier, and stores the connection.
+2. The authorization server sends the browser to ``GET /connections/callback/{callback_id}``,
+   the server's own redirect URI, keyed on its immutable callback id (one redirect URI per
+   authorization server: the RFC 9700 mix-up defense, never broken by a rename).
+   ``complete_connect`` consumes the connect once, refuses it when the path's id is not its
+   server's, checks that the same console user is signed in, redeems the code with the
+   verifier, and stores the connection.
 3. A Nannos service asks ``POST /connections/{server}/access-token`` for the user.
    ``access_token`` returns the cached access token while it is valid, else refreshes it
    under a row lock (one refresh per user and server across replicas), storing a rotated
@@ -60,6 +63,7 @@ from ..models.connection import (
     DisconnectResult,
     UserConnection,
     check_auth_method,
+    is_callback_id,
     check_client_secret,
     default_auth_method,
     is_server_slug,
@@ -233,9 +237,10 @@ class ConnectionService:
     # ------------------------------------------------------------------ URLs
 
     @staticmethod
-    def redirect_uri(server: str) -> str:
-        """The OAuth redirect URI of a server: what every upstream registration allows."""
-        return f"{config.frontend_url}/api/v1/connections/{server}/callback"
+    def redirect_uri(callback_id: str) -> str:
+        """The OAuth redirect URI of the server with ``callback_id``: what every upstream
+        registration allows. Keyed on the immutable id, never the name."""
+        return f"{config.frontend_url}/api/v1/connections/callback/{callback_id}"
 
     @staticmethod
     def connect_url(server: str) -> str:
@@ -292,6 +297,8 @@ class ConnectionService:
         return ConnectionServer(
             id=row["id"],
             server=row["server"],
+            callback_id=row["callback_id"],
+            redirect_uri=ConnectionService.redirect_uri(row["callback_id"]),
             display_name=row["display_name"],
             description=row["description"],
             auth_mode=row["auth_mode"],
@@ -343,6 +350,7 @@ class ConnectionService:
             "scopes": body.scopes or [],
             "enabled": True if body.enabled is None else body.enabled,
             "created_by": actor.id,
+            **({"callback_id": body.callback_id} if body.callback_id else {}),
             "created_at": now,
             "updated_at": now,
         }
@@ -507,7 +515,7 @@ class ConnectionService:
         Raises ``ConnectionRefusal`` when there is no usable client.
         """
         slug = server["server"]
-        redirect_uri = self.redirect_uri(slug)
+        redirect_uri = self.redirect_uri(server["callback_id"])
         admin_secret = (
             await self._crypto.unseal(bytes(server["client_secret_encrypted"]))
             if server["client_secret_encrypted"] is not None
@@ -683,7 +691,7 @@ class ConnectionService:
         self,
         db: AsyncSession,
         *,
-        slug: str,
+        callback_id: str,
         session_user: User | None,
         state: str | None,
         code: str | None,
@@ -701,13 +709,17 @@ class ConnectionService:
         attaching that person's upstream account to the starter's Nannos user.
         """
         now = datetime.now(timezone.utc)
-        login = await self._connections.consume_login(db, _digest(state), now) if state else None
+        known = bool(state) and is_callback_id(callback_id)
+        login = await self._connections.consume_login(db, _digest(state), now) if known and state else None
         await db.commit()
         server = await self._servers.get_by_id(db, login.server_id) if login else None
-        if login is None or server is None or server["server"] != slug:
+        # The mix-up defense (RFC 9700): a login comes back only on its own server's
+        # redirect URI. One that arrives on another server's is consumed and refused.
+        if login is None or server is None or server["callback_id"] != callback_id:
             raise ConnectionRefusal(
                 400, "This connect link has expired or was already used. Start again from the console."
             )
+        slug = server["server"]
 
         def failed(code_: str) -> ConnectOutcome:
             return ConnectOutcome(slug, login.return_to, login.user_id, connected=False, error=code_)

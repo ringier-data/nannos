@@ -11,6 +11,8 @@
   POST   /{name}/test   — list its tools through the gateway, as the calling admin (and remember them)
   GET    /{name}/tools  — the tools it last listed, and when (no live call)
   POST   /discover      — probe a URL and suggest the form's fields (registers nothing)
+  POST   /redirect-uri  — reserve the redirect URI of a login that does not exist yet (stores nothing)
+  GET    /gatana-servers — the servers Gatana serves, as the admin's Gatana account sees them
   PUT    /{name}/content-logging — log its tool calls' arguments and results (PII masked) for
                           1, 4 or 24 hours, then metadata only again (ADR-0018 Amendment 3)
   DELETE /{name}/content-logging — end that session now
@@ -21,7 +23,11 @@ request (shared header values, an OAuth client secret) are write-only and never 
 
 from __future__ import annotations
 
+import logging
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from ringier_a2a_sdk.tools import GatanaGateway
 
 from ..db.session import DbSession
 from ..dependencies import require_admin
@@ -31,7 +37,10 @@ from ..models.mcp_server_admin import (
     GatewayMcpServerCreate,
     GatewayMcpServerDiscoverRequest,
     GatewayMcpServerDiscovery,
+    GatanaServer,
+    GatanaServerList,
     GatewayMcpServerList,
+    GatewayMcpServerRedirectUri,
     GatewayMcpServerRemoval,
     GatewayMcpServerTestResult,
     GatewayMcpServerToolList,
@@ -39,6 +48,10 @@ from ..models.mcp_server_admin import (
 )
 from ..models.user import User
 from ..services.mcp_server_admin import McpServerAdminError, McpServerAdminService
+from ..services.tool_gateways import registry
+from ..utils.gatana_auth import get_gatana_token
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/admin/mcp-servers", tags=["admin-mcp-servers"])
 
@@ -88,6 +101,43 @@ async def discover_mcp_server(
         return await _service(request).discover(body.url)
     except McpServerAdminError as e:
         raise _refused(e) from None
+
+
+@router.post("/redirect-uri", response_model=GatewayMcpServerRedirectUri)
+async def reserve_mcp_server_redirect_uri(
+    request: Request, _: User = Depends(require_admin)
+) -> GatewayMcpServerRedirectUri:
+    """A redirect URI for a per-user login that does not exist yet: show it to copy into the
+    provider's OAuth app, and send its ``callback_id`` with the login. Keyed on an opaque id,
+    never the server's name, and fixed once the login is created. Stores nothing."""
+    return _service(request).reserve_redirect_uri()
+
+
+@router.get("/gatana-servers", response_model=GatanaServerList)
+async def list_gatana_servers(request: Request, admin: User = Depends(require_admin)) -> GatanaServerList:
+    """The servers Gatana serves, as the calling admin's Gatana account lists them: for the Add
+    wizard's takeover warning and the group page's Gatana grants. One Gatana request per call
+    (the console asks once per page or wizard, never per keystroke). Never a server another
+    gateway serves."""
+    gatana = next((g for g in registry() if isinstance(g, GatanaGateway)), None)
+    if gatana is None:
+        return GatanaServerList(available=False, detail="Gatana is not configured on this deployment.")
+    token = await get_gatana_token(request, admin)
+    try:
+        servers = await gatana.list_servers_with_token(token)
+    except httpx.HTTPStatusError as e:
+        logger.warning("Gatana server list for admin %s answered %s", admin.id, e.response.status_code)
+        return GatanaServerList(available=False, detail=f"Gatana answered HTTP {e.response.status_code}.")
+    except httpx.HTTPError as e:
+        logger.warning("Gatana server list for admin %s failed: %s", admin.id, type(e).__name__)
+        return GatanaServerList(available=False, detail="Gatana could not be reached.")
+    return GatanaServerList(
+        available=True,
+        servers=[
+            GatanaServer(name=s.slug, description=s.description, visibility=s.visibility, enabled=s.enabled)
+            for s in sorted(servers, key=lambda s: s.slug)
+        ],
+    )
 
 
 @router.get("/{name}", response_model=GatewayMcpServer)

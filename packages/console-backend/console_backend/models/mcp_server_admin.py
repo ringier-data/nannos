@@ -16,7 +16,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from .connection import AuthMode, TokenEndpointAuthMethod, _check_url, _clean_scopes
+from .connection import CALLBACK_ID_PATTERN, AuthMode, TokenEndpointAuthMethod, _check_url, _clean_scopes
 
 #: A server's name as Nannos knows it (tool keys are ``<name>/<tool>``). No ``_``: LiteLLM
 #: refuses ``-`` in its names, so ``-`` is folded to ``_`` there and unfolded on the way
@@ -43,9 +43,21 @@ class GatewayMcpServerLogin(BaseModel):
     revocation_url: str | None = Field(default=None, max_length=2048)
     token_endpoint_auth_method: TokenEndpointAuthMethod | None = None
     scopes: list[str] | None = Field(default=None, max_length=100)
+    #: The redirect URI's id, reserved before the login exists
+    #: (``POST /api/v1/admin/mcp-servers/redirect-uri``), so an OAuth app registered at the
+    #: provider with that URI matches. Read only when the login is created; ignored after.
+    callback_id: str | None = Field(default=None, pattern=CALLBACK_ID_PATTERN)
 
     _urls = field_validator("resource_url", "authorize_url", "token_url", "revocation_url")(_check_url)
     _scopes = field_validator("scopes")(_clean_scopes)
+
+
+class GatewayMcpServerRedirectUri(BaseModel):
+    """A redirect URI reserved for a login that does not exist yet: show ``redirect_uri`` to
+    copy into the provider's OAuth app, and send ``callback_id`` with the login."""
+
+    callback_id: str
+    redirect_uri: str
 
 
 class GatewayMcpServerGrant(BaseModel):
@@ -121,6 +133,8 @@ class GatewayMcpServerLoginView(BaseModel):
     """The connection server, without its secret."""
 
     connection_server_id: int
+    #: Where the provider sends users back after they sign in (never changes).
+    redirect_uri: str
     auth_mode: AuthMode
     enabled: bool
     resource_url: str | None = None
@@ -185,9 +199,27 @@ class ToolGatewayInfo(BaseModel):
 class GatewayMcpServerList(BaseModel):
     gateways: list[ToolGatewayInfo]
     servers: list[GatewayMcpServer]
-    #: The redirect URI a provider's OAuth app must allow, with ``{name}`` for the server's
-    #: name. The one source the console shows it from (never rebuilt in the browser).
-    redirect_uri_template: str = ""
+
+
+class GatanaServer(BaseModel):
+    """A server Gatana serves, as the calling admin's Gatana account sees it."""
+
+    name: str
+    description: str | None = None
+    #: ``organization`` (everyone in the Gatana org) or ``private`` (its members only).
+    visibility: str | None = None
+    enabled: bool = True
+
+
+class GatanaServerList(BaseModel):
+    """The servers Gatana serves, for the console's admin pages: the Add wizard warns when a
+    name would take one over, the group page grants them. ``available`` is false when Gatana
+    is not configured or could not be listed (``detail`` says why); ``servers`` is then empty
+    and means nothing, never "Gatana serves nothing"."""
+
+    available: bool
+    servers: list[GatanaServer] = Field(default_factory=list)
+    detail: str | None = None
 
 
 class GatewayMcpServerTool(BaseModel):
@@ -275,6 +307,4 @@ class GatewayMcpServerDiscovery(BaseModel):
     login: GatewayMcpServerDiscoveredLogin | None = None
     #: The tools a server without a login lists (a preview); ``None`` when not listed.
     tools: list[str] | None = None
-    #: The redirect URI to register at the provider, with ``{name}`` for the server's name.
-    redirect_uri_template: str
     steps: list[GatewayMcpServerDiscoveryStep] = Field(default_factory=list)

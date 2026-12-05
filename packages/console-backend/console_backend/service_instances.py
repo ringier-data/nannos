@@ -513,7 +513,6 @@ async def initialize_services(app: "FastAPI") -> None:
         connections_enabled=lambda: bool(config.connections.enabled),
         caller_client_id=config.oidc.client_id,
         prober=McpServerProber(local=config.is_local()),
-        redirect_uri_template=f"{config.frontend_url}/api/v1/connections/{{name}}/callback",
         content_logging=McpContentLogging(app.state.audit_service),
     )
 

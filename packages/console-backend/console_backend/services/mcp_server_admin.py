@@ -36,6 +36,7 @@ from ..models.connection import (
     ConnectionServerCreate,
     ConnectionServerUpdate,
     default_auth_method,
+    new_callback_id,
 )
 from ..models.mcp_server_admin import (
     ContentLoggingHours,
@@ -50,6 +51,7 @@ from ..models.mcp_server_admin import (
     GatewayMcpServerList,
     GatewayMcpServerLogin,
     GatewayMcpServerLoginView,
+    GatewayMcpServerRedirectUri,
     GatewayMcpServerRemoval,
     GatewayMcpServerTestResult,
     GatewayMcpServerTool,
@@ -273,6 +275,7 @@ def _auth_of(record: GatewayServerRecord, login: ConnectionServer | None) -> Mcp
 def _login_view(server: ConnectionServer) -> GatewayMcpServerLoginView:
     return GatewayMcpServerLoginView(
         connection_server_id=server.id,
+        redirect_uri=server.redirect_uri,
         auth_mode=server.auth_mode,
         enabled=server.enabled,
         resource_url=server.resource_url,
@@ -317,7 +320,6 @@ class McpServerAdminService:
         connections_enabled: Callable[[], bool],
         caller_client_id: str,
         prober: McpServerProber | None = None,
-        redirect_uri_template: str = "",
         content_logging: McpContentLogging | None = None,
     ) -> None:
         self._connections = connections
@@ -327,7 +329,6 @@ class McpServerAdminService:
         self._connections_enabled = connections_enabled
         self._caller = caller_client_id
         self._prober = prober
-        self._redirect_uri_template = redirect_uri_template
         self._content_logging = content_logging
 
     # ------------------------------------------------------------------ reads
@@ -426,9 +427,7 @@ class McpServerAdminService:
             (self._view(r, logins, grants, sessions) for r in records),
             key=lambda s: (s.gateway, s.name),
         )
-        return GatewayMcpServerList(
-            gateways=self.gateways(), servers=servers, redirect_uri_template=self._redirect_uri_template
-        )
+        return GatewayMcpServerList(gateways=self.gateways(), servers=servers)
 
     async def _find(self, name: str) -> GatewayServerRecord:
         matches = [r for r in await self._gateway_records() if r.name == name]
@@ -518,7 +517,6 @@ class McpServerAdminService:
             note=found.note,
             login=login,
             tools=found.tools,
-            redirect_uri_template=self._redirect_uri_template,
             steps=[GatewayMcpServerDiscoveryStep(step=s.step, ok=s.ok, detail=s.detail) for s in found.steps],
         )
 
@@ -568,6 +566,7 @@ class McpServerAdminService:
             revocation_url=login.revocation_url,
             token_endpoint_auth_method=login.token_endpoint_auth_method,
             scopes=login.scopes,
+            callback_id=login.callback_id,
         )
         try:
             body.check_mode_requirements()
@@ -575,11 +574,24 @@ class McpServerAdminService:
             raise McpServerAdminError(422, f"login: {e}") from None
         return body
 
-    def redirect_uri(self, name: str) -> str:
-        return self._redirect_uri_template.replace("{name}", name)
+    @staticmethod
+    def reserve_redirect_uri() -> GatewayMcpServerRedirectUri:
+        """A redirect URI for a login that does not exist yet (the Add server wizard, an edit
+        that turns per-user sign-in on). Nothing is stored: the id becomes the login's when
+        it is sent with it, and a provider registration made with the URI then matches.
+        Unused ids cost nothing."""
+        callback_id = new_callback_id()
+        return GatewayMcpServerRedirectUri(
+            callback_id=callback_id, redirect_uri=ConnectionService.redirect_uri(callback_id)
+        )
+
+    @staticmethod
+    def _with_callback_id(login: GatewayMcpServerLogin) -> GatewayMcpServerLogin:
+        """``login`` with the id its redirect URI will have: the reserved one, else a new one."""
+        return login if login.callback_id else login.model_copy(update={"callback_id": new_callback_id()})
 
     async def _check_registration(
-        self, name: str, login: GatewayMcpServerLogin, current_resource_url: str | None
+        self, login: GatewayMcpServerLogin, current_resource_url: str | None, redirect_uri: str
     ) -> None:
         """An ``mcp_oauth`` login is checked at save, as a connect would: discovery, and
         without a client of its own, dynamic registration at the provider."""
@@ -590,7 +602,7 @@ class McpServerAdminService:
             raise McpServerAdminError(
                 422,
                 f"login.auth_mode: {problem} Register an OAuth app at the provider with the redirect URI "
-                f"{self.redirect_uri(name)}, then choose a client registered at the provider and enter it.",
+                f"{redirect_uri}, then choose a client registered at the provider and enter it.",
             )
 
     async def create(self, db: AsyncSession, actor: User, body: GatewayMcpServerCreate) -> GatewayMcpServer:
@@ -601,7 +613,9 @@ class McpServerAdminService:
             raise McpServerAdminError(422, "shared_headers: only for auth shared_key")
         await self._check_groups(db, body.grants)
         if body.login is not None:
-            await self._check_registration(body.name, body.login, None)
+            body = body.model_copy(update={"login": self._with_callback_id(body.login)})
+            assert body.login is not None and body.login.callback_id is not None
+            await self._check_registration(body.login, None, ConnectionService.redirect_uri(body.login.callback_id))
         login_body = (
             self._login_create(body.name, body.display_name, body.description, body.login)
             if body.login is not None
@@ -699,7 +713,16 @@ class McpServerAdminService:
         if auth == "shared_key" and not record.shared_header_names and body.shared_headers is None:
             raise McpServerAdminError(422, "shared_headers: required when auth becomes shared_key")
         if auth == "user_login" and body.login is not None:
-            await self._check_registration(name, body.login, current_login.resource_url if current_login else None)
+            if current_login is None:
+                body = body.model_copy(update={"login": self._with_callback_id(body.login)})
+            assert body.login is not None
+            await self._check_registration(
+                body.login,
+                current_login.resource_url if current_login else None,
+                current_login.redirect_uri
+                if current_login
+                else ConnectionService.redirect_uri(body.login.callback_id or ""),
+            )
         shared_headers = body.shared_headers
         if auth != "shared_key" and record.shared_header_names:
             shared_headers = {}  # leaving shared_key clears the stored headers
@@ -775,7 +798,8 @@ class McpServerAdminService:
         if body.description is not None:
             fields["description"] = body.description
         if body.login is not None:
-            login = body.login.model_dump(exclude_unset=True, exclude={"auth_mode"})
+            # The redirect URI's id is the login's from its creation on: never updated.
+            login = body.login.model_dump(exclude_unset=True, exclude={"auth_mode", "callback_id"})
             if body.login.client_secret is None:
                 login.pop("client_secret", None)  # omitted keeps the stored secret
             fields.update(login)
@@ -883,7 +907,7 @@ class McpServerAdminService:
                     ok=False,
                     error=(
                         f"Users can't connect: {problem} Register an OAuth app at the provider with the redirect "
-                        f"URI {self.redirect_uri(name)} and switch the login to a client registered at the provider."
+                        f"URI {login.redirect_uri} and switch the login to a client registered at the provider."
                     ),
                     elapsed_ms=int((time.perf_counter() - started) * 1000),
                 )

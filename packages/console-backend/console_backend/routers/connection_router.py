@@ -6,7 +6,8 @@ Signed-in console user:
 
 Browser leg (the console session cookie; the user is sent to sign in first if needed):
   GET    /{server}/authorize      — start a connect; ``connect_url`` of a NeedCredentials
-  GET    /{server}/callback       — the authorization server's redirect target
+  GET    /callback/{callback_id}  — the authorization server's redirect target, keyed on the
+                                    server's immutable callback id (never its name)
 
 Service to service:
   POST   /{server}/access-token   — a short-lived upstream access token for a user, or a
@@ -189,9 +190,11 @@ async def authorize(
     return RedirectResponse(url=upstream, status_code=303)
 
 
-@router.get("/{server}/callback", response_class=RedirectResponse, status_code=303)
+# Declared after ``/{server}/authorize``: a server named "callback" still authorizes there,
+# and no callback id is ever "authorize" (they start with "cs_").
+@router.get("/callback/{callback_id}", response_class=RedirectResponse, status_code=303)
 async def callback(
-    server: str,
+    callback_id: str,
     request: Request,
     db: DbSession,
     background_tasks: BackgroundTasks,
@@ -200,18 +203,20 @@ async def callback(
     error: str | None = Query(default=None, max_length=256),
 ) -> RedirectResponse:
     """The authorization server's redirect target. Registered upstream as
-    ``<console>/api/v1/connections/<server>/callback``. ``error_description`` is ignored on
-    purpose: upstream prose is never repeated to the user or logged."""
+    ``<console>/api/v1/connections/callback/<callback_id>``: one redirect URI per server, on
+    an id that never changes, so a login coming back on another server's URI is refused
+    (RFC 9700 mix-up defense). ``error_description`` is ignored on purpose: upstream prose
+    is never repeated to the user or logged."""
     service = _service(request)
     session_user: User | None = None if _impersonating(request) else getattr(request.state, "user", None)
     try:
         outcome = await service.complete_connect(
-            db, slug=server, session_user=session_user, state=state, code=code, error=error
+            db, callback_id=callback_id, session_user=session_user, state=state, code=code, error=error
         )
     except ConnectionRefusal as e:
         raise _refused(e) from e
     if outcome.connected and session_user is not None:
-        await _release_parked_runs(request, db, service, session_user, server, background_tasks)
+        await _release_parked_runs(request, db, service, session_user, outcome.server, background_tasks)
     return RedirectResponse(url=outcome.redirect_url(), status_code=303)
 
 
