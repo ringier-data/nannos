@@ -629,3 +629,44 @@ class TestToolIdentity:
         # Gatana's bearer is the connection's auth slot, minted per request; the call adds the rest.
         assert "Authorization" not in seen and (await tool._connection["auth"].token(None))
         assert seen == {"x-mcp-github-authorization": "Bearer upstream"}
+
+
+class TestTwoGateways:
+    """Gatana next to LiteLLM: a full catalogue lists both, a name both serve once (ADR-0018)."""
+
+    PROXY = "http://proxy.example"
+
+    def _resolver(self, provider: UserTokenProvider, litellm_servers: tuple[str, ...]) -> McpToolResolver:
+        from ringier_a2a_sdk.tools import GatewayRegistry, LiteLLMGateway, LiteLLMUserAccess
+
+        async def key_source(token_for):
+            return LiteLLMUserAccess(api_key="sk-user", servers=litellm_servers)
+
+        gatana = _ListedGatana(["compression", "github"])
+        litellm = LiteLLMGateway(url=self.PROXY, key_source=key_source)
+        return McpToolResolver(
+            token_provider=provider,
+            gateway=gatana,
+            more_gateways=[litellm],
+            registry=GatewayRegistry([gatana, litellm]),
+            console_mcp_url=CONSOLE_URL,
+            console_client_id="agent-console",
+            timeout=timedelta(seconds=5),
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("granted", [True, False])
+    async def test_a_name_both_serve_comes_from_the_users_copy(self, provider, granted):
+        catalogues = {
+            GATEWAY_URL: ["compression_search", "github_get_me"],
+            f"{self.PROXY}/mcp/": ["compression-search", "hello-hi"] if granted else ["hello-hi"],
+            CONSOLE_URL: [],
+        }
+        with _patch_http(_serve(catalogues, [])):
+            resolver = self._resolver(provider, ("compression", "hello") if granted else ("hello",))
+            tools = await resolver.resolve_all()
+        by_key = {t.metadata["tool_ref"]: t for t in tools if "tool_ref" in t.metadata}
+        assert sorted(by_key) == ["compression/search", "github/get_me", "hello/hi"]
+        compression = by_key["compression/search"]
+        assert compression.name == ("compression-search" if granted else "compression_search")
+        assert compression._connection["url"] == (f"{self.PROXY}/mcp/" if granted else GATEWAY_URL)

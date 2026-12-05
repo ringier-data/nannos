@@ -267,6 +267,32 @@ class TestSubAgentDiscovery:
         assert listed == [{"x-litellm-api-key": "Bearer sk-user", "x-mcp-github-authorization": "Bearer up"}]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("granted", [True, False])
+    async def test_a_key_two_gateways_serve_lists_on_the_users_copy(self, granted):
+        """Gatana next to LiteLLM, both serving ``compression`` (the takeover by name): a user
+        granted it on LiteLLM gets LiteLLM's copy, anyone else keeps Gatana's."""
+        from ringier_a2a_sdk.tools import GatewayServer, LiteLLMGateway, LiteLLMUserAccess
+
+        async def key_source(token_for):
+            return LiteLLMUserAccess(api_key="sk-user", servers=("compression",) if granted else ())
+
+        gatana = GatanaGateway(url="https://gw.example/mcp")
+        gatana.list_servers = AsyncMock(return_value=[GatewayServer(slug="compression", gateway="gatana")])
+        litellm = LiteLLMGateway(url="http://proxy", key_source=key_source)
+        runnable = self._runnable(["compression/search"], gateways=GatewayRegistry([gatana, litellm]))
+        urls: list[str] = []
+
+        async def fake_fetch(*, server_slug, url, headers, http_client, session_factory, **kw):
+            urls.append(url)
+            return _catalogue("x", ["compression-search" if "proxy" in url else "compression_search"])
+
+        with patch("agent_common.agents.dynamic_agent.fetch_catalogue", side_effect=fake_fetch):
+            (tool,) = await runnable._discover_mcp_tools()
+        expected = "http://proxy/mcp/compression" if granted else "https://gw.example/mcp?includeOnlyServerSlugs=compression"
+        assert urls == [expected]
+        assert tool.metadata["tool_ref"] == "compression/search"
+
+    @pytest.mark.asyncio
     async def test_a_whitelisted_server_to_connect_first_is_its_stand_in(self):
         from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
         from ringier_a2a_sdk.tools import LiteLLMGateway, LiteLLMUserAccess

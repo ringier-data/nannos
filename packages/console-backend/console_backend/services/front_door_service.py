@@ -535,13 +535,14 @@ class FrontDoorService:
 
     async def _list_uncached(self, db: AsyncSession, user: User, client: ResolvedClient) -> list[ListedTool]:
         source = self._token_source(db, user)
-        gateways = list(self._registry())
+        registry = self._registry()
+        gateways = list(registry)
         # With the user, so a server whose logins Nannos holds is listed with their login.
         needs: dict[str, NeedCredentials] = {}
         results = await asyncio.gather(
             *(self._raw_lister(g, source, None, user_ctx=user, needs=needs) for g in gateways), return_exceptions=True
         )
-        candidates: list[tuple[ToolGateway, dict[str, Any], ToolRef]] = []
+        answered: list[tuple[ToolGateway, list[tuple[dict[str, Any], ToolRef | None]]]] = []
         for gateway, result in zip(gateways, results):
             if isinstance(result, FrontDoorRefusal):
                 raise result
@@ -550,12 +551,17 @@ class FrontDoorService:
                 # "these are all your integrations" reading to protect, unlike the console.
                 logger.warning("Front door: listing gateway %s failed: %s", gateway.name, type(result).__name__)
                 continue
-            for raw, ref in result:
-                if ref is None or not selector_matches(list(client.tools), ref.server, ref.tool):
-                    continue
-                if ref.server in needs:
-                    continue  # the user must connect it first: its stand-in, below
-                candidates.append((gateway, raw, ref))
+            answered.append((gateway, result))
+        # A server two gateways serve is one server (the takeover rule): its tools come from
+        # one gateway, and a call goes to the gateway its listing came from.
+        preferred = await registry.preferred_servers(source)  # never raises
+        candidates: list[tuple[ToolGateway, dict[str, Any], ToolRef]] = []
+        for gateway, (raw, ref) in registry.keep_owned(answered, lambda t: t[1].server if t[1] else None, preferred):
+            if ref is None or not selector_matches(list(client.tools), ref.server, ref.tool):
+                continue
+            if ref.server in needs:
+                continue  # the user must connect it first: its stand-in, below
+            candidates.append((gateway, raw, ref))
 
         console_candidates = self._console_candidates(user, client)
         recorded = await self._recorded_risks(

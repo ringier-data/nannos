@@ -17,10 +17,17 @@ small on purpose:
 
 A deployment lists its gateways (:func:`build_gateways`, ``TOOL_GATEWAYS``): ``gatana``,
 ``litellm``, or both (the mixed mode servers migrate through). Discovery merges them
-(:class:`GatewayRegistry`); a server slug served by two gateways is a configuration error
-raised at discovery (:class:`GatewayConfigError`). Every MCP server, our own function
-runtime and in-cluster servers included, is registered at one of them: there is no
-"direct" route to a server.
+(:class:`GatewayRegistry`). Every MCP server, our own function runtime and in-cluster
+servers included, is registered at one of them: there is no "direct" route to a server.
+
+**A server name two gateways serve (the takeover rule).** Registering a server in Nannos
+under the name of a server Gatana serves *is* the takeover: wherever both serve a name to a
+user, the copy of the gateway Nannos administers (:attr:`ToolGateway.nannos_administered`,
+LiteLLM) is the server and the other copy is hidden. Because each gateway lists per user
+(LiteLLM: the servers the user's grant names), a user without a grant on the Nannos copy
+keeps the other one. Between two gateways of the same standing the one listed first in
+``TOOL_GATEWAYS`` wins. A clash never fails a listing: the losing copy is dropped, with one
+warning per process and name (:func:`resolve_server_clash`).
 
 Contract 4 lives here too: :data:`UpstreamHeaders` is the per-call hook that adds the
 headers carrying a user's *upstream* credential for a server. The default
@@ -72,7 +79,7 @@ async def no_upstream_headers(server: str, user_ctx: Any) -> dict[str, str]:
 
 
 class GatewayConfigError(ValueError):
-    """The deployment's gateway configuration is inconsistent (e.g. a slug served twice)."""
+    """The deployment's gateway configuration is inconsistent (e.g. a gateway listed twice)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +108,11 @@ class ToolGateway(ABC):
 
     #: Short, stable implementation name (``"gatana"``, ``"litellm"``).
     name: str = ""
+
+    #: Whether Nannos administers this gateway's servers (registers them, projects access to
+    #: them): such a gateway's copy of a server name wins over another gateway's (the
+    #: takeover rule, see the module docstring).
+    nannos_administered: bool = False
 
     #: Whether this gateway can carry a caller-supplied upstream credential to a server
     #: (:meth:`upstream_credential_headers`). A gateway that cannot only supports the
@@ -459,6 +471,7 @@ class LiteLLMGateway(ToolGateway):
 
     name = "litellm"
     forwards_upstream_credentials = True
+    nannos_administered = True
 
     def __init__(
         self,
@@ -546,10 +559,74 @@ def parse_litellm_server_names(raw: str | Mapping[str, str] | None) -> dict[str,
 class ServerListing:
     """The merged result of listing every gateway for one user."""
 
-    #: slug -> (gateway, server), across every gateway that answered.
+    #: slug -> (gateway, server), across every gateway that answered; a slug two gateways
+    #: serve is the winner's (:func:`resolve_server_clash`).
     servers: dict[str, tuple[ToolGateway, GatewayServer]] = field(default_factory=dict)
     #: gateway name -> the error it failed with.
     failures: dict[str, BaseException] = field(default_factory=dict)
+
+
+#: Names already warned about in this process: ``(slug, winner, loser)``. A clash is a
+#: migration state that lasts days; one line per process says it, a line per request
+#: would drown the log.
+_WARNED_CLASHES: set[tuple[str, str, str]] = set()
+
+
+def _warn_once(key: tuple[str, str, str], message: str, *args: Any) -> None:
+    if key in _WARNED_CLASHES:
+        return
+    _WARNED_CLASHES.add(key)
+    logger.warning(message, *args)
+
+
+def reset_clash_warnings() -> None:
+    """Forget which clashes were warned about (tests)."""
+    _WARNED_CLASHES.clear()
+
+
+def resolve_server_clash(slug: str, candidates: Iterable[ToolGateway], order: Iterable[ToolGateway]) -> ToolGateway:
+    """The gateway that serves ``slug`` when several of ``candidates`` do (the takeover rule).
+
+    A gateway Nannos administers (:attr:`ToolGateway.nannos_administered`) wins over one it
+    does not; between two of the same standing, the first in ``order`` (the deployment's
+    ``TOOL_GATEWAYS``) wins. The losers are warned about once per process and name.
+    """
+    ranked = [g.name for g in order]
+    # Gateways are told apart by name (unique in a registry), not by object.
+    pool = list({g.name: g for g in reversed(list(candidates))}.values())[::-1]
+    if len(pool) == 1:
+        return pool[0]
+
+    def rank(gateway: ToolGateway) -> tuple[int, int]:
+        position = ranked.index(gateway.name) if gateway.name in ranked else len(ranked)
+        return (0 if gateway.nannos_administered else 1, position)
+
+    pool.sort(key=rank)
+    winner = pool[0]
+    for loser in pool[1:]:
+        if winner.nannos_administered and not loser.nannos_administered:
+            _warn_once(
+                (slug, winner.name, loser.name),
+                "Server '%s' is served by %s and %s: the %s copy, registered in Nannos, takes it over "
+                "for the users granted it; the others keep %s's until it is removed there",
+                slug,
+                winner.name,
+                loser.name,
+                winner.name,
+                loser.name,
+            )
+        else:
+            _warn_once(
+                (slug, winner.name, loser.name),
+                "Server '%s' is served by %s and %s: %s's copy is used, %s's is hidden "
+                "(give the servers different names)",
+                slug,
+                winner.name,
+                loser.name,
+                winner.name,
+                loser.name,
+            )
+    return winner
 
 
 class GatewayRegistry:
@@ -561,19 +638,6 @@ class GatewayRegistry:
         if len(names) != len(set(names)):
             raise GatewayConfigError(f"a gateway is listed twice: {names}")
 
-    @staticmethod
-    def _claim(owner: dict[str, str], slug: str, gateway: str) -> None:
-        if slug == CONSOLE_SERVER:
-            raise GatewayConfigError(
-                f"gateway '{gateway}' serves a server named '{CONSOLE_SERVER}', which is reserved for console-backend"
-            )
-        if slug in owner and owner[slug] != gateway:
-            raise GatewayConfigError(
-                f"server '{slug}' is served by two gateways ('{owner[slug]}' and '{gateway}'); "
-                "a server slug must be unique across gateways"
-            )
-        owner[slug] = gateway
-
     def __bool__(self) -> bool:
         return bool(self.gateways)
 
@@ -583,15 +647,34 @@ class GatewayRegistry:
     def get(self, name: str) -> ToolGateway | None:
         return next((g for g in self.gateways if g.name == name), None)
 
+    def resolve(self, slug: str, candidates: Iterable[ToolGateway]) -> ToolGateway:
+        """:func:`resolve_server_clash` in this registry's order."""
+        return resolve_server_clash(slug, candidates, self.gateways)
+
+    @staticmethod
+    def reserved(slug: str, gateway: ToolGateway) -> bool:
+        """Whether ``slug`` is a name no gateway may serve (``console``, console-backend's own
+        tools). Such a server is dropped with a warning, never fails a listing."""
+        if slug != CONSOLE_SERVER:
+            return False
+        _warn_once(
+            (slug, gateway.name, ""),
+            "Gateway %s serves a server named '%s', which is reserved for console-backend's own tools; "
+            "it is ignored (rename it at the gateway)",
+            gateway.name,
+            slug,
+        )
+        return True
+
     async def list_servers(self, token_for: TokenSource) -> ServerListing:
         """List every gateway for one user and merge the results.
 
         A gateway that fails is recorded in :attr:`ServerListing.failures` (the caller
-        decides whether that degrades); a slug served by two gateways raises
-        :class:`GatewayConfigError`.
+        decides whether that degrades). A slug several gateways serve goes to the winner of
+        the takeover rule (:meth:`resolve`); nothing about a name fails the listing.
         """
         listing = ServerListing()
-        owner: dict[str, str] = {}
+        claims: dict[str, list[tuple[ToolGateway, GatewayServer]]] = {}
         for gateway in self.gateways:
             try:
                 servers = await gateway.list_servers(token_for)
@@ -599,9 +682,74 @@ class GatewayRegistry:
                 listing.failures[gateway.name] = exc
                 continue
             for server in servers:
-                self._claim(owner, server.slug, gateway.name)
-                listing.servers[server.slug] = (gateway, server)
+                if self.reserved(server.slug, gateway):
+                    continue
+                claims.setdefault(server.slug, []).append((gateway, server))
+        for slug, found in claims.items():
+            winner = self.resolve(slug, [g for g, _ in found])
+            listing.servers[slug] = next(entry for entry in found if entry[0].name == winner.name)
         return listing
+
+    async def preferred_servers(self, token_for: TokenSource) -> dict[str, ToolGateway]:
+        """The servers of the gateways that would win a clash, without listing the others.
+
+        For merging per-gateway TOOL listings (the console's, the front door's): a tool of
+        a server named here belongs to the gateway named here, whatever the other gateways
+        list. Only gateways that outrank another one are listed — with Gatana next to
+        LiteLLM, LiteLLM alone, whose server list comes with the user's key (cached), so
+        this costs no request to Gatana. A gateway that cannot be listed claims nothing
+        (its tools are missing from the listing too).
+        """
+        if len(self.gateways) < 2 or not any(g.nannos_administered for g in self.gateways):
+            return {}
+        preferred: dict[str, ToolGateway] = {}
+        for gateway in self.gateways:
+            if not gateway.nannos_administered:
+                continue
+            try:
+                servers = await gateway.list_servers(token_for)
+            except Exception as exc:  # noqa: BLE001 - its tools are missing as well
+                logger.info("Gateway %s could not be listed for a takeover check (%s)", gateway.name, type(exc).__name__)
+                continue
+            for server in servers:
+                preferred.setdefault(server.slug, gateway)
+        return preferred
+
+    def keep_owned(
+        self,
+        listings: Iterable[tuple[ToolGateway, Iterable[Any]]],
+        server_of: Callable[[Any], str | None],
+        preferred: Mapping[str, ToolGateway] | None = None,
+    ) -> list[tuple[ToolGateway, Any]]:
+        """Merge per-gateway listings so that each server comes from one gateway only.
+
+        ``listings`` pairs each gateway with the items it listed (tools, usually);
+        ``server_of`` names an item's server (``None``: not tied to a server, always kept).
+        A server listed by several gateways is kept from the winner of the takeover rule;
+        ``preferred`` (:meth:`preferred_servers`) names servers whose owner is known even
+        when that owner listed none of their items (a server the user must connect first),
+        so the other gateway's copy is hidden then too. Items keep their order.
+        """
+        materialized = [(gateway, list(items)) for gateway, items in listings]
+        claims: dict[str, list[ToolGateway]] = {}
+        for gateway, items in materialized:
+            for item in items:
+                slug = server_of(item)
+                if slug is not None and all(g.name != gateway.name for g in claims.setdefault(slug, [])):
+                    claims[slug].append(gateway)
+        owner: dict[str, str] = {}
+        for slug, gateways in claims.items():
+            known = (preferred or {}).get(slug)
+            pool = gateways if known is None else [known, *gateways]
+            owner[slug] = self.resolve(slug, pool).name
+        kept: list[tuple[ToolGateway, Any]] = []
+        for gateway, items in materialized:
+            for item in items:
+                slug = server_of(item)
+                if slug is not None and (self.reserved(slug, gateway) or owner.get(slug) != gateway.name):
+                    continue
+                kept.append((gateway, item))
+        return kept
 
     def gateway_for(self, server: str) -> ToolGateway | None:
         """The gateway serving ``server`` when that is known WITHOUT listing: the only one,

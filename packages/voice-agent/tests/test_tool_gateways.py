@@ -164,6 +164,31 @@ class TestNannosHeldCalls:
         assert session.call_tool_mcp.await_count == 2 and provider.refreshes == 1
 
 
+class TestTakeoverByName:
+    """Gatana's aggregate endpoint and a LiteLLM session both serve ``fn`` (ADR-0018): the
+    call uses the LiteLLM copy and never sees Gatana's."""
+
+    @pytest.mark.asyncio
+    async def test_the_aggregate_copy_of_a_server_with_its_own_session_is_hidden(self):
+        tool_session, _ = _server_session([])
+        aggregate = MagicMock()
+        aggregate.list_tools_mcp = AsyncMock(
+            return_value=SimpleNamespace(
+                tools=[
+                    SimpleNamespace(name="fn_search", description="d", input_schema={}, annotations=None),
+                    SimpleNamespace(name="github_get_me", description="d", input_schema={}, annotations=None),
+                ]
+            )
+        )
+        agent = GeminiLiveAgent(tool_map={}, mcp_tool_filter=["fn/search", "github/get_me"])
+        events: asyncio.Queue[dict] = asyncio.Queue()
+        with patch("voice_agent.agent._score_tool_risk", AsyncMock(return_value=0.0)):
+            await agent._init_mcp_tools([ToolSession(aggregate), tool_session], events, MagicMock())
+        gateway_tools = {name for name in agent.tool_map if "stored_result" not in name}
+        assert gateway_tools == {"fn-search", "github_get_me"}
+        assert agent.unknown_tools == {}
+
+
 class TestUpstreamAuth:
     @pytest.mark.asyncio
     async def test_each_request_carries_the_current_token(self):

@@ -985,11 +985,19 @@ class GeminiLiveAgent:
         """
         if not isinstance(sessions, list):
             sessions = [ToolSession(sessions)]
+        # A server with a session of its own (a LiteLLM server) is served there, even when the
+        # aggregate endpoint (Gatana) lists a server by the same name: the takeover rule
+        # (ADR-0018) — the Nannos-registered copy wins, the other copy is hidden.
+        own = {ts.endpoint.server for ts in sessions if ts.endpoint is not None}
+        named = own | {ref.server for e in self.mcp_tool_filter or [] if (ref := ToolRef.try_parse(e)) is not None}
         listed: list[_ListedTool] = []
         for tool_session in sessions:
             for tool in (await tool_session.session.list_tools_mcp()).tools:
                 endpoint = tool_session.endpoint
                 if endpoint is None:
+                    shadowed = split_prefixed_name(tool.name, named) if own else None
+                    if shadowed is not None and shadowed.server in own:
+                        continue
                     listed.append(_ListedTool(tool, tool.name, tool_session.session))
                     continue
                 ref = endpoint.gateway.tool_ref(endpoint.server, tool.name)

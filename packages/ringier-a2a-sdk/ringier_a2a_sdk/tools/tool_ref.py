@@ -4,7 +4,9 @@ What is stored
 --------------
 The canonical stored key of a gateway tool is the string ``"<server>/<tool>"``:
 
-* ``server`` is the server slug, unique across every gateway a deployment lists;
+* ``server`` is the server slug. A name two gateways serve is ONE server: the copy of the
+  gateway Nannos administers takes it over for the users granted it (the takeover rule,
+  :mod:`ringier_a2a_sdk.tools.gateway`), so a stored key keeps working across the move;
 * ``tool`` is the tool's name as the upstream MCP server declares it — never a
   gateway-prefixed name (``<slug>_<tool>``, ``<slug>_<method>_<path>``, ``<server>-<tool>``).
 

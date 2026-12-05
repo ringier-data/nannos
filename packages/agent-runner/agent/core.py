@@ -1616,9 +1616,13 @@ class AgentRunner(BaseAgent):
         # the orchestrator before catalog mode existed.
         tool_catalog: dict[str, Any] | None = None
         if not config.mcp_tools and _is_full_catalogue_agent(sub_agent_cfg):
+            registry = _tool_gateways()
+            aggregate = [g for g in registry if g.has_aggregate_endpoint]
             resolver = McpToolResolver(
                 token_provider=token_provider,
-                gateway=next((g for g in _tool_gateways() if g.has_aggregate_endpoint), None),
+                gateway=aggregate[0] if aggregate else None,
+                more_gateways=aggregate[1:],
+                registry=registry,
                 console_mcp_url=console_mcp_url(_CONSOLE_BACKEND_URL),
                 console_client_id=_CONSOLE_BACKEND_CLIENT_ID,
                 timeout=timedelta(seconds=_MCP_TIMEOUT_SECONDS),

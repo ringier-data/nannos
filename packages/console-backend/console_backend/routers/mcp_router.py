@@ -599,8 +599,10 @@ async def _list_mcp_tools(
         listings = await asyncio.gather(
             *(_list_gateway_tools(g, token_source, None, user_ctx=user, needs=needs) for g in gateways)
         )
-        _refuse_duplicate_servers(list(zip((g.name for g in gateways), listings)))
-        tools = [tool for listing in listings for tool in listing]
+        # A server two gateways serve is one server: the takeover rule picks its copy.
+        preferred = await gateways.preferred_servers(token_source)
+        kept = gateways.keep_owned(zip(gateways, listings), lambda t: t.server or None, preferred)
+        tools = [tool for _gateway, tool in kept]
 
     logger.info(f"Fetched {len(tools)} MCP tools from the tool gateways")
 
@@ -613,20 +615,6 @@ async def _list_mcp_tools(
             logger.info(f"Added {len(console_tools)} console backend MCP tools")
 
     return MCPToolsResponse(tools=tools, needs_connection=_needs_connection(needs))
-
-
-def _refuse_duplicate_servers(listings: list[tuple[str, list[MCPTool]]]) -> None:
-    """A server slug served by two gateways is a configuration error (ADR-0018)."""
-    owner: dict[str, str] = {}
-    for gateway_name, tools in listings:
-        for tool in tools:
-            if not tool.server:
-                continue
-            if owner.setdefault(tool.server, gateway_name) != gateway_name:
-                raise GatewayConfigError(
-                    f"server '{tool.server}' is served by two gateways "
-                    f"('{owner[tool.server]}' and '{gateway_name}'); a server slug must be unique across gateways"
-                )
 
 
 def _failed_url(error: httpx.RequestError) -> str:

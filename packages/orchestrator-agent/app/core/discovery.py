@@ -280,7 +280,9 @@ class ToolDiscoveryService:
 
         A gateway that cannot be listed is logged and marks ``report`` incomplete; the
         others still count (a missing gateway must not take console tools down with it).
-        A slug served by two gateways raises :class:`GatewayConfigError`.
+        A slug two gateways serve is listed once, on the copy the takeover rule picks
+        (``GatewayRegistry.resolve``: the Nannos-administered gateway's for a user granted
+        it there); the tools built from it are called through that gateway.
 
         Args:
             token_for: Mints a token for an OAuth audience as this user (the provider's ``get``)
@@ -412,7 +414,7 @@ class ToolDiscoveryService:
             List of discovered tools with server_name (and, for gateway tools, tool_ref) in metadata
 
         Raises:
-            GatewayConfigError: Two gateways serve the same server slug.
+            GatewayConfigError: The deployment's gateway list cannot be built.
         """
         logger.debug("Discovering tools for orchestrator deep agent")
         try:
@@ -598,8 +600,8 @@ class ToolDiscoveryService:
             return tools + stand_ins
 
         except GatewayConfigError:
-            # A misconfigured deployment (one slug behind two gateways) is not a transient
-            # outage to degrade around: say so loudly.
+            # A misconfigured deployment (a gateway list that cannot be built) is not a
+            # transient outage to degrade around: say so loudly.
             logger.error("Tool gateway configuration error", exc_info=True)
             raise
         except Exception as e:

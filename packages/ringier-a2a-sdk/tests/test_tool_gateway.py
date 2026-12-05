@@ -17,6 +17,7 @@ from ringier_a2a_sdk.tools import (
     gateway_spec_from_env,
     no_upstream_headers,
     parse_tool_gateways,
+    reset_clash_warnings,
 )
 
 
@@ -27,10 +28,11 @@ async def _token_for(audience: str) -> str:
 class _StaticGateway(ToolGateway):
     """A gateway listing a fixed set of servers, for merge tests."""
 
-    def __init__(self, name: str, slugs: list[str], fail: bool = False):
+    def __init__(self, name: str, slugs: list[str], fail: bool = False, administered: bool = False):
         self.name = name
         self._slugs = slugs
         self._fail = fail
+        self.nannos_administered = administered
 
     async def list_servers(self, token_for):
         if self._fail:
@@ -141,16 +143,87 @@ class TestRegistry:
         assert listing.failures == {}
 
     @pytest.mark.asyncio
-    async def test_duplicate_slug_is_a_configuration_error(self):
-        reg = GatewayRegistry([_StaticGateway("one", ["a"]), _StaticGateway("two", ["a"])])
-        with pytest.raises(GatewayConfigError, match="served by two gateways"):
-            await reg.list_servers(_token_for)
+    async def test_the_nannos_administered_copy_takes_a_name_over(self, caplog):
+        reset_clash_warnings()
+        gatana = _StaticGateway("gatana", ["compression", "github"])
+        litellm = _StaticGateway("litellm", ["compression"], administered=True)
+        reg = GatewayRegistry([gatana, litellm])
+        with caplog.at_level("WARNING", logger="ringier_a2a_sdk.tools.gateway"):
+            first = await reg.list_servers(_token_for)
+            again = await reg.list_servers(_token_for)
+        assert {slug: gw.name for slug, (gw, _) in first.servers.items()} == {
+            "compression": "litellm",
+            "github": "gatana",
+        }
+        assert {slug: gw.name for slug, (gw, _) in again.servers.items()} == {
+            "compression": "litellm",
+            "github": "gatana",
+        }
+        # One warning per process and name, not one per listing.
+        clashes = [r for r in caplog.records if "compression" in r.getMessage()]
+        assert len(clashes) == 1 and "takes it over" in clashes[0].getMessage()
 
     @pytest.mark.asyncio
-    async def test_console_slug_is_reserved(self):
-        reg = GatewayRegistry([_StaticGateway("one", ["console"])])
-        with pytest.raises(GatewayConfigError, match="reserved"):
-            await reg.list_servers(_token_for)
+    async def test_a_user_without_the_nannos_copy_keeps_the_other(self):
+        # LiteLLM lists per user (the servers their grant names): not granted, not listed.
+        reg = GatewayRegistry(
+            [_StaticGateway("gatana", ["compression"]), _StaticGateway("litellm", [], administered=True)]
+        )
+        listing = await reg.list_servers(_token_for)
+        assert listing.servers["compression"][0].name == "gatana"
+
+    @pytest.mark.asyncio
+    async def test_any_other_pair_never_fails_the_listing(self):
+        reset_clash_warnings()
+        # Same standing: the first listed wins, the other copy is dropped.
+        reg = GatewayRegistry([_StaticGateway("one", ["a", "b"]), _StaticGateway("two", ["a"])])
+        listing = await reg.list_servers(_token_for)
+        assert {slug: gw.name for slug, (gw, _) in listing.servers.items()} == {"a": "one", "b": "one"}
+        both = GatewayRegistry(
+            [_StaticGateway("one", ["a"], administered=True), _StaticGateway("two", ["a"], administered=True)]
+        )
+        assert (await both.list_servers(_token_for)).servers["a"][0].name == "one"
+
+    @pytest.mark.asyncio
+    async def test_console_slug_is_dropped_not_fatal(self):
+        reg = GatewayRegistry([_StaticGateway("one", ["console", "a"])])
+        listing = await reg.list_servers(_token_for)
+        assert set(listing.servers) == {"a"}
+
+    @pytest.mark.asyncio
+    async def test_preferred_servers_lists_only_the_gateways_that_outrank(self):
+        gatana = _StaticGateway("gatana", ["x"], fail=True)  # never asked: it would fail
+        litellm = _StaticGateway("litellm", ["compression"], administered=True)
+        assert await GatewayRegistry([gatana, litellm]).preferred_servers(_token_for) == {"compression": litellm}
+        # One gateway, or none that outranks: nothing to ask.
+        assert await GatewayRegistry([litellm]).preferred_servers(_token_for) == {}
+        assert await GatewayRegistry([_StaticGateway("a", ["x"]), _StaticGateway("b", ["y"])]).preferred_servers(
+            _token_for
+        ) == {}
+
+    def test_keep_owned_merges_tool_listings_by_server(self):
+        gatana = _StaticGateway("gatana", [])
+        litellm = _StaticGateway("litellm", [], administered=True)
+        reg = GatewayRegistry([gatana, litellm])
+        listings = [
+            (gatana, ["compression/search", "github/issues", "console/x", "loose"]),
+            (litellm, ["compression/search", "hello/hi"]),
+        ]
+
+        def server_of(item):
+            return item.split("/")[0] if "/" in item else None
+
+        kept = reg.keep_owned(listings, server_of)
+        assert [(g.name, item) for g, item in kept] == [
+            ("gatana", "github/issues"),
+            ("gatana", "loose"),
+            ("litellm", "compression/search"),
+            ("litellm", "hello/hi"),
+        ]
+        # The owner is known although it listed none of the server's tools (the user must
+        # connect it first): the other copy is hidden all the same.
+        kept = reg.keep_owned([(gatana, ["compression/search"]), (litellm, [])], server_of, {"compression": litellm})
+        assert kept == []
 
     def test_a_gateway_listed_twice_fails_at_construction(self):
         with pytest.raises(GatewayConfigError, match="listed twice"):

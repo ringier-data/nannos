@@ -1001,3 +1001,45 @@ async def test_a_server_to_connect_first_is_one_stand_in_pointing_at_the_connect
         result = await service.call_tool(pg_session, caller, "connect_held", {})
     assert result.isError and calls == []
     assert f"{CONSOLE}/app/connections" in result.content[0].text
+
+
+# ------------------------------------------------------------------- takeover by name
+
+NANNOS_CRM_URL = "https://litellm.example.test/mcp/crm"
+
+
+def _takeover_registry(granted: bool):
+    """Gatana-like and LiteLLM-like gateways both serving ``crm`` (the migration state)."""
+
+    def factory() -> GatewayRegistry:
+        other = IdentityGateway([{"slug": "crm", "url": TOOLS_URL}])
+        other.name = "gatana"
+        other.forwards_upstream_credentials = False
+        nannos = IdentityGateway([{"slug": "crm", "url": NANNOS_CRM_URL}] if granted else [])
+        nannos.name = "litellm"
+        nannos.nannos_administered = True
+        return GatewayRegistry([other, nannos])
+
+    return factory
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("granted, url", [(True, NANNOS_CRM_URL), (False, TOOLS_URL)])
+async def test_a_name_both_gateways_serve_is_listed_and_called_on_the_users_copy(
+    pg_session, user, test_admin_user_db, granted, url
+):
+    """Granted the Nannos copy: listed once, from it, and called there. Not granted: the other
+    gateway's copy, as before the takeover. Never a failed listing."""
+    service = _service()
+    service._registry = _takeover_registry(granted)
+    await _assign(service, pg_session, test_admin_user_db, tools=["crm/list_accounts"])
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT))
+    calls: list[dict] = []
+    with respx.mock(assert_all_called=False) as router:
+        _mock_tools(router, calls)
+        router.post(NANNOS_CRM_URL).mock(side_effect=router.routes[0].side_effect)
+        listed = await service.list_tools(pg_session, caller)
+        assert [(t.name, t.gateway.name) for t in listed] == [("crm_list_accounts", "litellm" if granted else "gatana")]
+        result = await service.call_tool(pg_session, caller, "crm_list_accounts", {})
+    assert result.isError is False
+    assert [c["url"] for c in calls] == [url]

@@ -8,7 +8,8 @@ any other way. What this module adds is the step from a STORED tool name to a ca
 * a key ``"<server>/<tool>"`` is served by the gateway that serves ``server``, which is
   asked for the name it lists the tool under. Which gateway that is depends on the user
   when two gateways list their servers dynamically (Gatana next to LiteLLM, the mixed mode
-  servers migrate through): see :class:`ServerOwners`;
+  servers migrate through): see :class:`ServerOwners`. A name both serve is LiteLLM's for
+  the users granted it there (the takeover rule), so a call goes where the listing showed it;
 * any other name is a legacy model-facing name (one migration 118 could not split, or an
   embedding host's raw name) and is called by that name on the gateway that has an
   aggregate endpoint — exactly what every call did before keys existed.
@@ -192,11 +193,13 @@ class ServerOwners:
     * **With the user's token** (a watch check, the console's tool invoke): every gateway
       is listed for the user, as the agents' discovery does. LiteLLM's listing is the
       user's key listing (cached by the key source), so it costs no extra request. A slug
-      two gateways serve is refused (:class:`GatewayConfigError`), as at discovery.
+      both serve goes to LiteLLM's copy (the takeover rule, ``GatewayRegistry.resolve``),
+      as at discovery.
     * **Without one** (the scheduled-job pre-flight, the in-process credentials provider):
       LiteLLM is asked in process which of its servers the user may reach, as the agents'
       call path asks LiteLLM from the user's key listing (``litellm_owners``); anything it
-      does not serve belongs to the one other dynamic gateway.
+      does not serve belongs to the one other dynamic gateway. The same takeover rule: a
+      server the user is granted on LiteLLM is LiteLLM's, whatever Gatana serves.
 
     Answers are cached per user for at most a minute (the agents' key-listing bound). A
     listing with a failed gateway is not cached.
@@ -224,8 +227,7 @@ class ServerOwners:
         """The gateway serving ``server`` for this user, or ``None`` when none does.
 
         Raises:
-            ToolRoutingError: two gateways serve ``server``, or a gateway that might serve
-                it could not be listed.
+            ToolRoutingError: a gateway that might serve ``server`` could not be listed.
         """
         reg = registry()
         gateway = reg.gateway_for(server)
@@ -297,7 +299,7 @@ async def resolve_tool(tool: str, *, user_id: str | None = None, token_for: Toke
     it a key is placed by configuration, then by LiteLLM's in-process answer.
 
     Raises:
-        ToolRoutingError: no configured gateway serves it, or two do.
+        ToolRoutingError: no configured gateway serves it to this user.
     """
     if is_console_tool_name(tool):
         return ToolTarget(gateway=None, server=None, call_name=tool)

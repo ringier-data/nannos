@@ -1,7 +1,8 @@
 """Orchestrator discovery over the tool-gateway seam (ADR-0018).
 
 Gateways are listed and merged; every gateway tool carries its ``(server, tool)`` key; a slug
-served twice is a configuration error; whitelists are keys.
+two gateways serve is the Nannos-administered gateway's (the takeover rule), never an error;
+whitelists are keys.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ from agent_common.core.catalogue_ingest import reset_stateless_memo
 from agent_common.core.tool_catalogue import build_server_catalogue, make_catalogue_tool
 from pydantic import SecretStr
 from ringier_a2a_sdk.tools import (
-    GatewayConfigError,
     GatewayRegistry,
     GatewayServer,
     McpEndpoint,
@@ -30,10 +30,11 @@ from app.utils import build_runtime_context
 class _Gateway(ToolGateway):
     """A dynamic gateway answering a fixed server list, named like Gatana's tools."""
 
-    def __init__(self, name: str, slugs: list[str], *, fail: Exception | None = None):
+    def __init__(self, name: str, slugs: list[str], *, fail: Exception | None = None, administered: bool = False):
         self.name = name
         self._slugs = slugs
         self._fail = fail
+        self.nannos_administered = administered
 
     async def list_servers(self, token_for):
         if self._fail:
@@ -275,10 +276,40 @@ class TestMergedDiscovery:
         assert "headers" not in tools["github_get_me"]._connection, "gateway identity is minted per call"
 
     @pytest.mark.asyncio
-    async def test_a_slug_served_by_two_gateways_is_a_configuration_error(self):
+    async def test_a_slug_two_gateways_serve_is_discovered_once_on_the_nannos_copy(self):
+        # Gatana listed first, LiteLLM (administered by Nannos) granting the user the same name.
+        gateways = GatewayRegistry(
+            [_Gateway("gatana", ["github", "compression"]), _Gateway("litellm", ["compression"], administered=True)]
+        )
+        tools, report = await _discover(
+            gateways,
+            {
+                "https://gatana/mcp/github": ["github_get_me"],
+                "https://gatana/mcp/compression": ["compression_search"],
+                "https://litellm/mcp/compression": ["compression_search"],
+            },
+        )
+        assert report.complete
+        assert {n: t.metadata.get("tool_ref") for n, t in tools.items()} == {
+            "github_get_me": "github/get_me",
+            "compression_search": "compression/search",
+        }
+        # Built on (and so called through) the Nannos copy's endpoint.
+        assert tools["compression_search"]._connection["url"] == "https://litellm/mcp/compression"
+
+    @pytest.mark.asyncio
+    async def test_a_user_without_the_nannos_copy_keeps_gatanas(self):
+        gateways = GatewayRegistry(
+            [_Gateway("gatana", ["compression"]), _Gateway("litellm", [], administered=True)]
+        )
+        tools, _ = await _discover(gateways, {"https://gatana/mcp/compression": ["compression_search"]})
+        assert tools["compression_search"]._connection["url"] == "https://gatana/mcp/compression"
+
+    @pytest.mark.asyncio
+    async def test_any_other_pair_never_fails_discovery(self):
         gateways = GatewayRegistry([_Gateway("one", ["github"]), _Gateway("two", ["github"])])
-        with pytest.raises(GatewayConfigError, match="github"):
-            await _discover(gateways, {})
+        tools, report = await _discover(gateways, {"https://one/mcp/github": ["github_get_me"]})
+        assert report.complete and set(tools) == {"github_get_me"}
 
     @pytest.mark.asyncio
     async def test_an_unlistable_gateway_degrades_to_the_others(self):

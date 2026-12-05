@@ -5,7 +5,8 @@ serves a key: ``GatewayRegistry.gateway_for`` answers ``None``. console-backend 
 per user, as the agents do (``tool_gateways.ServerOwners``):
 
 * with the user's token (a watch check, the console's tool invoke) every gateway is listed
-  for the user, and a slug two gateways serve is refused;
+  for the user; a slug both serve goes to LiteLLM's copy when the user is granted it there
+  (the takeover rule), else stays Gatana's;
 * without one (the scheduled-job pre-flight, the in-process credentials provider) LiteLLM is
   asked in process which servers the user may reach, and the rest are Gatana's.
 """
@@ -95,11 +96,22 @@ class TestWithTheUsersToken:
             assert listed.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_a_server_both_gateways_serve_is_a_configuration_error(self):
+    async def test_a_server_both_serve_goes_to_the_nannos_copy_for_a_granted_user(self):
         with respx.mock() as mock:
             _gatana_lists(mock, "github", "shared")
-            with pytest.raises(ToolRoutingError, match="served by two gateways"):
-                await resolve_tool("shared/do", user_id="u1", token_for=_token_for)
+            target = await resolve_tool("shared/do", user_id="u1", token_for=_token_for)
+        assert target.gateway.name == "litellm" and target.call_name == "shared-do"
+
+    @pytest.mark.asyncio
+    async def test_a_user_not_granted_the_nannos_copy_keeps_gatanas(self):
+        async def resolve(sub: str) -> LiteLLMUserAccess:
+            return LiteLLMUserAccess(api_key="sk-other", servers=("fn_hello",))
+
+        set_litellm_key_source(LocalLiteLLMKeySource(resolve=resolve, cache_seconds=60))
+        with respx.mock() as mock:
+            _gatana_lists(mock, "github", "shared")
+            target = await resolve_tool("shared/do", user_id="u2", token_for=_token_for)
+        assert target.gateway.name == "gatana" and target.call_name == "shared_do"
 
     @pytest.mark.asyncio
     async def test_a_server_no_gateway_lists_is_not_routed(self):
@@ -158,6 +170,18 @@ class TestWithoutAToken:
             assert (await owners.gateway_for("github", user_id="u1")).name == "gatana"
             assert not mock.calls
         assert mixed["user_servers"] == ["u1"]  # cached per user
+
+    @pytest.mark.asyncio
+    async def test_a_server_both_serve_follows_the_users_litellm_grant(self, mixed):
+        assert (await owners.gateway_for("shared", user_id="u1")).name == "litellm"
+
+        async def not_granted(user_id: str) -> tuple[str, ...]:
+            return ("fn_hello",)
+
+        set_litellm_user_servers(not_granted)
+        assert (await owners.gateway_for("shared", user_id="u2")).name == "gatana"
+        preflight = ConnectionPreflight()
+        assert await preflight._nannos_held("shared", "u2") is False
 
     @pytest.mark.asyncio
     async def test_no_user_means_no_answer(self):
@@ -237,3 +261,61 @@ class TestLiteLLMAlone:
     async def test_without_a_user_nothing_is_checked(self):
         target = await resolve_tool("github/get_me")
         assert target.gateway.name == "litellm"
+
+
+class TestConsoleListing:
+    """``GET /api/v1/mcp/tools``: a name both gateways serve is one server, never a 500."""
+
+    @staticmethod
+    async def _listing(monkeypatch, litellm_servers: tuple[str, ...]) -> list[tuple[str, str]]:
+        from unittest.mock import MagicMock
+
+        from console_backend.routers import mcp_router
+
+        async def resolve(sub: str) -> LiteLLMUserAccess:
+            return LiteLLMUserAccess(api_key="sk-user", servers=litellm_servers)
+
+        set_litellm_key_source(LocalLiteLLMKeySource(resolve=resolve, cache_seconds=60))
+
+        async def subject(request, user):
+            return "subject"
+
+        async def exchange(token: str, audience: str) -> str:
+            return await _token_for(audience)
+
+        async def per_gateway(gateway, token_source, server_slug, *, user_ctx=None, needs=None):
+            served = {
+                "gatana": [("compression", "search"), ("github", "get_me")],
+                "litellm": [(s, "search" if s == "compression" else "do") for s in litellm_servers],
+            }[gateway.name]
+            return [
+                mcp_router.MCPTool(name=f"{server}/{tool}", server=server, tool=tool) for server, tool in served
+            ]
+
+        monkeypatch.setattr(mcp_router, "get_user_subject_token", subject)
+        monkeypatch.setattr(mcp_router, "exchange_for_audience", exchange)
+        monkeypatch.setattr(mcp_router, "_list_gateway_tools", per_gateway)
+        monkeypatch.setattr(mcp_router, "_get_console_mcp_tools", lambda request, user: [])
+        request = MagicMock()
+        request.state.original_user = None
+        result = await mcp_router._list_mcp_tools(request, MagicMock(id="u1"))
+        return [(t.name, t.server) for t in result.tools]
+
+    @pytest.mark.asyncio
+    async def test_a_granted_user_sees_the_nannos_copy_once(self, monkeypatch):
+        names = await self._listing(monkeypatch, ("compression",))
+        assert sorted(names) == [("compression/search", "compression"), ("github/get_me", "github")]
+        # Only one compression/search, and it is LiteLLM's: the call goes there too.
+        with respx.mock() as mock:
+            _gatana_lists(mock, "compression", "github")
+            target = await resolve_tool("compression/search", user_id="granted", token_for=_token_for)
+        assert target.gateway.name == "litellm"
+
+    @pytest.mark.asyncio
+    async def test_a_user_not_granted_it_sees_gatanas(self, monkeypatch):
+        names = await self._listing(monkeypatch, ())
+        assert sorted(names) == [("compression/search", "compression"), ("github/get_me", "github")]
+        with respx.mock() as mock:
+            _gatana_lists(mock, "compression", "github")
+            target = await resolve_tool("compression/search", user_id="not-granted", token_for=_token_for)
+        assert target.gateway.name == "gatana"

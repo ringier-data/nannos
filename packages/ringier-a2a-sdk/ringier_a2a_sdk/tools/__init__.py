@@ -25,6 +25,8 @@ from .gateway import (
     no_upstream_headers,
     parse_litellm_server_names,
     parse_tool_gateways,
+    reset_clash_warnings,
+    resolve_server_clash,
 )
 from .nannos_connections import NannosConnectionsProvider, NotNannosHeld, UpstreamCredentialsError
 from .tool_ref import (
@@ -82,6 +84,8 @@ __all__ = [
     "normalize_tool_entry",
     "parse_litellm_server_names",
     "parse_tool_gateways",
+    "reset_clash_warnings",
+    "resolve_server_clash",
     "rejection_in_error",
     "rejection_in_result",
     "sanitize_tool_name",
