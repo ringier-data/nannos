@@ -324,8 +324,9 @@ def _dependency_calls(dependant) -> set:
 
 
 class TestIdentityRoutes:
-    """Every route that manages an identity (service accounts, broker clients, SCIM tokens)
-    needs ``owner``; reading them (no secret is ever returned on a read) needs any admin."""
+    """Every route that manages an identity (service accounts, broker clients, SCIM tokens) or
+    access (resource grants) needs ``owner``; reading them (no secret is ever returned on a
+    read) needs any admin."""
 
     @staticmethod
     def _routes():
@@ -337,16 +338,18 @@ class TestIdentityRoutes:
 
         for router in (service_accounts, broker_clients, scim_tokens):
             for route in router.routes:
-                if isinstance(route, APIRoute) and "/resource-grants" not in route.path:
+                if isinstance(route, APIRoute):
                     yield route
 
-    def test_every_identity_write_needs_the_owner_role(self):
+    def test_every_identity_and_access_write_needs_the_owner_role(self):
         writes = [r for r in self._routes() if r.methods - {"GET", "HEAD"}]
         assert {(m, r.path) for r in writes for m in r.methods} == {
             ("POST", "/api/v1/admin/service-accounts"),
             ("PATCH", "/api/v1/admin/service-accounts/{account_id}"),
             ("POST", "/api/v1/admin/service-accounts/{account_id}/rotate-secret"),
             ("DELETE", "/api/v1/admin/service-accounts/{account_id}"),
+            ("PUT", "/api/v1/admin/resource-grants"),
+            ("DELETE", "/api/v1/admin/resource-grants/{grant_id}"),
             ("POST", "/api/v1/admin/broker-clients"),
             ("PATCH", "/api/v1/admin/broker-clients/{client_pk}"),
             ("DELETE", "/api/v1/admin/broker-clients/{client_pk}"),
@@ -363,6 +366,137 @@ class TestIdentityRoutes:
         for route in reads:
             calls = _dependency_calls(route.dependant)
             assert require_admin in calls and require_identity_admin not in calls, route.path
+
+    def test_every_route_that_can_set_a_platform_admin_power_is_known(self):
+        """Any request body, anywhere in the app, that carries the administrator flag, a platform
+        role or a system role is either owner-only by route or checked at field level (tested in
+        TestEditorCannotWidenPowers). A new one fails here until it is classified."""
+        from fastapi.routing import APIRoute
+        from pydantic import BaseModel
+
+        from app import app
+
+        def power_fields(model) -> set[str]:
+            found = set()
+            for name, field in model.model_fields.items():
+                ann = field.annotation
+                args = getattr(ann, "__args__", ()) or (ann,)
+                if name in {"is_administrator", "platform_role"} or UserRole in args or PlatformRole in args:
+                    found.add(name)
+            return found
+
+        seen = {}
+        for route in app.routes:
+            if not isinstance(route, APIRoute) or route.body_field is None:
+                continue
+            model = route.body_field.field_info.annotation
+            if isinstance(model, type) and issubclass(model, BaseModel) and power_fields(model):
+                for method in route.methods:
+                    calls = _dependency_calls(route.dependant)
+                    seen[(method, route.path)] = "route" if require_identity_admin in calls else "field"
+        assert seen == {
+            ("POST", "/api/v1/admin/service-accounts"): "route",
+            ("PATCH", "/api/v1/admin/service-accounts/{account_id}"): "route",
+            ("PATCH", "/api/v1/admin/users/{user_id}"): "field",
+            ("PUT", "/api/v1/admin/users/{user_id}/role"): "field",
+        }
+
+
+def _admin_request(platform_role: PlatformRole, target: User) -> MagicMock:
+    """An admin-route request from a service account with *platform_role*, its user service
+    returning *target* for every lookup."""
+    sa_user = _user(id="sa-u", is_service_account=True)
+    request = _bearer_request(sa_user, _account(platform_role=platform_role))
+    service = MagicMock()
+    for name in ("get_user", "update_user_admin_fields", "update_user_role", "update_user_status"):
+        setattr(service, name, AsyncMock(return_value=target))
+    from console_backend.models.user import UserWithGroups
+
+    detail = UserWithGroups(**target.model_dump(), groups=[], onboarding=None)
+    service.get_user_with_groups = AsyncMock(return_value=detail)
+    service.bulk_update_users = AsyncMock(return_value=[])
+    request.app.state.user_service = service
+    return request
+
+
+def _db() -> MagicMock:
+    db = MagicMock()
+    db.commit = AsyncMock()
+    return db
+
+
+class TestEditorCannotWidenPowers:
+    """An editor may manage users, but not who is a platform administrator (ADR-0019): not the
+    flag, not the admin system role, not an administrator's status. An owner may."""
+
+    PERSON = _user(id="t-1")
+    ADMIN = _user(id="t-2", is_administrator=True, role=UserRole.ADMIN)
+    ROLE_ADMIN = _user(id="t-3", role=UserRole.ADMIN)
+
+    @staticmethod
+    async def _call(route: str, request, body, target_id: str = "t"):
+        from console_backend.models.user import (
+            BulkUserOperation,
+            BulkUserOperationRequest,
+            UserAdminUpdate,
+            UserRoleUpdate,
+            UserStatusUpdate,
+        )
+        from console_backend.routers import admin_user_router as r
+
+        admin = request.state.bearer_user
+        if route == "flag":
+            return await r.update_user(target_id, request, UserAdminUpdate(is_administrator=body), _db(), admin)
+        if route == "role":
+            return await r.update_user_role(target_id, request, UserRoleUpdate(role=body), _db(), admin)
+        if route == "status":
+            return await r.update_user_status(target_id, request, UserStatusUpdate(status=body), _db(), admin)
+        ops = BulkUserOperationRequest(operations=[BulkUserOperation(user_id=target_id, action=body)])
+        return await r.bulk_update_users(request, ops, _db(), admin)
+
+    REFUSED = [
+        pytest.param("flag", PERSON, True, id="make-administrator"),
+        pytest.param("flag", ADMIN, False, id="remove-administrator"),
+        pytest.param("role", PERSON, UserRole.ADMIN, id="grant-admin-role"),
+        pytest.param("role", ROLE_ADMIN, UserRole.MEMBER, id="remove-admin-role"),
+        pytest.param("status", ADMIN, UserStatus.ACTIVE, id="change-an-administrators-status"),
+        pytest.param("status", ROLE_ADMIN, UserStatus.SUSPENDED, id="suspend-an-admin-role-holder"),
+        pytest.param("bulk", ADMIN, "activate", id="bulk-on-an-administrator"),
+    ]
+
+    @pytest.mark.parametrize(("route", "target", "body"), REFUSED)
+    @pytest.mark.asyncio
+    async def test_an_editor_is_refused(self, route, target, body):
+        if route == "status" and target.status == body:
+            target = target.model_copy(update={"status": UserStatus.SUSPENDED})
+        request = _admin_request(PlatformRole.EDITOR, target)
+        with pytest.raises(HTTPException) as exc:
+            await self._call(route, request, body)
+        assert exc.value.status_code == 403
+        service = request.app.state.user_service
+        for write in ("update_user_admin_fields", "update_user_role", "update_user_status", "bulk_update_users"):
+            getattr(service, write).assert_not_awaited()
+
+    @pytest.mark.parametrize(("route", "target", "body"), REFUSED)
+    @pytest.mark.asyncio
+    async def test_an_owner_may(self, route, target, body):
+        if route == "status" and target.status == body:
+            target = target.model_copy(update={"status": UserStatus.SUSPENDED})
+        await self._call(route, _admin_request(PlatformRole.OWNER, target), body)
+
+    @pytest.mark.parametrize(
+        ("route", "target", "body"),
+        [
+            pytest.param("flag", PERSON, False, id="flag-unchanged"),
+            pytest.param("flag", PERSON, None, id="flag-absent"),
+            pytest.param("role", PERSON, UserRole.APPROVER, id="member-to-approver"),
+            pytest.param("status", PERSON, UserStatus.SUSPENDED, id="suspend-a-person"),
+            pytest.param("bulk", PERSON, "suspend", id="bulk-on-a-person"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_an_editor_still_manages_users(self, route, target, body):
+        await self._call(route, _admin_request(PlatformRole.EDITOR, target), body)
 
 
 def _sa_claims(client_id: str = "sa-x", **o) -> dict:

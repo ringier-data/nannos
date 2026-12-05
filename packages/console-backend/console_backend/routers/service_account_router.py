@@ -132,7 +132,7 @@ async def list_resource_grants(
 
 @router.put("/resource-grants", response_model=ResourceGrant, operation_id="put_resource_grant")
 async def put_resource_grant(
-    body: ResourceGrantCreate, request: Request, db: DbSession, admin: User = Depends(require_admin)
+    body: ResourceGrantCreate, request: Request, db: DbSession, admin: User = Depends(require_identity_admin)
 ) -> ResourceGrant:
     """Grant a role on a resource (replacing the principal's role on it, if any)."""
     if body.principal_type is PrincipalType.SERVICE_ACCOUNT:
@@ -147,7 +147,7 @@ async def put_resource_grant(
     "/resource-grants/{grant_id}", status_code=status.HTTP_204_NO_CONTENT, operation_id="delete_resource_grant"
 )
 async def delete_resource_grant(
-    grant_id: int, request: Request, db: DbSession, admin: User = Depends(require_admin)
+    grant_id: int, request: Request, db: DbSession, admin: User = Depends(require_identity_admin)
 ) -> None:
     if await _grants(request).get(db, grant_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grant not found")

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.session import get_db_session
-from ..dependencies import require_admin, require_auth
+from ..dependencies import ensure_owner, is_platform_administrator, require_admin, require_auth
 from ..models.audit import AuditAction, AuditEntityType
 from ..models.user import (
     BulkUserOperationRequest,
@@ -23,6 +23,7 @@ from ..models.user import (
     UserGroupRoleUpdate,
     UserGroupsUpdate,
     UserListResponse,
+    UserRole,
     UserRoleUpdate,
     UserSort,
     UserStatus,
@@ -167,6 +168,11 @@ async def update_user(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
         )
+
+    # Making someone an administrator, or no longer one, needs owner (ADR-0019): an editor may
+    # not widen anyone's powers, nor take an administrator's away.
+    if update_request.is_administrator is not None and update_request.is_administrator != current_user.is_administrator:
+        ensure_owner(request, "Changing a user's administrator status")
 
     # Update user fields
     updated_user = await user_service.update_user_admin_fields(
@@ -387,6 +393,11 @@ async def update_user_role(
             detail="User not found",
         )
 
+    # The admin system role carries platform-admin capabilities: granting or removing it needs
+    # owner (ADR-0019). member <-> approver stays with any admin.
+    if update_request.role != current_user.role and UserRole.ADMIN in (update_request.role, current_user.role):
+        ensure_owner(request, "Granting or removing the admin role")
+
     # Update role
     updated_user = await user_service.update_user_role(
         db,
@@ -439,6 +450,11 @@ async def update_user_status(
             detail="User not found",
         )
 
+    # Reactivating a suspended administrator hands their powers back, and suspending or deleting
+    # one takes them away: owner only (ADR-0019).
+    if update_request.status != current_user.status and is_platform_administrator(current_user):
+        ensure_owner(request, "Changing an administrator's status")
+
     # Update status
     updated_user = await user_service.update_user_status(
         db,
@@ -482,6 +498,12 @@ async def bulk_update_users(
     Admin only endpoint.
     """
     user_service = get_user_service(request)
+    # As for one user's status: an administrator's needs owner (ADR-0019). Checked for the whole
+    # request before any operation runs.
+    for op in bulk_request.operations:
+        target = await user_service.get_user(db, op.user_id)
+        if target is not None and is_platform_administrator(target):
+            ensure_owner(request, "Changing an administrator's status")
     results = await user_service.bulk_update_users(
         db,
         actor=admin,

@@ -46,11 +46,19 @@ We decided:
    clouds make between running a platform and administering who may use it (AWS
    `PowerUserAccess` vs `AdministratorAccess`, Azure Contributor vs Owner, GCP Editor vs
    Owner):
-   - `editor` may do everything a platform administrator may, **except manage identities**:
-     service accounts, broker clients and SCIM tokens (create, update, rotate, disable or
-     revoke, delete: every response that carries a secret). It may still list and read them,
-     which never returns a secret. A leaked `editor` key stays one key: it cannot mint more
-     keys or new identities.
+   - `editor` may do everything a platform administrator may, **except manage identities and
+     access**, so a leaked `editor` key stays one key: it cannot mint more keys or new
+     identities, nor widen its own or anyone else's powers. It may not:
+     - create, update, rotate, disable or revoke, or delete service accounts, broker clients
+       and SCIM tokens (every response that carries a secret);
+     - create or delete resource grants;
+     - change who is a platform administrator: a user's administrator flag, granting or
+       removing the `admin` system role, or the status (suspend, activate, delete) of a user
+       who holds either. These are refused per request on routes whose other fields an
+       `editor` may still edit.
+
+     It may still list and read all of these, which never returns a secret, and manage users
+     and groups otherwise (no group confers platform-admin powers).
    - `owner` is a full platform administrator, identities included. It is set only
      deliberately, never by default.
    - none (the default): the account has its grants and nothing else.
@@ -133,7 +141,5 @@ We decided:
   Candidates: a shorter access-token or client-session lifespan on all of `nannos-cli`, or
   console-backend refusing a CLI admin token whose `auth_time` is older than a few minutes
   (a fresh login per elevation, as GitHub's sudo mode).
-- Open: changing a person's administrator flag is not an identity route, so an `editor` can
-  promote a person, who can then act as `owner` from the browser or the CLI.
 - Open: federating CI identities (for example a CI job's OIDC token exchanged for a service
   account's token) so no secret is stored in CI; uploading function code to a runtime.

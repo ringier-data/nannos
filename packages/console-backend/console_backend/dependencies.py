@@ -467,18 +467,45 @@ def _admin_principal(request: Request) -> tuple[User, PlatformRole]:
 
 
 def require_identity_admin(request: Request) -> User:
-    """``require_admin`` for the routes that manage identities: service accounts, broker
-    clients and SCIM tokens (create, update, rotate, disable, delete, and every response that
-    carries a secret). Only ``owner`` passes; an ``editor`` service account is 403, so a leaked
-    ``editor`` key cannot mint more keys or identities (ADR-0019). Reading those resources
-    (lists and details, which never carry a secret) stays on ``require_admin``."""
+    """``require_admin`` for the routes that manage identities and access (ADR-0019): service
+    accounts, broker clients and SCIM tokens (create, update, rotate, disable, delete, and every
+    response that carries a secret), and resource grants (who may do what on a resource). Only
+    ``owner`` passes; an ``editor`` service account is 403, so a leaked ``editor`` key cannot mint
+    more keys or identities, nor widen its own or anyone else's access. Reading those resources
+    (lists and details, which never carry a secret) stays on ``require_admin``.
+
+    A route that edits harmless fields beside one of these powers stays on ``require_admin`` and
+    calls ``ensure_owner`` when a request touches the power (field level)."""
     user, role = _admin_principal(request)
     if role is not PlatformRole.OWNER:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Managing identities needs the owner platform role",
+            detail="Managing identities and access needs the owner platform role",
         )
     return user
+
+
+def ensure_owner(request: Request, action: str) -> None:
+    """The field-level form of ``require_identity_admin``, for a route already behind
+    ``require_admin``: 403 when its caller is a service account whose platform role is not
+    ``owner``. Every other admin-route caller (a browser administrator in admin mode, a CLI
+    admin) acts as ``owner``. For a request that would change who is a platform administrator
+    (the flag, the ``admin`` system role, or an administrator's status) on a route whose other
+    fields an ``editor`` may edit. *action* names what was refused, for the 403 detail."""
+    if getattr(request.state, "user", None):
+        return  # a browser session: require_admin admitted an administrator in admin mode
+    account = getattr(request.state, "service_account", None)
+    if isinstance(account, ServiceAccount) and account.platform_role is not PlatformRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"{action} needs the owner platform role",
+        )
+
+
+def is_platform_administrator(user: User) -> bool:
+    """Whether *user* holds platform-admin powers an ``editor`` may neither grant nor take away:
+    the administrator flag, or the ``admin`` system role (``.admin`` capabilities)."""
+    return bool(user.is_administrator) or user.role == UserRole.ADMIN
 
 
 def require_admin(request: Request) -> User:
