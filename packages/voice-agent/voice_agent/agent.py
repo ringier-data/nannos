@@ -42,20 +42,24 @@ logger = logging.getLogger(__name__)
 
 # ── Event file logger ─────────────────────────────────────────────────────────
 
-_LOG_DIR = pathlib.Path(__file__).resolve().parent.parent / "logs"
-_LOG_DIR.mkdir(exist_ok=True)
-
+# Every Live event, callers' speech transcripts included, goes to logs/events.log only when
+# VOICE_EVENTS_LOG=true (local debugging). Off by default: a transcript is personal data.
 _event_logger = logging.getLogger("voice_agent.events")
-_event_logger.setLevel(logging.DEBUG)
 _event_logger.propagate = False
-_fh = logging.handlers.RotatingFileHandler(
-    _LOG_DIR / "events.log",
-    maxBytes=10 * 1024 * 1024,
-    backupCount=0,
-    encoding="utf-8",
-)
-_fh.setFormatter(logging.Formatter("%(message)s"))
-_event_logger.addHandler(_fh)
+if os.getenv("VOICE_EVENTS_LOG", "false").lower() == "true":
+    _LOG_DIR = pathlib.Path(__file__).resolve().parent.parent / "logs"
+    _LOG_DIR.mkdir(exist_ok=True)
+    _event_logger.setLevel(logging.DEBUG)
+    _fh = logging.handlers.RotatingFileHandler(
+        _LOG_DIR / "events.log",
+        maxBytes=10 * 1024 * 1024,
+        backupCount=1,
+        encoding="utf-8",
+    )
+    _fh.setFormatter(logging.Formatter("%(message)s"))
+    _event_logger.addHandler(_fh)
+else:
+    _event_logger.addHandler(logging.NullHandler())
 
 # ── Gemini client ─────────────────────────────────────────────────────────────
 

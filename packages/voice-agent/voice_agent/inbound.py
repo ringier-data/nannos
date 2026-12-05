@@ -56,7 +56,9 @@ from voice_agent.console_client import (
     get_user_mcp_token,
     list_sub_agents_for_menu,
     lookup_user_by_phone,
+    register_inbound_call,
 )
+from voice_agent.redact import exc_kind, mask_phone
 
 logger = logging.getLogger(__name__)
 
@@ -240,24 +242,24 @@ async def twilio_incoming(
 
     _evict_expired_inbound_state()
     from_number = _normalize_e164(From)
-    logger.info("Inbound call: CallSid=%s From=%s To=%s", CallSid, from_number, To)
+    logger.info("Inbound call: CallSid=%s", CallSid)
 
     # Verify caller is a registered user
     try:
         user = await lookup_user_by_phone(from_number)
     except Exception as exc:
-        logger.error("Phone lookup failed: %s", exc)
+        logger.error("Phone lookup failed for CallSid=%s (%s)", CallSid, exc_kind(exc))
         return _twiml_reject(
             "Sorry, we could not verify your number. Please try again later or contact administrator."
         )
 
     if user is None:
-        logger.info("Inbound call from unregistered number: %s", from_number)
+        logger.info("Inbound call from an unregistered number (CallSid=%s, %s)", CallSid, mask_phone(from_number))
         return _twiml_reject(
             "Sorry, your number is not registered in our system. Please log-in initially via the browser."
         )
 
-    logger.info("Inbound call verified: user=%s (%s)", user.email, user.id)
+    logger.info("Inbound call verified: user=%s CallSid=%s", user.id, CallSid)
 
     # Fetch sub-agents and latest resumable session in parallel — both depend only
     # on user.id and are independent backend round-trips.
@@ -415,7 +417,10 @@ async def _finalize_and_stream(
     # Mint a user-scoped MCP gateway token from the caller's stored offline token.
     # None when the user never granted consent (or on error) — call stays tool-less.
     if agent.mcp_tools:
-        token = await get_user_mcp_token(state.user.id)
+        # Registered first: the console mints one gateway token per registered call, right
+        # after registration. A failed registration leaves the call tool-less, not unanswered.
+        registered = await register_inbound_call(state.call_sid, state.user.id)
+        token = await get_user_mcp_token(state.user.id, state.call_sid) if registered else None
         if token:
             state.mcp_headers = {"Authorization": f"Bearer {token}"}
             logger.info("MCP token obtained for inbound call (user=%s)", state.user.id)
