@@ -132,7 +132,7 @@ dev = [
 
 [[package]]
 name = "agent-runner"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "a2a-sdk", extra = ["http-server"] },
@@ -3348,7 +3348,7 @@ wheels = [
 
 [[package]]
 name = "ringier-a2a-sdk"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "../ringier-a2a-sdk" }
 dependencies = [
     { name = "a2a-sdk" },
