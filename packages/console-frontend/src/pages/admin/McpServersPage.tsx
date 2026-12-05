@@ -82,6 +82,16 @@ function hostOf(url: string | null | undefined): string {
 
 type Filter = 'no_access' | 'logging' | 'config';
 
+/** Column widths of the fixed-layout table: Access, Sign-in and the actions always stay on screen. */
+const COL = { server: 'w-[38%]', access: 'w-[27%]', signIn: 'w-[17%]', actions: 'w-48' } as const;
+
+/** Cells whose text wraps (table cells default to nowrap); sub-lines truncate; descriptions clamp. */
+const CELL = {
+  text: 'whitespace-normal break-words',
+  subLine: 'truncate text-xs text-muted-foreground',
+  description: 'mt-0.5 line-clamp-2 break-words text-xs text-muted-foreground',
+} as const;
+
 /** Why nothing can be added here, and how a deployment would allow it. */
 const NO_ADMIN_GATEWAY =
   "Servers are managed in Gatana and can't be added here. To add servers from the console, the deployment " +
@@ -205,20 +215,24 @@ export function McpServersPage() {
     const access = gatanaAccessCell(server, gatana.data);
     return (
       <TableRow key={row.key} data-testid={`gatana-row-${server.name}`}>
-        <TableCell>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium">{server.name}</span>
+        <TableCell className={CELL.text}>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="min-w-0 break-words font-medium">{server.name}</span>
             <Badge variant="outline" title="Managed in Gatana — its settings are changed there">
               Gatana
             </Badge>
             {!server.enabled && <Badge variant="outline">disabled in Gatana</Badge>}
           </div>
-          <div className="text-xs text-muted-foreground">
+          <div className={CELL.subLine} title={`${server.name} · managed in Gatana`}>
             <code>{server.name}</code> · managed in Gatana
           </div>
-          {server.description && <p className="text-xs text-muted-foreground mt-0.5">{server.description}</p>}
+          {server.description && (
+            <p className={CELL.description} title={server.description}>
+              {server.description}
+            </p>
+          )}
         </TableCell>
-        <TableCell>
+        <TableCell className={CELL.text}>
           <span
             className={access.failed ? 'text-sm text-muted-foreground' : 'text-sm'}
             title={access.title}
@@ -227,7 +241,7 @@ export function McpServersPage() {
             {access.text}
           </span>
         </TableCell>
-        <TableCell>
+        <TableCell className={CELL.text}>
           <div className="text-sm">{server.auth ? AUTH_LABEL[server.auth] : 'Set in Gatana'}</div>
         </TableCell>
         <TableCell>
@@ -401,13 +415,15 @@ export function McpServersPage() {
       </div>
 
       <div className="border rounded-lg">
-        <Table>
+        {/* Fixed layout: a long name or description wraps inside the Server column instead of
+            pushing Access, Sign-in and the actions off-screen. */}
+        <Table className="table-fixed" data-testid="servers-table">
           <TableHeader>
             <TableRow>
-              <TableHead>Server</TableHead>
-              <TableHead>Access</TableHead>
-              <TableHead>Sign-in</TableHead>
-              <TableHead className="w-36"></TableHead>
+              <TableHead className={COL.server}>Server</TableHead>
+              <TableHead className={COL.access}>Access</TableHead>
+              <TableHead className={COL.signIn}>Sign-in</TableHead>
+              <TableHead className={COL.actions}></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -440,9 +456,12 @@ export function McpServersPage() {
                 const isMovingRow = row.moving;
                 return (
                   <TableRow key={`${server.gateway}/${server.name}`} data-testid={`server-row-${server.name}`}>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Link to={`/app/admin/mcp-servers/${server.name}`} className="font-medium hover:underline">
+                    <TableCell className={CELL.text}>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <Link
+                          to={`/app/admin/mcp-servers/${server.name}`}
+                          className="min-w-0 break-words font-medium hover:underline"
+                        >
                           {serverLabel(server)}
                         </Link>
                         {fromFile && (
@@ -477,13 +496,20 @@ export function McpServersPage() {
                           </Badge>
                         )}
                       </div>
-                      <div className="text-xs text-muted-foreground">
+                      <div
+                        className={CELL.subLine}
+                        title={server.url ? `${server.name} · ${server.url}` : server.name}
+                      >
                         <code>{server.name}</code>
                         {server.url && ` · ${hostOf(server.url)}`}
                       </div>
-                      {server.description && <p className="text-xs text-muted-foreground mt-0.5">{server.description}</p>}
+                      {server.description && (
+                        <p className={CELL.description} title={server.description}>
+                          {server.description}
+                        </p>
+                      )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className={CELL.text}>
                       {isMovingRow ? (
                         <div className="space-y-0.5" data-testid="moving-state">
                           <span className="text-sm" title={accessDetail(server, true)}>
@@ -506,10 +532,15 @@ export function McpServersPage() {
                         </span>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className={CELL.text}>
                       <div className="text-sm">{AUTH_LABEL[server.auth]}</div>
                       {server.auth === 'shared_key' && (server.shared_header_names ?? []).length > 0 && (
-                        <div className="text-xs text-muted-foreground">{(server.shared_header_names ?? []).join(', ')}</div>
+                        <div
+                          className="truncate text-xs text-muted-foreground"
+                          title={(server.shared_header_names ?? []).join(', ')}
+                        >
+                          {(server.shared_header_names ?? []).join(', ')}
+                        </div>
                       )}
                       {server.login && (
                         <div className="text-xs text-muted-foreground">
