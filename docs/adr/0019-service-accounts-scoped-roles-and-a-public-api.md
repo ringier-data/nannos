@@ -39,13 +39,37 @@ We decided:
      once, also on the chat socket.
 
    Anything else naming an `sa-` client is refused (401). On admin routes the account is
-   decided by its administrator flag alone; elsewhere by its grants. The `X-Admin-Mode` header
-   is ignored for every Bearer token, a service account's included.
-5. **A person's Bearer token does not reach admin routes.** It may be one the token broker
-   minted for a client (`azp` is then the console's own, ADR-0011), held by that client, and a
-   client id cannot tell that apart from a first-party caller. Admin routes take a person only
-   through a browser session with admin mode, as before. A CLI used by an administrator needs a
-   token that can be told apart (open below).
+   decided by its platform role alone (below); elsewhere by its grants. The `X-Admin-Mode`
+   header is ignored for every Bearer token, a service account's included.
+
+   A service account's **platform role** is none, `editor` or `owner`, the split the major
+   clouds make between running a platform and administering who may use it (AWS
+   `PowerUserAccess` vs `AdministratorAccess`, Azure Contributor vs Owner, GCP Editor vs
+   Owner):
+   - `editor` may do everything a platform administrator may, **except manage identities**:
+     service accounts, broker clients and SCIM tokens. A leaked `editor` key stays one key: it
+     cannot mint more keys or new identities.
+   - `owner` is a full platform administrator, identities included. It is set only
+     deliberately, never by default.
+   - none (the default): the account has its grants and nothing else.
+5. **A person's Bearer token reaches admin routes only as a deliberate elevation.** The admin
+   right travels in the token, never in the fact that its person is an administrator: a token
+   the token broker minted for a client (`azp` is then the console's own, ADR-0011) is held by
+   that client, and must not carry its user's admin powers to it.
+   - The identity provider has a client scope `nannos-admin` that only the first-party CLI
+     client (`nannos-cli`, authorization code with PKCE) may request, and that is issued only to
+     platform administrators. Its tokens are short-lived (minutes), with no offline refresh.
+   - The CLI requests it only on demand (`nannos login --admin`, or `--admin` on a command); a
+     plain `nannos login` never carries it. This is the CLI's admin mode, as GitHub's sudo mode,
+     a separate AWS role or Azure PIM are elsewhere.
+   - console-backend admits a person's Bearer token on an admin route only when it carries
+     `nannos-admin`, its `azp` is `nannos-cli`, and the person is a platform administrator now
+     (checked per request, not taken from the token). Such a person acts as `owner`. Every call
+     is audited with the person as the actor and the CLI as the channel.
+   - Any other person's Bearer token, a broker-minted one included, is refused on admin routes,
+     as is the `nannos-admin` scope from any client other than `nannos-cli`.
+
+   In the browser, admin mode stays the session's own toggle, as before.
 6. **Service accounts and the platform's own services never share powers.** The platform's
    service gates (token broker, delivery reports, the orchestrator and voice-agent principals)
    accept only a platform client's own client-credentials token, and an `sa-` client is never
@@ -81,15 +105,20 @@ We decided:
   only the console's own client can request).
 - Only a token whose unverified `azp` names a service account is validated a second time (by
   the principal middleware); other traffic is untouched.
-- A service account marked administrator is a platform administrator through the API: it may
-  manage users, broker clients, SCIM tokens and other service accounts. Prefer grants.
+- Prefer grants over a platform role. Where automation needs admin routes, give `editor`;
+  `owner` is for the rare job that must manage identities itself.
+- The identity provider gains the `nannos-admin` client scope (optional on `nannos-cli` only,
+  limited to administrators, short token lifetime). Until it exists, admin work from a terminal
+  goes through an `editor` service account.
 - On non-admin routes a service account is a plain user: list endpoints that widen in admin
   mode do not widen for it.
 - Rejected: Nannos-minted personal access tokens. They would add a token store, rotation and
   leak handling that the identity provider already provides.
 - Rejected: an allowlist of Bearer clients that may use admin mode (as nannos#386 also
-  dropped).
-- Open: whether a platform administrator's CLI token (`azp=nannos-cli`, PKCE) should reach admin
-  routes, and by what marker, since `azp` alone was judged insufficient in nannos#386.
+  dropped). `azp` alone cannot tell a first-party caller from a broker-minted token; the
+  `nannos-admin` scope can, because only `nannos-cli` may request it.
+- Rejected: admitting any Bearer token of an administrator on admin routes. It would hand an
+  administrator's powers to every client holding one of their tokens (cockpit backend, chat
+  bots), which nannos#386 closed off.
 - Open: federating CI identities (for example a CI job's OIDC token exchanged for a service
   account's token) so no secret is stored in CI; uploading function code to a runtime.
