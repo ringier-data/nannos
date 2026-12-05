@@ -29,8 +29,11 @@ export function TestServerWindow({
   onRunAgain,
   onClose,
   onGrantAccess,
+  moving = false,
 }: {
   server: GatewayMcpServer | null;
+  /** Gatana serves the name too: no grant here still leaves Gatana's copy in use. */
+  moving?: boolean;
   result: GatewayMcpServerTestResult | null;
   error: string | null;
   running: boolean;
@@ -96,7 +99,7 @@ export function TestServerWindow({
                 {tools.length} tool{tools.length === 1 ? '' : 's'} in {result.elapsed_ms} ms
                 {server.auth === 'user_login' ? ` — listed with your own ${name} sign-in` : ''}
               </div>
-              {hasNoAccess(server) ? (
+              {hasNoAccess(server, moving) ? (
                 <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="test-no-access">
                   <AlertTriangle className="h-4 w-4 text-amber-600" />
                   <AlertDescription className="flex flex-wrap items-center justify-between gap-2">

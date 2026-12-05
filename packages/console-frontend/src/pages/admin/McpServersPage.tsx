@@ -35,6 +35,8 @@ import { RemoveServerWindow } from '@/components/admin/mcp/RemoveServerWindow';
 import { ServerAccessDialog } from '@/components/admin/mcp/ServerAccessDialog';
 import { TestServerWindow } from '@/components/admin/mcp/TestServerWindow';
 import { accessDetail, accessSummary, hasNoAccess, serverLabel } from '@/components/admin/mcp/access';
+import { useGatanaServers } from '@/components/admin/mcp/gatanaServers';
+import { GATANA_COPY_STAYS, isMoving, movingState, removeItemLabel } from '@/components/admin/mcp/takeover';
 
 type Auth = 'none' | 'shared_key' | 'user_login';
 
@@ -72,6 +74,11 @@ function hostOf(url: string | null | undefined): string {
 
 type Filter = 'no_access' | 'logging' | 'config';
 
+/** Why nothing can be added here, and how a deployment would allow it. */
+const NO_ADMIN_GATEWAY =
+  "Servers are managed in Gatana and can't be added here. To add servers from the console, the deployment " +
+  'lists the LiteLLM gateway in TOOL_GATEWAYS (for example "gatana,litellm").';
+
 /**
  * The MCP Servers list: every tool server the console manages, who may use it, how users
  * sign in. Adding is a step-by-step wizard; editing, access, testing, content logging and
@@ -102,12 +109,15 @@ export function McpServersPage() {
   const adminGateways = useMemo(() => (data?.gateways ?? []).filter((g) => g.supports_admin), [data]);
   // A gateway name is shown only when there is a choice to make.
   const severalGateways = (data?.gateways ?? []).length > 1;
-  const redirectTemplate = data?.redirect_uri_template ?? '';
-  const withoutAccess = servers.filter(hasNoAccess);
+  // Gatana's servers, for names served by both (the takeover rule: "Moving to Nannos").
+  const gatana = useGatanaServers((data?.gateways ?? []).some((g) => g.name === 'gatana'));
+  const moving = (s: GatewayMcpServer) => isMoving(s, gatana.names);
+  const noAccess = (s: GatewayMcpServer) => hasNoAccess(s, moving(s));
+  const withoutAccess = servers.filter(noAccess);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return servers.filter((s) => {
-      if (filters.has('no_access') && !hasNoAccess(s)) return false;
+      if (filters.has('no_access') && !hasNoAccess(s, isMoving(s, gatana.names))) return false;
       if (filters.has('logging') && loggingUntil(s, now) === null) return false;
       if (filters.has('config') && s.source !== 'config') return false;
       return (
@@ -117,7 +127,7 @@ export function McpServersPage() {
         (s.url ?? '').toLowerCase().includes(q)
       );
     });
-  }, [servers, query, filters, now]);
+  }, [servers, query, filters, now, gatana.names]);
   const toggleFilter = (f: Filter) =>
     setFilters((prev) => {
       const next = new Set(prev);
@@ -172,13 +182,19 @@ export function McpServersPage() {
             Tool servers your users' agents can call, who may use them, and how they sign in.
           </p>
         </div>
-        <Button onClick={() => setAdding(true)} disabled={adminGateways.length === 0}>
-          <Plus className="h-4 w-4 mr-2" />
-          Add server
-        </Button>
+        <span title={data && adminGateways.length === 0 ? NO_ADMIN_GATEWAY : undefined}>
+          <Button
+            onClick={() => setAdding(true)}
+            disabled={adminGateways.length === 0}
+            aria-describedby={data && adminGateways.length === 0 ? 'no-admin-gateway' : undefined}
+          >
+            <Plus className="h-4 w-4 mr-2" />
+            Add server
+          </Button>
+        </span>
       </div>
 
-      {data && severalGateways && (
+      {data && (
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <span>Gateways:</span>
           {data.gateways.map((g) => (
@@ -194,6 +210,11 @@ export function McpServersPage() {
             </Badge>
           ))}
         </div>
+      )}
+      {data && adminGateways.length === 0 && (
+        <p id="no-admin-gateway" className="text-sm text-muted-foreground" data-testid="no-admin-gateway">
+          {NO_ADMIN_GATEWAY}
+        </p>
       )}
 
       {listError && (
@@ -265,17 +286,26 @@ export function McpServersPage() {
             {isLoading ? (
               <TableRowsSkeleton columns={4} />
             ) : servers.length === 0 ? (
-              <TableEmptyRow
-                colSpan={4}
-                title="No tool servers yet"
-                description="Add a server by its URL — Nannos finds out how to connect and sign in."
-              />
+              adminGateways.length === 0 ? (
+                <TableEmptyRow
+                  colSpan={4}
+                  title="Servers are managed in Gatana"
+                  description={NO_ADMIN_GATEWAY}
+                />
+              ) : (
+                <TableEmptyRow
+                  colSpan={4}
+                  title="No tool servers yet"
+                  description="Add a server by its URL — Nannos finds out how to connect and sign in."
+                />
+              )
             ) : shown.length === 0 ? (
               <TableEmptyRow colSpan={4} title="No server matches" />
             ) : (
               shown.map((server) => {
                 const until = loggingUntil(server, now);
                 const fromFile = server.source === 'config';
+                const isMovingRow = moving(server);
                 return (
                   <TableRow key={`${server.gateway}/${server.name}`} data-testid={`server-row-${server.name}`}>
                     <TableCell>
@@ -289,6 +319,16 @@ export function McpServersPage() {
                           </Badge>
                         )}
                         {severalGateways && <Badge variant="secondary">{server.gateway}</Badge>}
+                        {isMovingRow && (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500 text-amber-700"
+                            title={GATANA_COPY_STAYS}
+                            data-testid="moving-badge"
+                          >
+                            Moving to Nannos
+                          </Badge>
+                        )}
                         {until !== null && (
                           <Badge
                             variant="destructive"
@@ -312,7 +352,14 @@ export function McpServersPage() {
                       {server.description && <p className="text-xs text-muted-foreground mt-0.5">{server.description}</p>}
                     </TableCell>
                     <TableCell>
-                      {hasNoAccess(server) ? (
+                      {isMovingRow ? (
+                        <div className="space-y-0.5" data-testid="moving-state">
+                          <span className="text-sm" title={accessDetail(server, true)}>
+                            {movingState(server)}
+                          </span>
+                          <p className="text-xs text-muted-foreground">{GATANA_COPY_STAYS}</p>
+                        </div>
+                      ) : hasNoAccess(server) ? (
                         <Badge
                           variant="outline"
                           className="border-amber-500 text-amber-700"
@@ -395,7 +442,7 @@ export function McpServersPage() {
                               className="text-destructive focus:text-destructive"
                               onSelect={() => setDeleting(server)}
                             >
-                              Remove…
+                              {removeItemLabel(isMovingRow)}
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
@@ -413,7 +460,7 @@ export function McpServersPage() {
         open={adding}
         gateways={adminGateways.map((g) => g.name)}
         existingNames={servers.map((s) => s.name)}
-        redirectTemplate={redirectTemplate}
+        gatanaNames={gatana.names}
         onClose={() => setAdding(false)}
         onAdded={refreshList}
       />
@@ -422,7 +469,6 @@ export function McpServersPage() {
         <EditServerDialog
           key={editing.name}
           server={editing}
-          redirectTemplate={redirectTemplate}
           onClose={() => setEditing(null)}
           onSaved={refreshList}
         />
@@ -431,6 +477,7 @@ export function McpServersPage() {
       {/* Test: a persistent window with progress and results; closed only by the admin. */}
       <TestServerWindow
         server={testing}
+        moving={testing ? moving(testing) : false}
         result={testResult}
         error={testError}
         running={testMutation.isPending}
@@ -444,7 +491,13 @@ export function McpServersPage() {
       />
 
       {accessOf && (
-        <ServerAccessDialog key={accessOf.name} server={accessOf} onClose={() => setAccessOf(null)} onSaved={refreshList} />
+        <ServerAccessDialog
+          key={accessOf.name}
+          server={accessOf}
+          moving={moving(accessOf)}
+          onClose={() => setAccessOf(null)}
+          onSaved={refreshList}
+        />
       )}
 
       {deleting && (

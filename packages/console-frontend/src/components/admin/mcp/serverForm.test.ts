@@ -27,7 +27,6 @@ describe('the sign-in choice', () => {
     const found = {
       url: 'http://s/mcp',
       auth: null,
-      redirect_uri_template: '',
       steps: [{ step: 'initialize', ok: true, detail: '401: the server needs a login' }],
     } as unknown as GatewayMcpServerDiscovery;
     const form = applyDiscovery(emptyServerForm('litellm'), found, false);
@@ -41,7 +40,6 @@ describe('the sign-in choice', () => {
       auth: 'user_login',
       suggested_name: 'github',
       suggested_display_name: 'GitHub',
-      redirect_uri_template: '',
       login: { auth_mode: 'mcp_oauth', registration_supported: true, token_url: 'https://gh/token' },
     } as unknown as GatewayMcpServerDiscovery;
     const typed = { ...emptyServerForm('litellm'), name: 'gh-work' };

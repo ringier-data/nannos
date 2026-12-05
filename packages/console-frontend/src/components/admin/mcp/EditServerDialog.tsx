@@ -24,6 +24,7 @@ import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
 import { NannosForm } from '@/components/nannos/NannosForm';
 import { DiscoveryResult } from './DiscoveryResult';
 import { SignInSection } from './SignInSection';
+import { useReservedRedirectUri } from './useReservedRedirectUri';
 import { serverLabel, serverLabelWithSlug } from './access';
 import {
   applyDiscovery,
@@ -55,13 +56,11 @@ const DIFF_FIELDS: Array<[keyof ServerFormState, string]> = [
  */
 export function EditServerDialog({
   server,
-  redirectTemplate,
   onClose,
   onSaved,
 }: {
   /** Mount with `key={server.name}`: the form starts from it. */
   server: GatewayMcpServer;
-  redirectTemplate: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -70,6 +69,10 @@ export function EditServerDialog({
   const [pending, setPending] = useState<ServerFormState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  // A server that has a sign-in keeps its redirect URI for good; one that gets a sign-in
+  // now is given a URI reserved for it, sent with the login.
+  const reserved = useReservedRedirectUri(!server.login);
+  const redirectUri = server.login?.redirect_uri ?? reserved?.redirectUri ?? null;
   const discover = useMutation(discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation());
   const update = useMutation(updateMcpServerApiV1AdminMcpServersNamePatchMutation());
 
@@ -111,7 +114,10 @@ export function EditServerDialog({
       const parsed = sharedHeadersOf(form.sharedHeaders);
       if ('headers' in parsed && Object.keys(parsed.headers).length > 0) body.shared_headers = parsed.headers;
     }
-    if (form.auth === 'user_login') body.login = loginBody(form, server);
+    if (form.auth === 'user_login') {
+      body.login = loginBody(form, server);
+      if (!server.login && reserved) body.login.callback_id = reserved.callbackId;
+    }
     if (confirmReconnect) body.confirm_reconnect = true;
     try {
       await update.mutateAsync({ path: { name: server.name }, body });
@@ -166,7 +172,7 @@ export function EditServerDialog({
                 </Select>
               </div>
             </div>
-            {discovery && <DiscoveryResult discovery={discovery} name={form.name} />}
+            {discovery && <DiscoveryResult discovery={discovery} redirectUri={redirectUri} />}
             {pending && (
               <div className="space-y-2 rounded-md border p-3 text-sm" data-testid="discovery-diff">
                 {diff.length === 0 ? (
@@ -215,7 +221,7 @@ export function EditServerDialog({
               set={set}
               discovery={discovery}
               editing={server}
-              redirectTemplate={redirectTemplate}
+              redirectUri={redirectUri}
               serverLabel={serverLabel(server)}
             />
             {problems.length > 0 && <p className="text-xs text-destructive">{problems[0]}</p>}

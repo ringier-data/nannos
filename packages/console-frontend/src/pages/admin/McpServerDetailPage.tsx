@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, FlaskConical, Loader2, MoreHorizontal, RefreshCw, ScrollText, Search } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, FlaskConical, Info, Loader2, MoreHorizontal, RefreshCw, ScrollText, Search } from 'lucide-react';
 import {
   disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation,
   enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation,
@@ -33,6 +33,15 @@ import { RemoveServerWindow } from '@/components/admin/mcp/RemoveServerWindow';
 import { ServerAccessEditor } from '@/components/admin/mcp/ServerAccessEditor';
 import { TestServerWindow } from '@/components/admin/mcp/TestServerWindow';
 import { hasNoAccess, serverLabel } from '@/components/admin/mcp/access';
+import { useGatanaServers } from '@/components/admin/mcp/gatanaServers';
+import {
+  GATANA_COPY_STAYS,
+  isMoving,
+  movingConfirmation,
+  movingState,
+  removeItemLabel,
+  type MovingConfirmation,
+} from '@/components/admin/mcp/takeover';
 import { applyGrantChanges, draftsOf, type GrantDrafts } from '@/components/admin/mcp/grants';
 
 const SIGN_IN = { none: 'No sign-in', shared_key: 'One shared key', user_login: 'Each user signs in' } as const;
@@ -76,6 +85,8 @@ export function McpServerDetailPage() {
   const [logHours, setLogHours] = useState<(typeof HOURS)[number] | null>(null);
   const [logError, setLogError] = useState<string | null>(null);
   const [toolQuery, setToolQuery] = useState('');
+  const [confirmAccess, setConfirmAccess] = useState<{ ask: MovingConfirmation; next: GrantDrafts } | null>(null);
+  const gatana = useGatanaServers((listQuery.data?.gateways ?? []).some((g) => g.name === 'gatana'));
 
   const test = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
   const enable = useMutation(enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation());
@@ -123,8 +134,18 @@ export function McpServerDetailPage() {
   const grantsForTool = (tool: string) =>
     (server.grants ?? []).filter((g) => g.tools === null || g.tools === undefined || g.tools.includes(tool)).length;
 
-  // Access on this page is written as it is changed, one grant at a time.
-  const changeAccess = async (next: GrantDrafts) => {
+  const moving = isMoving(server, gatana.names);
+
+  // Access on this page is written as it is changed, one grant at a time. On a moving server
+  // a removal (members fall back to Gatana's copy) and a grant of per-user sign-in (members
+  // sign in again here) are confirmed first.
+  const changeAccess = async (next: GrantDrafts, confirmed = false) => {
+    const ask = confirmed ? null : movingConfirmation(server, moving, draftsOf(server), next);
+    if (ask) {
+      setConfirmAccess({ ask, next });
+      return;
+    }
+    setConfirmAccess(null);
     setAccessError(null);
     setWriting(true);
     try {
@@ -192,14 +213,24 @@ export function McpServerDetailPage() {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem disabled={fromFile} className="text-destructive focus:text-destructive" onSelect={() => setRemoving(true)}>
-                Remove…
+                {removeItemLabel(moving)}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </div>
 
-      {hasNoAccess(server) && (
+      {moving && (
+        <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="moving-card">
+          <Info className="h-4 w-4 text-amber-600" />
+          <AlertDescription>
+            <span className="font-medium">Moving to Nannos.</span> Gatana also serves {server.name}; in this environment
+            this copy serves the groups granted it here. {movingState(server)} {GATANA_COPY_STAYS}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {hasNoAccess(server, moving) && (
         <Alert className="border-amber-500/50 bg-amber-500/10">
           <AlertTriangle className="h-4 w-4 text-amber-600" />
           <AlertDescription>
@@ -342,6 +373,7 @@ export function McpServerDetailPage() {
 
       <TestServerWindow
         server={testing ? server : null}
+        moving={moving}
         result={testResult}
         error={testError}
         running={test.isPending}
@@ -352,7 +384,6 @@ export function McpServerDetailPage() {
         <EditServerDialog
           key={server.name}
           server={server}
-          redirectTemplate={listQuery.data?.redirect_uri_template ?? ''}
           onClose={() => setEditing(false)}
           onSaved={() => void refresh()}
         />
@@ -390,6 +421,16 @@ export function McpServerDetailPage() {
               .then(() => setLogHours(null), (e) => setLogError(formatApiError(e)))
               .finally(() => void refresh());
           }}
+        />
+      )}
+      {confirmAccess && (
+        <ConfirmDialog
+          open
+          onOpenChange={(o) => !o && setConfirmAccess(null)}
+          title={confirmAccess.ask.title}
+          description={confirmAccess.ask.description}
+          confirmLabel={confirmAccess.ask.confirmLabel}
+          onConfirm={() => void changeAccess(confirmAccess.next, true)}
         />
       )}
     </div>

@@ -43,7 +43,14 @@ function sentence(step: GatewayMcpServerDiscoveryStep, discovery: GatewayMcpServ
  * provider registers nothing automatically, the one redirect URI to give its OAuth app,
  * from the backend's template (the only source), with a copy button.
  */
-export function DiscoveryResult({ discovery, name }: { discovery: GatewayMcpServerDiscovery; name: string }) {
+export function DiscoveryResult({
+  discovery,
+  redirectUri,
+}: {
+  discovery: GatewayMcpServerDiscovery;
+  /** The redirect URI reserved for this server's sign-in (see `useReservedRedirectUri`). */
+  redirectUri: string | null;
+}) {
   const steps = (discovery.steps ?? []).filter((s) => s.step !== 'total');
   const needsLoginUndescribed = discovery.auth == null && steps.some((s) => s.step === 'initialize' && s.ok);
   return (
@@ -82,7 +89,7 @@ export function DiscoveryResult({ discovery, name }: { discovery: GatewayMcpServ
       {discovery.login && !discovery.login.registration_supported && (
         <div className="space-y-1">
           <p className="text-xs">Create an OAuth app at the provider with this redirect URI, then enter its client ID and secret:</p>
-          <RedirectUri template={discovery.redirect_uri_template} name={name} />
+          <RedirectUri uri={redirectUri} />
         </div>
       )}
       <Collapsible>

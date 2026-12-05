@@ -1748,6 +1748,14 @@ export type ConnectionServer = {
      */
     server: string;
     /**
+     * Callback Id
+     */
+    callback_id: string;
+    /**
+     * Redirect Uri
+     */
+    redirect_uri: string;
+    /**
      * Display Name
      */
     display_name: string;
@@ -1874,6 +1882,12 @@ export type ConnectionServerCreate = {
      */
     server: string;
     auth_mode: AuthModeEnum;
+    /**
+     * Callback Id
+     *
+     * The id reserved for this server's redirect URI (POST /api/v1/admin/mcp-servers/redirect-uri), when an OAuth app was registered at the provider with it before the server existed. Omitted: a new one is generated. Never changes afterwards.
+     */
+    callback_id?: string | null;
 };
 
 /**
@@ -1884,10 +1898,6 @@ export type ConnectionServerListResponse = {
      * Servers
      */
     servers: Array<ConnectionServer>;
-    /**
-     * Redirect Uri Template
-     */
-    redirect_uri_template: string;
 };
 
 /**
@@ -2773,6 +2783,53 @@ export type FrontDoorProfileUpdate = {
 };
 
 /**
+ * GatanaServer
+ *
+ * A server Gatana serves, as the calling admin's Gatana account sees it.
+ */
+export type GatanaServer = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Visibility
+     */
+    visibility?: string | null;
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+};
+
+/**
+ * GatanaServerList
+ *
+ * The servers Gatana serves, for the console's admin pages: the Add wizard warns when a
+ * name would take one over, the group page grants them. ``available`` is false when Gatana
+ * is not configured or could not be listed (``detail`` says why); ``servers`` is then empty
+ * and means nothing, never "Gatana serves nothing".
+ */
+export type GatanaServerList = {
+    /**
+     * Available
+     */
+    available: boolean;
+    /**
+     * Servers
+     */
+    servers?: Array<GatanaServer>;
+    /**
+     * Detail
+     */
+    detail?: string | null;
+};
+
+/**
  * GatewayKeyStatus
  *
  * A user's LiteLLM key as admins see it: never the key itself.
@@ -3045,10 +3102,6 @@ export type GatewayMcpServerDiscovery = {
      */
     tools?: Array<string> | null;
     /**
-     * Redirect Uri Template
-     */
-    redirect_uri_template: string;
-    /**
      * Steps
      */
     steps?: Array<GatewayMcpServerDiscoveryStep>;
@@ -3122,10 +3175,6 @@ export type GatewayMcpServerList = {
      * Servers
      */
     servers: Array<GatewayMcpServer>;
-    /**
-     * Redirect Uri Template
-     */
-    redirect_uri_template?: string;
 };
 
 /**
@@ -3167,6 +3216,10 @@ export type GatewayMcpServerLogin = {
      * Scopes
      */
     scopes?: Array<string> | null;
+    /**
+     * Callback Id
+     */
+    callback_id?: string | null;
 };
 
 /**
@@ -3179,6 +3232,10 @@ export type GatewayMcpServerLoginView = {
      * Connection Server Id
      */
     connection_server_id: number;
+    /**
+     * Redirect Uri
+     */
+    redirect_uri: string;
     auth_mode: AuthModeEnum;
     /**
      * Enabled
@@ -3224,6 +3281,23 @@ export type GatewayMcpServerLoginView = {
      * Expired Users
      */
     expired_users?: number;
+};
+
+/**
+ * GatewayMcpServerRedirectUri
+ *
+ * A redirect URI reserved for a login that does not exist yet: show ``redirect_uri`` to
+ * copy into the provider's OAuth app, and send ``callback_id`` with the login.
+ */
+export type GatewayMcpServerRedirectUri = {
+    /**
+     * Callback Id
+     */
+    callback_id: string;
+    /**
+     * Redirect Uri
+     */
+    redirect_uri: string;
 };
 
 /**
@@ -4255,6 +4329,10 @@ export type McpGatewayStatusResponse = {
      * Team Id
      */
     team_id?: string | null;
+    /**
+     * Writable
+     */
+    writable?: boolean;
 };
 
 /**
@@ -11959,13 +12037,13 @@ export type AuthorizeApiV1ConnectionsServerAuthorizeGetErrors = {
 
 export type AuthorizeApiV1ConnectionsServerAuthorizeGetError = AuthorizeApiV1ConnectionsServerAuthorizeGetErrors[keyof AuthorizeApiV1ConnectionsServerAuthorizeGetErrors];
 
-export type CallbackApiV1ConnectionsServerCallbackGetData = {
+export type CallbackApiV1ConnectionsCallbackCallbackIdGetData = {
     body?: never;
     path: {
         /**
-         * Server
+         * Callback Id
          */
-        server: string;
+        callback_id: string;
     };
     query?: {
         /**
@@ -11981,17 +12059,17 @@ export type CallbackApiV1ConnectionsServerCallbackGetData = {
          */
         error?: string | null;
     };
-    url: '/api/v1/connections/{server}/callback';
+    url: '/api/v1/connections/callback/{callback_id}';
 };
 
-export type CallbackApiV1ConnectionsServerCallbackGetErrors = {
+export type CallbackApiV1ConnectionsCallbackCallbackIdGetErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type CallbackApiV1ConnectionsServerCallbackGetError = CallbackApiV1ConnectionsServerCallbackGetErrors[keyof CallbackApiV1ConnectionsServerCallbackGetErrors];
+export type CallbackApiV1ConnectionsCallbackCallbackIdGetError = CallbackApiV1ConnectionsCallbackCallbackIdGetErrors[keyof CallbackApiV1ConnectionsCallbackCallbackIdGetErrors];
 
 export type DisconnectApiV1ConnectionsServerDeleteData = {
     body?: never;
@@ -12578,6 +12656,38 @@ export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponses = {
 };
 
 export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponse = DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponses[keyof DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponses];
+
+export type ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/redirect-uri';
+};
+
+export type ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServerRedirectUri;
+};
+
+export type ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostResponse = ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostResponses[keyof ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostResponses];
+
+export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/gatana-servers';
+};
+
+export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatanaServerList;
+};
+
+export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetResponse = ListGatanaServersApiV1AdminMcpServersGatanaServersGetResponses[keyof ListGatanaServersApiV1AdminMcpServersGatanaServersGetResponses];
 
 export type DeleteMcpServerApiV1AdminMcpServersNameDeleteData = {
     body?: never;

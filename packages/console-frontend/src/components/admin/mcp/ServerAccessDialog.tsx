@@ -14,6 +14,8 @@ import {
 import { ServerAccessEditor } from './ServerAccessEditor';
 import { applyGrantChanges, draftsOf, type GrantChangeResult, type GrantDrafts } from './grants';
 import { serverLabel, serverLabelWithSlug } from './access';
+import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
+import { movingConfirmation, type MovingConfirmation } from './takeover';
 
 /**
  * Manage who may use one server, config-file servers included (grants live in Nannos).
@@ -22,21 +24,31 @@ import { serverLabel, serverLabelWithSlug } from './access';
  */
 export function ServerAccessDialog({
   server,
+  moving = false,
   onClose,
   onSaved,
 }: {
   /** Mount with `key={server.name}`: the drafts start from its grants. */
   server: GatewayMcpServer;
+  /** Gatana serves the name too (the takeover rule): removing and granting are confirmed. */
+  moving?: boolean;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [drafts, setDrafts] = useState<GrantDrafts>(() => draftsOf(server));
   const [results, setResults] = useState<GrantChangeResult[] | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirm, setConfirm] = useState<MovingConfirmation | null>(null);
 
   const failed = (results ?? []).filter((r) => r.error);
 
-  const save = async () => {
+  const save = async (confirmed = false) => {
+    const ask = confirmed ? null : movingConfirmation(server, moving, draftsOf(server), drafts);
+    if (ask) {
+      setConfirm(ask);
+      return;
+    }
+    setConfirm(null);
     setSaving(true);
     try {
       setResults(await applyGrantChanges(server.name, draftsOf(server), drafts));
@@ -47,6 +59,7 @@ export function ServerAccessDialog({
   };
 
   return (
+    <>
     <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
@@ -104,5 +117,16 @@ export function ServerAccessDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {confirm && (
+      <ConfirmDialog
+        open
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={confirm.title}
+        description={confirm.description}
+        confirmLabel={confirm.confirmLabel}
+        onConfirm={() => void save(true)}
+      />
+    )}
+    </>
   );
 }

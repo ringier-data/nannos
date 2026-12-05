@@ -8,6 +8,7 @@ import {
   testMcpServerApiV1AdminMcpServersNameTestPostMutation,
 } from '@/api/generated/@tanstack/react-query.gen';
 import { formatApiError } from '@/api/scheduler';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -21,11 +22,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { NannosForm } from '@/components/nannos/NannosForm';
+import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
 import { cn } from '@/lib/utils';
 import { DiscoveryResult } from './DiscoveryResult';
 import { groupsAndPeople, serverLabelWithSlug } from './access';
 import { ServerAccessEditor } from './ServerAccessEditor';
 import { SignInSection } from './SignInSection';
+import { useReservedRedirectUri } from './useReservedRedirectUri';
+import { takeoverNotice } from './takeover';
 import {
   SERVER_NAME_PATTERN,
   applyDiscovery,
@@ -48,23 +52,27 @@ interface RunLine {
 const AUTH_TEXT = { none: 'No sign-in', shared_key: 'One shared key', user_login: 'Each user signs in' } as const;
 
 /**
- * Adding a server, Check server first: Connect → Name → Sign-in → Access → Review. The
- * name is fixed before the redirect URI is shown; ending with nobody granted is an explicit
- * choice. Adding then runs in a window that stays open: register (with its sign-in and
- * grants), then list the tools — "Back to form" keeps every value on a failure.
+ * Adding a server, Check server first: Connect → Name → Sign-in → Access → Review. Ending
+ * with nobody granted is an explicit choice. Adding then runs in a window that stays open:
+ * register (with its sign-in and grants), then list the tools — "Back to form" keeps every
+ * value on a failure. The redirect URI is reserved when the wizard opens (it is keyed on an
+ * id, not the name). Once anything is entered, a click outside or Escape does nothing and
+ * Cancel asks before discarding. A name Gatana serves is taken over here: the Name step
+ * says so (information, not a block).
  */
 export function AddServerWizard({
   open,
   gateways,
   existingNames,
-  redirectTemplate,
+  gatanaNames = [],
   onClose,
   onAdded,
 }: {
   open: boolean;
   gateways: string[];
   existingNames: string[];
-  redirectTemplate: string;
+  /** The servers Gatana serves (for anyone): a name among them is taken over by adding it. */
+  gatanaNames?: string[];
   onClose: () => void;
   onAdded: (server: GatewayMcpServer) => void;
 }) {
@@ -74,6 +82,8 @@ export function AddServerWizard({
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
   const [run, setRun] = useState<{ lines: RunLine[]; done: boolean; server?: GatewayMcpServer } | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const reserved = useReservedRedirectUri(open);
 
   const discover = useMutation(discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation());
   const create = useMutation(createMcpServerApiV1AdminMcpServersPostMutation());
@@ -91,9 +101,20 @@ export function AddServerWizard({
     setRun(null);
   };
   const close = () => {
+    setConfirmDiscard(false);
     reset();
     onClose();
   };
+  // Something typed that is not saved yet: an outside click or Escape must not lose it.
+  const dirty =
+    !run?.server && (step > 0 || !!form.url.trim() || !!form.name || !!form.displayName.trim() || manual || !!discovery);
+  const busy = create.isPending || listTools.isPending;
+  const askToClose = () => {
+    if (busy) return;
+    if (dirty) setConfirmDiscard(true);
+    else close();
+  };
+  const takeover = takeoverNotice(form.name, gatanaNames);
 
   const checkServer = async () => {
     setDiscoveryError(null);
@@ -150,7 +171,11 @@ export function AddServerWizard({
       const parsed = sharedHeadersOf(form.sharedHeaders);
       body.shared_headers = 'headers' in parsed ? parsed.headers : {};
     }
-    if (form.auth === 'user_login') body.login = loginBody(form, null);
+    if (form.auth === 'user_login') {
+      body.login = loginBody(form, null);
+      // The redirect URI shown in the form (and maybe registered at the provider) is this one.
+      if (reserved) body.login.callback_id = reserved.callbackId;
+    }
     let server: GatewayMcpServer;
     try {
       server = await create.mutateAsync({ body });
@@ -192,8 +217,17 @@ export function AddServerWizard({
   };
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && !create.isPending && !listTools.isPending && close()}>
-      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+    <>
+    <Dialog open={open} onOpenChange={(o) => !o && askToClose()}>
+      <DialogContent
+        className="sm:max-w-2xl max-h-[90vh] overflow-y-auto"
+        onInteractOutside={(e) => {
+          if (dirty || busy) e.preventDefault();
+        }}
+        onEscapeKeyDown={(e) => {
+          if (dirty || busy) e.preventDefault();
+        }}
+      >
         {!run && (
           <NannosForm
             type="McpServer"
@@ -273,7 +307,7 @@ export function AddServerWizard({
                   </Button>
                 </div>
                 {discoveryError && <p className="text-sm text-destructive">{discoveryError}</p>}
-                {discovery && <DiscoveryResult discovery={discovery} name={form.name} />}
+                {discovery && <DiscoveryResult discovery={discovery} redirectUri={reserved?.redirectUri ?? null} />}
                 {!discovery && (
                   <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setManual(true)}>
                     {manual ? 'Entering details by hand' : 'Skip — enter details by hand'}
@@ -309,8 +343,14 @@ export function AddServerWizard({
                   <Input id="add-name" value={form.name} onChange={(e) => set('name', e.target.value.toLowerCase())} />
                   <p className="text-xs text-muted-foreground">
                     Lowercase letters, digits and “-”. Tools appear as <code>{form.name || 'name'}/create_issue</code>.
-                    Users' sign-ins and the redirect URI use this name. It can't be changed later.
+                    Agents, jobs and users' sign-ins refer to it by this name. It can't be changed later.
                   </p>
+                  {takeover && (
+                    <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="takeover-notice">
+                      <Info className="h-4 w-4 text-amber-600" />
+                      <AlertDescription className="text-xs">{takeover}</AlertDescription>
+                    </Alert>
+                  )}
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="add-description">Description (optional)</Label>
@@ -342,7 +382,7 @@ export function AddServerWizard({
                 set={set}
                 discovery={discovery}
                 editing={null}
-                redirectTemplate={redirectTemplate}
+                redirectUri={reserved?.redirectUri ?? null}
                 serverLabel={label}
               />
             )}
@@ -443,7 +483,7 @@ export function AddServerWizard({
             )
           ) : (
             <>
-              <Button variant="outline" onClick={() => (step === 0 ? close() : setStep((step - 1) as Step))}>
+              <Button variant="outline" onClick={() => (step === 0 ? askToClose() : setStep((step - 1) as Step))}>
                 {step === 0 ? 'Cancel' : 'Back'}
               </Button>
               {step < 4 ? (
@@ -458,5 +498,16 @@ export function AddServerWizard({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <ConfirmDialog
+      open={confirmDiscard}
+      onOpenChange={(o) => !o && setConfirmDiscard(false)}
+      title="Discard this server?"
+      description="What you entered isn't saved. Closing discards it."
+      confirmLabel="Discard"
+      cancelLabel="Keep editing"
+      variant="destructive"
+      onConfirm={close}
+    />
+    </>
   );
 }

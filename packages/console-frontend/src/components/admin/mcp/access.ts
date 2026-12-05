@@ -4,14 +4,25 @@ import type { GatewayMcpServer } from '@/api/generated';
 export const NO_ACCESS_TOOLTIP =
   'No group is granted this server, so its tools appear for nobody. Grant it to a group.';
 
-export function hasNoAccess(server: GatewayMcpServer): boolean {
-  return (server.grants ?? []).length === 0;
+/**
+ * Whether nobody can use the server. A moving server (its name is a Gatana server too, see
+ * `takeover.ts`) without a grant here is not "no access": Gatana's copy still serves everyone
+ * here it served before.
+ */
+export function hasNoAccess(server: GatewayMcpServer, moving = false): boolean {
+  return !moving && (server.grants ?? []).length === 0;
 }
 
-/** "3 groups · All tools", "1 group · 5 tools", "2 groups · mixed". */
-export function accessSummary(server: GatewayMcpServer): string {
+/** "3 groups · All tools", "1 group · 5 tools", "2 groups · mixed"; a moving server says
+ * who still uses Gatana's copy. */
+export function accessSummary(server: GatewayMcpServer, moving = false): string {
   const grants = server.grants ?? [];
-  if (grants.length === 0) return 'No access';
+  if (grants.length === 0) return moving ? "Gatana's copy (not granted here yet)" : 'No access';
+  const here = summaryOf(grants);
+  return moving ? `${here} here · others: Gatana's copy` : here;
+}
+
+function summaryOf(grants: NonNullable<GatewayMcpServer['grants']>): string {
   const groups = `${grants.length} group${grants.length === 1 ? '' : 's'}`;
   const all = grants.every((g) => !g.tools);
   const chosen = grants.every((g) => !!g.tools);
@@ -24,12 +35,16 @@ export function accessSummary(server: GatewayMcpServer): string {
 }
 
 /** The groups and what each may use, for a tooltip. */
-export function accessDetail(server: GatewayMcpServer): string {
+export function accessDetail(server: GatewayMcpServer, moving = false): string {
   const grants = server.grants ?? [];
-  if (grants.length === 0) return NO_ACCESS_TOOLTIP;
-  return grants
-    .map((g) => `${g.group_name ?? `#${g.group_id}`}: ${g.tools ? `${g.tools.length} chosen tools` : 'all tools'}`)
-    .join('\n');
+  if (grants.length === 0) {
+    return moving ? "No group is granted this copy yet: everyone here still uses Gatana's copy." : NO_ACCESS_TOOLTIP;
+  }
+  const lines = grants.map(
+    (g) => `${g.group_name ?? `#${g.group_id}`}: ${g.tools ? `${g.tools.length} chosen tools` : 'all tools'}`,
+  );
+  if (moving) lines.push("Everyone else here: Gatana's copy");
+  return lines.join('\n');
 }
 
 /** The server's name to show people. */

@@ -77,14 +77,15 @@ export function SignInSection({
   set,
   discovery,
   editing,
-  redirectTemplate,
+  redirectUri,
   serverLabel,
 }: {
   form: ServerFormState;
   set: <K extends keyof ServerFormState>(key: K, value: ServerFormState[K]) => void;
   discovery: GatewayMcpServerDiscovery | null;
   editing: GatewayMcpServer | null;
-  redirectTemplate: string;
+  /** The redirect URI to show: the server's own, or the one reserved for a new sign-in. */
+  redirectUri: string | null;
   serverLabel: string;
 }) {
   const provider = hostOf(discovery?.login?.authorize_url ?? form.authorizeUrl) ?? 'the provider';
@@ -227,7 +228,7 @@ export function SignInSection({
               </li>
               <li className="space-y-1">
                 <span>Set its redirect URI to</span>
-                <RedirectUri template={redirectTemplate} name={form.name} />
+                <RedirectUri uri={redirectUri} />
               </li>
               <li className="space-y-2">
                 <span>Paste its credentials:</span>
