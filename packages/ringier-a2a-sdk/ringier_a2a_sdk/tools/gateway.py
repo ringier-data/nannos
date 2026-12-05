@@ -27,7 +27,10 @@ LiteLLM) is the server and the other copy is hidden. Because each gateway lists 
 (LiteLLM: the servers the user's grant names), a user without a grant on the Nannos copy
 keeps the other one. Between two gateways of the same standing the one listed first in
 ``TOOL_GATEWAYS`` wins. A clash never fails a listing: the losing copy is dropped, with one
-warning per process and name (:func:`resolve_server_clash`).
+warning per process and name (:func:`resolve_server_clash`). The takeover is local to the
+deployment that registers the Nannos copy: every environment shares one Gatana organization,
+nothing here changes or removes Gatana's copy, and it keeps serving the other environments
+(ADR-0018 Amendment 4).
 
 Contract 4 lives here too: :data:`UpstreamHeaders` is the per-call hook that adds the
 headers carrying a user's *upstream* credential for a server. The default

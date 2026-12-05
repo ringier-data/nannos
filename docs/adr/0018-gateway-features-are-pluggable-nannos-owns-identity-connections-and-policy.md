@@ -2,11 +2,60 @@
 status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity is a LiteLLM
   virtual key per user, not a `custom_auth` hook). Amended 2026-12-04 (Amendment 2: no direct
   gateway; tools go through LiteLLM or Gatana). Amended 2026-12-04 (Amendment 3: tool-call
-  content is not logged by default; short, audited, masked debug sessions per server). Nothing ships until the whole package has run
+  content is not logged by default; short, audited, masked debug sessions per server). Amended
+  2026-12-05 (Amendment 4: a server name two gateways serve is taken over by the Nannos copy, per
+  environment; redirect URIs keyed on an immutable id; renames are a known limitation). Nothing ships until the whole package has run
   end to end on a staging deployment, in both the Gatana mode and the LiteLLM-only mode.
 ---
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
+
+> **Amendment 4 (2026-12-05) — a name two gateways serve is taken over, per environment.**
+> Point 2 said a server slug is unique across gateways and two gateways serving one is a
+> configuration error. That made the planned migration (register the server in Nannos under
+> its Gatana name, let users connect, then remove it from Gatana) fail every listing and chat
+> turn of the users granted the new copy. The rule now:
+>
+> - **The takeover rule.** When Gatana and a gateway Nannos administers (LiteLLM) both serve a
+>   name to a user, the Nannos copy is the server and Gatana's copy is hidden. Registering in
+>   Nannos *is* the takeover: agents, skills, scheduled jobs and watch conditions that store
+>   `<server>/<tool>` keep working, routed to the Nannos copy, for the users it is granted to.
+>   LiteLLM lists a user only the servers their grant names, so a user without that grant keeps
+>   Gatana's copy. Listings and calls agree: a call goes to the gateway the listing chose
+>   (`GatewayRegistry.resolve` / `keep_owned`; console listings, the front door, discovery,
+>   sub-agents, agent-runner, the voice agent, scheduled-job pre-flight and the in-process
+>   credentials provider all follow it). Between two gateways of the same standing the first in
+>   `TOOL_GATEWAYS` wins.
+> - **Never a failure.** No name clash fails a listing, a discovery or a turn, whatever the pair.
+>   The losing copy is dropped with one warning per process and name. A gateway serving the
+>   reserved name `console` is ignored the same way.
+> - **Local to its environment; Gatana is never touched.** dev, staging and prod share ONE
+>   Gatana organization. The Nannos copy wins only in the environment where it is registered;
+>   Gatana's copy stays and keeps serving the other environments and the users not granted it
+>   here. Nothing in the console removes or changes Gatana's copy, and the console shows no
+>   "remove it from Gatana" step: only per-environment progress ("serves 3 groups here; the
+>   others here still use Gatana's copy").
+> - **Removing Gatana's copy** is done by hand in Gatana, once every environment has moved: the
+>   server is taken over on dev, then staging, then prod (each granting the groups that used
+>   it), and only then removed in Gatana. Removing it earlier cuts off every environment and user
+>   still on it.
+> - **Writing Gatana access is the sync owner's job.** Granting or revoking a group's access to a
+>   Gatana server writes to the shared organization, so console-backend refuses it (403) unless
+>   `GATANA_ACCESS_WRITABLE=true`. Exactly the environment that owns the outbound SCIM sync to
+>   Gatana (prod) sets it; the others show Gatana access read-only. Reads are unchanged.
+> - **Redirect URIs are keyed on an immutable id, not the name.** A Nannos-held server's OAuth
+>   redirect URI is `<console>/api/v1/connections/callback/<callback_id>` (`cs_` + 32 hex, random,
+>   migration 125), one per server as before, so the callback still refuses a login that comes
+>   back on another server's URI (RFC 9700 mix-up defense). The id exists from the connection
+>   server's creation (the Add wizard reserves it first, so an OAuth app can be registered at the
+>   provider before saving) and never changes. The name-based route is removed.
+> - **Known limitation: renames are not supported.** A server's name is stored in `<server>/<tool>`
+>   references (agents, skills, scheduled jobs, watch conditions), grants, risk scores, HITL
+>   bypass rules and LiteLLM's server names (no longer in callback URLs). If a rename is ever
+>   needed, the plan is one admin "rename" action that rewrites every reference in one
+>   transaction (as migration 118 did for tool names), re-projects LiteLLM, and keeps the old
+>   name as an alias for a grace period. Storing references by id instead was considered and
+>   rejected: a large refactor for a rare event.
 
 > **Amendment 3 (2026-12-04) — tool-call content is not logged by default.** LiteLLM's spend
 > log keeps every MCP call's metadata (Amendment 2) and, unless told otherwise, its arguments
@@ -193,8 +242,10 @@ Gatana. Two reference configurations bracket the range:
   connected, expired, rejected) and a connect link. Each provider adapter translates into
   it. The middleware, ADR-0009 parking, the chat sign-in cards and the voice agent read only
   this shape.
-- **A server slug is unique across gateways.** Two gateways serving the same slug is a
-  configuration error, raised at discovery.
+- **A server name two gateways serve is one server.** The copy of the gateway Nannos
+  administers takes it over, per environment, for the users granted it; nothing fails.
+  _Amended by Amendment 4 (2026-12-05); it once said two gateways serving one slug is a
+  configuration error, raised at discovery._
 
 ### 3. Tool gateway
 

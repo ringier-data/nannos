@@ -100,7 +100,9 @@ already route to console-backend, and is registered ahead of the `/mcp` mount.
 4. **`tools/list`.** The user's own tools (and, when the profile selects them, the console's
    own tools, below), listed through the tool-gateway seam as the console lists them (so the gateway's per-user view, and with it the user's access
    policy, applies), narrowed to the profile's selectors and to the tools whose risk is
-   below the profile's ceiling. A tool is named `<server>_<tool>` in exposed form; its
+   below the profile's ceiling. A server name both Gatana and the Nannos-administered gateway
+   serve is listed once, from the copy the takeover rule picks for the user (ADR-0018
+   Amendment 4), and its calls go to that gateway. A tool is named `<server>_<tool>` in exposed form; its
    schema and annotations pass through. Listings are cached per user and profile for
    `FRONT_DOOR_LISTING_TTL_SECONDS` (60).
 5. **`tools/call`.** Only a currently listed name is callable. The call goes to the gateway

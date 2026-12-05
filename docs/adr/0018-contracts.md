@@ -6,8 +6,8 @@ Change one here when you change it in code.
 
 ## Contract 1: tool identity
 
-- A gateway tool is stored as the key `"<server>/<tool>"`. `server` is the server slug,
-  unique across every gateway a deployment lists. `tool` is the tool's name as the
+- A gateway tool is stored as the key `"<server>/<tool>"`. `server` is the server slug. A
+  slug two gateways serve is one server (the takeover rule, below). `tool` is the tool's name as the
   upstream MCP server declares it, never a gateway-prefixed name. MCP tool names cannot
   contain `/`, so the key splits on the FIRST `/`.
 - Console tools (`console_*`, `scheduler_*`) are not gateway tools and keep their names.
@@ -80,7 +80,7 @@ Routes under `/api/v1/connections` (public base = the console's URL):
 |---|---|---|
 | `GET ""` | signed-in user | `[{server, display_name, state: connected\|not_connected\|expired, holder, connected_at?, expires_hint?}]` |
 | `GET /{server}/authorize?return_to=` | browser | starts the OAuth flow; this is a `holder="nannos"` `connect_url` |
-| `GET /{server}/callback` | authorization server | OAuth redirect target |
+| `GET /callback/{callback_id}` | authorization server | OAuth redirect target, keyed on the server's immutable `callback_id` |
 | `DELETE /{server}` | signed-in user | disconnect: delete the row, revoke upstream where supported |
 | `POST /{server}/access-token` | Nannos service | a short-lived upstream access token, or a 409 |
 
@@ -99,6 +99,19 @@ Routes under `/api/v1/connections` (public base = the console's URL):
   route).
 - **404:** the server is not Nannos-held here. **502:** the authorization server failed for a
   reason unrelated to the grant.
+
+**The redirect URI** of a Nannos-held server is `<console>/api/v1/connections/callback/<callback_id>`:
+`callback_id` (`cs_` + 32 hex) is generated once when the connection server is created
+(migration 125; a database trigger refuses any change), never derived from the name, so a
+rename would not invalidate URLs registered at providers. One URI per server keeps the RFC 9700
+mix-up defense: the callback consumes the login by its `state` and refuses it (400) unless its
+server's `callback_id` is the path's. The admin API returns `redirect_uri` (and `callback_id`)
+on every connection server and on an MCP server's `login`. A sign-in that does not exist yet
+gets one reserved by `POST /api/v1/admin/mcp-servers/redirect-uri` (`{callback_id,
+redirect_uri}`, nothing stored): the Add wizard reserves one when it opens, shows the URI to
+copy into a provider's OAuth app, and sends `login.callback_id` with the server (an Edit that
+turns per-user sign-in on does the same). Without one the backend generates it. Dynamic client
+registration happens on the first connect, with the server's URI.
 
 Refresh tokens never leave console-backend. They are KMS-encrypted, and one refresh per
 (user, server) runs at a time across replicas, under a row lock. Which servers are
@@ -165,7 +178,8 @@ slug, or when an `auth_methods[].auth_url` has the authorize route's path.
   two dynamic gateways (Gatana next to LiteLLM, the mixed mode servers migrate through) it is asked
   per user, the way the agents ask: with the user's token (a watch check, the console's tool
   invoke, `mcp_tool_client.prepare_call`) every gateway is listed for the user, LiteLLM's listing
-  being the user's key listing, and a slug two gateways serve is refused; without one (the
+  being the user's key listing, and a slug both serve goes to LiteLLM's copy (the takeover
+  rule); without one (the
   scheduled-job pre-flight, `InProcessConnectionsProvider`) LiteLLM is asked in process which
   servers the user may reach (`ToolAccessService.servers_for_user`: the key's `servers`, no key
   minted), and the rest belong to the other gateway. Answers are cached per user for
@@ -198,6 +212,37 @@ names) and the MCP front door (whose stand-in points at the console's Connection
 this; the console's own tool listing reports such servers in `needs_connection` instead. The
 user's connection states are part of the entitlement version, so the next turn lists the
 real tools. Gatana servers and scheduled runs are unchanged.
+
+## Two gateways, one name: the takeover rule (ADR Amendment 4)
+
+`ringier_a2a_sdk.tools.gateway`: `ToolGateway.nannos_administered` (LiteLLM: true),
+`resolve_server_clash` / `GatewayRegistry.resolve` (administered beats not administered, then
+the `TOOL_GATEWAYS` order; one warning per process and name), `GatewayRegistry.list_servers`
+(merges by the rule), `preferred_servers` (the servers of the gateways that would win, listing
+only those: with Gatana next to LiteLLM, LiteLLM's cached key listing, no Gatana request) and
+`keep_owned` (merges per-gateway TOOL listings so each server comes from one gateway; a
+preferred owner wins even when it listed none of the server's tools, e.g. a server to connect
+first). Where each path follows it:
+
+| Path | How |
+|---|---|
+| Orchestrator discovery, sub-agents (`dynamic_agent`) | `GatewayRegistry.list_servers`; tools are built on the winner's endpoint |
+| agent-runner full catalogue | every gateway's aggregate endpoint, then `keep_owned` |
+| console `/api/v1/mcp/tools`, front door | per-gateway listings merged with `keep_owned` + `preferred_servers`; a front-door call goes to the listed tool's gateway |
+| console calls (`resolve_tool`), pre-flight, in-process credentials | `ServerOwners`: listing, or LiteLLM's in-process "servers of this user" first |
+| Nannos credentials provider (agents) | LiteLLM asked first from the user's key listing (`_litellm_owner`) |
+| voice agent | a LiteLLM server gets its own session; the aggregate (Gatana) copy of that name is hidden |
+| risk scores, HITL bypass rules | keyed by `(tool, server)`, gateway-independent: the Nannos copy inherits them (a changed schema is re-scored) |
+
+Gatana is shared by every environment: a takeover is local to the environment that registers
+the copy, nothing in the console changes or removes Gatana's copy, and Gatana access is written
+only where `GATANA_ACCESS_WRITABLE=true` (`PUT|DELETE
+/api/v1/admin/groups/{group_id}/mcp-gateway-servers/{server}` answer 403 otherwise;
+`GET .../mcp-gateway-status` says `writable`). `GET /api/v1/admin/mcp-servers/gatana-servers`
+(`{available, servers: [{name, description, visibility, enabled}], detail}`) lists Gatana's
+servers with the admin's Gatana token: the Add wizard's takeover notice, the "Moving to Nannos"
+rows and the group page's Gatana grant picker read it; `available: false` never means "Gatana
+serves nothing".
 
 ## Scheduled-job pre-flight (ADR point 4)
 
@@ -346,7 +391,8 @@ console-backend serves outside chat clients (ChatGPT, claude.ai) at `/mcp/front-
 - **`tools/list`.** The user's gateway tools (the console's per-user listing through the
   gateway seam) ∩ the profile's selectors (`<server>/<tool>`, `<server>/*`) ∩ risk below
   the profile's `risk_ceiling` (default 0.4, at most 0.8). Names are `<server>_<tool>` in
-  exposed form; schemas and annotations pass through.
+  exposed form; schemas and annotations pass through. A name two gateways serve is listed once,
+  from the takeover rule's copy, and `tools/call` goes to the gateway it was listed from.
 - **`tools/call`.** Only a listed name. The gateway identifies the user with a token minted
   from their vaulted offline token (as scheduled runs do); a Nannos-held server gets the
   user's access token through the gateway's credential header (Contract 4), with the single
