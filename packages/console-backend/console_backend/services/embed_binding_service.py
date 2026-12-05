@@ -50,6 +50,7 @@ from console_backend.models.sub_agent import (
 )
 from console_backend.models.user import User
 from console_backend.repositories.embed_binding_repository import EmbedBindingRepository
+from console_backend.utils.embed_host import is_embed_host_token
 from console_backend.services.well_known_agent import (
     WELL_KNOWN_INDEX_PATH,
     WellKnownAgentClient,
@@ -101,14 +102,15 @@ def candidate_client_ids(claims: dict[str, Any] | None) -> list[str]:
     Only console-backend can mint a token with its own ``azp`` and a chosen audience, so
     this is as strong as the ``azp`` match it extends.
 
-    What tells a minted token from an ordinary token of console-backend's client is the
-    client's own audience. Every token Keycloak issues to ``agent-console`` by login or
-    refresh carries ``agent-console`` in ``aud`` (the client's audience mapper). The
-    exchange downscopes ``aud`` to the audience the broker asked for and adds nothing
-    (Keycloak, "Standard token exchange": the ``audience`` parameter only filters), so a
-    minted token never carries it. A token of console-backend's client that names
-    console-backend in ``aud`` is therefore a user's own session token and binds to
-    nothing, whatever else its ``aud`` says.
+    A host token is recognised by its ``nannos-embed-host`` scope (utils/embed_host), never by
+    the shape of ``aud``: the broker requests that scope with the host's id and the console's
+    own audience, and only the broker can obtain it. Its candidates are the ``aud`` entries
+    other than the console's own. A token of console-backend's client that names the console
+    but carries no marker (a user's own session token) binds to nothing.
+
+    A token minted before the marker carries the host id alone and not the console's
+    audience. It still binds by ``aud`` so that a host widget keeps its scoping while report
+    mode accepts such a token (it is refused in enforce mode), until those tokens expire.
     """
     if not claims:
         return []
@@ -120,11 +122,17 @@ def candidate_client_ids(claims: dict[str, Any] | None) -> list[str]:
         return [azp]
     aud = claims.get("aud")
     entries = [aud] if isinstance(aud, str) else list(aud or [])
-    if broker_client_id in entries:
+    if broker_client_id in entries and not is_embed_host_token(claims):
         return []
     candidates: list[str] = []
     for entry in entries:
-        if isinstance(entry, str) and entry and entry not in _NON_HOST_AUDIENCES and entry not in candidates:
+        if (
+            isinstance(entry, str)
+            and entry
+            and entry != broker_client_id
+            and entry not in _NON_HOST_AUDIENCES
+            and entry not in candidates
+        ):
             candidates.append(entry)
     return candidates
 

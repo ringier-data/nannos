@@ -382,3 +382,64 @@ class TestJWTValidator:
         result = await validator.validate(token)
         assert "agent-2" in result["aud"]
         assert len(result["aud"]) == 3
+
+
+class TestSigningKeyFailuresFailClosed:
+    """An unknown key id or an unreachable key set is a validation error (a 401 upstream),
+    never a server error."""
+
+    @staticmethod
+    def _validator(fetcher) -> JWTValidator:
+        return JWTValidator(issuer="https://login.example.com/realms/test", jwks_fetcher=fetcher)
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_key_id_is_an_invalid_signature(self):
+        jwk_client = Mock()
+        jwk_client.get_signing_key_from_jwt.side_effect = jwt.PyJWKClientError('Unable to find a signing key that matches: "x"')
+        fetcher = Mock(get_jwk_client=AsyncMock(return_value=jwk_client))
+        with pytest.raises(InvalidSignatureError, match="unknown key"):
+            await self._validator(fetcher).validate("a.b.c")
+
+    @pytest.mark.asyncio
+    async def test_a_key_set_that_cannot_be_fetched_is_unavailable(self):
+        from ringier_a2a_sdk.auth.jwt_validator import SigningKeysUnavailableError
+
+        jwk_client = Mock()
+        jwk_client.get_signing_key_from_jwt.side_effect = jwt.PyJWKClientConnectionError("Fail to fetch data")
+        fetcher = Mock(get_jwk_client=AsyncMock(return_value=jwk_client))
+        with pytest.raises(SigningKeysUnavailableError):
+            await self._validator(fetcher).validate("a.b.c")
+
+    @pytest.mark.asyncio
+    async def test_a_discovery_outage_is_unavailable(self):
+        from ringier_a2a_sdk.auth.jwt_validator import JWTValidationError, SigningKeysUnavailableError
+
+        fetcher = Mock(get_jwk_client=AsyncMock(side_effect=RuntimeError("connect timeout")))
+        with pytest.raises(SigningKeysUnavailableError) as exc:
+            await self._validator(fetcher).validate("a.b.c")
+        assert isinstance(exc.value, JWTValidationError)
+        assert "connect timeout" not in str(exc.value)  # no detail of the outage leaks
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [jwt.PyJWKSetError("no usable keys"), ValueError("Expecting value: line 1")])
+    async def test_an_empty_or_malformed_key_set_is_unavailable(self, error):
+        from ringier_a2a_sdk.auth.jwt_validator import SigningKeysUnavailableError
+
+        jwk_client = Mock()
+        jwk_client.get_signing_key_from_jwt.side_effect = error
+        fetcher = Mock(get_jwk_client=AsyncMock(return_value=jwk_client))
+        with pytest.raises(SigningKeysUnavailableError):
+            await self._validator(fetcher).validate("a.b.c")
+
+    @pytest.mark.asyncio
+    async def test_an_unencodable_token_is_invalid_not_an_outage(self, caplog):
+        """A lone surrogate in the token raises UnicodeEncodeError (a ValueError) in PyJWT."""
+        from ringier_a2a_sdk.auth.jwt_validator import InvalidSignatureError, SigningKeysUnavailableError
+
+        jwk_client = jwt.PyJWKClient("https://login.example/certs")
+        fetcher = Mock(get_jwk_client=AsyncMock(return_value=jwk_client))
+        with pytest.raises(InvalidSignatureError) as exc:
+            await self._validator(fetcher).validate("\ud800")
+        assert not isinstance(exc.value, SigningKeysUnavailableError)
+        assert "Signing keys unavailable" not in caplog.text

@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 from agent_common.a2a.models import LocalFoundrySubAgentConfig, LocalLangGraphSubAgentConfig, LocalSubAgentConfig
+from agent_common.core.console_token import ConsoleTokens
 from agent_common.core.tool_catalogue import sanitize_tool_name
 from agent_common.models.base import ThinkingLevel
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -180,6 +181,18 @@ class RegistryService:
         """
         self.config = config or RegistryConfig()
         self._client: httpx.AsyncClient | None = None
+        # The user's token exchanged for the console's audience (set by the executor once the
+        # agent's OAuth client exists); without it tokens are sent as they came (local dev).
+        self._console_tokens: ConsoleTokens | None = None
+
+    def set_console_tokens(self, console_tokens: ConsoleTokens) -> None:
+        self._console_tokens = console_tokens
+
+    async def _bearer(self, access_token: str) -> str:
+        """The token to send console-backend: the user's, exchanged for its audience."""
+        if self._console_tokens is None:
+            return access_token
+        return await self._console_tokens.get(access_token)
 
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create the HTTP client."""
@@ -283,7 +296,7 @@ class RegistryService:
 
         try:
             client = await self._get_client()
-            headers = {"Authorization": f"Bearer {access_token}"}
+            headers = {"Authorization": f"Bearer {await self._bearer(access_token)}"}
 
             # Fetch user various user-specific data concurrently
             sub_agents, settings, catalog_ids, user_role = await asyncio.gather(
@@ -339,11 +352,13 @@ class RegistryService:
             return None
         try:
             client = await self._get_client()
-            response = await client.get(
-                "/api/v1/auth/me/entitlement-version",
-                headers={"Authorization": f"Bearer {access_token}"},
-                timeout=2.0,
-            )
+            # One budget for the exchange and the read: a slow identity provider must not
+            # stretch the turn's time to first token beyond it either.
+            async with asyncio.timeout(2.0):
+                response = await client.get(
+                    "/api/v1/auth/me/entitlement-version",
+                    headers={"Authorization": f"Bearer {await self._bearer(access_token)}"},
+                )
             if response.status_code != 200:
                 logger.warning(f"Failed to fetch entitlement version: status={response.status_code}")
                 return None
@@ -570,7 +585,7 @@ class RegistryService:
             return
 
         client = await self._get_client()
-        headers = {"Authorization": f"Bearer {access_token}"}
+        headers = {"Authorization": f"Bearer {await self._bearer(access_token)}"}
 
         for entry in pending_rules:
             key: str = entry["key"]

@@ -82,3 +82,21 @@ if [[ -n "$PATCH" ]]; then
   api PUT "clients/$AC_UUID" "$PATCH" >/dev/null
   echo "✓ agent-console accepts every local stack (http://localhost:*)"
 fi
+
+# The token broker marks a host token with the realm client scope `nannos-embed-host` (ADR-0011
+# point 5): included in the token's scope claim, an optional client scope of agent-console only.
+# Created here, not in realm-export.json: an export that lists clientScopes replaces Keycloak's
+# built-in ones on import.
+SCOPE_ID=$(api GET "client-scopes" | python3 -c '
+import json, sys
+print(next((s["id"] for s in json.load(sys.stdin) if s["name"] == "nannos-embed-host"), ""))')
+if [[ -z "$SCOPE_ID" ]]; then
+  api POST "client-scopes" '{"name": "nannos-embed-host", "protocol": "openid-connect",
+    "description": "Marks a token the Nannos console'"'"'s broker minted for an embedded host",
+    "attributes": {"include.in.token.scope": "true", "display.on.consent.screen": "false"}}' >/dev/null
+  SCOPE_ID=$(api GET "client-scopes" | python3 -c '
+import json, sys
+print(next(s["id"] for s in json.load(sys.stdin) if s["name"] == "nannos-embed-host"))')
+fi
+api PUT "clients/$AC_UUID/optional-client-scopes/$SCOPE_ID" >/dev/null
+echo "✓ agent-console can mint host tokens (optional scope nannos-embed-host)"

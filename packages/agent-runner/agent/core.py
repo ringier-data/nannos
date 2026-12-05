@@ -46,6 +46,7 @@ from agent_common.a2a.threads import local_sub_agent_thread_id
 from agent_common.agents.dynamic_agent import DynamicLocalAgentRunnable
 from agent_common.agents.foundry_agent import create_foundry_local_subagent
 from agent_common.core.catalogue_ingest import console_mcp_url
+from agent_common.core.console_token import ConsoleTokens
 from agent_common.core.document_store_tools import create_document_store_tools
 from agent_common.core.graph_utils import create_indexing_backend_factory
 from agent_common.core.message_formatting import (
@@ -638,6 +639,7 @@ class AgentRunner(BaseAgent):
         super().__init__()
         self._checkpointer, self._checkpointer_pool = _create_checkpointer()
         self._oauth2_client: OidcOAuth2Client | None = None
+        self._console_tokens: ConsoleTokens | None = None
         self._sandbox_pool: SandboxPool | None = None
         # Enable cost tracking so get_langchain_callbacks() works for LangGraph runs.
         # report_usage() is overridden as a no-op below to avoid a spurious "requests: 1"
@@ -645,7 +647,7 @@ class AgentRunner(BaseAgent):
         backend_url = os.getenv("CONSOLE_BACKEND_URL")
         if backend_url:
             try:
-                self.enable_cost_tracking(backend_url=backend_url)
+                self.enable_cost_tracking(backend_url=backend_url, token_exchanger=self._console_bearer)
                 logger.info("AgentRunner: cost tracking enabled")
             except Exception as ct_err:
                 logger.warning(f"AgentRunner: failed to enable cost tracking: {ct_err}")
@@ -1271,7 +1273,7 @@ class AgentRunner(BaseAgent):
             async with httpx.AsyncClient(timeout=30.0) as client:
                 response = await client.get(
                     f"{_CONSOLE_BACKEND_URL}/api/v1/auth/me",
-                    headers={"Authorization": f"Bearer {user_access_token}"},
+                    headers={"Authorization": f"Bearer {await self._console_bearer(user_access_token)}"},
                 )
                 response.raise_for_status()
                 user_data = response.json()
@@ -1320,7 +1322,7 @@ class AgentRunner(BaseAgent):
             ConsoleContractError: the console does not accept ``version=default`` yet.
         """
         url = f"{_CONSOLE_BACKEND_URL}/api/v1/sub-agents/{sub_agent_id}"
-        headers = {"Authorization": f"Bearer {user_access_token}"}
+        headers = {"Authorization": f"Bearer {await self._console_bearer(user_access_token)}"}
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(url, headers=headers, params={"version": "default"})
             if resp.status_code == 422:
@@ -1787,6 +1789,7 @@ class AgentRunner(BaseAgent):
             backend_url=_CONSOLE_BACKEND_URL,
             sub_agent_id=sub_agent_cfg.get("sub_agent_id"),
             sub_agent_config_version_id=sub_agent_cfg.get("sub_agent_config_version_id"),
+            token_exchanger=self._console_bearer,
         )
 
         formatting_block = formatting_prompt_block(message_formatting)
@@ -1806,6 +1809,18 @@ class AgentRunner(BaseAgent):
             task_state,
         )
         return SubAgentRun(message=result_summary, task_state=task_state)
+
+    async def _console_bearer(self, user_access_token: str) -> str:
+        """The token this run was called with, exchanged for the console's audience.
+
+        The caller's token is meant for this runner; the console accepts only tokens meant
+        for it (its client id in ``aud``), so every call to the console API goes through
+        here. One exchange per caller token, memoised until it nears expiry, so a run's
+        user lookup, sub-agent read and usage reports share it.
+        """
+        if self._console_tokens is None:
+            self._console_tokens = ConsoleTokens(self._get_oauth2_client().exchange_token, _CONSOLE_BACKEND_CLIENT_ID)
+        return await self._console_tokens.get(user_access_token)
 
     def _get_oauth2_client(self) -> OidcOAuth2Client:
         """Lazily create an OAuth2 client for outbound A2A agent communication.

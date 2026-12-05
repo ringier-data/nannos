@@ -343,6 +343,8 @@ def create_app():
     push_config_store = InMemoryPushNotificationConfigStore()
     push_sender = BasePushNotificationSender(httpx_client=httpx_client, config_store=push_config_store)
     agent_executor = OrchestratorDeepAgentExecutor(cost_logger=cost_logger)
+    # Usage reports go to console-backend as the user: exchange for its audience first.
+    cost_logger.token_exchanger = agent_executor.agent.console_tokens.get
     task_store, task_store_engine = create_task_store()
     # Local sub-agents run behind in-process A2A servers (agent_common.a2a.local_server)
     # and keep their tasks in the same store as the orchestrator's own, so a

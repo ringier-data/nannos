@@ -43,6 +43,34 @@ async def test_exchange_returns_the_whole_response_and_the_string_api_is_unchang
 
 
 @pytest.mark.asyncio
+async def test_several_audiences_go_as_repeated_audience_parameters(service):
+    """Standard token exchange takes ``audience`` more than once; the token carries each."""
+    body = {"access_token": "two-aud-token", "expires_in": 300, "token_type": "Bearer"}
+    with respx.mock(assert_all_called=True) as router:
+        route = router.post(TOKEN_URL).mock(return_value=httpx.Response(200, json=body))
+        assert await service.exchange_token_response("subject", audience=["cockpit-embed", "agent-console"]) == body
+
+    form = parse_qs(route.calls[0].request.content.decode())
+    assert form["audience"] == ["cockpit-embed", "agent-console"]
+    assert form["subject_token"] == ["subject"]
+    assert "scope" not in form  # only when asked for
+
+
+@pytest.mark.asyncio
+async def test_a_requested_scope_goes_with_the_exchange(service):
+    body = {"access_token": "host-token", "expires_in": 300, "token_type": "Bearer"}
+    with respx.mock(assert_all_called=True) as router:
+        route = router.post(TOKEN_URL).mock(return_value=httpx.Response(200, json=body))
+        await service.exchange_token_response(
+            "subject", audience=["cockpit-embed", "agent-console"], scope="nannos-embed-host"
+        )
+
+    form = parse_qs(route.calls[0].request.content.decode())
+    assert form["scope"] == ["nannos-embed-host"]
+    assert form["audience"] == ["cockpit-embed", "agent-console"]
+
+
+@pytest.mark.asyncio
 async def test_exchange_errors_still_raise(service):
     with respx.mock() as router:
         router.post(TOKEN_URL).mock(return_value=httpx.Response(403, json={"error": "access_denied"}))
@@ -64,7 +92,7 @@ async def test_get_exchanged_token_response_refreshes_the_vaulted_token_then_exc
     }
     assert await service.get_exchanged_token(db, "u1", "orchestrator") == "aud-token"
     refresh.assert_awaited_with(db, "u1")
-    exchange.assert_awaited_with("fresh-access-token", audience="orchestrator")
+    exchange.assert_awaited_with("fresh-access-token", audience="orchestrator", scope=None)
 
 
 @pytest.mark.asyncio

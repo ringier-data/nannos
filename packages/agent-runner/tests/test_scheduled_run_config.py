@@ -99,7 +99,7 @@ class TestApprovedVersionIsFetched:
         assert client.get.await_count == 1
         only = client.get.call_args_list[0]
         assert only.kwargs["params"] == {"version": "default"}
-        assert only.kwargs["headers"] == {"Authorization": "Bearer tok"}
+        assert only.kwargs["headers"] == {"Authorization": "Bearer console:tok"}  # exchanged for the console
 
     async def test_an_agent_with_no_approved_version_does_not_run(self, agent_runner):
         """Only drafts exist: nothing a reviewer signed off, so nothing to execute."""

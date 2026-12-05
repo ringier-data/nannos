@@ -10,8 +10,9 @@ from .authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
 from .config import config
 from .db.session import DbSession
 from .models.user import User, UserRole, UserStatus
-from .services.user_service import UserService
-from .utils.jwt_validators import get_jwt_validator
+from .services.user_service import EmailOwnedByAnotherUser, UserService
+from .utils.embed_host import is_embed_host_token
+from .utils.jwt_validators import validate_console_bearer
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,22 @@ def get_user_service(request: Request) -> UserService:
     return request.app.state.user_service
 
 
+def bearer_route(request: Request) -> str | None:
+    """The matched route's template (never the raw path, which carries ids)."""
+    scope = getattr(request, "scope", None)
+    route = scope.get("route") if isinstance(scope, dict) else None
+    path = getattr(route, "path", None)
+    return path if isinstance(path, str) else None
+
+
+def _admin_mode_allowed(request: Request) -> bool:
+    """Admin mode is a browser-session affordance and is never honoured for a Bearer token:
+    a public client's token (an embedded widget, a CLI) must not drive admin branches, and a
+    client id cannot tell a first-party caller from a broker-minted token (both carry the
+    console's own client as ``azp``)."""
+    return not isinstance(getattr(request.state, "bearer_azp", None), str)
+
+
 def require_auth(request: Request) -> User:
     """Dependency to require authentication.
 
@@ -60,6 +77,33 @@ def require_auth(request: Request) -> User:
             headers={"WWW-Authenticate": "Bearer"},
         )
     return request.state.user
+
+
+async def _require_bound_host(request: Request, db: AsyncSession, claims: dict) -> None:
+    """A host token (utils/embed_host) is confined to its host's bound agent: without a
+    resolved binding it is refused before any user row is written, 403 when there is none and
+    503 when the lookup fails. The resolved sub-agent id is kept on ``request.state`` so the
+    route scopes by the same answer (``embed_bound_sub_agent_id``). Other tokens are not
+    looked up."""
+    if not is_embed_host_token(claims):
+        return
+    embed_service = getattr(request.app.state, "embed_binding_service", None)
+    bound = None
+    if embed_service is not None:
+        try:
+            bound = await embed_service.sub_agent_id_for_token_claims(claims, db)
+        except Exception:  # noqa: BLE001 - fail closed
+            logger.exception("Embed binding lookup failed for a host token; refusing")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The embedded host's binding could not be checked; try again",
+            ) from None
+    if bound is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This embedded host is not bound to an agent",
+        )
+    request.state.embed_bound_sub_agent_id = bound
 
 
 async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
@@ -96,14 +140,11 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
     if auth_header and auth_header.startswith("Bearer "):
         token = auth_header.split(" ", 1)[1]
         try:
-            # Validate the user's access token against OIDC provider.
-            # Don't validate azp/aud - accept any valid token from the issuer
-            # The token could be issued to the frontend, orchestrator, or other clients
-            # TODO: we do not validate the audience here. Consider tightening this in the future.
-            # this requires the sub-agent to exchange the token with agent-console as target audience.
-            validator = get_jwt_validator(issuer=config.oidc.issuer)
-
-            payload = await validator.validate(token)
+            # The token must be meant for this backend (its audience): callers exchange the
+            # user's token for the console's client id before calling.
+            payload = await validate_console_bearer(token, route=bearer_route(request))
+            request.state.bearer_azp = payload.get("azp") or payload.get("client_id") or ""
+            await _require_bound_host(request, db, payload)
             sub = payload.get("sub")
 
             if not sub:
@@ -121,17 +162,35 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
             if not user:
                 # since we trust the token is valid, we can auto-onboard the user based on the token claims
                 logger.info(f"User not found for sub={sub}, auto-onboarding")
-                user = await user_service.upsert_user(
-                    db,
-                    sub=sub,
-                    email=payload.get("email", ""),
-                    first_name=payload.get("given_name", ""),
-                    last_name=payload.get("family_name", ""),
-                    company_name=payload.get("company_name"),
-                    is_service_account=token_is_service_account(payload),
-                )
+                try:
+                    user = await user_service.upsert_user(
+                        db,
+                        sub=sub,
+                        email=payload.get("email", ""),
+                        first_name=payload.get("given_name", ""),
+                        last_name=payload.get("family_name", ""),
+                        company_name=payload.get("company_name"),
+                        is_service_account=token_is_service_account(payload),
+                        # A person's token must vouch for its e-mail before it may adopt a row
+                        # by it; a client-credentials token (it needs the client's secret)
+                        # keeps the previous matching.
+                        email_verified=None
+                        if is_own_client_credentials(payload, payload.get("azp") or payload.get("client_id"))
+                        else payload.get("email_verified") is True,
+                    )
+                except EmailOwnedByAnotherUser:
+                    # Never onboard as someone else: the address belongs to an existing user
+                    # and this token may not take that row over (see upsert_user).
+                    logger.warning("Bearer sign-in refused: its e-mail belongs to another user (sub %s)", sub)
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=(
+                            "This sign-in's e-mail belongs to an existing Nannos user. Sign in to the "
+                            "Nannos console once in a browser to link this account."
+                        ),
+                    )
 
-            logger.info(f"Bearer token validated for user: {user.email} (sub={sub})")
+            logger.info("Bearer token validated for user %s", user.id)
             return user
 
         except JWTValidationError as e:
@@ -219,8 +278,7 @@ async def get_token_claims_from_request(request: Request) -> dict | None:
         return None
     token = auth_header.split(" ", 1)[1]
     try:
-        validator = get_jwt_validator(issuer=config.oidc.issuer)
-        return await validator.validate(token)
+        return await validate_console_bearer(token, route=bearer_route(request))
     except JWTValidationError:
         return None
 
@@ -331,25 +389,16 @@ async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User
     Raises HTTPException 401 if not authenticated.
     Raises HTTPException 403 if neither admin nor orchestrator.
     """
-    # Check if orchestrator service call (by azp claim)
-    client_id = await get_client_id_from_request(request)
+    # Check if orchestrator service call (by azp claim). One validation: the claims carry
+    # both the caller (azp) and the subject recorded for audit.
+    claims = await get_token_claims_from_request(request)
+    # Only the orchestrator's OWN client-credentials token: a user's token the orchestrator
+    # exchanged (azp is the orchestrator for those too) must never become this principal.
+    client_id = own_client_credentials_client(claims) if claims else None
     orchestrator_client_id = config.orchestrator.client_id
     if client_id and orchestrator_client_id and client_id == orchestrator_client_id:
         # Orchestrator service — return synthetic user for audit (don't auto-onboard)
-        auth_header = request.headers.get("Authorization", "")
-        token = auth_header.split(" ", 1)[1] if auth_header.startswith("Bearer ") else ""
-        sub = ""
-        if token:
-            try:
-                validator = get_jwt_validator(issuer=config.oidc.issuer)
-                payload = await validator.validate(token)
-                sub = payload.get("sub", "")
-            except JWTValidationError:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid token",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+        sub = claims.get("sub", "") if claims else ""
         return User(
             id=f"service:{client_id}",
             sub=sub or f"service:{client_id}",
@@ -368,7 +417,7 @@ async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User
         user = await require_auth_or_bearer_token(request, db)
     _ensure_active(user)
 
-    admin_mode = get_admin_mode(request)
+    admin_mode = get_admin_mode(request) and _admin_mode_allowed(request)
 
     # Detect privilege escalation attempt: non-admin trying to use admin mode header
     if admin_mode and not user.is_administrator:
@@ -409,7 +458,7 @@ def is_admin_mode(request: Request, user: User) -> bool:
         request.state.original_user if hasattr(request.state, "original_user") and request.state.original_user else user
     )
 
-    admin_mode = get_admin_mode(request)
+    admin_mode = get_admin_mode(request) and _admin_mode_allowed(request)
 
     # Detect privilege escalation attempt
     if admin_mode and not effective_user.is_administrator:

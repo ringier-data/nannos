@@ -25,6 +25,7 @@ Environment Variables Required:
 
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal, Optional
 
 from a2a.types import TaskState
@@ -104,6 +105,7 @@ class FoundryLocalAgentRunnable(LocalA2ARunnable):
         backend_url: Optional[str] = None,
         sub_agent_id: Optional[int] = None,
         sub_agent_config_version_id: Optional[int] = None,
+        token_exchanger: Optional[Callable[[str], Awaitable[str]]] = None,
     ):
         """Initialize Foundry agent runnable.
 
@@ -136,6 +138,7 @@ class FoundryLocalAgentRunnable(LocalA2ARunnable):
                 backend_url=backend_url,
                 sub_agent_id=sub_agent_id,
                 sub_agent_config_version_id=sub_agent_config_version_id,
+                token_exchanger=token_exchanger,
             )
             logger.info(f"Cost tracking enabled for Foundry agent '{self.config.name}' (sub_agent_id={sub_agent_id})")
         else:
@@ -465,6 +468,7 @@ def create_foundry_local_subagent(
     backend_url: Optional[str] = None,
     sub_agent_id: Optional[int] = None,
     sub_agent_config_version_id: Optional[int] = None,
+    token_exchanger: Optional[Callable[[str], Awaitable[str]]] = None,
 ) -> CompiledSubAgent:
     """Create a dynamic local sub-agent from configuration.
 
@@ -477,6 +481,8 @@ def create_foundry_local_subagent(
         backend_url: Backend URL for cost tracking (optional)
         sub_agent_id: Sub-agent ID for cost attribution (optional)
         sub_agent_config_version_id: Exact running config-version id for cost attribution (optional)
+        token_exchanger: Exchanges the user's token for the console's audience before usage is
+            reported (the console accepts only tokens meant for it)
 
     Returns:
         CompiledSubAgent that can be registered with the orchestrator
@@ -501,6 +507,7 @@ def create_foundry_local_subagent(
         backend_url=backend_url,
         sub_agent_id=sub_agent_id,
         sub_agent_config_version_id=sub_agent_config_version_id,
+        token_exchanger=token_exchanger,
     )
 
     return CompiledSubAgent(

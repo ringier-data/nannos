@@ -17,6 +17,9 @@ class OidcConfig(BaseModel):
     client_secret: SecretStr = Field(default_factory=lambda: SecretStr(os.getenv("OIDC_CLIENT_SECRET", "")))
     issuer: str = Field(default_factory=lambda: os.getenv("OIDC_ISSUER", ""))
     scope: str = Field(default="openid profile email offline_access")
+    #: ``enforce`` refuses a Bearer token whose audience is not accepted; ``report`` accepts
+    #: it and logs the caller (client, audiences, route), to find callers before enforcing.
+    bearer_audience_mode: str = Field(default_factory=lambda: os.getenv("OIDC_BEARER_AUDIENCE_MODE", "enforce"))
 
 
 def _read_cors_allowed_chat_origins() -> list[str]:

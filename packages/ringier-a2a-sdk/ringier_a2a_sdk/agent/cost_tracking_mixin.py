@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from ..cost_tracking import CostLogger
 from ..utils import create_runnable_config as _create_runnable_config
@@ -67,6 +67,7 @@ class CostTrackingMixin:
         flush_interval: float = 5.0,
         sub_agent_id: Optional[int] = None,
         sub_agent_config_version_id: Optional[int] = None,
+        token_exchanger: Optional[Callable[[str], Awaitable[str]]] = None,
     ) -> None:
         """
         Enable cost tracking for this agent.
@@ -111,6 +112,7 @@ class CostTrackingMixin:
                 flush_interval=flush_interval,
                 sub_agent_id=sub_agent_id,
                 sub_agent_config_version_id=sub_agent_config_version_id,
+                token_exchanger=token_exchanger,
             )
             log_context = f"backend={backend_url}"
 

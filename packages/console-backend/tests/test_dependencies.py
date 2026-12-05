@@ -7,6 +7,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from console_backend.config import config
 from console_backend.dependencies import (
     ADMIN_MODE_HEADER,
     get_admin_mode,
@@ -145,12 +146,13 @@ class TestRequireAuthOrBearerToken:
         request.app.state.user_service = user_service_mock
 
         with (
-            patch("console_backend.dependencies.get_jwt_validator") as mock_validator_class,
+            patch("console_backend.utils.jwt_validators.get_jwt_validator") as mock_validator_class,
         ):
             mock_validator = AsyncMock()
             mock_validator.validate = AsyncMock(
                 return_value={
                     "sub": "test-user-sub",
+                    "aud": config.oidc.client_id,
                     "email": "test@example.com",
                     "given_name": "Test",
                     "family_name": "User",
@@ -195,6 +197,7 @@ class TestRequireAuthOrBearerToken:
 
         token_payload = {
             "sub": "new-user-sub",
+            "aud": config.oidc.client_id,
             "email": "newuser@example.com",
             "given_name": "New",
             "family_name": "User",
@@ -202,7 +205,7 @@ class TestRequireAuthOrBearerToken:
         }
 
         with (
-            patch("console_backend.dependencies.get_jwt_validator") as mock_validator_class,
+            patch("console_backend.utils.jwt_validators.get_jwt_validator") as mock_validator_class,
         ):
             mock_validator = AsyncMock()
             mock_validator.validate = AsyncMock(return_value=token_payload)
@@ -221,6 +224,7 @@ class TestRequireAuthOrBearerToken:
                 last_name="User",
                 company_name="New Company",
                 is_service_account=False,
+                email_verified=False,  # the token does not vouch for its e-mail
             )
 
     @pytest.mark.asyncio
@@ -250,9 +254,9 @@ class TestRequireAuthOrBearerToken:
         user_service_mock.upsert_user = AsyncMock(return_value=auto_onboarded_user)
         request.app.state.user_service = user_service_mock
         # Token with only sub claim (no email, name, etc.)
-        token_payload = {"sub": "minimal-user-sub"}
+        token_payload = {"sub": "minimal-user-sub", "aud": config.oidc.client_id}
 
-        with patch("console_backend.dependencies.get_jwt_validator") as mock_validator_class:
+        with patch("console_backend.utils.jwt_validators.get_jwt_validator") as mock_validator_class:
             mock_validator = AsyncMock()
             mock_validator.validate = AsyncMock(return_value=token_payload)
             mock_validator_class.return_value = mock_validator
@@ -271,6 +275,7 @@ class TestRequireAuthOrBearerToken:
                 # A token carrying nothing but a `sub` is a person with sparse claims,
                 # not a machine — only Keycloak's `service-account-` username says that.
                 is_service_account=False,
+                email_verified=False,
             )
 
     @pytest.mark.asyncio
@@ -281,9 +286,9 @@ class TestRequireAuthOrBearerToken:
         request.state.user = None
         request.headers = {"Authorization": "Bearer invalid_token"}
 
-        with patch("console_backend.dependencies.get_jwt_validator") as mock_validator_class:
+        with patch("console_backend.utils.jwt_validators.get_jwt_validator") as mock_validator_class:
             mock_validator = AsyncMock()
-            mock_validator.validate = AsyncMock(return_value={"email": "test@example.com"})  # No sub
+            mock_validator.validate = AsyncMock(return_value={"email": "test@example.com", "aud": config.oidc.client_id})  # No sub
             mock_validator_class.return_value = mock_validator
 
             with pytest.raises(HTTPException) as exc_info:
@@ -302,7 +307,7 @@ class TestRequireAuthOrBearerToken:
         request.state.user = None
         request.headers = {"Authorization": "Bearer invalid_token"}
 
-        with patch("console_backend.dependencies.get_jwt_validator") as mock_validator_class:
+        with patch("console_backend.utils.jwt_validators.get_jwt_validator") as mock_validator_class:
             mock_validator = AsyncMock()
             mock_validator.validate = AsyncMock(side_effect=JWTValidationError("Invalid token"))
             mock_validator_class.return_value = mock_validator

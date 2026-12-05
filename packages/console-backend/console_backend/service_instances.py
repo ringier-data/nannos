@@ -15,6 +15,7 @@ from ringier_a2a_sdk.oauth.client import OidcOAuth2Client
 
 from .catalog.token_service import CatalogTokenService
 from .config import config
+from .utils.jwt_validators import bearer_audience_mode
 from .db.connection import get_async_session_factory, get_sync_session_factory
 from .repositories.broker_client_repository import BrokerClientRepository
 from .repositories.broker_login_request_repository import BrokerLoginRequestRepository
@@ -381,6 +382,15 @@ async def initialize_services(app: "FastAPI") -> None:
         login_request_repo=BrokerLoginRequestRepository(),
         user_service=app.state.user_service,
         scheduler_token_service=app.state.scheduler_token_service,
+    )
+
+    _audience_log = logger.warning if bearer_audience_mode() == "report" else logger.info
+    _audience_log(
+        "Bearer audience: mode=%s%s; accepted audience %r; host tokens (scope nannos-embed-host) on the "
+        "embed routes only",
+        bearer_audience_mode().upper(),
+        " (tokens for other audiences are ACCEPTED and only logged)" if bearer_audience_mode() == "report" else "",
+        config.oidc.client_id,
     )
 
     app.state.scheduler_engine = SchedulerEngine(

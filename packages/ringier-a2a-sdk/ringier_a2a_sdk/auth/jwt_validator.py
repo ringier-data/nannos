@@ -44,6 +44,12 @@ class InvalidSignatureError(JWTValidationError):
     pass
 
 
+class SigningKeysUnavailableError(JWTValidationError):
+    """The issuer's signing keys could not be fetched (discovery or JWKS outage)."""
+
+    pass
+
+
 class ExpiredTokenError(JWTValidationError):
     """Raised when the JWT has expired."""
 
@@ -184,9 +190,26 @@ class JWTValidator:
             MissingClaimError: If required claims are missing
         """
         try:
-            # Get signing key from JWKS
-            jwk_client = await self.jwks_fetcher.get_jwk_client()
-            signing_key = jwk_client.get_signing_key_from_jwt(token)
+            # Get signing key from JWKS. Fail closed with a validation error (401), never a
+            # server error: an unknown key id and an unreachable key set both mean the token
+            # cannot be shown to be genuine.
+            try:
+                jwk_client = await self.jwks_fetcher.get_jwk_client()
+            except Exception as e:  # noqa: BLE001 - discovery or JWKS outage
+                logger.warning(f"Signing keys unavailable: {type(e).__name__}")
+                raise SigningKeysUnavailableError("The issuer's signing keys are unavailable") from e
+            try:
+                signing_key = jwk_client.get_signing_key_from_jwt(token)
+            except UnicodeEncodeError as e:
+                # The token itself is not encodable (a lone surrogate): a bad token, not an outage.
+                raise InvalidSignatureError("Token is not a valid JWT") from e
+            except (jwt.PyJWKClientConnectionError, jwt.PyJWKSetError, ValueError) as e:
+                # Unreachable, empty or malformed key set (a 200 with an HTML body is a ValueError).
+                logger.warning(f"Signing keys unavailable: {type(e).__name__}")
+                raise SigningKeysUnavailableError("The issuer's signing keys are unavailable") from e
+            except jwt.PyJWKClientError as e:
+                logger.warning(f"Unknown signing key: {e}")
+                raise InvalidSignatureError("Token signed with an unknown key") from e
 
             # Decode and verify token
             # Note: We disable automatic audience validation and do it manually below

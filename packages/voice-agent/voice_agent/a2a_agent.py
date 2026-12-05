@@ -219,6 +219,7 @@ class VoiceAgent(BaseAgent):
             client_secret=os.getenv("OIDC_CLIENT_SECRET", ""),
             issuer=os.getenv("OIDC_ISSUER", ""),
         )
+        self._oauth2_client = oauth2_client
 
         # Create credential injection interceptor with token exchange
         self._credential_injector = TokenExchangeCredentialInjector(
@@ -679,10 +680,16 @@ class VoiceAgent(BaseAgent):
             return None
 
         try:
+            # The token we were called with is for this agent's audience; the console
+            # accepts only tokens meant for it, so exchange it for the console's client id.
+            console_token = await self._oauth2_client.exchange_token(
+                subject_token=token,
+                target_client_id=os.getenv("CONSOLE_BACKEND_CLIENT_ID", "agent-console"),
+            )
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(
                     f"{_CONSOLE_BACKEND_URL}/api/v1/sub-agents/{sub_agent_id}",
-                    headers={"Authorization": f"Bearer {token}"},
+                    headers={"Authorization": f"Bearer {console_token}"},
                 )
                 resp.raise_for_status()
                 data = resp.json()

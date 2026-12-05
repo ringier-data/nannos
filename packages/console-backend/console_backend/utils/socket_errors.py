@@ -13,6 +13,7 @@ class SocketError:
 
     # Client initialization errors
     INIT_URL_REQUIRED = 'init_url_required'
+    INIT_URL_NOT_ALLOWED = 'init_url_not_allowed'
     INIT_FAILED = 'init_failed'
     INIT_NOT_INITIALIZED = 'init_not_initialized'
 
@@ -29,6 +30,7 @@ ERROR_MESSAGES = {
     SocketError.AUTH_INVALID: 'Invalid authentication',
     SocketError.SESSION_NOT_FOUND: 'Session not found',
     SocketError.INIT_URL_REQUIRED: 'Agent URL is required',
+    SocketError.INIT_URL_NOT_ALLOWED: 'Agent URL is not the configured orchestrator',
     SocketError.INIT_FAILED: 'Failed to initialize client',
     SocketError.INIT_NOT_INITIALIZED: 'Client not initialized. Please initialize first.',
     SocketError.MSG_SIZE_EXCEEDED: 'Message exceeds size limit',

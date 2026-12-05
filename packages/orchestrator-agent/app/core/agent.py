@@ -32,6 +32,7 @@ from agent_common.backends.attachments_store import (
     reset_current_attachments_backend,
     set_current_attachments_backend,
 )
+from agent_common.core.console_token import ConsoleTokens
 from agent_common.core.hitl_resume import HITL_DECISION_EVENT
 from agent_common.core.notify_user_tool import (
     NOTE_KIND,
@@ -695,6 +696,13 @@ class OrchestratorDeepAgent:
             self.oauth2_client = None
             logger.warning("OIDC credentials not configured - agent-to-agent authentication disabled (local dev mode)")
 
+        # The user's token exchanged for console-backend's audience, for the agent's own
+        # console calls (scheduled-run adoption); shared with the executor's registry client.
+        self.console_tokens = ConsoleTokens(
+            self.oauth2_client.exchange_token if self.oauth2_client else None,
+            self.config.CONSOLE_BACKEND_CLIENT_ID,
+        )
+
         # Discovery services for tools and sub-agents
         # NOTE: A2A middleware is shared from GraphFactory to track task status
         self.tool_discovery_service = ToolDiscoveryService(self.config, oauth2_client=self.oauth2_client)
@@ -896,11 +904,19 @@ class OrchestratorDeepAgent:
         origin: dict[str, Any] | None = None
         validated_origin: dict[str, Any] | None = None
         if resume is None and not checkpoint_msgs:
-            origin, validated_origin = await _confirmed_conversation_origin(
-                _extract_conversation_origin(message_parts),
-                user_config.access_token.get_secret_value(),
-                self.config.CONSOLE_BACKEND_URL or "http://localhost:5001",
-            )
+            claimed_origin = _extract_conversation_origin(message_parts)
+            if claimed_origin:
+                try:
+                    console_token = await self.console_tokens.get(user_config.access_token.get_secret_value())
+                except Exception:  # noqa: BLE001 - an exchange failure degrades like a console outage
+                    logger.warning("Could not exchange the user's token for the console; origin not confirmed")
+                    console_token = None
+                if console_token:
+                    origin, validated_origin = await _confirmed_conversation_origin(
+                        claimed_origin,
+                        console_token,
+                        self.config.CONSOLE_BACKEND_URL or "http://localhost:5001",
+                    )
             if validated_origin:
                 adopted_ids = (adopted_ids or set()) | {validated_origin["sub_agent_id"]}
 

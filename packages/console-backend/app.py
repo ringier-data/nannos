@@ -104,6 +104,7 @@ from console_backend.utils.connection_pool import connection_pool
 from console_backend.utils.cookie_signer import verify_cookie
 from console_backend.utils.fastapi_mcp_patch import apply_patch
 from console_backend.utils.mcp_keepalive import with_progress_keepalive
+from console_backend.utils.orchestrator_url import is_orchestrator_url, orchestrator_url
 from console_backend.utils.socket_errors import (
     SocketError,
     create_error_response,
@@ -535,11 +536,11 @@ async def _handle_list_tools() -> list:
             return all_tools
 
         token = auth_header.split(" ", 1)[1]
-        from console_backend.config import config as app_config
-        from console_backend.utils.jwt_validators import get_jwt_validator
+        from console_backend.utils.jwt_validators import validate_console_bearer
 
-        validator = get_jwt_validator(issuer=app_config.oidc.issuer)
-        payload = await validator.validate(token)
+        # The same rule as every Bearer path (an MCP listing): a token refused there shows
+        # nothing here beyond what any caller sees.
+        payload = await validate_console_bearer(token, route="/mcp")
         sub = payload.get("sub")
         if not sub:
             return all_tools
@@ -1566,6 +1567,9 @@ async def get_agent_card(request: Request, user: User = Depends(require_auth)) -
                 content={"error": "Agent URL and SID are required."},
                 status_code=400,
             )
+        if not is_orchestrator_url(agent_url):
+            # Not a general-purpose fetcher (SSRF): the orchestrator's card only.
+            return JSONResponse(content={"error": "Agent URL is not the configured orchestrator."}, status_code=400)
     except Exception:
         logger.warning("Failed to parse JSON from /api/v1/agent-card request.")
         return JSONResponse(content={"error": "Invalid request body."}, status_code=400)
@@ -1692,11 +1696,16 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
     """
     from ringier_a2a_sdk.auth.jwt_validator import JWTValidationError
 
-    from console_backend.utils.jwt_validators import get_jwt_validator
+    from console_backend.services.user_service import EmailOwnedByAnotherUser
+    from console_backend.dependencies import is_own_client_credentials
+    from console_backend.utils.embed_host import SOCKET_ROUTE, is_embed_host_token
+    from console_backend.utils.jwt_validators import bearer_accepted, get_jwt_validator, is_access_token
 
     validator = get_jwt_validator(issuer=config.oidc.issuer)
     try:
         claims = await validator.validate(token)
+        if not is_access_token(claims):
+            raise JWTValidationError(f"not an access token (typ {claims.get('typ')!r})")
     except JWTValidationError as e:
         logger.warning(f"Socket token auth rejected: {e}")
         return None
@@ -1711,48 +1720,96 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
 
     session_factory = get_async_session_factory()
     async with session_factory() as db:
+        # Embed binding (ADR-0006): azp → sub-agent, or aud → sub-agent for a token the
+        # token broker minted for a host (candidate_client_ids). It decides which agent the
+        # socket is scoped to; it does not decide whether the token is accepted.
+        match = None
+        embed_service = getattr(sio.app_instance.state, "embed_binding_service", None)  # type: ignore[attr-defined]
+        candidates = candidate_client_ids(claims)
+        # A host token (utils/embed_host) is confined to its host's bound agent; without a
+        # resolved binding it is refused, never connected unbound.
+        host_token = is_embed_host_token(claims)
+        if embed_service is not None and candidates:
+            try:
+                match = await embed_service.bound_sub_agent_for_claims(claims, db)
+            except Exception:  # noqa: BLE001 — judged unbound; the audience rule decides acceptance
+                if host_token:
+                    # A host token runs only its host's agent: no binding, no socket.
+                    logger.exception(f"Embed binding lookup failed for host token {candidates!r}; refusing")
+                    return None
+                logger.exception(f"Embed binding lookup failed for {candidates!r}; treating it as unbound")
+                # A failed statement aborts the transaction; the user lookup below needs it back.
+                await db.rollback()
+                match = None
+        if host_token and match is None:
+            logger.warning(f"Socket token auth rejected: host token for {candidates!r}, which has no embed binding")
+            return None
+
+        # The same Bearer rule as on REST (validate_console_bearer): the audience names the
+        # console, and a host token is on an embed route (the socket is one). A binding grants
+        # nothing here. Decided before any user row is written.
+        if not bearer_accepted(claims, SOCKET_ROUTE):
+            logger.warning(
+                "Socket token auth rejected: audience %s not accepted (client %s)",
+                claims.get("aud"),
+                claims.get("azp"),
+            )
+            return None
+
         user = await sio.app_instance.state.user_service.get_user_by_sub(db, sub)  # type: ignore[attr-defined]
         if not user:
-            user = await sio.app_instance.state.user_service.upsert_user(  # type: ignore[attr-defined]
-                db,
-                sub=sub,
-                email=claims.get("email", ""),
-                first_name=claims.get("given_name", ""),
-                last_name=claims.get("family_name", ""),
-                company_name=claims.get("company_name"),
-            )
+            try:
+                user = await sio.app_instance.state.user_service.upsert_user(  # type: ignore[attr-defined]
+                    db,
+                    sub=sub,
+                    email=claims.get("email", ""),
+                    first_name=claims.get("given_name", ""),
+                    last_name=claims.get("family_name", ""),
+                    company_name=claims.get("company_name"),
+                    email_verified=None
+                    if is_own_client_credentials(claims, claims.get("azp") or claims.get("client_id"))
+                    else claims.get("email_verified") is True,
+                )
+            except EmailOwnedByAnotherUser:
+                logger.warning(
+                    "Socket token auth rejected: its e-mail belongs to another user (sub %s); "
+                    "a console browser sign-in links the account",
+                    sub,
+                )
+                return None
             # upsert_user only executes the INSERT; without an explicit commit the
             # session close rolls it back and the StoredSession created below would
             # point at a user id that never landed (the HTTP paths get their commit
             # from get_db_session).
             await db.commit()
 
-        # Embed binding (ADR-0006): azp → sub-agent, or aud → sub-agent for a token the
-        # token broker minted for a host (candidate_client_ids). Activates the user on the
-        # spot so the orchestrator's /activated list contains the agent on their very
-        # first turn.
+        # Activates the user on the spot so the orchestrator's /activated list contains the
+        # agent on their very first turn.
         embedded_sub_agent_id: int | None = None
-        embed_service = getattr(sio.app_instance.state, "embed_binding_service", None)  # type: ignore[attr-defined]
-        candidates = candidate_client_ids(claims)
         if embed_service is not None and candidates:
-            try:
-                match = await embed_service.bound_sub_agent_for_claims(claims, db)
-                if match is not None:
+            if match is not None:
+                try:
                     embedded_sub_agent_id = await embed_service.bind_connection(db, user=user, azp=match[0])
                     if embedded_sub_agent_id is not None:
                         await db.commit()
-                else:
-                    # Fails open by design: the user is authenticated whic is the gate.
-                    # But an unbound host page runs the full
-                    # orchestrator — make the misconfiguration (an azp
-                    # typo, a binding not yet created) visible here.
-                    logger.warning(
-                        f"Embedded socket connect: none of {candidates!r} has an embed binding; "
-                        "connecting unbound (full orchestrator, unscoped conversation list)"
+                except Exception:  # noqa: BLE001 — an ordinary token connects unbound; a host token is refused below
+                    logger.exception(
+                        f"Embed binding failed for {candidates!r}; {'refusing' if host_token else 'connecting unbound'}"
                     )
-            except Exception:  # noqa: BLE001 — a binding hiccup must not reject the login
-                logger.exception(f"Embed binding lookup failed for {candidates!r}; connecting unbound")
-                embedded_sub_agent_id = None
+                    embedded_sub_agent_id = None
+            else:
+                # Fails open by design: the user is authenticated, which is the gate.
+                # But an unbound host page runs the full
+                # orchestrator — make the misconfiguration (an azp
+                # typo, a binding not yet created) visible here.
+                logger.warning(
+                    f"Embedded socket connect: none of {candidates!r} has an embed binding; "
+                    "connecting unbound (full orchestrator, unscoped conversation list)"
+                )
+
+    if host_token and embedded_sub_agent_id is None:
+        logger.warning(f"Socket token auth rejected: host token for {candidates!r} could not be bound")
+        return None
 
     # Cache expiry from the token's own exp so OrchestratorAuth's refresh window is
     # accurate. No refresh_token: an embedded token is short-lived and re-minted by
@@ -1967,6 +2024,33 @@ async def _embedded_agent_info(socket_session: Any) -> dict[str, Any] | None:
         return None
 
 
+#: The only headers a console session may have forwarded to the orchestrator (lower-case).
+#: X-A2A-Extensions is set by console-backend itself.
+_CLIENT_HEADER_ALLOWLIST = frozenset({"x-playground-subagentconfig-hash"})
+_CLIENT_HEADER_MAX_LEN = 256
+
+
+def _allowed_custom_headers(raw: Any, *, token_socket: bool) -> dict[str, str]:
+    """The client's ``customHeaders`` that may reach the orchestrator: none for a
+    token-authenticated socket; for a console session only the allow-listed names, as short
+    single-line strings. Everything else (Authorization, Cookie, Host, X-Forwarded-*, ...) is
+    dropped."""
+    if token_socket or not isinstance(raw, dict):
+        return {}
+    allowed: dict[str, str] = {}
+    for name, value in raw.items():
+        if (
+            isinstance(name, str)
+            and name.lower() in _CLIENT_HEADER_ALLOWLIST
+            and isinstance(value, str)
+            and len(value) <= _CLIENT_HEADER_MAX_LEN
+            and "\r" not in value
+            and "\n" not in value
+        ):
+            allowed[name] = value
+    return allowed
+
+
 @sio.on(SocketEvents.INITIALIZE_CLIENT)  # type: ignore
 @require_socket_auth(sio)
 async def handle_initialize_client(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
@@ -1982,8 +2066,12 @@ async def handle_initialize_client(sid: str, data: dict[str, Any]) -> dict[str, 
     Returns:
         Response dict sent to client's acknowledgment callback if present
     """
-    agent_card_url = data.get("url")
-    custom_headers = data.get("customHeaders", {})
+    # A token-authenticated socket (an embedded host, a CLI) talks to the configured
+    # orchestrator whatever it asks for, and sends it no headers of its own. A console session
+    # may name the orchestrator only, and send only the allow-listed headers.
+    token_socket = sid in _socket_owned_sessions
+    agent_card_url = orchestrator_url() if token_socket else data.get("url")
+    custom_headers = _allowed_custom_headers(data.get("customHeaders"), token_socket=token_socket)
 
     # Console UI supports all extensions — always request them from the orchestrator.
     # The header is the on/off switch for extension emission; the list lives in one
@@ -1995,6 +2083,11 @@ async def handle_initialize_client(sid: str, data: dict[str, Any]) -> dict[str, 
 
     if not agent_card_url:
         error_response = create_error_response(SocketError.INIT_URL_REQUIRED)
+        await sio.emit(SocketEvents.CLIENT_INITIALIZED, error_response, to=sid)
+        return error_response
+    if not is_orchestrator_url(agent_card_url):
+        logger.warning("initialize_client refused for %s: the URL is not the configured orchestrator", sid)
+        error_response = create_error_response(SocketError.INIT_URL_NOT_ALLOWED)
         await sio.emit(SocketEvents.CLIENT_INITIALIZED, error_response, to=sid)
         return error_response
 
@@ -2495,6 +2588,12 @@ async def handle_send_message(sid: str, json_data: dict[str, Any]) -> dict[str, 
         # outage, timeouts) are NOT ownership violations and propagate to the generic error
         # handler below so they surface as retryable server errors, not "Conversation not found".
         sub_agent_config_hash = metadata.get("subAgentConfigHash") if isinstance(metadata, dict) else None
+        if sid in _socket_owned_sessions:
+            # A token socket forwards no playground header (initialize_client), so its turns
+            # never run a draft config: do not label the conversation as a playground run.
+            sub_agent_config_hash = None
+            if isinstance(metadata, dict):
+                metadata.pop("subAgentConfigHash", None)
         # Embedded turns run execute-only against the sub-agent the CONNECTION is bound to
         # (token azp → embed binding, stamped on the socket session at connect; ADR-0006).
         # The client's own claim is dropped. The id is also stamped on the conversation so

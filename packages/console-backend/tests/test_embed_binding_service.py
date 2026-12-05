@@ -108,9 +108,7 @@ def make_service(fetch=None):
     sas = MagicMock()
     sas.publish_managed_version = AsyncMock(return_value=7)
     sas.repo.bulk_activate_sub_agent = AsyncMock(return_value=["user-1"])
-    sas.get_sub_agent_by_id = AsyncMock(
-        return_value=SimpleNamespace(id=20, type=SubAgentType.LOCAL, current_version=3)
-    )
+    sas.get_sub_agent_by_id = AsyncMock(return_value=SimpleNamespace(id=20, type=SubAgentType.LOCAL, current_version=3))
     users = MagicMock()
     users.get_user = AsyncMock(return_value=make_user())
     client = MagicMock()
@@ -119,9 +117,7 @@ def make_service(fetch=None):
     audit = MagicMock()
     audit.log_action = AsyncMock()
     repo.set_audit_service(audit)
-    service = EmbedBindingService(
-        sas, users, session_factory=MagicMock(), client=client, repository=repo
-    )
+    service = EmbedBindingService(sas, users, session_factory=MagicMock(), client=client, repository=repo)
     return service, sas, users, client
 
 
@@ -145,9 +141,7 @@ def executed_sql(db) -> list[str]:
 @pytest.mark.asyncio
 async def test_sync_new_revision_publishes_one_approved_version():
     service, sas, _, _ = make_service()
-    service.get_binding = AsyncMock(
-        side_effect=[make_binding(revision=None), make_binding(revision=REV)]
-    )
+    service.get_binding = AsyncMock(side_effect=[make_binding(revision=None), make_binding(revision=REV)])
     db = make_db()
 
     out = await service.sync_binding(db, 20)
@@ -182,9 +176,7 @@ async def test_sync_new_revision_publishes_one_approved_version():
 async def test_sync_carries_the_published_inline_flag_into_the_version():
     """ADR-0012: an inlined host skill is flagged on the skill, never pasted into the prompt."""
     service, sas, _, _ = make_service(fetch=AsyncMock(return_value=make_definition(skill_inline=True)))
-    service.get_binding = AsyncMock(
-        side_effect=[make_binding(revision=None), make_binding(revision=REV)]
-    )
+    service.get_binding = AsyncMock(side_effect=[make_binding(revision=None), make_binding(revision=REV)])
 
     await service.sync_binding(make_db(), 20)
 
@@ -197,12 +189,8 @@ async def test_sync_carries_the_published_inline_flag_into_the_version():
 @pytest.mark.asyncio
 async def test_sync_carries_the_published_skill_visibility_into_the_version():
     """A SKILL.md with `metadata.nannos-visibility: public` becomes a public registry entry."""
-    service, sas, _, _ = make_service(
-        fetch=AsyncMock(return_value=make_definition(skill_visibility="public"))
-    )
-    service.get_binding = AsyncMock(
-        side_effect=[make_binding(revision=None), make_binding(revision=REV)]
-    )
+    service, sas, _, _ = make_service(fetch=AsyncMock(return_value=make_definition(skill_visibility="public")))
+    service.get_binding = AsyncMock(side_effect=[make_binding(revision=None), make_binding(revision=REV)])
     db = make_db()
 
     await service.sync_binding(db, 20)
@@ -276,11 +264,7 @@ async def test_sync_same_revision_only_touches_fetched_at():
 
     sas.publish_managed_version.assert_not_awaited()
     sql = executed_sql(db)
-    assert (
-        len(sql) == 1
-        and "fetched_at = :now" in sql[0]
-        and "revision = :revision" not in sql[0]
-    )
+    assert len(sql) == 1 and "fetched_at = :now" in sql[0] and "revision = :revision" not in sql[0]
 
 
 @pytest.mark.asyncio
@@ -297,9 +281,7 @@ async def test_sync_without_published_tools_leaves_them_to_nannos():
 async def test_sync_thinking_off_and_absent_defaults():
     service, sas, _, client = make_service()
     service.get_binding = AsyncMock(return_value=make_binding(revision=None))
-    client.fetch = AsyncMock(
-        return_value=make_definition(thinking="off", model_tier=None)
-    )
+    client.fetch = AsyncMock(return_value=make_definition(thinking="off", model_tier=None))
     await service.sync_binding(make_db(), 20)
     kwargs = sas.publish_managed_version.await_args.kwargs
     assert (
@@ -319,9 +301,7 @@ async def test_sync_thinking_off_and_absent_defaults():
 async def test_sync_fetch_error_keeps_last_good_and_logs_once(caplog):
     error = WellKnownFetchError(BASE, "skill:book-line-items", "digest mismatch")
     service, sas, _, _ = make_service(fetch=AsyncMock(side_effect=error))
-    service.get_binding = AsyncMock(
-        return_value=make_binding(revision=REV, last_error=str(error))
-    )
+    service.get_binding = AsyncMock(return_value=make_binding(revision=REV, last_error=str(error)))
     db = make_db()
 
     with caplog.at_level(logging.WARNING, logger=ebs.__name__):
@@ -338,9 +318,7 @@ async def test_sync_fetch_error_keeps_last_good_and_logs_once(caplog):
 @pytest.mark.asyncio
 async def test_sync_falls_back_to_system_user_when_creator_is_gone():
     service, sas, users, _ = make_service()
-    service.get_binding = AsyncMock(
-        return_value=make_binding(revision=None, created_by="gone")
-    )
+    service.get_binding = AsyncMock(return_value=make_binding(revision=None, created_by="gone"))
     users.get_user = AsyncMock(side_effect=[None, make_user("system")])
     await service.sync_binding(make_db(), 20)
     assert sas.publish_managed_version.await_args.args[1].id == "system"
@@ -387,9 +365,7 @@ async def test_bind_connection_activates_and_records_sighting():
     kwargs = sas.repo.bulk_activate_sub_agent.await_args.kwargs
     assert kwargs["user_ids"] == ["user-1"] and kwargs["sub_agent_id"] == 20
     assert kwargs["activated_by"] == ActivationSource.EMBED
-    assert any(
-        "last_seen_at = :now" in sql and "azps_seen" in sql for sql in executed_sql(db)
-    )
+    assert any("last_seen_at = :now" in sql and "azps_seen" in sql for sql in executed_sql(db))
     assert service._azp_cache["nannos-embedded"][1] == 20
 
 
@@ -426,9 +402,7 @@ async def test_upsert_refuses_http_outside_local(monkeypatch):
             make_db(),
             make_user(),
             20,
-            EmbedBindingUpsert(
-                base_url="http://localhost:3000", azps=["nannos-embedded"]
-            ),
+            EmbedBindingUpsert(base_url="http://localhost:3000", azps=["nannos-embedded"]),
         )
 
 
@@ -449,13 +423,9 @@ async def test_upsert_refuses_non_local_sub_agent_and_taken_azp(monkeypatch):
         return_value=SimpleNamespace(id=20, type=SubAgentType.REMOTE, current_version=1)
     )
     with pytest.raises(EmbedBindingError, match="Only local"):
-        await service.upsert_binding(
-            make_db(), make_user(), 20, EmbedBindingUpsert(base_url=BASE, azps=["x"])
-        )
+        await service.upsert_binding(make_db(), make_user(), 20, EmbedBindingUpsert(base_url=BASE, azps=["x"]))
 
-    sas.get_sub_agent_by_id = AsyncMock(
-        return_value=SimpleNamespace(id=20, type=SubAgentType.LOCAL, current_version=1)
-    )
+    sas.get_sub_agent_by_id = AsyncMock(return_value=SimpleNamespace(id=20, type=SubAgentType.LOCAL, current_version=1))
     db = make_db(all_rows=[("nannos-embedded", 3)])
     with pytest.raises(EmbedBindingError, match="sub-agent 3"):
         await service.upsert_binding(
@@ -467,9 +437,7 @@ async def test_upsert_refuses_non_local_sub_agent_and_taken_azp(monkeypatch):
 
     sas.get_sub_agent_by_id = AsyncMock(return_value=None)
     with pytest.raises(LookupError):
-        await service.upsert_binding(
-            make_db(), make_user(), 99, EmbedBindingUpsert(base_url=BASE, azps=["x"])
-        )
+        await service.upsert_binding(make_db(), make_user(), 99, EmbedBindingUpsert(base_url=BASE, azps=["x"]))
 
 
 @pytest.mark.asyncio
@@ -484,9 +452,7 @@ async def test_upsert_writes_rows_and_syncs_immediately(monkeypatch):
         db,
         make_user(),
         20,
-        EmbedBindingUpsert(
-            base_url="http://localhost:3000/", azps=["nannos-embedded", "cockpit-embed"]
-        ),
+        EmbedBindingUpsert(base_url="http://localhost:3000/", azps=["nannos-embedded", "cockpit-embed"]),
     )
 
     sql = executed_sql(db)
@@ -497,13 +463,9 @@ async def test_upsert_writes_rows_and_syncs_immediately(monkeypatch):
     assert any("DELETE FROM sub_agent_embed_binding_azps" in s for s in sql)
     assert sum("INSERT INTO sub_agent_embed_binding_azps" in s for s in sql) == 2
     insert_params = [
-        c.args[1]
-        for c in db.execute.await_args_list
-        if "INSERT INTO sub_agent_embed_bindings" in str(c.args[0])
+        c.args[1] for c in db.execute.await_args_list if "INSERT INTO sub_agent_embed_bindings" in str(c.args[0])
     ]
-    assert (
-        insert_params[0]["base_url"] == "http://localhost:3000"
-    )  # trailing slash normalized by the model
+    assert insert_params[0]["base_url"] == "http://localhost:3000"  # trailing slash normalized by the model
     service.sync_binding.assert_awaited_once_with(db, 20, force=True)
     assert service._azp_cache == {}
     assert out.revision == REV
@@ -515,9 +477,7 @@ def _create_request(azps=("nannos-embedded",)) -> EmbedBindingUpsert:
 
 @pytest.mark.asyncio
 async def test_create_bound_sub_agent_fetches_before_writing_anything():
-    service, sas, _, _ = make_service(
-        fetch=AsyncMock(side_effect=WellKnownFetchError(BASE, "index.json", "HTTP 404"))
-    )
+    service, sas, _, _ = make_service(fetch=AsyncMock(side_effect=WellKnownFetchError(BASE, "index.json", "HTTP 404")))
     sas.create_managed_sub_agent = AsyncMock(return_value=21)
     db = make_db(all_rows=[])
 
@@ -553,17 +513,13 @@ async def test_create_bound_sub_agent_creates_row_binds_and_publishes_once():
     )
     db = make_db(all_rows=[])
 
-    out = await service.create_bound_sub_agent(
-        db, make_user(), _create_request(["nannos-embedded", "cockpit-embed"])
-    )
+    out = await service.create_bound_sub_agent(db, make_user(), _create_request(["nannos-embedded", "cockpit-embed"]))
 
     client.fetch.assert_awaited_once_with(BASE, force=True)
     sas.create_managed_sub_agent.assert_awaited_once()
     # The row gets the derived name, not the host's display name: a sub-agent name is also
     # the orchestrator's task-tool identifier and cannot hold a space.
-    assert (
-        sas.create_managed_sub_agent.await_args.kwargs["name"] == "Alloy-AI-Assistant"
-    )
+    assert sas.create_managed_sub_agent.await_args.kwargs["name"] == "Alloy-AI-Assistant"
     sas.publish_managed_version.assert_awaited_once()
     assert sas.publish_managed_version.await_args.args[2] == 21
     sql = executed_sql(db)
@@ -574,13 +530,8 @@ async def test_create_bound_sub_agent_creates_row_binds_and_publishes_once():
 
 
 def test_upsert_model_validation():
-    assert EmbedBindingUpsert(
-        base_url="https://riad.alloy.ch/", azps=[" a ", "a", "b"]
-    ).azps == ["a", "b"]
-    assert (
-        EmbedBindingUpsert(base_url="https://riad.alloy.ch/", azps=["a"]).base_url
-        == "https://riad.alloy.ch"
-    )
+    assert EmbedBindingUpsert(base_url="https://riad.alloy.ch/", azps=[" a ", "a", "b"]).azps == ["a", "b"]
+    assert EmbedBindingUpsert(base_url="https://riad.alloy.ch/", azps=["a"]).base_url == "https://riad.alloy.ch"
     for bad in (
         "https://riad.alloy.ch/path",
         "ftp://x",
@@ -640,9 +591,7 @@ async def test_probe_reports_what_the_authority_publishes_without_writing():
 
 @pytest.mark.asyncio
 async def test_probe_returns_the_fetch_failure_instead_of_raising():
-    service, _, _, _ = make_service(
-        fetch=AsyncMock(side_effect=WellKnownFetchError(BASE, "index", "HTTP 404"))
-    )
+    service, _, _, _ = make_service(fetch=AsyncMock(side_effect=WellKnownFetchError(BASE, "index", "HTTP 404")))
 
     probe = await service.probe(BASE)
 
@@ -662,7 +611,6 @@ async def test_probe_reports_a_malformed_origin_inline():
     client.fetch.assert_not_awaited()
 
 
-
 # ------------------------------------------------------------------------------ audit
 
 
@@ -677,9 +625,7 @@ async def test_binding_writes_are_audited_as_an_update_of_the_sub_agent(monkeypa
     # The snapshot SELECT sees a previous binding to another host.
     db = make_db(first=("https://old.example", ["old-azp"]), all_rows=[])
 
-    await service.upsert_binding(
-        db, make_user(), 20, EmbedBindingUpsert(base_url=BASE, azps=["nannos-embedded"])
-    )
+    await service.upsert_binding(db, make_user(), 20, EmbedBindingUpsert(base_url=BASE, azps=["nannos-embedded"]))
 
     audit.log_action.assert_awaited_once()
     kwargs = audit.log_action.await_args.kwargs
@@ -704,9 +650,7 @@ async def test_delete_binding_is_audited_and_reports_whether_anything_was_bound(
     kwargs = audit.log_action.await_args.kwargs
     assert kwargs["action"] == AuditAction.UPDATE and kwargs["entity_id"] == "20"
     assert kwargs["changes"]["after"] == {"embed_binding": None}
-    assert kwargs["changes"]["before"] == {
-        "embed_binding": {"base_url": BASE, "azps": ["nannos-embedded"]}
-    }
+    assert kwargs["changes"]["before"] == {"embed_binding": {"base_url": BASE, "azps": ["nannos-embedded"]}}
 
     audit.log_action.reset_mock()
     unbound_db = make_db(first=None)
@@ -719,34 +663,38 @@ async def test_delete_binding_is_audited_and_reports_whether_anything_was_bound(
 
 
 class TestCandidateClientIds:
-    """A token is bound by its azp; a token the broker minted for a host (azp is
-    console-backend's own client, and console-backend's own audience downscoped away) is
-    bound by its audience instead."""
+    """A token is bound by its azp; a host token the broker minted (azp is console-backend's
+    own client, marked by the nannos-embed-host scope) is bound by its host audience."""
 
     def test_an_ordinary_token_is_bound_by_its_azp_only(self):
-        claims = {"azp": "nannos-embedded", "aud": ["orchestrator", "cockpit-embed"]}
-        assert ebs.candidate_client_ids(claims) == ["nannos-embedded"]
+        claims = {
+            "azp": "nannos-embed-host-client",
+            "aud": ["orchestrator", "cockpit-embed"],
+            "scope": "nannos-embed-host",
+        }
+        assert ebs.candidate_client_ids(claims) == ["nannos-embed-host-client"]
 
-    def test_a_broker_minted_token_is_bound_by_its_audience(self):
+    def test_a_marked_host_token_is_bound_by_its_host_audience(self):
         broker = ebs.config.oidc.client_id
-        assert ebs.candidate_client_ids({"azp": broker, "aud": "cockpit-embed"}) == ["cockpit-embed"]
-        # Keycloak's account audience is no host.
-        assert ebs.candidate_client_ids({"azp": broker, "aud": ["cockpit-embed", "account"]}) == ["cockpit-embed"]
-        # An exchange for more than one audience: every one is a candidate, in order.
-        assert ebs.candidate_client_ids({"azp": broker, "aud": ["cockpit-embed", "other-host"]}) == [
-            "cockpit-embed",
-            "other-host",
-        ]
+        marked = {"azp": broker, "scope": "nannos-embed-host profile"}
+        assert ebs.candidate_client_ids({**marked, "aud": ["cockpit-embed", broker]}) == ["cockpit-embed"]
+        assert ebs.candidate_client_ids({**marked, "aud": [broker, "cockpit-embed", "account"]}) == ["cockpit-embed"]
 
-    def test_a_token_carrying_the_brokers_own_audience_binds_to_nothing(self):
-        """A login or refresh token of console-backend's client always names console-backend
-        in aud; the exchange never does. The count of other audiences does not matter."""
+    def test_a_console_token_without_the_marker_binds_to_nothing(self):
+        """Whatever its audiences: the count of them no longer matters."""
         broker = ebs.config.oidc.client_id
         assert ebs.candidate_client_ids({"azp": broker, "aud": [broker, "cockpit-embed"]}) == []
-        assert ebs.candidate_client_ids({"azp": broker, "aud": [broker, "orchestrator"]}) == []
+        assert ebs.candidate_client_ids({"azp": broker, "aud": [broker, "orchestrator"], "scope": "profile"}) == []
         assert ebs.candidate_client_ids({"azp": broker, "aud": [broker]}) == []
         claims = {"azp": broker, "aud": ["gatana", broker, "orchestrator", "agent-runner", "cockpit-embed"]}
         assert ebs.candidate_client_ids(claims) == []
+
+    def test_a_token_minted_before_the_marker_still_binds_by_its_audience(self):
+        """It carries the host id alone (no console audience); report mode accepts it until it
+        expires, enforce refuses it."""
+        broker = ebs.config.oidc.client_id
+        assert ebs.candidate_client_ids({"azp": broker, "aud": "cockpit-embed"}) == ["cockpit-embed"]
+        assert ebs.candidate_client_ids({"azp": broker, "aud": ["cockpit-embed", "account"]}) == ["cockpit-embed"]
 
     def test_no_azp_means_no_candidates(self):
         assert ebs.candidate_client_ids({"aud": ["cockpit-embed"]}) == []

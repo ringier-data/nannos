@@ -41,6 +41,12 @@ from ..utils.sql_search import like_clause, like_contains
 logger = logging.getLogger(__name__)
 
 
+class EmailOwnedByAnotherUser(Exception):
+    """A Bearer sign-in whose e-mail belongs to an existing user with another subject, and
+    that may not take that user's row over (unverified e-mail, or the row already has a real
+    identity-provider subject)."""
+
+
 class UserService:
     """Manages users in PostgreSQL."""
 
@@ -769,6 +775,7 @@ class UserService:
         company_name: str | None,
         is_service_account: bool = False,
         retries_left: int = 1,
+        email_verified: bool | None = None,
     ) -> User:
         """Internal method to upsert user with retry on IntegrityError.
         There is the chance that multiple concurrent upserts could violate unique constraints
@@ -788,6 +795,18 @@ class UserService:
         results = await db.execute(check_query, {"email": email, "sub": sub})
         rows = results.mappings().all()
         row = self._pick_existing_row(rows, sub=sub, email=email)
+        if row is not None and row["sub"] != sub and email_verified is not None and row["deleted_at"] is not None:
+            # A Bearer sign-in never resurrects a soft-deleted namesake: the address is free
+            # (the unique index is partial), so this subject gets a fresh row.
+            row = None
+        if row is not None and row["sub"] != sub and email_verified is not None:
+            # A Bearer sign-in matched another row by e-mail only. Adopting it re-keys that
+            # row to this subject, which is the SCIM first-login reconciliation, and only that:
+            # the token must vouch for the e-mail, and the row must still hold its placeholder
+            # subject. Anything else would hand an existing account (role included) to whoever
+            # can get a token with that address.
+            if email_verified is not True or has_idp_identity(row["sub"]):
+                raise EmailOwnedByAnotherUser(f"e-mail of user {row['id']} claimed by another subject")
         user_id = row["id"] if row else None
         old_sub = row["sub"] if row else None
         old_email = row["email"] if row else None
@@ -952,7 +971,9 @@ class UserService:
                     last_name=last_name,
                     phone_number_idp=phone_number_idp,
                     company_name=company_name,
+                    is_service_account=is_service_account,
                     retries_left=retries_left - 1,
+                    email_verified=email_verified,
                 )
             else:
                 raise
@@ -970,6 +991,7 @@ class UserService:
         phone_number_idp: str | None = None,
         company_name: str | None = None,
         is_service_account: bool = False,
+        email_verified: bool | None = None,
     ) -> User:
         """Create or update a user using PostgreSQL upsert.
 
@@ -991,6 +1013,11 @@ class UserService:
                 client-credentials token carrying no email would be — corrects itself on
                 its next call. Never cleared, so a person is not re-classified by a token
                 that happens to lack the claim.
+            email_verified: For a Bearer sign-in, the token's ``email_verified`` claim. When
+                given, an existing row found by e-mail alone (another subject) is adopted only
+                if this is True and the row still has its SCIM placeholder subject; otherwise
+                ``EmailOwnedByAnotherUser`` is raised. None (browser login, SCIM) keeps the
+                previous behaviour.
 
         Returns:
             The created or updated user
@@ -1007,12 +1034,13 @@ class UserService:
                 company_name=company_name,
                 is_service_account=is_service_account,
                 retries_left=1,
+                email_verified=email_verified,
             )
 
         except IntegrityError as e:
             # Handle unique email constraint violation
             if "idx_users_email_unique" in str(e):
-                logger.error(f"Email already exists for a different user: {email}")
+                logger.error("E-mail already registered to a different user (sign-in subject %s)", sub)
                 raise ValueError(f"Email {email} is already registered to a different account")
             logger.error(f"Database integrity error during user upsert: {e}")
             raise
