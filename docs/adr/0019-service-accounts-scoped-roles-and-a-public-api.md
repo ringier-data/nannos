@@ -54,11 +54,13 @@ We decided:
      - create or delete resource grants;
      - change who is a platform administrator: a user's administrator flag, granting or
        removing the `admin` system role, or the status (suspend, activate, delete) of a user
-       who holds either. These are refused per request on routes whose other fields an
-       `editor` may still edit.
+       who holds either;
+     - change a service account's group memberships (add, remove, group role): they give it
+       access that would outlive a later downgrade of its platform role.
 
-     It may still list and read all of these, which never returns a secret, and manage users
-     and groups otherwise (no group confers platform-admin powers).
+     The last two are refused per request on routes an `editor` otherwise keeps. It may still
+     list and read all of these, which never returns a secret, and manage people and groups
+     otherwise (no group confers platform-admin powers).
    - `owner` is a full platform administrator, identities included. It is set only
      deliberately, never by default.
    - none (the default): the account has its grants and nothing else.
@@ -70,15 +72,20 @@ We decided:
      client (`nannos-cli`, authorization code with PKCE) may request, with no offline refresh.
      The identity provider issues it only to holders of a realm role it is gated on, which
      operators give the platform administrators; since administrators are decided in
-     console-backend's database, that role is a filter, and the check below is the guard. How
-     short its tokens live is open (Consequences): the identity provider sets lifetimes per
-     client, not per scope.
+     console-backend's database, that role is a filter, and the check below is the guard.
+   - An elevation lasts 15 minutes from the sign-in that obtained the scope
+     (`OIDC_CLI_ADMIN_MAX_AGE_SECONDS`, default 900). console-backend enforces it on the
+     token's `auth_time`, since the identity provider sets token lifetimes per client, never
+     per scope, and a refresh token keeps its scopes for the whole session. Past the limit,
+     or without `auth_time`, an admin call is refused (401, "run `nannos login --admin`
+     again") even while the token is valid; plain routes ignore `auth_time`.
    - The CLI requests it only on demand (`nannos login --admin`, or `--admin` on a command); a
      plain `nannos login` never carries it. This is the CLI's admin mode, as GitHub's sudo mode,
      a separate AWS role or Azure PIM are elsewhere.
    - console-backend admits a person's Bearer token on an admin route only when it carries
-     `nannos-admin`, its `azp` is `nannos-cli`, and the person is a platform administrator now
-     (checked per request, not taken from the token). Such a person acts as `owner`. Every call
+     `nannos-admin`, its `azp` is `nannos-cli`, its `auth_time` is within the limit above, and
+     the person is a platform administrator now (checked per request, not taken from the
+     token). Such a person acts as `owner`. Every call
      is audited with the person as the actor and the CLI as the channel (an `api_request`
      row per call, reads included, with `channel: cli`).
    - Any other person's Bearer token, a broker-minted one included, is refused on admin routes,
@@ -136,10 +143,8 @@ We decided:
 - Rejected: admitting any Bearer token of an administrator on admin routes. It would hand an
   administrator's powers to every client holding one of their tokens (cockpit backend, chat
   bots), which nannos#386 closed off.
-- Open: how short a `nannos-admin` elevation lives. The identity provider cannot shorten the
-  tokens of one optional scope, and a refresh token keeps its scopes for the whole session.
-  Candidates: a shorter access-token or client-session lifespan on all of `nannos-cli`, or
-  console-backend refusing a CLI admin token whose `auth_time` is older than a few minutes
-  (a fresh login per elevation, as GitHub's sudo mode).
+- Rejected: shortening the access-token or client-session lifespan of all of `nannos-cli` to
+  bound the elevation. It would shorten every CLI session, admin or not, and still not bound
+  an elevation that refreshes; the `auth_time` limit does, for admin calls only.
 - Open: federating CI identities (for example a CI job's OIDC token exchanged for a service
   account's token) so no secret is stored in CI; uploading function code to a runtime.

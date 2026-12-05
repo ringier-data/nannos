@@ -1,6 +1,7 @@
 """Authentication dependencies for FastAPI routes."""
 
 import logging
+import time
 
 from fastapi import HTTPException, Request, status
 from ringier_a2a_sdk.auth import JWTValidationError
@@ -396,6 +397,25 @@ def _ensure_active(user: User) -> User:
     return user
 
 
+def _ensure_fresh_cli_elevation(auth_time: object) -> None:
+    """401 unless the sign-in that obtained a CLI admin token (``auth_time``) is at most
+    ``OIDC_CLI_ADMIN_MAX_AGE_SECONDS`` old (ADR-0019): the elevation lasts that long, however
+    long the token or its refreshes stay valid. A token without ``auth_time`` is refused."""
+    if isinstance(auth_time, bool) or not isinstance(auth_time, (int, float)):
+        fresh = False
+    else:
+        fresh = time.time() - auth_time <= config.oidc.cli_admin_max_age_seconds
+    if not fresh:
+        max_age = config.oidc.cli_admin_max_age_seconds
+        minutes = max_age // 60
+        limit = f"{minutes} minute{'s' if minutes != 1 else ''}" if max_age % 60 == 0 else f"{max_age} seconds"
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"The admin sign-in is older than {limit} (or undated); run `nannos login --admin` again",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 def _bearer_admin(request: Request) -> tuple[User, PlatformRole] | None:
     """The Bearer principal admitted on admin routes (ADR-0019), with the platform role it acts
     with, as ``BearerPrincipalMiddleware`` resolved it. None when there is none (a browser
@@ -403,8 +423,10 @@ def _bearer_admin(request: Request) -> tuple[User, PlatformRole] | None:
 
     - A managed service account: its platform role decides; ``none`` is 403 (grants only).
     - A person with a CLI admin token (``cli_admin_person_sub``): admitted only while their user
-      row says platform administrator, read for this request; they act as ``owner``. The call
-      is audited with the CLI as its channel (``request.state.admin_channel``).
+      row says platform administrator, read for this request, and only within
+      ``OIDC_CLI_ADMIN_MAX_AGE_SECONDS`` of the sign-in that obtained the scope (401 after, so
+      the CLI signs in again); they act as ``owner``. The call is audited with the CLI as its
+      channel (``request.state.admin_channel``).
 
     The admin-mode header plays no part for either: it is never honoured for a Bearer token.
     Any other person's Bearer token never reaches an admin route: it may be one the token
@@ -429,6 +451,7 @@ def _bearer_admin(request: Request) -> tuple[User, PlatformRole] | None:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="The nannos-admin scope needs a platform administrator",
             )
+        _ensure_fresh_cli_elevation(getattr(request.state, "cli_admin_auth_time", None))
         request.state.admin_channel = ADMIN_CHANNEL_CLI
         return person, PlatformRole.OWNER
     return None

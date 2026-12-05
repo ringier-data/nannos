@@ -23,6 +23,12 @@ class OidcConfig(BaseModel):
     #: The first-party CLI's client id (authorization code with PKCE). A person's token reaches
     #: an admin route only from this client, with the ``nannos-admin`` scope (ADR-0019).
     cli_client_id: str = Field(default_factory=lambda: os.getenv("OIDC_CLI_CLIENT_ID", "nannos-cli"))
+    #: How long a CLI admin elevation lasts, from the sign-in (`auth_time`) that obtained the
+    #: ``nannos-admin`` scope (ADR-0019). The identity provider cannot shorten the tokens of one
+    #: optional scope, and refreshing keeps the scope for the whole session; this bounds it.
+    cli_admin_max_age_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("OIDC_CLI_ADMIN_MAX_AGE_SECONDS", "900"))
+    )
 
 
 def _read_cors_allowed_chat_origins() -> list[str]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -206,6 +207,7 @@ def _cli_claims(**o) -> dict:
         "sub": "p-sub",
         "azp": CLI,
         "sid": "s-1",
+        "auth_time": int(time.time()) - 60,  # signed in with --admin a minute ago
         "typ": "Bearer",
         "scope": "openid profile email nannos-admin",
         "preferred_username": "person@example.com",
@@ -362,3 +364,52 @@ def test_the_cli_client_id_is_configurable(monkeypatch):
     with TestClient(app) as c:
         assert c.get("/api/v1/admin/users", headers=_auth(claims)).status_code == 200
         assert c.get("/api/v1/admin/users", headers=_auth(_cli_claims())).status_code == 401
+
+
+# -- the elevation lasts OIDC_CLI_ADMIN_MAX_AGE_SECONDS from sign-in (ADR-0019) -----------------
+
+
+@pytest.mark.parametrize("age", [0, 60, 899])
+def test_a_fresh_admin_sign_in_is_accepted(monkeypatch, age):
+    claims = _cli_claims(auth_time=int(time.time()) - age)
+    app = _cli_app(monkeypatch, claims, ADMIN)
+    with TestClient(app) as c:
+        assert c.get("/api/v1/admin/users", headers=_auth(claims)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        pytest.param(_cli_claims(auth_time=int(time.time()) - 901), id="older-than-15-minutes"),
+        pytest.param({k: v for k, v in _cli_claims().items() if k != "auth_time"}, id="no-auth-time"),
+        pytest.param(_cli_claims(auth_time="yesterday"), id="not-a-timestamp"),
+    ],
+)
+def test_a_stale_or_undated_admin_sign_in_is_401_with_a_way_out(monkeypatch, claims):
+    """The token itself may still be valid; the elevation is not."""
+    app = _cli_app(monkeypatch, claims, ADMIN)
+    with TestClient(app) as c:
+        r = c.post("/api/v1/admin/service-accounts", headers=_auth(claims))
+    assert r.status_code == 401
+    assert r.headers["WWW-Authenticate"] == "Bearer"
+    assert "nannos login --admin" in r.json()["detail"] and "15 minutes" in r.json()["detail"]
+    app.state.audit_service.log_action.assert_not_awaited()
+
+
+def test_the_configured_max_age_is_respected(monkeypatch):
+    claims = _cli_claims(auth_time=int(time.time()) - 120)
+    app = _cli_app(monkeypatch, claims, ADMIN)
+    with TestClient(app) as c:
+        monkeypatch.setattr(config.oidc, "cli_admin_max_age_seconds", 300)
+        assert c.get("/api/v1/admin/users", headers=_auth(claims)).status_code == 200
+        monkeypatch.setattr(config.oidc, "cli_admin_max_age_seconds", 90)
+        r = c.get("/api/v1/admin/users", headers=_auth(claims))
+    assert r.status_code == 401 and "90 seconds" in r.json()["detail"]
+
+
+def test_a_stale_admin_sign_in_still_works_on_plain_routes(monkeypatch):
+    claims = _cli_claims(auth_time=int(time.time()) - 86400)
+    app = _cli_app(monkeypatch, claims, ADMIN)
+    with TestClient(app) as c:
+        r = c.get("/api/v1/sub-agents", headers=_auth(claims))
+    assert r.status_code == 200

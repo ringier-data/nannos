@@ -81,6 +81,7 @@ class BearerPrincipalMiddleware(BaseHTTPMiddleware):
         request.state.bearer_user = None
         request.state.service_account = None
         request.state.cli_admin_user = None
+        request.state.cli_admin_auth_time = None
         request.state.admin_channel = None
         auth = request.headers.get("Authorization", "")
         if getattr(request.state, "user", None) is not None or not auth.startswith("Bearer "):
@@ -119,6 +120,7 @@ class BearerPrincipalMiddleware(BaseHTTPMiddleware):
         if user is None:
             return await call_next(request)
         request.state.cli_admin_user = user
+        request.state.cli_admin_auth_time = claims.get("auth_time")
         request.state.bearer_azp = claims.get("azp") or ""
 
         response = await call_next(request)
