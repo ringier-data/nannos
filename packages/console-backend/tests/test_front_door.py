@@ -422,6 +422,7 @@ async def test_unauthenticated_request_is_challenged_with_the_metadata_url(pg_se
         pytest.param(lambda: _token(exp=int(time.time()) - 120), id="expired"),
         pytest.param(lambda: _token(iss="https://evil.example.test/realms/x"), id="other-issuer"),
         pytest.param(lambda: _token(preferred_username="service-account-x"), id="service-account"),
+        pytest.param(lambda: _token(typ="ID"), id="id-token"),
         pytest.param(lambda: "not-a-jwt", id="garbage"),
     ],
 )
@@ -945,6 +946,18 @@ async def test_console_bearer_paths_refuse_a_front_door_token():
     # The front door's own validator expects exactly that audience.
     front = jwt_validators.get_jwt_validator(issuer=ISSUER, expected_aud=RESOURCE)
     assert (await front.validate(_token()))["aud"] == RESOURCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["enforce", "report"])
+async def test_validate_console_bearer_refuses_a_front_door_token_in_either_mode(monkeypatch, mode):
+    """Report mode accepts (and logs) tokens for other audiences, but never a front-door token."""
+    monkeypatch.setattr(config.oidc, "bearer_audience_mode", mode)
+    with pytest.raises(InvalidAudienceError):
+        await jwt_validators.validate_console_bearer(_token(typ="Bearer"), route="/api/v1/sub-agents")
+    # The same person's token exchanged for this backend is a console Bearer like any other.
+    claims = await jwt_validators.validate_console_bearer(_token(aud=CONSOLE_CLIENT), route="/api/v1/sub-agents")
+    assert claims["sub"] == "fd-sub"
 
 
 def test_front_door_routes_come_before_the_console_mcp_mount():

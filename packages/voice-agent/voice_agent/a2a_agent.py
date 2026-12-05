@@ -229,11 +229,10 @@ class VoiceAgent(BaseAgent):
             client_secret=os.getenv("OIDC_CLIENT_SECRET", ""),
             issuer=os.getenv("OIDC_ISSUER", ""),
         )
+        # The caller's token exchanged as the voice agent: console-backend's audience for a
+        # Nannos-held connection (ADR-0018) and the usage reports, the gateway's for its identity.
         self._oauth2_client = oauth2_client
 
-        # The caller's token exchanged as the voice agent: console-backend's audience for a
-        # Nannos-held connection (ADR-0018), the gateway's for its identity.
-        self._oauth2_client = oauth2_client
         # Create credential injection interceptor with token exchange
         self._credential_injector = TokenExchangeCredentialInjector(
             oidc_client=oauth2_client,

@@ -188,9 +188,12 @@ Recognising dynamically registered clients needs the identity provider's admin A
 needs `view-clients`, included in `manage-clients`).
 
 **The front-door audience must never be console-backend's own client id.** The backend's
-REST bearer paths accept any token of the issuer, except one that carries the front-door
-audience without also naming this backend's client. A token given to an outside client
-therefore cannot call the console API.
+REST and socket bearer paths accept only access tokens whose `aud` names this backend's
+client (`OIDC_BEARER_AUDIENCE_MODE=report` accepts other audiences and logs them), and a
+token that carries the front-door audience without also naming this backend's client is
+refused in either mode. A token given to an outside client therefore cannot call the console
+API. The front door, in turn, accepts only access tokens carrying its own audience (an ID
+token is refused, as on every console Bearer path).
 
 ### Admin API
 

@@ -3,9 +3,10 @@
 
 Why a path of its own (``/mcp/front-door``) rather than the existing ``/mcp``:
 
-* ``/mcp`` serves console tools to Nannos's own services (the orchestrator, agent-runner,
-  the commercial gateway), which call it with tokens of their own audience and expect a
-  handshake that needs no token. The front door must answer every unauthenticated request
+* ``/mcp`` serves console tools to Nannos's own services (the orchestrator, agent-runner),
+  which call it with the user's token exchanged for this backend's audience (the one Bearer
+  rule, ``utils/jwt_validators.validate_console_bearer``) and expect a handshake that needs
+  no token. The front door must answer every unauthenticated request
   with a 401 that points at its metadata (that is how an MCP client discovers where to sign
   in), and must accept only tokens minted for it. One endpoint cannot do both without
   breaking today's callers.
@@ -46,7 +47,7 @@ from ..config import config
 from ..dependencies import token_is_service_account
 from ..models.user import UserStatus
 from ..services.front_door_service import FrontDoorCaller, FrontDoorRefusal, FrontDoorService
-from ..utils.jwt_validators import get_jwt_validator
+from ..utils.jwt_validators import get_jwt_validator, is_access_token
 from ..utils.mcp_keepalive import with_progress_keepalive
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,10 @@ class FrontDoorMcp:
         except JWTValidationError as e:
             # The reason class only: the message can quote claims.
             logger.info("Front door: token refused (%s)", type(e).__name__)
+            return _challenge("invalid_token", "The access token is not valid for this resource."), None
+        # As on every console Bearer path: an ID or refresh token never authenticates a call.
+        if not is_access_token(claims):
+            logger.info("Front door: token refused (not an access token)")
             return _challenge("invalid_token", "The access token is not valid for this resource."), None
         sub, azp = claims.get("sub"), claims.get("azp")
         if not sub or not azp or token_is_service_account(claims):

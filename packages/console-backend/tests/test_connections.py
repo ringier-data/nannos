@@ -28,9 +28,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-import console_backend.dependencies as dependencies
 import console_backend.routers.connection_router as router
 import console_backend.services.scheduler_token_service as vault
+import console_backend.utils.jwt_validators as jwt_validators
 from console_backend.config import config
 from console_backend.models.connection import (
     AccessTokenRequest,
@@ -995,7 +995,8 @@ class TestAccessTokenCaller:
             return claims
 
         validator.validate = validate
-        monkeypatch.setattr(dependencies, "get_jwt_validator", MagicMock(return_value=validator))
+        # The route reads the claims through the one Bearer rule (validate_console_bearer).
+        monkeypatch.setattr(jwt_validators, "get_jwt_validator", MagicMock(return_value=validator))
 
     def _request(self, user_service, auth="Bearer t"):
         request = MagicMock()
@@ -1013,20 +1014,33 @@ class TestAccessTokenCaller:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "claims",
+        "overrides",
         [
-            _claims(azp="agent-console"),  # a console browser session
-            _claims(azp="slack-client"),
-            _claims(aud=["orchestrator"]),  # meant for another service
-            _claims(preferred_username="service-account-orchestrator"),  # the service's own token
-            _claims(sub="nobody"),
+            {"azp": "agent-console"},  # a console browser session
+            {"azp": "slack-client"},
+            {"preferred_username": "service-account-orchestrator"},  # the service's own token
+            {"sub": "nobody"},
         ],
     )
-    async def test_anything_else_is_403(self, monkeypatch, pg_session, user, user_service, claims):
-        self._validator(monkeypatch, claims)
+    async def test_anything_else_is_403(self, monkeypatch, pg_session, user, user_service, overrides):
+        # Built at run time: the audience is the console's client id as configured for the test.
+        self._validator(monkeypatch, _claims(**overrides))
         with pytest.raises(HTTPException) as exc:
             await router.require_connection_caller(self._request(user_service), pg_session)
         assert exc.value.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_a_token_meant_for_another_service_is_refused_in_either_audience_mode(
+        self, monkeypatch, pg_session, user, user_service
+    ):
+        """Enforce: not authenticated here (401, the Bearer rule). Report: the Bearer rule lets
+        it through, and this route still refuses it (403): it needs this backend's audience."""
+        self._validator(monkeypatch, _claims(aud=["orchestrator"]))
+        for mode, status in (("enforce", 401), ("report", 403)):
+            monkeypatch.setattr(config.oidc, "bearer_audience_mode", mode)
+            with pytest.raises(HTTPException) as exc:
+                await router.require_connection_caller(self._request(user_service), pg_session)
+            assert exc.value.status_code == status, mode
 
     @pytest.mark.asyncio
     async def test_no_or_a_bad_token_is_401(self, monkeypatch, pg_session, user_service):

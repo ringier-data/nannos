@@ -35,9 +35,11 @@ def is_front_door_token(payload: dict[str, Any]) -> bool:
     """Whether *payload* is a token minted for the MCP front door (ADR-0018 point 9).
 
     Such a token is held by an outside chat client (ChatGPT, claude.ai). It is good for the
-    front door only, never for this backend's REST API, which otherwise accepts any token
-    of the issuer. Recognised by the front door's audience, unless the token is ALSO
-    addressed to this backend's own client (an exchange for it says so explicitly).
+    front door only, never for this backend's REST API or socket. The audience rule
+    (``bearer_accepted``) already refuses it in enforce mode; this check refuses it in report
+    mode too, where tokens for other audiences are otherwise accepted and only logged.
+    Recognised by the front door's audience, unless the token is ALSO addressed to this
+    backend's own client (an exchange for it says so explicitly).
     """
     from ..config import config
 
@@ -47,8 +49,9 @@ def is_front_door_token(payload: dict[str, Any]) -> bool:
 
 
 class ConsoleBearerValidator(JWTValidator):
-    """The validator of the backend's own bearer paths: any token of the issuer except one
-    minted for the MCP front door."""
+    """The validator of the backend's own bearer paths: the issuer's signature and lifetime,
+    and never a token minted for the MCP front door, whatever the audience mode
+    (``validate_console_bearer`` then applies the audience rule)."""
 
     async def validate(self, token: str) -> dict[str, Any]:
         payload = await super().validate(token)
