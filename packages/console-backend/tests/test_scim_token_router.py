@@ -8,7 +8,7 @@ os.environ.setdefault("ECS_CONTAINER_METADATA_URI", "true")
 
 import pytest
 import pytest_asyncio
-from console_backend.dependencies import require_admin
+from console_backend.dependencies import require_admin, require_identity_admin
 from console_backend.models.user import User, UserStatus
 from sqlalchemy import text
 
@@ -55,9 +55,13 @@ async def admin_client(client_with_db, admin_user_model, pg_session):
     def override_require_admin():
         return admin_user_model
 
-    client_with_db._transport.app.dependency_overrides[require_admin] = override_require_admin
+    # Reads need any admin; creating and revoking a token needs the owner role (ADR-0019).
+    overrides = client_with_db._transport.app.dependency_overrides
+    overrides[require_admin] = override_require_admin
+    overrides[require_identity_admin] = override_require_admin
     yield client_with_db
-    client_with_db._transport.app.dependency_overrides.pop(require_admin, None)
+    overrides.pop(require_admin, None)
+    overrides.pop(require_identity_admin, None)
 
 
 @pytest_asyncio.fixture
