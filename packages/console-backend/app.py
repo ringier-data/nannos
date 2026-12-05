@@ -312,6 +312,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         logger.info("LiteLLM tool-key projector started")
 
+    # The platform-admin realm role (ADR-0019): reconcile its members with the administrators,
+    # both ways, so a push that failed (or a hand edit in Keycloak) is fixed within one interval.
+    # Every replica runs it; a pass is idempotent.
+    if app.state.platform_admin_role_service is not None:
+
+        async def _platform_admin_role_loop() -> None:
+            while True:
+                await app.state.platform_admin_role_service.reconcile()  # never raises
+                await asyncio.sleep(config.keycloak_admin.platform_admin_reconcile_seconds)
+
+        app.state.platform_admin_role_task = asyncio.create_task(_platform_admin_role_loop())
+        logger.info("Platform-admin role reconcile task started")
+
     # Start the console's /mcp transport (ConsoleMcp: streamable HTTP, stateless, SSE). Its
     # lifespan builds a fresh session manager each time, so it can be entered once per
     # application lifespan (every test, `uvicorn --reload`).
@@ -333,6 +346,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.tool_access_task.cancel()
     if hasattr(app.state, "litellm_key_client"):
         await app.state.litellm_key_client.aclose()
+    if hasattr(app.state, "platform_admin_role_task"):
+        app.state.platform_admin_role_task.cancel()
     if hasattr(app.state, "mcp_sm_stack"):
         await app.state.mcp_sm_stack.aclose()
         logger.info("MCP StreamableHTTP session manager stopped")

@@ -34,6 +34,7 @@ from ..models.scim import (
     ScimUserCreate,
 )
 from ..models.user import User, UserRole, UserStatus, placeholder_sub
+from ..services.platform_admin_role_service import mark_platform_admin_change
 
 if TYPE_CHECKING:
     from .user_group_service import UserGroupService
@@ -278,6 +279,8 @@ class ScimUserService:
                 "now": now,
             },
         )
+        # `active` may have changed: an administrator's realm role follows it (ADR-0019).
+        mark_platform_admin_change(db, user_id)
 
         result = self._build_scim_user(
             id=user_id,
@@ -343,6 +346,9 @@ class ScimUserService:
                 text(f"UPDATE users SET {set_clauses}, updated_at = :now WHERE id = :id AND deleted_at IS NULL"),
                 {**updates, "now": now},
             )
+            if "status" in updates:
+                # An administrator's realm role follows `active` (ADR-0019).
+                mark_platform_admin_change(db, user_id)
 
         # Trigger outbound SCIM push (fire-and-forget)
         if self._outbound_scim_push_service:

@@ -58,6 +58,8 @@ from .services.embed_binding_service import EmbedBindingService
 from .services.feedback_service import FeedbackService
 from .services.file_storage_service import FileStorageService
 from .services.keycloak_admin_service import KeycloakAdminService
+from .services.platform_admin_role_service import PlatformAdminRoleService
+from .services.platform_admin_role_service import register as register_platform_admin_role_service
 from .services.messages_service import MessagesService
 from .services.notification_service import NotificationService
 from .services.outbound_scim_endpoint_service import OutboundScimEndpointService
@@ -224,6 +226,17 @@ async def initialize_services(app: "FastAPI") -> None:
     else:
         logger.warning("Keycloak Admin credentials not set — group sync disabled")
         app.state.keycloak_admin_service = None
+
+    # The platform-admin realm role follows users.is_administrator (ADR-0019).
+    if app.state.keycloak_admin_service is not None:
+        app.state.platform_admin_role_service = PlatformAdminRoleService(
+            keycloak=app.state.keycloak_admin_service,
+            role_name=config.keycloak_admin.platform_admin_role,
+            session_factory=get_async_session_factory(),
+        )
+    else:
+        app.state.platform_admin_role_service = None
+    register_platform_admin_role_service(app.state.platform_admin_role_service)
 
     # Service accounts and resource grants (ADR-0019). Creating accounts needs the Keycloak
     # admin client; without it the routes answer 503 and existing accounts keep resolving.

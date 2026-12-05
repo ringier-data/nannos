@@ -6,8 +6,11 @@ enabling the MCP Gateway and other systems to trust the 'groups' claim in JWT to
 
 Required Keycloak Configuration:
     1. Service account with realm management roles:
-       - manage-users (to manage groups and add/remove users from them)
-       - view-clients or manage-clients (to read the groups mapper of the OIDC clients)
+       - manage-users (to manage groups, add/remove users from them, and map the platform-admin
+         realm role)
+       - manage-clients (to read the groups mapper of the OIDC clients, and to manage
+         service-account clients, ADR-0019)
+       - view-realm (to look up the platform-admin realm role and list its members, ADR-0019)
        On Keycloak 26.8.2 or later the admin client also needs the `kc-admin-api` client scope.
 
     2. Client credentials grant enabled on admin client
@@ -42,6 +45,7 @@ from typing import Any, Final
 from urllib.parse import urlparse
 
 from keycloak import KeycloakAdmin, KeycloakError
+from keycloak.exceptions import KeycloakGetError
 
 logger = logging.getLogger(__name__)
 
@@ -521,3 +525,48 @@ class KeycloakAdminService:
             await self.admin.a_delete_client(client_uuid)
         except KeycloakError as e:
             raise KeycloakSyncError(f"Failed to delete the client: {e}") from e
+
+    # -- realm role membership (ADR-0019: the platform-admin role) -------------------------------
+
+    async def get_realm_role(self, role_name: str) -> dict | None:
+        """The realm role's representation, or None when the realm has no such role. Needs
+        ``view-realm``. Never creates the role: the Keycloak provisioner owns it."""
+        try:
+            return await self.admin.a_get_realm_role(role_name)
+        except KeycloakGetError as e:
+            if e.response_code == 404:
+                return None
+            raise KeycloakSyncError(f"Failed to look up realm role '{role_name}': {e}") from e
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to look up realm role '{role_name}': {e}") from e
+
+    async def assign_realm_role(self, user_sub: str, role: dict) -> None:
+        """Give the Keycloak user *user_sub* the realm role *role* (idempotent). Needs
+        ``manage-users``."""
+        try:
+            await self.admin.a_assign_realm_roles(user_sub, [{"id": role["id"], "name": role["name"]}])
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to assign realm role '{role['name']}': {e}") from e
+
+    async def remove_realm_role(self, user_sub: str, role: dict) -> None:
+        """Take the realm role *role* from the Keycloak user *user_sub* (idempotent; a user
+        Keycloak no longer knows counts as done). Needs ``manage-users``."""
+        try:
+            await self.admin.a_delete_realm_roles_of_user(user_sub, [{"id": role["id"], "name": role["name"]}])
+        except KeycloakGetError as e:
+            if e.response_code == 404:
+                return
+            raise KeycloakSyncError(f"Failed to remove realm role '{role['name']}': {e}") from e
+        except KeycloakError as e:
+            if getattr(e, "response_code", None) == 404:
+                return
+            raise KeycloakSyncError(f"Failed to remove realm role '{role['name']}': {e}") from e
+
+    async def realm_role_member_ids(self, role_name: str) -> set[str]:
+        """Ids of the users holding the realm role directly (not through a group or a composite
+        role). Needs ``view-realm`` and ``query-users`` (``manage-users`` implies it)."""
+        try:
+            members = await self.admin.a_get_realm_role_members(role_name, {"briefRepresentation": True})
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to list members of realm role '{role_name}': {e}") from e
+        return {m["id"] for m in members if isinstance(m, dict) and m.get("id")}

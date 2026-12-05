@@ -29,6 +29,7 @@ from ..models.user import (
 from ..repositories.user_repository import UserRepository
 from ..services.audit_service import AuditService
 from ..services.keycloak_admin_service import KeycloakAdminService
+from ..services.platform_admin_role_service import mark_platform_admin_change
 from ..repositories.onboarding_issues import (
     ONBOARDING_SORT,
     onboarding_column_sql,
@@ -606,6 +607,7 @@ class UserService:
         try:
             # Update status via repository (with audit)
             await self.repo.update_status(db, user_id, actor, status.value)
+            mark_platform_admin_change(db, user_id)
 
             # Handle soft delete if needed
             if status == UserStatus.DELETED:
@@ -663,6 +665,8 @@ class UserService:
 
                 # Use repository for status update (with automatic audit per user)
                 success = await self.repo.bulk_update_status(db, op.user_id, actor, new_status.value)
+                if success:
+                    mark_platform_admin_change(db, op.user_id)
                 if success and new_status == UserStatus.DELETED:
                     await self._forget_connections(db, actor, op.user_id)
                 elif success and new_status == UserStatus.SUSPENDED:
@@ -949,9 +953,13 @@ class UserService:
                             {"id": user.id},
                         )
                         user.is_administrator = True
+                        mark_platform_admin_change(db, user.id)
                         logger.info(f"First user {sub} auto-promoted to administrator (FIRST_USER_IS_ADMIN=true)")
             else:
                 if sub != old_sub:
+                    # A new Keycloak user (a SCIM placeholder's first login): it may need the
+                    # platform-admin role (ADR-0019).
+                    mark_platform_admin_change(db, user_id)
                     # Audit sub change if it differs from previous
                     await self.audit_service.log_action(
                         db=db,
@@ -1110,6 +1118,7 @@ class UserService:
         try:
             # Update via repository (with audit)
             await self.repo.update_admin_fields(db, user_id, actor, is_administrator)
+            mark_platform_admin_change(db, user_id)
             logger.info(f"Updated admin fields for user {user_id}")
             return await self.get_user(db, user_id)
         except ValueError:

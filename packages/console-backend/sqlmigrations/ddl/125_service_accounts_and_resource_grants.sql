@@ -39,6 +39,10 @@ CREATE TABLE service_accounts (
 );
 COMMENT ON TABLE service_accounts IS 'Machine identities: identity-provider client-credentials clients managed by console-backend (ADR-0019).';
 
+-- console-backend mirrors users.is_administrator (active people only) into a Keycloak realm
+-- role (ADR-0019). A failed push is marked here and retried by the periodic reconcile.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS keycloak_admin_role_pending BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- (principal, role, resource). resource_id '*' covers every resource of the type.
 CREATE TABLE resource_grants (
     id             SERIAL PRIMARY KEY,
@@ -57,6 +61,7 @@ CREATE INDEX idx_resource_grants_resource ON resource_grants (resource_type, res
 COMMENT ON TABLE resource_grants IS 'Resource-scoped roles (viewer < maintainer < owner) for users, groups and service accounts (ADR-0019).';
 
 -- rambler down
+ALTER TABLE users DROP COLUMN IF EXISTS keycloak_admin_role_pending;
 DROP TABLE IF EXISTS resource_grants;
 DROP TABLE IF EXISTS service_accounts;
 -- The added enum values cannot be removed (Postgres has no DROP VALUE); harmless to keep.

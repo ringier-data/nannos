@@ -70,9 +70,15 @@ We decided:
    that client, and must not carry its user's admin powers to it.
    - The identity provider has a client scope `nannos-admin` that only the first-party CLI
      client (`nannos-cli`, authorization code with PKCE) may request, with no offline refresh.
-     The identity provider issues it only to holders of a realm role it is gated on, which
-     operators give the platform administrators; since administrators are decided in
-     console-backend's database, that role is a filter, and the check below is the guard.
+     The identity provider issues it only to holders of a realm role it is gated on
+     (`nannos-platform-admin`, `KEYCLOAK_PLATFORM_ADMIN_ROLE`). console-backend keeps that
+     role's direct members equal to its platform administrators (active people with the
+     administrator flag, never service accounts): it assigns or removes the role after every
+     commit that changes the flag or a user's status (admin edits, bulk operations, SCIM,
+     first-user seeding), and reconciles the members both ways every 10 minutes
+     (`KEYCLOAK_PLATFORM_ADMIN_RECONCILE_SECONDS`, default 600). A Keycloak error never fails
+     the console change; the user is marked and the next reconcile retries. The role is a
+     filter; the check below is the guard.
    - An elevation lasts 15 minutes from the sign-in that obtained the scope
      (`OIDC_CLI_ADMIN_MAX_AGE_SECONDS`, default 900). console-backend enforces it on the
      token's `auth_time`, since the identity provider sets token lifetimes per client, never
@@ -130,9 +136,10 @@ We decided:
 - Prefer grants over a platform role. Where automation needs admin routes, give `editor`;
   `owner` is for the rare job that must manage identities itself.
 - The identity provider gains the `nannos-admin` client scope (optional on `nannos-cli` only,
-  gated on the realm role `nannos-platform-admin`, which the provisioner creates but never
-  assigns). Until it exists and administrators hold the role, admin work from a terminal goes
-  through an `editor` service account.
+  gated on the realm role `nannos-platform-admin`, which the provisioner creates and
+  console-backend fills). Its admin client needs `view-realm` besides `manage-users` to look up
+  the role and list its members. Until the scope and role exist, admin work from a terminal
+  goes through an `editor` service account.
 - On non-admin routes a service account is a plain user: list endpoints that widen in admin
   mode do not widen for it.
 - Rejected: Nannos-minted personal access tokens. They would add a token store, rotation and
