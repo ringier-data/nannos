@@ -47,8 +47,10 @@ We decided:
    `PowerUserAccess` vs `AdministratorAccess`, Azure Contributor vs Owner, GCP Editor vs
    Owner):
    - `editor` may do everything a platform administrator may, **except manage identities**:
-     service accounts, broker clients and SCIM tokens. A leaked `editor` key stays one key: it
-     cannot mint more keys or new identities.
+     service accounts, broker clients and SCIM tokens (create, update, rotate, disable or
+     revoke, delete: every response that carries a secret). It may still list and read them,
+     which never returns a secret. A leaked `editor` key stays one key: it cannot mint more
+     keys or new identities.
    - `owner` is a full platform administrator, identities included. It is set only
      deliberately, never by default.
    - none (the default): the account has its grants and nothing else.
@@ -57,15 +59,20 @@ We decided:
    the token broker minted for a client (`azp` is then the console's own, ADR-0011) is held by
    that client, and must not carry its user's admin powers to it.
    - The identity provider has a client scope `nannos-admin` that only the first-party CLI
-     client (`nannos-cli`, authorization code with PKCE) may request, and that is issued only to
-     platform administrators. Its tokens are short-lived (minutes), with no offline refresh.
+     client (`nannos-cli`, authorization code with PKCE) may request, with no offline refresh.
+     The identity provider issues it only to holders of a realm role it is gated on, which
+     operators give the platform administrators; since administrators are decided in
+     console-backend's database, that role is a filter, and the check below is the guard. How
+     short its tokens live is open (Consequences): the identity provider sets lifetimes per
+     client, not per scope.
    - The CLI requests it only on demand (`nannos login --admin`, or `--admin` on a command); a
      plain `nannos login` never carries it. This is the CLI's admin mode, as GitHub's sudo mode,
      a separate AWS role or Azure PIM are elsewhere.
    - console-backend admits a person's Bearer token on an admin route only when it carries
      `nannos-admin`, its `azp` is `nannos-cli`, and the person is a platform administrator now
      (checked per request, not taken from the token). Such a person acts as `owner`. Every call
-     is audited with the person as the actor and the CLI as the channel.
+     is audited with the person as the actor and the CLI as the channel (an `api_request`
+     row per call, reads included, with `channel: cli`).
    - Any other person's Bearer token, a broker-minted one included, is refused on admin routes,
      as is the `nannos-admin` scope from any client other than `nannos-cli`.
 
@@ -108,8 +115,9 @@ We decided:
 - Prefer grants over a platform role. Where automation needs admin routes, give `editor`;
   `owner` is for the rare job that must manage identities itself.
 - The identity provider gains the `nannos-admin` client scope (optional on `nannos-cli` only,
-  limited to administrators, short token lifetime). Until it exists, admin work from a terminal
-  goes through an `editor` service account.
+  gated on the realm role `nannos-platform-admin`, which the provisioner creates but never
+  assigns). Until it exists and administrators hold the role, admin work from a terminal goes
+  through an `editor` service account.
 - On non-admin routes a service account is a plain user: list endpoints that widen in admin
   mode do not widen for it.
 - Rejected: Nannos-minted personal access tokens. They would add a token store, rotation and
@@ -120,5 +128,12 @@ We decided:
 - Rejected: admitting any Bearer token of an administrator on admin routes. It would hand an
   administrator's powers to every client holding one of their tokens (cockpit backend, chat
   bots), which nannos#386 closed off.
+- Open: how short a `nannos-admin` elevation lives. The identity provider cannot shorten the
+  tokens of one optional scope, and a refresh token keeps its scopes for the whole session.
+  Candidates: a shorter access-token or client-session lifespan on all of `nannos-cli`, or
+  console-backend refusing a CLI admin token whose `auth_time` is older than a few minutes
+  (a fresh login per elevation, as GitHub's sudo mode).
+- Open: changing a person's administrator flag is not an identity route, so an `editor` can
+  promote a person, who can then act as `owner` from the browser or the CLI.
 - Open: federating CI identities (for example a CI job's OIDC token exchanged for a service
   account's token) so no secret is stored in CI; uploading function code to a runtime.
