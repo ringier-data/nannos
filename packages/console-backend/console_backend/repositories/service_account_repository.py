@@ -13,6 +13,7 @@ from ..models.audit import AuditEntityType
 from ..models.service_account import (
     ROLE_RANK,
     GrantRole,
+    PlatformRole,
     PrincipalType,
     ResourceGrant,
     ResourceGrantCreate,
@@ -30,7 +31,7 @@ def _row_to_account(row: Any) -> ServiceAccount:
         name=row["name"],
         description=row["description"],
         owner_id=row["owner_id"],
-        is_administrator=row["is_administrator"],
+        platform_role=PlatformRole(row["platform_role"]),
         enabled=row["enabled"],
         last_used_at=row["last_used_at"],
         secret_rotated_at=row["secret_rotated_at"],
@@ -56,7 +57,7 @@ class ServiceAccountRepository(AuditedRepository):
         name: str,
         description: str | None,
         owner_id: str,
-        is_administrator: bool,
+        platform_role: PlatformRole,
     ) -> ServiceAccount:
         """Insert the account. A clientId already registered is a ValueError."""
         now = datetime.now(timezone.utc)
@@ -66,7 +67,7 @@ class ServiceAccountRepository(AuditedRepository):
             "name": name,
             "description": description,
             "owner_id": owner_id,
-            "is_administrator": is_administrator,
+            "platform_role": platform_role.value,
             "enabled": True,
             "secret_rotated_at": now,
             "created_by": actor.id,

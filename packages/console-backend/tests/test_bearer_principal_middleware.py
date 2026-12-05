@@ -14,7 +14,7 @@ from ringier_a2a_sdk.auth import JWTValidationError
 
 import console_backend.middleware.bearer_principal_middleware as mw
 from console_backend.config import config
-from console_backend.models.service_account import ServiceAccount
+from console_backend.models.service_account import PlatformRole, ServiceAccount
 from console_backend.models.user import User, UserRole, UserStatus
 
 NOW = datetime.now(timezone.utc)
@@ -26,7 +26,7 @@ def _account(**o) -> ServiceAccount:
         client_id="sa-ci",
         name="CI",
         owner_id="u-1",
-        is_administrator=False,
+        platform_role=PlatformRole.NONE,
         enabled=True,
         created_by="u-1",
         created_at=NOW,
@@ -189,3 +189,176 @@ def test_a_malformed_token_is_left_to_the_route(monkeypatch):
         r = c.get("/api/v1/admin/x", headers={"Authorization": "Bearer not-a-jwt"})
     assert r.json() == {"bearer_user": None, "service_account": None}
     app.state.validate.assert_not_awaited()
+
+
+# -- a platform administrator from the CLI (ADR-0019 point 5) ------------------------------------
+
+CLI = "nannos-cli"
+
+
+def _person(**o) -> User:
+    return _user(**({"id": "p-1", "sub": "p-sub", "is_service_account": False, "first_name": "P"} | o))
+
+
+def _cli_claims(**o) -> dict:
+    """A person's token from the CLI, signed in with ``nannos login --admin``."""
+    return {
+        "sub": "p-sub",
+        "azp": CLI,
+        "sid": "s-1",
+        "typ": "Bearer",
+        "scope": "openid profile email nannos-admin",
+        "preferred_username": "person@example.com",
+        "aud": ["agent-console"],  # _cli_app sets OIDC_CLIENT_ID to this
+    } | o
+
+
+def _cli_app(monkeypatch, claims: dict, user: User | None, mode: str = "enforce"):
+    """The middleware with the real ``validate_console_bearer`` (only the signature check is
+    stubbed), so report mode behaves as in production."""
+    import console_backend.utils.jwt_validators as jv
+    from console_backend.dependencies import is_admin_mode, require_admin, require_identity_admin
+
+    monkeypatch.setattr(config.oidc, "client_id", "agent-console")
+    monkeypatch.setattr(config.oidc, "cli_client_id", CLI)
+    monkeypatch.setattr(config.oidc, "bearer_audience_mode", mode)
+    validator = MagicMock(validate=AsyncMock(return_value=claims))
+    monkeypatch.setattr(jv, "get_jwt_validator", lambda **_: validator)
+
+    @asynccontextmanager
+    async def session():
+        db = MagicMock()
+        db.commit = AsyncMock()
+        yield db
+
+    monkeypatch.setattr(mw, "get_async_session_factory", lambda: session)
+
+    app = FastAPI()
+    app.state.service_account_repository = MagicMock(get_by_client_id=AsyncMock(), touch=AsyncMock())
+    app.state.user_service = MagicMock(get_user_by_sub=AsyncMock(return_value=user), upsert_user=AsyncMock())
+    app.state.audit_service = MagicMock(log_action=AsyncMock())
+    app.add_middleware(mw.BearerPrincipalMiddleware)
+
+    from fastapi import Depends
+
+    @app.api_route("/api/v1/admin/users", methods=["GET", "POST"])
+    async def admin_route(request: Request, admin: User = Depends(require_admin)):
+        return {"admin": admin.id, "admin_mode": is_admin_mode(request, admin)}
+
+    @app.post("/api/v1/admin/service-accounts")
+    async def identity_route(admin: User = Depends(require_identity_admin)):
+        return {"admin": admin.id}
+
+    @app.get("/api/v1/sub-agents")
+    async def plain_route(request: Request):
+        return {"cli_admin_user": getattr(request.state.cli_admin_user, "id", None)}
+
+    return app
+
+
+def _headers(claims: dict, admin_mode: bool) -> dict:
+    return _auth(claims) | ({"X-Admin-Mode": "true"} if admin_mode else {})
+
+
+ADMIN = _person(is_administrator=True, role=UserRole.ADMIN)
+
+
+@pytest.mark.parametrize("admin_mode", [False, True])
+@pytest.mark.parametrize("mode", ["enforce", "report"])
+def test_a_cli_admin_token_of_an_administrator_acts_as_owner_and_is_audited(monkeypatch, mode, admin_mode):
+    """The scope is the CLI's admin mode: the header neither helps nor widens anything."""
+    app = _cli_app(monkeypatch, _cli_claims(), ADMIN, mode)
+    with TestClient(app) as c:
+        read = c.get("/api/v1/admin/users", headers=_headers(_cli_claims(), admin_mode))
+        identity = c.post("/api/v1/admin/service-accounts", headers=_headers(_cli_claims(), admin_mode))
+    assert read.status_code == 200 and read.json() == {"admin": "p-1", "admin_mode": False}
+    assert identity.status_code == 200 and identity.json() == {"admin": "p-1"}  # owner: identities too
+
+    calls = [call.kwargs for call in app.state.audit_service.log_action.await_args_list]
+    assert [(c["entity_id"], c["action"].value) for c in calls] == [
+        ("GET /api/v1/admin/users", "read"),
+        ("POST /api/v1/admin/service-accounts", "create"),
+    ]
+    for call in calls:
+        assert call["actor"] is ADMIN
+        assert call["changes"] == {"status": 200, "channel": "cli", "client": CLI}
+
+
+def test_a_cli_admin_token_on_a_plain_route_is_not_an_admin_call(monkeypatch):
+    app = _cli_app(monkeypatch, _cli_claims(), ADMIN)
+    with TestClient(app) as c:
+        r = c.get("/api/v1/sub-agents", headers=_auth(_cli_claims()))
+    assert r.json() == {"cli_admin_user": "p-1"}
+    app.state.audit_service.log_action.assert_not_awaited()
+
+
+REFUSED_TOKENS = [
+    pytest.param(_cli_claims(scope="openid profile email"), id="no-scope"),
+    pytest.param(_cli_claims(azp="agent-console"), id="broker-minted-console-azp"),
+    pytest.param(_cli_claims(azp="cockpit-backend"), id="another-client"),
+    pytest.param(
+        _cli_claims(sid=None, preferred_username=f"service-account-{CLI}"), id="client-credentials-with-scope"
+    ),
+    pytest.param(_cli_claims(preferred_username="service-account-x"), id="a-service-accounts-token"),
+    pytest.param(_cli_claims(aud=["cockpit-backend"]), id="another-audience"),
+    pytest.param(_cli_claims(typ="ID"), id="an-id-token"),
+]
+
+
+@pytest.mark.parametrize("claims", REFUSED_TOKENS)
+@pytest.mark.parametrize("admin_mode", [False, True])
+@pytest.mark.parametrize("mode", ["enforce", "report"])
+def test_any_other_persons_token_stays_refused_on_admin_routes(monkeypatch, claims, mode, admin_mode):
+    """The scope counts only from the CLI client, on a person's token for this backend; the
+    person being an administrator changes nothing, and neither does the header."""
+    claims = {k: v for k, v in claims.items() if v is not None}
+    app = _cli_app(monkeypatch, claims, ADMIN, mode)
+    with TestClient(app) as c:
+        read = c.get("/api/v1/admin/users", headers=_headers(claims, admin_mode))
+        identity = c.post("/api/v1/admin/service-accounts", headers=_headers(claims, admin_mode))
+    assert read.status_code == 401 and identity.status_code == 401
+    app.state.audit_service.log_action.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "user",
+    [
+        pytest.param(_person(), id="not-an-administrator"),
+        pytest.param(_person(is_administrator=True, status=UserStatus.SUSPENDED), id="suspended-administrator"),
+        pytest.param(_person(is_administrator=True, is_service_account=True), id="a-machine-row"),
+    ],
+)
+@pytest.mark.parametrize("admin_mode", [False, True])
+@pytest.mark.parametrize("mode", ["enforce", "report"])
+def test_the_scope_without_a_platform_administrator_is_403(monkeypatch, user, mode, admin_mode):
+    app = _cli_app(monkeypatch, _cli_claims(), user, mode)
+    with TestClient(app) as c:
+        r = c.get("/api/v1/admin/users", headers=_headers(_cli_claims(), admin_mode))
+    assert r.status_code == 403
+    app.state.audit_service.log_action.assert_not_awaited()
+
+
+def test_admin_is_read_per_request_so_a_demoted_administrator_is_refused_at_once(monkeypatch):
+    """The same, still valid token stops working once the person is no longer an administrator."""
+    app = _cli_app(monkeypatch, _cli_claims(), ADMIN)
+    with TestClient(app) as c:
+        assert c.get("/api/v1/admin/users", headers=_auth(_cli_claims())).status_code == 200
+        app.state.user_service.get_user_by_sub.return_value = _person(is_administrator=False)
+        assert c.get("/api/v1/admin/users", headers=_auth(_cli_claims())).status_code == 403
+
+
+def test_a_person_unknown_to_the_console_is_not_onboarded_here(monkeypatch):
+    app = _cli_app(monkeypatch, _cli_claims(), None)
+    with TestClient(app) as c:
+        r = c.get("/api/v1/admin/users", headers=_auth(_cli_claims()))
+    assert r.status_code == 401
+    app.state.user_service.upsert_user.assert_not_awaited()
+
+
+def test_the_cli_client_id_is_configurable(monkeypatch):
+    claims = _cli_claims(azp="acme-cli")
+    app = _cli_app(monkeypatch, claims, ADMIN)
+    monkeypatch.setattr(config.oidc, "cli_client_id", "acme-cli")
+    with TestClient(app) as c:
+        assert c.get("/api/v1/admin/users", headers=_auth(claims)).status_code == 200
+        assert c.get("/api/v1/admin/users", headers=_auth(_cli_claims())).status_code == 401

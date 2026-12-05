@@ -16,10 +16,12 @@ from console_backend.dependencies import (
     own_client_credentials_client,
     require_admin,
     require_admin_or_orchestrator,
+    require_identity_admin,
 )
 from console_backend.models.broker import BrokerClientCreate
 from console_backend.models.service_account import (
     GrantRole,
+    PlatformRole,
     PrincipalType,
     ResourceGrantCreate,
     ResourceType,
@@ -221,7 +223,7 @@ def _account(**overrides) -> ServiceAccount:
         client_id="sa-x",
         name="x",
         owner_id="u-1",
-        is_administrator=False,
+        platform_role=PlatformRole.NONE,
         enabled=True,
         created_by="u-1",
         created_at=now,
@@ -238,27 +240,55 @@ def _bearer_request(user: User | None, account: ServiceAccount | None = None, *,
     request.state.original_user = None
     request.state.bearer_user = user
     request.state.service_account = account
+    request.state.cli_admin_user = None
     request.state.bearer_azp = account.client_id if account else "agent-console"
+    request.headers = {"X-Admin-Mode": "true"} if admin_mode else {}
+    return request
+
+
+def _session_request(user: User, *, admin_mode: bool = True) -> MagicMock:
+    request = MagicMock()
+    request.state.user = user
+    request.state.original_user = None
     request.headers = {"X-Admin-Mode": "true"} if admin_mode else {}
     return request
 
 
 class TestAdminByBearer:
     @pytest.mark.parametrize("admin_mode", [False, True])
-    def test_a_service_account_reaches_admin_routes_only_when_marked_administrator(self, admin_mode):
+    def test_a_service_account_reaches_admin_routes_only_with_a_platform_role(self, admin_mode):
         """The admin-mode header changes nothing for a service account, either way."""
         sa_user = _user(is_service_account=True)
         with pytest.raises(HTTPException) as exc:
             require_admin(_bearer_request(sa_user, _account(), admin_mode=admin_mode))
         assert exc.value.status_code == 403
-        assert (
-            require_admin(_bearer_request(sa_user, _account(is_administrator=True), admin_mode=admin_mode)) is sa_user
-        )
+        for role in (PlatformRole.EDITOR, PlatformRole.OWNER):
+            request = _bearer_request(sa_user, _account(platform_role=role), admin_mode=admin_mode)
+            assert require_admin(request) is sa_user
+
+    @pytest.mark.parametrize("admin_mode", [False, True])
+    def test_only_an_owner_account_manages_identities(self, admin_mode):
+        """An editor has every admin route but those that manage identities (ADR-0019)."""
+        sa_user = _user(is_service_account=True)
+        owner = _bearer_request(sa_user, _account(platform_role=PlatformRole.OWNER), admin_mode=admin_mode)
+        assert require_identity_admin(owner) is sa_user
+        for role in (PlatformRole.EDITOR, PlatformRole.NONE):
+            with pytest.raises(HTTPException) as exc:
+                require_identity_admin(_bearer_request(sa_user, _account(platform_role=role), admin_mode=admin_mode))
+            assert exc.value.status_code == 403
+
+    def test_a_browser_administrator_in_admin_mode_manages_identities(self):
+        admin = _user(is_administrator=True, role=UserRole.ADMIN)
+        assert require_identity_admin(_session_request(admin)) is admin
+        with pytest.raises(HTTPException) as exc:
+            require_identity_admin(_session_request(admin, admin_mode=False))
+        assert exc.value.status_code == 403
 
     @pytest.mark.parametrize("admin_mode", [False, True])
     def test_a_persons_bearer_token_never_reaches_admin_routes(self, admin_mode):
         """A platform administrator's Bearer token (possibly broker-minted, held by a client)
-        has no session: 401, with or without the admin-mode header."""
+        has no session: 401, with or without the admin-mode header. Only a CLI admin token
+        resolves a person (test_bearer_principal_middleware)."""
         admin = _user(is_administrator=True, role=UserRole.ADMIN)
         with pytest.raises(HTTPException) as exc:
             require_admin(_bearer_request(None, admin_mode=admin_mode))
@@ -269,20 +299,70 @@ class TestAdminByBearer:
             require_admin(request)
         assert exc.value.status_code == 401
 
-    def test_a_disabled_user_row_of_an_administrator_account_is_403(self):
+    def test_a_disabled_user_row_of_an_account_with_a_role_is_403(self):
         sa_user = _user(is_service_account=True, status=UserStatus.SUSPENDED)
         with pytest.raises(HTTPException) as exc:
-            require_admin(_bearer_request(sa_user, _account(is_administrator=True)))
+            require_admin(_bearer_request(sa_user, _account(platform_role=PlatformRole.OWNER)))
         assert exc.value.status_code == 403
 
     @pytest.mark.asyncio
-    async def test_an_administrator_account_passes_require_admin_or_orchestrator(self, monkeypatch):
+    async def test_an_editor_account_passes_require_admin_or_orchestrator(self, monkeypatch):
         import console_backend.dependencies as deps
 
         sa_user = _user(is_service_account=True)
         monkeypatch.setattr(deps, "get_token_claims_from_request", AsyncMock(return_value=_sa_claims()))
-        request = _bearer_request(sa_user, _account(is_administrator=True))
+        request = _bearer_request(sa_user, _account(platform_role=PlatformRole.EDITOR))
         assert await require_admin_or_orchestrator(request, MagicMock()) is sa_user
+
+
+def _dependency_calls(dependant) -> set:
+    calls = set()
+    for dep in dependant.dependencies:
+        calls.add(dep.call)
+        calls |= _dependency_calls(dep)
+    return calls
+
+
+class TestIdentityRoutes:
+    """Every route that manages an identity (service accounts, broker clients, SCIM tokens)
+    needs ``owner``; reading them (no secret is ever returned on a read) needs any admin."""
+
+    @staticmethod
+    def _routes():
+        from fastapi.routing import APIRoute
+
+        from console_backend.routers.broker_client_router import router as broker_clients
+        from console_backend.routers.scim_token_router import router as scim_tokens
+        from console_backend.routers.service_account_router import router as service_accounts
+
+        for router in (service_accounts, broker_clients, scim_tokens):
+            for route in router.routes:
+                if isinstance(route, APIRoute) and "/resource-grants" not in route.path:
+                    yield route
+
+    def test_every_identity_write_needs_the_owner_role(self):
+        writes = [r for r in self._routes() if r.methods - {"GET", "HEAD"}]
+        assert {(m, r.path) for r in writes for m in r.methods} == {
+            ("POST", "/api/v1/admin/service-accounts"),
+            ("PATCH", "/api/v1/admin/service-accounts/{account_id}"),
+            ("POST", "/api/v1/admin/service-accounts/{account_id}/rotate-secret"),
+            ("DELETE", "/api/v1/admin/service-accounts/{account_id}"),
+            ("POST", "/api/v1/admin/broker-clients"),
+            ("PATCH", "/api/v1/admin/broker-clients/{client_pk}"),
+            ("DELETE", "/api/v1/admin/broker-clients/{client_pk}"),
+            ("POST", "/api/v1/admin/scim-tokens"),
+            ("DELETE", "/api/v1/admin/scim-tokens/{token_id}"),
+        }
+        for route in writes:
+            calls = _dependency_calls(route.dependant)
+            assert require_identity_admin in calls and require_admin not in calls, route.path
+
+    def test_identity_reads_need_any_admin(self):
+        reads = [r for r in self._routes() if not r.methods - {"GET", "HEAD"}]
+        assert reads
+        for route in reads:
+            calls = _dependency_calls(route.dependant)
+            assert require_admin in calls and require_identity_admin not in calls, route.path
 
 
 def _sa_claims(client_id: str = "sa-x", **o) -> dict:

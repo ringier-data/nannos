@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from ..db.session import DbSession
-from ..dependencies import require_admin
+from ..dependencies import require_admin, require_identity_admin
 from ..models.service_account import (
     PrincipalType,
     ResourceGrant,
@@ -51,7 +51,7 @@ async def list_service_accounts(
     operation_id="create_service_account",
 )
 async def create_service_account(
-    body: ServiceAccountCreate, request: Request, db: DbSession, admin: User = Depends(require_admin)
+    body: ServiceAccountCreate, request: Request, db: DbSession, admin: User = Depends(require_identity_admin)
 ) -> ServiceAccountSecret:
     """Create a service account and its identity-provider client. The secret is shown once."""
     secret = await _service(request).create(db, admin, body)
@@ -75,7 +75,7 @@ async def update_service_account(
     body: ServiceAccountUpdate,
     request: Request,
     db: DbSession,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_identity_admin),
 ) -> ServiceAccount:
     """Change an account. ``enabled: false`` also disables its identity-provider client."""
     account = await _service(request).update(db, admin, account_id, body)
@@ -89,7 +89,7 @@ async def update_service_account(
     operation_id="rotate_service_account_secret",
 )
 async def rotate_service_account_secret(
-    account_id: int, request: Request, db: DbSession, admin: User = Depends(require_admin)
+    account_id: int, request: Request, db: DbSession, admin: User = Depends(require_identity_admin)
 ) -> ServiceAccountSecret:
     """Issue a new secret; the old one stops working at once. The secret is shown once."""
     secret = await _service(request).rotate(db, admin, account_id)
@@ -101,7 +101,7 @@ async def rotate_service_account_secret(
     "/service-accounts/{account_id}", status_code=status.HTTP_204_NO_CONTENT, operation_id="delete_service_account"
 )
 async def delete_service_account(
-    account_id: int, request: Request, db: DbSession, admin: User = Depends(require_admin)
+    account_id: int, request: Request, db: DbSession, admin: User = Depends(require_identity_admin)
 ) -> None:
     """Delete an account, its grants and its identity-provider client."""
     await _service(request).delete(db, admin, account_id)

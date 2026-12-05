@@ -7,9 +7,12 @@
 -- (users.is_service_account), so audit, usage and ownership work as for anyone else.
 ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'service_account';
 ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'resource_grant';
--- A write a service account made through the API: one row per request, no body.
+-- One row per request, no body: a write a service account made through the API, and every
+-- admin call a platform administrator made with a CLI admin token (`nannos-admin` scope),
+-- reads included (action 'read'), with the CLI as its channel.
 ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'api_request';
 ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'rotate';
+ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'read';
 
 CREATE TABLE service_accounts (
     id               SERIAL PRIMARY KEY,
@@ -23,8 +26,10 @@ CREATE TABLE service_accounts (
     owner_id         TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     -- The account's own user row, linked on its first call (users.is_service_account).
     user_id          TEXT REFERENCES users(id) ON DELETE SET NULL,
-    -- Platform administrator: every admin route. Prefer resource grants.
-    is_administrator BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Platform role (ADR-0019): 'none' = grants only; 'editor' = every admin route except
+    -- those managing identities (service accounts, broker clients, SCIM tokens); 'owner' =
+    -- every admin route. Prefer resource grants.
+    platform_role    TEXT NOT NULL DEFAULT 'none' CHECK (platform_role IN ('none', 'editor', 'owner')),
     enabled          BOOLEAN NOT NULL DEFAULT TRUE,
     last_used_at     TIMESTAMPTZ,
     secret_rotated_at TIMESTAMPTZ,

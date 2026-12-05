@@ -9,11 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
 from .config import config
 from .db.session import DbSession
-from .models.service_account import SERVICE_ACCOUNT_CLIENT_PREFIX, ServiceAccount
+from .models.service_account import SERVICE_ACCOUNT_CLIENT_PREFIX, PlatformRole, ServiceAccount
 from .models.user import User, UserRole, UserStatus
 from .services.user_service import EmailOwnedByAnotherUser, UserService
 from .utils.embed_host import is_embed_host_token
-from .utils.jwt_validators import validate_console_bearer
+from .utils.jwt_validators import console_audience_accepted, validate_console_bearer
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +283,7 @@ def own_client_credentials_client(claims: dict) -> str | None:
     The gate for every client-to-backend call with a write effect: the token broker, the
     delivery reports, and the orchestrator and voice-agent service principals. A managed
     service account (``names_service_account``) is never such a client: it has the grants and
-    the administrator flag Nannos gives it (ADR-0019), never a platform service's powers."""
+    the platform role Nannos gives it (ADR-0019), never a platform service's powers."""
     if names_service_account(claims):
         return None
     return _own_console_client_credentials(claims)
@@ -296,6 +296,47 @@ def managed_service_account_client(claims: dict) -> str | None:
     if not names_service_account(claims):
         return None
     return _own_console_client_credentials(claims)
+
+
+#: The client scope that carries a person's admin right in a token (ADR-0019). Only the CLI
+#: client may request it; the identity provider grants it on demand (``nannos login --admin``).
+CLI_ADMIN_SCOPE = "nannos-admin"
+#: ``request.state.admin_channel`` (and the audit row's ``channel``) for an admin call made with
+#: a CLI admin token.
+ADMIN_CHANNEL_CLI = "cli"
+
+
+def token_scopes(claims: dict) -> set[str]:
+    """The token's OAuth scopes (``scope``, space-separated)."""
+    scope = claims.get("scope")
+    return set(scope.split()) if isinstance(scope, str) else set()
+
+
+def requests_cli_admin(claims: dict) -> bool:
+    """Whether *claims* (validated or not) carry the ``nannos-admin`` scope from the CLI client,
+    so are worth looking at as a CLI admin token. The decision is ``cli_admin_person_sub``."""
+    cli_client_id = config.oidc.cli_client_id
+    return bool(cli_client_id) and claims.get("azp") == cli_client_id and CLI_ADMIN_SCOPE in token_scopes(claims)
+
+
+def cli_admin_person_sub(claims: dict) -> str | None:
+    """The person's subject when validated *claims* are a CLI admin token (ADR-0019), else None:
+
+    - the ``nannos-admin`` scope, and ``azp`` the CLI client (``OIDC_CLI_CLIENT_ID``): the scope
+      from any other client, the console's own (a broker-minted token) included, is nothing;
+    - ``aud`` names this backend, in either ``OIDC_BEARER_AUDIENCE_MODE`` (report mode never
+      admits an admin token for another audience);
+    - a person's token, never a client-credentials one.
+
+    Whether that person is a platform administrator is decided per request from their user row
+    (``_bearer_admin``), never from the token."""
+    if not requests_cli_admin(claims) or not console_audience_accepted(claims):
+        return None
+    client_id = claims.get("azp")
+    if token_is_service_account(claims) or is_own_client_credentials(claims, client_id):
+        return None
+    sub = claims.get("sub")
+    return sub if isinstance(sub, str) and sub else None
 
 
 async def get_token_claims_from_request(request: Request) -> dict | None:
@@ -354,64 +395,50 @@ def _ensure_active(user: User) -> User:
     return user
 
 
-def _service_account_admin(request: Request) -> User | None:
-    """The managed service account calling with a Bearer token (resolved and checked enabled
-    by ``BearerPrincipalMiddleware``), as its user row, when it is marked administrator.
-    None when the request is not such an account's. 403 for an account that is not marked
-    administrator: it reaches resources through its grants only (ADR-0019).
+def _bearer_admin(request: Request) -> tuple[User, PlatformRole] | None:
+    """The Bearer principal admitted on admin routes (ADR-0019), with the platform role it acts
+    with, as ``BearerPrincipalMiddleware`` resolved it. None when there is none (a browser
+    session, or any other Bearer token, which then has no session and is 401).
 
-    The admin-mode header plays no part: it is never honoured for a Bearer token. A person's
-    Bearer token never reaches an admin route this way: it may be one the token broker minted
-    for a client (``azp`` is then the console's own), held by that client."""
-    account = getattr(request.state, "service_account", None)
-    bearer = getattr(request.state, "bearer_user", None)
-    if not isinstance(account, ServiceAccount) or not isinstance(bearer, User):
-        return None
+    - A managed service account: its platform role decides; ``none`` is 403 (grants only).
+    - A person with a CLI admin token (``cli_admin_person_sub``): admitted only while their user
+      row says platform administrator, read for this request; they act as ``owner``. The call
+      is audited with the CLI as its channel (``request.state.admin_channel``).
+
+    The admin-mode header plays no part for either: it is never honoured for a Bearer token.
+    Any other person's Bearer token never reaches an admin route: it may be one the token
+    broker minted for a client (``azp`` is then the console's own), held by that client."""
     if getattr(request.state, "user", None):
         return None  # a browser session decides as before
-    _ensure_active(bearer)
-    if not account.is_administrator:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This service account is not a platform administrator; use resource grants",
-        )
-    return bearer
+    account = getattr(request.state, "service_account", None)
+    bearer = getattr(request.state, "bearer_user", None)
+    if isinstance(account, ServiceAccount) and isinstance(bearer, User):
+        _ensure_active(bearer)
+        if account.platform_role is PlatformRole.NONE:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This service account has no platform role; use resource grants",
+            )
+        return bearer, account.platform_role
+    person = getattr(request.state, "cli_admin_user", None)
+    if isinstance(person, User):
+        _ensure_active(person)
+        if not person.is_administrator or person.is_service_account:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="The nannos-admin scope needs a platform administrator",
+            )
+        request.state.admin_channel = ADMIN_CHANNEL_CLI
+        return person, PlatformRole.OWNER
+    return None
 
 
-def require_admin(request: Request) -> User:
-    """Dependency to require admin authentication with admin mode enabled.
-
-    Requires:
-    1. User must be authenticated
-    2. User must have is_administrator=True
-    3. X-Admin-Mode header must be set to 'true'
-
-    This allows admin users to operate as regular users when admin mode is disabled.
-
-    The one Bearer principal admitted is a managed service account marked administrator
-    (ADR-0019, ``_service_account_admin``); the header plays no part for it. Any other Bearer
-    token (a person's, a platform service's) has no session and is 401.
-
-    NOTE: When impersonating, this returns the ORIGINAL ADMIN user, not the impersonated user.
-    This ensures admin-only endpoints remain accessible during impersonation.
-
-    Raises HTTPException 401 if user is not authenticated.
-    Raises HTTPException 403 if:
-        - User is not an administrator, or
-        - Admin mode header is not enabled, or
-        - Non-admin attempts to use admin mode header (privilege escalation), or
-        - A service account is not marked administrator
-
-    Usage:
-        @app.post("/admin/users")
-        async def create_user(user: User = Depends(require_admin)):
-            return {"created_by": user.email}
-    """
-    # A managed service account (no session) is decided by its administrator flag alone
-    # (ADR-0019); any other Bearer token has no session user and is 401 below.
-    account_user = _service_account_admin(request)
-    if account_user is not None:
-        return account_user
+def _admin_principal(request: Request) -> tuple[User, PlatformRole]:
+    """The caller of an admin route and the platform role it acts with: a Bearer principal
+    (``_bearer_admin``), else a browser session's administrator with admin mode (``owner``)."""
+    bearer = _bearer_admin(request)
+    if bearer is not None:
+        return bearer
 
     # Check if currently impersonating - if so, use the original admin user
     if hasattr(request.state, "original_user") and request.state.original_user:
@@ -436,7 +463,56 @@ def require_admin(request: Request) -> User:
             detail="Insufficient permissions or admin mode not enabled",
         )
 
+    return user, PlatformRole.OWNER
+
+
+def require_identity_admin(request: Request) -> User:
+    """``require_admin`` for the routes that manage identities: service accounts, broker
+    clients and SCIM tokens (create, update, rotate, disable, delete, and every response that
+    carries a secret). Only ``owner`` passes; an ``editor`` service account is 403, so a leaked
+    ``editor`` key cannot mint more keys or identities (ADR-0019). Reading those resources
+    (lists and details, which never carry a secret) stays on ``require_admin``."""
+    user, role = _admin_principal(request)
+    if role is not PlatformRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Managing identities needs the owner platform role",
+        )
     return user
+
+
+def require_admin(request: Request) -> User:
+    """Dependency to require admin authentication with admin mode enabled.
+
+    Requires:
+    1. User must be authenticated
+    2. User must have is_administrator=True
+    3. X-Admin-Mode header must be set to 'true'
+
+    This allows admin users to operate as regular users when admin mode is disabled.
+
+    Two Bearer principals are admitted (ADR-0019, ``_bearer_admin``): a managed service account
+    with a platform role, and a platform administrator calling with a CLI admin token. The
+    header plays no part for either. Any other Bearer token (a person's, a platform service's)
+    has no session and is 401. Routes that manage identities use ``require_identity_admin``.
+
+    NOTE: When impersonating, this returns the ORIGINAL ADMIN user, not the impersonated user.
+    This ensures admin-only endpoints remain accessible during impersonation.
+
+    Raises HTTPException 401 if user is not authenticated.
+    Raises HTTPException 403 if:
+        - User is not an administrator, or
+        - Admin mode header is not enabled, or
+        - Non-admin attempts to use admin mode header (privilege escalation), or
+        - A service account has no platform role, or
+        - A CLI admin token's person is not (or no longer) a platform administrator
+
+    Usage:
+        @app.post("/admin/users")
+        async def create_user(user: User = Depends(require_admin)):
+            return {"created_by": user.email}
+    """
+    return _admin_principal(request)[0]
 
 
 async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User:
@@ -475,10 +551,11 @@ async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User
             role=UserRole.ADMIN,
         )
 
-    # A managed service account marked administrator (ADR-0019), never through admin mode.
-    account_user = _service_account_admin(request)
-    if account_user is not None:
-        return account_user
+    # A service account with a platform role, or a CLI admin token (ADR-0019); never through
+    # admin mode.
+    bearer = _bearer_admin(request)
+    if bearer is not None:
+        return bearer[0]
 
     # Fall back to admin check (same guards as require_admin)
     # Check if currently impersonating - if so, use the original admin user

@@ -15,6 +15,21 @@ _CLIENT_ID = re.compile(r"^[a-z][a-z0-9-]{2,62}$")
 SERVICE_ACCOUNT_CLIENT_PREFIX = "sa-"
 
 
+class PlatformRole(str, Enum):
+    """What a service account may do on the admin routes (ADR-0019), after the clouds' split
+    between running a platform and administering who may use it.
+
+    - ``none``: no admin route; the account has its resource grants and nothing else.
+    - ``editor``: every admin route except those that manage identities (service accounts,
+      broker clients, SCIM tokens), so a leaked key cannot mint more keys or identities.
+    - ``owner``: every admin route, identities included.
+    """
+
+    NONE = "none"
+    EDITOR = "editor"
+    OWNER = "owner"
+
+
 class ServiceAccount(BaseModel):
     """A service account as the API returns it (never with its secret)."""
 
@@ -23,7 +38,7 @@ class ServiceAccount(BaseModel):
     name: str
     description: str | None = None
     owner_id: str
-    is_administrator: bool
+    platform_role: PlatformRole
     enabled: bool
     last_used_at: datetime | None = None
     secret_rotated_at: datetime | None = None
@@ -39,8 +54,12 @@ class ServiceAccountCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     owner_id: str | None = Field(default=None, description="The person answerable for it; default the caller.")
-    is_administrator: bool = Field(
-        default=False, description="Platform administrator: every admin route. Prefer resource grants."
+    platform_role: PlatformRole = Field(
+        default=PlatformRole.NONE,
+        description=(
+            "none: resource grants only. editor: every admin route except managing identities "
+            "(service accounts, broker clients, SCIM tokens). owner: every admin route. Prefer grants."
+        ),
     )
 
     @field_validator("slug")
@@ -57,7 +76,7 @@ class ServiceAccountUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     owner_id: str | None = None
-    is_administrator: bool | None = None
+    platform_role: PlatformRole | None = None
     enabled: bool | None = None
 
 

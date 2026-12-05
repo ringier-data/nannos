@@ -44,7 +44,7 @@ class AuditEntityType(str, Enum):
     FRONT_DOOR_CLIENT = "front_door_client"
     SERVICE_ACCOUNT = "service_account"  # Service accounts (ADR-0019)
     RESOURCE_GRANT = "resource_grant"  # Resource-scoped role grants (ADR-0019)
-    API_REQUEST = "api_request"  # A write a service account made through the API
+    API_REQUEST = "api_request"  # A service account's write, or a CLI admin call (ADR-0019)
 
 
 class AuditAction(str, Enum):
@@ -84,6 +84,7 @@ class AuditAction(str, Enum):
     # MCP front door (ADR-0018 point 9): one tool call by an outside chat client. No longer
     # written (the tool-gateway keeps its own tool-call log, Amendment 10); kept for old records.
     TOOL_CALL = "tool_call"
+    READ = "read"  # A read through the admin API with a CLI admin token (ADR-0019)
 
 
 class AuditLog(BaseModel):

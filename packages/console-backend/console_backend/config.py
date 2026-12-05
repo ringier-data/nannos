@@ -20,6 +20,9 @@ class OidcConfig(BaseModel):
     #: ``enforce`` refuses a Bearer token whose audience is not accepted; ``report`` accepts
     #: it and logs the caller (client, audiences, route), to find callers before enforcing.
     bearer_audience_mode: str = Field(default_factory=lambda: os.getenv("OIDC_BEARER_AUDIENCE_MODE", "enforce"))
+    #: The first-party CLI's client id (authorization code with PKCE). A person's token reaches
+    #: an admin route only from this client, with the ``nannos-admin`` scope (ADR-0019).
+    cli_client_id: str = Field(default_factory=lambda: os.getenv("OIDC_CLI_CLIENT_ID", "nannos-cli"))
 
 
 def _read_cors_allowed_chat_origins() -> list[str]:

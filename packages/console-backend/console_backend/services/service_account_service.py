@@ -100,7 +100,7 @@ class ServiceAccountService:
                 name=data.name,
                 description=data.description,
                 owner_id=data.owner_id or actor.id,
-                is_administrator=data.is_administrator,
+                platform_role=data.platform_role,
             )
         except Exception:
             # Keep the provider and the table in step: no client without its row.
@@ -140,10 +140,12 @@ class ServiceAccountService:
     async def update(self, db: AsyncSession, actor: User, pk: int, data: ServiceAccountUpdate) -> ServiceAccount:
         current = await self._get(db, pk)
         fields = {}
-        for attr in ("name", "owner_id", "is_administrator", "enabled"):
+        for attr in ("name", "owner_id", "enabled"):
             value = getattr(data, attr)
             if value is not None:
                 fields[attr] = value
+        if data.platform_role is not None:
+            fields["platform_role"] = data.platform_role.value
         if "description" in data.model_fields_set:
             fields["description"] = data.description
         if "enabled" in fields and fields["enabled"] != current.enabled:
