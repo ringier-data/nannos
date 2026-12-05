@@ -21,6 +21,7 @@ import { SearchableSelect } from '@/components/SearchableSelect';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
 import type { ConnectionState, GatewayKeyStatus } from '@/api/generated';
 import { formatApiError } from '@/api/scheduler';
+import { GATANA_ACCESS_ELSEWHERE, effectiveAccessEmptyText } from '@/components/admin/mcp/gatanaAccess';
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -57,6 +58,10 @@ export function UserEffectiveAccessCard({
   const keys = useQuery(getUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetOptions({ path: { user_id: userId } }));
   const serversQuery = useQuery(listMcpServersApiV1AdminMcpServersGetOptions());
   const allServers = useMemo(() => serversQuery.data?.servers ?? [], [serversQuery.data]);
+  // This card lists Nannos grants only: with Gatana configured it says where Gatana access is.
+  const gatewayNames = (serversQuery.data?.gateways ?? []).map((g) => g.name);
+  const gatanaConfigured = gatewayNames.includes('gatana');
+  const nannosServers = (serversQuery.data?.gateways ?? []).some((g) => g.supports_admin);
   const names = useMemo(() => new Map(allServers.map((s) => [s.name, s.display_name || s.name])), [allServers]);
   const servers = useMemo(() => access.data?.servers ?? [], [access.data]);
   const userKeys = keys.data?.keys ?? [];
@@ -202,8 +207,8 @@ export function UserEffectiveAccessCard({
               </TableRow>
             ) : servers.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={4} className="text-center py-6 text-muted-foreground">
-                  None of this user's groups grants a tool server.
+                <TableCell colSpan={4} className="text-center py-6 text-muted-foreground" data-testid="effective-access-empty">
+                  {effectiveAccessEmptyText(gatanaConfigured, nannosServers)}
                 </TableCell>
               </TableRow>
             ) : (
@@ -254,6 +259,11 @@ export function UserEffectiveAccessCard({
             )}
           </TableBody>
         </Table>
+        {gatanaConfigured && servers.length > 0 && (
+          <p className="text-xs text-muted-foreground" data-testid="gatana-access-elsewhere">
+            {GATANA_ACCESS_ELSEWHERE}
+          </p>
+        )}
       </CardContent>
       {keyAction && (
         <ConfirmDialog

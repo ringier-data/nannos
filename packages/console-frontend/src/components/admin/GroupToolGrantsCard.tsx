@@ -27,15 +27,30 @@ import { SearchableSelect } from '@/components/SearchableSelect';
 import { ToolGrantEditor, type GrantRow } from '@/components/admin/mcp/ToolGrantEditor';
 import { ToolPickerDialog } from '@/components/admin/mcp/ToolPickerDialog';
 import { serverLabel, toolsLabel } from '@/components/admin/mcp/access';
+import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
+import { useGatanaServers } from '@/components/admin/mcp/gatanaServers';
+import { grantMovingNotice, isMoving, revokeMovingNotice } from '@/components/admin/mcp/takeover';
 
 const SIGN_IN = { none: 'No sign-in', shared_key: 'One shared key', user_login: 'Each user signs in' } as const;
 
 /**
  * The tool servers a group's members may use (ADR-0018): the same access table and tool
  * picker as a server's own Access, transposed — rows are servers. Every change is written
- * at once, one grant at a time.
+ * at once, one grant at a time. Administrators only (it reads and writes admin routes). A
+ * server Gatana serves by the same name is moving here: removing its grant is confirmed
+ * (members fall back to Gatana's copy), and granting one whose users each sign in says
+ * they must sign in again.
  */
-export function GroupToolGrantsCard({ groupId, groupName }: { groupId: number; groupName?: string }) {
+export function GroupToolGrantsCard({
+  groupId,
+  groupName,
+  memberCount,
+}: {
+  groupId: number;
+  groupName?: string;
+  /** The group's members, for "N people must sign in again" (omitted: not said). */
+  memberCount?: number;
+}) {
   const queryClient = useQueryClient();
   const grantsQuery = useQuery(listToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetOptions({ path: { group_id: groupId } }));
   const serversQuery = useQuery(listMcpServersApiV1AdminMcpServersGetOptions());
@@ -43,6 +58,8 @@ export function GroupToolGrantsCard({ groupId, groupName }: { groupId: number; g
   const servers = useMemo(() => serversQuery.data?.servers ?? [], [serversQuery.data]);
   const byName = useMemo(() => new Map(servers.map((s) => [s.name, s])), [servers]);
   const who = groupName || 'this group';
+  const gatana = useGatanaServers((serversQuery.data?.gateways ?? []).some((g) => g.name === 'gatana'));
+  const [confirmRemove, setConfirmRemove] = useState<string[] | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState<{ servers: string[]; initial: string[] } | null>(null);
@@ -78,6 +95,11 @@ export function GroupToolGrantsCard({ groupId, groupName }: { groupId: number; g
   const setTools = (names: string[], tools: string[] | null) =>
     each(names, (server) => put.mutateAsync({ path: { group_id: groupId, server }, body: { tools } }));
   const remove = (names: string[]) => each(names, (server) => del.mutateAsync({ path: { group_id: groupId, server } }));
+  /** Removing a moving server's grant asks first: its members fall back to Gatana's copy. */
+  const askRemove = (names: string[]) => {
+    if (names.some((n) => isMoving({ name: n }, gatana.names))) setConfirmRemove(names);
+    else void remove(names);
+  };
 
   const rows: GrantRow[] = grants.map((g) => {
     const s = byName.get(g.server);
@@ -98,8 +120,13 @@ export function GroupToolGrantsCard({ groupId, groupName }: { groupId: number; g
   const q = serverSearch.trim().toLowerCase();
   const options = grantable
     .filter((s) => !q || s.name.includes(q) || (s.display_name ?? '').toLowerCase().includes(q))
-    .map((s: GatewayMcpServer) => ({ value: s.name, label: serverLabel(s), hint: `${s.name} · ${SIGN_IN[s.auth]}` }));
+    .map((s: GatewayMcpServer) => ({
+      value: s.name,
+      label: serverLabel(s),
+      hint: `${s.name} · ${SIGN_IN[s.auth]}${isMoving(s, gatana.names) ? " · moving: takes over Gatana's copy for this group" : ''}`,
+    }));
   const chosenServer = byName.get(newServer);
+  const chosenMoving = !!chosenServer && isMoving(chosenServer, gatana.names);
 
   const closeGrant = () => {
     setGranting(false);
@@ -153,7 +180,7 @@ export function GroupToolGrantsCard({ groupId, groupName }: { groupId: number; g
                 initial: keys.length === 1 ? (grants.find((g) => g.server === keys[0])?.tools ?? []) : [],
               })
             }
-            onRemove={(keys) => void remove(keys)}
+            onRemove={(keys) => askRemove(keys)}
             empty={
               <div className="flex flex-col items-center gap-2 rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
                 This group can't use any tool server yet.
@@ -233,6 +260,13 @@ export function GroupToolGrantsCard({ groupId, groupName }: { groupId: number; g
                 </Button>
               </div>
             </div>
+            {chosenServer && chosenMoving && chosenServer.auth === 'user_login' && (
+              <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="grant-moving-notice">
+                <AlertDescription className="text-xs">
+                  {grantMovingNotice(serverLabel(chosenServer), memberCount ?? null)}
+                </AlertDescription>
+              </Alert>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={closeGrant} disabled={busy}>
@@ -264,6 +298,23 @@ export function GroupToolGrantsCard({ groupId, groupName }: { groupId: number; g
           />
         </DialogContent>
       </Dialog>
+      {confirmRemove && (
+        <ConfirmDialog
+          open
+          onOpenChange={(o) => !o && setConfirmRemove(null)}
+          title={`Remove ${confirmRemove.length === 1 ? 'this server' : `${confirmRemove.length} servers`} from ${who}?`}
+          description={confirmRemove
+            .filter((n) => isMoving({ name: n }, gatana.names))
+            .map((n) => revokeMovingNotice(who, byName.get(n) ? serverLabel(byName.get(n)!) : n))
+            .join(' ')}
+          confirmLabel="Remove access"
+          onConfirm={() => {
+            const names = confirmRemove;
+            setConfirmRemove(null);
+            void remove(names);
+          }}
+        />
+      )}
     </Card>
   );
 }
