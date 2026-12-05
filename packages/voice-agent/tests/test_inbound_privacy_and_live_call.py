@@ -119,6 +119,35 @@ async def test_a_failed_registration_leaves_the_call_tool_less(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_registration_and_mint_present_the_voice_agents_own_client_credentials_token(monkeypatch):
+    """The console's voice gate admits only the voice-agent's own client-credentials token
+    (no caller token exists on an inbound call), so both calls send that, never an exchange."""
+    from voice_agent import console_client
+
+    oauth = MagicMock()
+    oauth.get_token = AsyncMock(return_value="svc-token")
+    oauth.exchange_token = AsyncMock()
+    http = MagicMock()
+    ok = MagicMock(status_code=204)
+    minted = MagicMock(status_code=200)
+    minted.json.return_value = {"access_token": "gw"}
+    http.post = AsyncMock(return_value=ok)
+    http.get = AsyncMock(return_value=minted)
+    monkeypatch.setattr(console_client, "_oauth_client", oauth)
+    monkeypatch.setattr(console_client, "_http_client", http)
+
+    assert await console_client.register_inbound_call(SID, "user-1") is True
+    assert await console_client.get_user_mcp_token("user-1", SID) == "gw"
+
+    oauth.get_token.assert_awaited_with(console_client._CLIENT_ID)
+    oauth.exchange_token.assert_not_awaited()
+    for call in (http.post.await_args, http.get.await_args):
+        assert call.kwargs["headers"] == {"Authorization": "Bearer svc-token"}
+    assert http.post.await_args.args[0].endswith("/api/v1/voice/calls")
+    assert http.get.await_args.kwargs["params"] == {"call_sid": SID}
+
+
+@pytest.mark.asyncio
 async def test_a_tool_less_agent_registers_nothing(monkeypatch):
     register = AsyncMock(return_value=True)
     monkeypatch.setattr(inbound, "register_inbound_call", register)
@@ -142,7 +171,7 @@ def test_a_twilio_error_is_logged_by_type_and_code_never_its_message():
 def test_transcripts_are_not_written_to_a_file_by_default():
     import logging as _logging
 
-    from voice_agent import agent
+    from voice_agent import agent  # noqa: F401  (imported for its logging setup)
 
     handlers = _logging.getLogger("voice_agent.events").handlers
     assert not any(isinstance(h, _logging.FileHandler) for h in handlers)
