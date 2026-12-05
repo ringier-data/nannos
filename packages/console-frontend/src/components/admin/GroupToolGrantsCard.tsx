@@ -263,7 +263,7 @@ export function GroupToolGrantsCard({
             {chosenServer && chosenMoving && chosenServer.auth === 'user_login' && (
               <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="grant-moving-notice">
                 <AlertDescription className="text-xs">
-                  {grantMovingNotice(serverLabel(chosenServer), memberCount ?? null)}
+                  {grantMovingNotice(chosenServer.name, memberCount ?? null)}
                 </AlertDescription>
               </Alert>
             )}
@@ -305,7 +305,7 @@ export function GroupToolGrantsCard({
           title={`Remove ${confirmRemove.length === 1 ? 'this server' : `${confirmRemove.length} servers`} from ${who}?`}
           description={confirmRemove
             .filter((n) => isMoving({ name: n }, gatana.names))
-            .map((n) => revokeMovingNotice(who, byName.get(n) ? serverLabel(byName.get(n)!) : n))
+            .map((n) => revokeMovingNotice(who, n))
             .join(' ')}
           confirmLabel="Remove access"
           onConfirm={() => {

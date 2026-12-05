@@ -13,7 +13,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { count, groupsAndPeople, serverLabelWithSlug } from './access';
+import { count, serverLabelWithSlug } from './access';
+import { removeServerDescription } from './takeover';
 
 interface Line {
   state: 'running' | 'ok' | 'failed' | 'warn';
@@ -28,11 +29,14 @@ interface Line {
  */
 export function RemoveServerWindow({
   server,
+  moving = false,
   onClose,
   onRemoved,
 }: {
   /** Mount with `key={server.name}`. */
   server: GatewayMcpServer;
+  /** Gatana serves the name too: removing this copy sends its groups back to Gatana's. */
+  moving?: boolean;
   onClose: () => void;
   /** True when the server is gone; false when something is left (retry). */
   onRemoved: (gone: boolean) => void;
@@ -40,9 +44,6 @@ export function RemoveServerWindow({
   const [lines, setLines] = useState<Line[] | null>(null);
   const remove = useMutation(deleteMcpServerApiV1AdminMcpServersNameDeleteMutation());
 
-  const grants = server.grants ?? [];
-  const people = grants.reduce((n, g) => n + (g.member_count ?? 0), 0);
-  const holders = (server.login?.connected_users ?? 0) + (server.login?.expired_users ?? 0);
   // With the slug: display names repeat (a config-file "hello" next to a registered one).
   const name = serverLabelWithSlug(server);
 
@@ -96,18 +97,10 @@ export function RemoveServerWindow({
     <Dialog open onOpenChange={(o) => !o && !running && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{lines ? `Removing ${name}` : `Remove ${name}?`}</DialogTitle>
-          {!lines && (
-            <DialogDescription>
-              {grants.length
-                ? `${groupsAndPeople(grants.length, people)} ${grants.length === 1 ? 'loses' : 'lose'} access at once. `
-                : 'No group has access. '}
-              {server.login
-                ? `${holders} user${holders === 1 ? "'s sign-in is" : "s' sign-ins are"} revoked at the provider and deleted. `
-                : ''}
-              Agents and scheduled jobs that use its tools stop working.
-            </DialogDescription>
-          )}
+          <DialogTitle>
+            {lines ? `Removing ${name}` : moving ? `Remove this copy of ${name}?` : `Remove ${name}?`}
+          </DialogTitle>
+          {!lines && <DialogDescription>{removeServerDescription(server, moving)}</DialogDescription>}
         </DialogHeader>
         {lines && (
           <ul className="space-y-1.5 text-sm" data-testid="remove-run">
@@ -134,7 +127,7 @@ export function RemoveServerWindow({
                 Cancel
               </Button>
               <Button variant="destructive" onClick={() => void run()}>
-                Remove server
+                {moving ? 'Remove this copy' : 'Remove server'}
               </Button>
             </>
           ) : (

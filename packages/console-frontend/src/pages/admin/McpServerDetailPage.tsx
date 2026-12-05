@@ -392,6 +392,7 @@ export function McpServerDetailPage() {
         <RemoveServerWindow
           key={server.name}
           server={server as GatewayMcpServer}
+          moving={moving}
           onClose={() => {
             setRemoving(false);
             if (removed) navigate('/app/admin/mcp-servers');

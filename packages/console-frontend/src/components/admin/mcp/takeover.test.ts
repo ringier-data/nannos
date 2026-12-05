@@ -3,6 +3,7 @@ import type { GatewayMcpServer } from '@/api/generated';
 import { accessDetail, accessSummary, hasNoAccess } from './access';
 import {
   GATANA_COPY_STAYS,
+  removeServerDescription,
   grantMovingNotice,
   isMoving,
   movingConfirmation,
@@ -79,14 +80,17 @@ describe('confirmations while a server moves', () => {
   it('asks before removing a grant: members fall back to Gatana, they do not lose access', () => {
     const ask = movingConfirmation(server([]), true, current, {});
     expect(ask?.confirmLabel).toBe('Remove access');
-    expect(ask?.description).toBe(revokeMovingNotice('sales', 'GitHub'));
-    expect(ask?.description).toContain("goes back to Gatana's copy");
+    // Gatana's copy goes by the shared server name, never this copy's display name ("GitHub").
+    expect(ask?.description).toBe(revokeMovingNotice('sales', 'github'));
+    expect(ask?.description).toContain("goes back to Gatana's copy of github");
+    expect(ask?.description).not.toContain('GitHub');
   });
 
   it('says that members of a granted per-user-sign-in server sign in again, with their number', () => {
     const next: GrantDrafts = { ...current, 2: { name: 'ops', tools: null, memberCount: 3 } };
     const ask = movingConfirmation(server([], 'user_login'), true, current, next);
-    expect(ask?.description).toBe(grantMovingNotice('GitHub', 3));
+    expect(ask?.description).toBe(grantMovingNotice('github', 3));
+    expect(ask?.description).toContain("Gatana's copy of github");
     expect(ask?.description).toContain('3 people in these groups');
     expect(ask?.description).toContain('sign in to it again');
     // Unknown counts: no number.
@@ -98,5 +102,25 @@ describe('confirmations while a server moves', () => {
     const next: GrantDrafts = { ...current, 2: { name: 'ops', tools: null, memberCount: 3 } };
     expect(movingConfirmation(server([], 'none'), true, current, next)).toBeNull();
     expect(movingConfirmation(server([], 'user_login'), true, current, current)).toBeNull();
+  });
+});
+
+describe('removing a server', () => {
+  const granted = server([{ group_id: 1, group_name: 'sales' }], 'none');
+
+  it('says a moving copy sends its groups back to Gatana and agents keep working', () => {
+    const text = removeServerDescription(granted, true);
+    expect(text).toContain("granted here goes back to Gatana's copy of github in this environment");
+    expect(text).toContain('keep working through Gatana');
+    expect(text).not.toContain('stop working');
+    expect(text).not.toContain('No group has access');
+    expect(removeServerDescription(server([]), true)).toContain("already uses Gatana's copy of github");
+  });
+
+  it('keeps the generic text for a server that is not moving', () => {
+    expect(removeServerDescription(server([]), false)).toBe(
+      'No group has access. Agents and scheduled jobs that use its tools stop working.'
+    );
+    expect(removeServerDescription(granted, false)).toContain('loses access at once');
   });
 });

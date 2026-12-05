@@ -186,7 +186,7 @@ export function McpServersPage() {
           <Button
             onClick={() => setAdding(true)}
             disabled={adminGateways.length === 0}
-            aria-describedby={data && adminGateways.length === 0 ? 'no-admin-gateway' : undefined}
+            aria-label={data && adminGateways.length === 0 ? `Add server: ${NO_ADMIN_GATEWAY}` : undefined}
           >
             <Plus className="h-4 w-4 mr-2" />
             Add server
@@ -210,11 +210,6 @@ export function McpServersPage() {
             </Badge>
           ))}
         </div>
-      )}
-      {data && adminGateways.length === 0 && (
-        <p id="no-admin-gateway" className="text-sm text-muted-foreground" data-testid="no-admin-gateway">
-          {NO_ADMIN_GATEWAY}
-        </p>
       )}
 
       {listError && (
@@ -501,7 +496,13 @@ export function McpServersPage() {
       )}
 
       {deleting && (
-        <RemoveServerWindow key={deleting.name} server={deleting} onClose={() => setDeleting(null)} onRemoved={refreshList} />
+        <RemoveServerWindow
+          key={deleting.name}
+          server={deleting}
+          moving={moving(deleting)}
+          onClose={() => setDeleting(null)}
+          onRemoved={refreshList}
+        />
       )}
 
       {logging && (

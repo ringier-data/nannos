@@ -1,5 +1,5 @@
 import type { GatewayMcpServer } from '@/api/generated';
-import { count } from './access';
+import { count, groupsAndPeople } from './access';
 import type { GrantDrafts } from './grants';
 
 /**
@@ -45,10 +45,14 @@ export function removeItemLabel(moving: boolean): string {
   return moving ? 'Remove this copy…' : 'Remove…';
 }
 
-/** The confirm text for removing a group's grant on a moving server: they fall back, not out. */
-export function revokeMovingNotice(groupName: string, serverName: string): string {
+/**
+ * The confirm text for removing a group's grant on a moving server: they fall back, not out.
+ * `gatanaServer` names Gatana's copy by its own name (the server name both share), never the
+ * Nannos copy's display name.
+ */
+export function revokeMovingNotice(groupName: string, gatanaServer: string): string {
   return (
-    `${groupName} goes back to Gatana's copy of ${serverName} in this environment: its members keep access ` +
+    `${groupName} goes back to Gatana's copy of ${gatanaServer} in this environment: its members keep access ` +
     "through Gatana, they don't lose it. Sign-ins they connected in Nannos stay until they disconnect them."
   );
 }
@@ -57,12 +61,37 @@ export function revokeMovingNotice(groupName: string, serverName: string): strin
  * The note for granting a moving server whose users each sign in: members switch to this copy
  * and must sign in again here (Nannos keeps its own sign-ins). `people` when known.
  */
-export function grantMovingNotice(serverName: string, people: number | null): string {
+export function grantMovingNotice(gatanaServer: string, people: number | null): string {
   const who = people !== null && people > 0 ? `${count(people, 'person', 'people')} in these groups` : 'Members';
   return (
-    `${who} switch from Gatana's copy of ${serverName} to this one and must sign in to it again: ` +
+    `${who} switch from Gatana's copy of ${gatanaServer} to this one and must sign in to it again: ` +
     "Nannos keeps its own sign-ins, not Gatana's."
   );
+}
+
+/**
+ * What removing a server costs, said before it is removed. A moving server's copy here is
+ * removed, not the server: the groups granted it go back to Gatana's copy in this environment
+ * and their agents and jobs keep working through Gatana.
+ */
+export function removeServerDescription(server: GatewayMcpServer, moving: boolean): string {
+  const grants = server.grants ?? [];
+  const people = grants.reduce((n, g) => n + (g.member_count ?? 0), 0);
+  const holders = (server.login?.connected_users ?? 0) + (server.login?.expired_users ?? 0);
+  const signIns = server.login
+    ? `${holders} user${holders === 1 ? "'s sign-in is" : "s' sign-ins are"} revoked at the provider and deleted` +
+      (moving ? ' (Gatana keeps its own). ' : '. ')
+    : '';
+  if (moving) {
+    const groups = grants.length
+      ? `${groupsAndPeople(grants.length, people)} granted here ${grants.length === 1 ? 'goes' : 'go'} back to Gatana's copy of ${server.name} in this environment. `
+      : `No group is granted this copy; everyone here already uses Gatana's copy of ${server.name}. `;
+    return `${groups}${signIns}Agents and scheduled jobs that use ${server.name}/… keep working through Gatana.`;
+  }
+  const groups = grants.length
+    ? `${groupsAndPeople(grants.length, people)} ${grants.length === 1 ? 'loses' : 'lose'} access at once. `
+    : 'No group has access. ';
+  return `${groups}${signIns}Agents and scheduled jobs that use its tools stop working.`;
 }
 
 /** What a grant change on a moving server must confirm first, or null when nothing. */
@@ -86,17 +115,19 @@ export function movingConfirmation(
 ): MovingConfirmation | null {
   if (!moving) return null;
   const label = server.display_name || server.name;
+  // Gatana's copy goes by the name both copies share, never this copy's display name.
+  const gatanaServer = server.name;
   const removed = Object.keys(current).filter((id) => !(id in next));
   const added = Object.keys(next).filter((id) => !(id in current));
   const parts: string[] = [];
   if (removed.length) {
     const names = removed.map((id) => current[Number(id)].name).join(', ');
-    parts.push(revokeMovingNotice(names, label));
+    parts.push(revokeMovingNotice(names, gatanaServer));
   }
   if (added.length && server.auth === 'user_login') {
     const counts = added.map((id) => next[Number(id)].memberCount);
     const people = counts.every((n) => typeof n === 'number') ? counts.reduce<number>((a, n) => a + (n ?? 0), 0) : null;
-    parts.push(grantMovingNotice(label, people));
+    parts.push(grantMovingNotice(gatanaServer, people));
   }
   if (!parts.length) return null;
   return {
