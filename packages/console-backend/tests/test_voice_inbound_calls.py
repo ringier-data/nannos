@@ -229,6 +229,80 @@ def test_the_call_sid_shape_is_bounded():
         router.InboundCallRegistration(call_sid="CA/../x", user_id="user-a")
 
 
+# ── The service gate on the routes (Bearer audience rule, #386) ───────────────
+
+
+def _voice_cc(aud: str) -> dict:
+    """The voice-agent's own client-credentials token (no user session, its service account)."""
+    return {"sub": "sa-voice", "azp": "voice-agent", "aud": [aud], "preferred_username": "service-account-voice-agent"}
+
+
+@pytest.mark.parametrize(
+    ("claims", "admitted"),
+    [
+        (_voice_cc("agent-console"), True),
+        # What the voice-agent sends must be addressed to the console ...
+        (_voice_cc("voice-agent"), False),
+        # ... and be its own: a caller's token it exchanged carries its azp but a user session.
+        (
+            {"sub": "user-a", "azp": "voice-agent", "aud": ["agent-console"], "sid": "s", "preferred_username": "a"},
+            False,
+        ),
+        # Another service's client-credentials token for the console.
+        (
+            {
+                "sub": "sa-o",
+                "azp": "orchestrator",
+                "aud": ["agent-console"],
+                "preferred_username": "service-account-orchestrator",
+            },
+            False,
+        ),
+    ],
+    ids=["voice-client-credentials", "not-for-the-console", "exchanged-user-token", "another-service"],
+)
+@pytest.mark.asyncio
+async def test_only_the_voice_agents_own_console_token_registers_and_mints(monkeypatch, claims, admitted):
+    """POST /calls and GET /mcp-token go through the real Bearer validation (typ, audience) and
+    the voice-agent gate; only the token console_client sends (its client-credentials token
+    addressed to the console) reaches the handlers."""
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from console_backend.db.session import get_db_session
+    from console_backend.utils import jwt_validators
+
+    monkeypatch.setattr(router.config.oidc, "client_id", "agent-console")
+    monkeypatch.setattr(router.config.oidc, "bearer_audience_mode", "enforce")
+    monkeypatch.setattr(router.config.voice_agent, "client_id", "voice-agent")
+    monkeypatch.setattr(router.config.voice_agent, "inbound_twilio_check", False)
+    validator = SimpleNamespace(validate=AsyncMock(return_value=claims))
+    monkeypatch.setattr(jwt_validators, "get_jwt_validator", lambda **_: validator)
+
+    app = FastAPI()
+    app.include_router(router.router)
+    app.state.__dict__.update(vars(_request().app.state))
+
+    async def _no_db():
+        yield _db()
+
+    app.dependency_overrides[get_db_session] = _no_db
+    headers = {"Authorization": "Bearer t"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        body = {"call_sid": SID, "user_id": "user-a"}
+        registered = await client.post("/api/v1/voice/calls", json=body, headers=headers)
+        minted = await client.get("/api/v1/voice/users/user-a/mcp-token", params={"call_sid": SID}, headers=headers)
+
+    calls = app.state.voice_inbound_call_repository
+    if admitted:
+        assert (registered.status_code, minted.status_code) == (204, 200)
+        assert minted.json() == {"access_token": "gw-token"}
+    else:
+        assert (registered.status_code, minted.status_code) == (403, 403)
+        calls.register.assert_not_awaited()
+        calls.claim_mint.assert_not_awaited()
+
+
 # ── The Twilio host and key pair ──────────────────────────────────────────────
 
 
