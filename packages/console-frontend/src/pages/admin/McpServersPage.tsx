@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, FlaskConical, MoreHorizontal, Plus, ScrollText, Search } from 'lucide-react';
+import { AlertTriangle, FlaskConical, Loader2, MoreHorizontal, Plus, RefreshCw, ScrollText, Search } from 'lucide-react';
 import {
   disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation,
   enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation,
@@ -36,7 +36,15 @@ import { ServerAccessDialog } from '@/components/admin/mcp/ServerAccessDialog';
 import { TestServerWindow } from '@/components/admin/mcp/TestServerWindow';
 import { accessDetail, accessSummary, hasNoAccess, serverLabel } from '@/components/admin/mcp/access';
 import { useGatanaServers } from '@/components/admin/mcp/gatanaServers';
-import { GATANA_COPY_STAYS, isMoving, movingState, removeItemLabel } from '@/components/admin/mcp/takeover';
+import { GATANA_COPY_STAYS, movingState, removeItemLabel } from '@/components/admin/mcp/takeover';
+import {
+  buildServerRows,
+  filterRows,
+  gatanaAccessCell,
+  gatanaListProblem,
+  type Managed,
+  type ServerRow,
+} from '@/components/admin/mcp/serverRows';
 
 type Auth = 'none' | 'shared_key' | 'user_login';
 
@@ -97,6 +105,9 @@ export function McpServersPage() {
   const [loggingError, setLoggingError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<Set<Filter>>(new Set());
+  const [managedFilter, setManagedFilter] = useState<Set<Managed>>(new Set());
+  // "Move to Nannos…" on a Gatana row: the wizard opens with that name, locked.
+  const [moveName, setMoveName] = useState<string | null>(null);
 
   const { data, isLoading, error: listError } = useQuery(listMcpServersApiV1AdminMcpServersGetOptions());
   const servers = useMemo(() => data?.servers ?? [], [data]);
@@ -107,27 +118,42 @@ export function McpServersPage() {
     return () => window.clearInterval(timer);
   }, []);
   const adminGateways = useMemo(() => (data?.gateways ?? []).filter((g) => g.supports_admin), [data]);
-  // A gateway name is shown only when there is a choice to make.
-  const severalGateways = (data?.gateways ?? []).length > 1;
-  // Gatana's servers, for names served by both (the takeover rule: "Moving to Nannos").
-  const gatana = useGatanaServers((data?.gateways ?? []).some((g) => g.name === 'gatana'));
-  const moving = (s: GatewayMcpServer) => isMoving(s, gatana.names);
-  const noAccess = (s: GatewayMcpServer) => hasNoAccess(s, moving(s));
-  const withoutAccess = servers.filter(noAccess);
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return servers.filter((s) => {
-      if (filters.has('no_access') && !hasNoAccess(s, isMoving(s, gatana.names))) return false;
-      if (filters.has('logging') && loggingUntil(s, now) === null) return false;
-      if (filters.has('config') && s.source !== 'config') return false;
-      return (
-        !q ||
-        s.name.toLowerCase().includes(q) ||
-        (s.display_name ?? '').toLowerCase().includes(q) ||
-        (s.url ?? '').toLowerCase().includes(q)
-      );
+  // Gatana's servers, read-only, with the synced Nannos groups that may use each (loaded after
+  // the console's own servers, never holding them up). A name both serve is one moving row.
+  const gatanaConfigured = (data?.gateways ?? []).some((g) => g.name === 'gatana');
+  const gatana = useGatanaServers(gatanaConfigured, { access: true });
+  const rows = useMemo(() => buildServerRows(servers, gatana.data), [servers, gatana.data]);
+  const gatanaRows = rows.filter((r) => r.kind === 'gatana').length;
+  // A gateway badge is shown only when there is something to tell apart.
+  const severalGateways = (data?.gateways ?? []).length > 1 || gatanaRows > 0;
+  const movingNames = useMemo(
+    () => new Set(rows.flatMap((r) => (r.kind === 'nannos' && r.moving ? [r.name] : []))),
+    [rows],
+  );
+  const moving = (s: GatewayMcpServer) => movingNames.has(s.name);
+  // "Without access" counts the console's own servers only, as before.
+  const withoutAccess = servers.filter((s) => hasNoAccess(s, moving(s)));
+  const shown = useMemo(
+    () =>
+      filterRows(rows, {
+        query,
+        managed: managedFilter,
+        noAccess: filters.has('no_access'),
+        logging: filters.has('logging'),
+        config: filters.has('config'),
+        isNoAccess: (row) => hasNoAccess(row.server, row.moving),
+        isLogging: (s) => loggingUntil(s, now) !== null,
+      }),
+    [rows, query, managedFilter, filters, now],
+  );
+  const toggleManaged = (m: Managed) =>
+    setManagedFilter((prev) => {
+      const next = new Set(prev);
+      if (next.has(m)) next.delete(m);
+      else next.add(m);
+      return next;
     });
-  }, [servers, query, filters, now, gatana.names]);
+  const gatanaProblem = gatanaListProblem(gatana.data);
   const toggleFilter = (f: Filter) =>
     setFilters((prev) => {
       const next = new Set(prev);
@@ -173,6 +199,62 @@ export function McpServersPage() {
     }
   };
 
+  /** A server Gatana serves (and Nannos doesn't): read-only here, access as Gatana says. */
+  const renderGatanaRow = (row: Extract<ServerRow, { kind: 'gatana' }>) => {
+    const server = row.server;
+    const access = gatanaAccessCell(server, gatana.data);
+    return (
+      <TableRow key={row.key} data-testid={`gatana-row-${server.name}`}>
+        <TableCell>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{server.name}</span>
+            <Badge variant="outline" title="Managed in Gatana — its settings are changed there">
+              Gatana
+            </Badge>
+            {!server.enabled && <Badge variant="outline">disabled in Gatana</Badge>}
+          </div>
+          <div className="text-xs text-muted-foreground">
+            <code>{server.name}</code> · managed in Gatana
+          </div>
+          {server.description && <p className="text-xs text-muted-foreground mt-0.5">{server.description}</p>}
+        </TableCell>
+        <TableCell>
+          <span
+            className={access.failed ? 'text-sm text-muted-foreground' : 'text-sm'}
+            title={access.title}
+            data-testid="gatana-access"
+          >
+            {access.text}
+          </span>
+        </TableCell>
+        <TableCell>
+          <div className="text-sm">{server.auth ? AUTH_LABEL[server.auth] : 'Set in Gatana'}</div>
+        </TableCell>
+        <TableCell>
+          <div className="flex items-center justify-end gap-1">
+            <span className="text-xs text-muted-foreground">Managed in Gatana</span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={`Actions for ${server.name}`}>
+                  <MoreHorizontal className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  disabled={adminGateways.length === 0}
+                  onSelect={() => setMoveName(server.name)}
+                  title={adminGateways.length === 0 ? NO_ADMIN_GATEWAY : undefined}
+                >
+                  Move to Nannos…
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </TableCell>
+      </TableRow>
+    );
+  };
+
   return (
     <div className="space-y-6 p-4">
       <div className="flex items-center justify-between">
@@ -210,6 +292,24 @@ export function McpServersPage() {
             </Badge>
           ))}
         </div>
+      )}
+
+      {data && adminGateways.length === 0 && gatanaRows > 0 && (
+        <p className="text-sm text-muted-foreground" data-testid="managed-in-gatana">
+          Servers are managed in Gatana and can't be added here. Access shown is Gatana's.
+        </p>
+      )}
+
+      {gatanaProblem && (
+        <Alert data-testid="gatana-problem">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{gatanaProblem} The servers managed here are listed as usual.</span>
+            <Button size="sm" variant="outline" onClick={() => void gatana.refresh()} disabled={gatana.refreshing}>
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
       )}
 
       {listError && (
@@ -265,6 +365,39 @@ export function McpServersPage() {
             {text}
           </Button>
         ))}
+        {gatanaConfigured && (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Managed">
+            <span className="text-sm text-muted-foreground">Managed:</span>
+            {(
+              [
+                ['here', 'Here', rows.filter((r) => r.kind === 'nannos' && !r.moving).length],
+                ['gatana', 'In Gatana', gatanaRows],
+                ['moving', 'Moving', movingNames.size],
+              ] as Array<[Managed, string, number]>
+            ).map(([m, text, n]) => (
+              <Button
+                key={m}
+                size="sm"
+                variant={managedFilter.has(m) ? 'default' : 'outline'}
+                onClick={() => toggleManaged(m)}
+                aria-pressed={managedFilter.has(m)}
+              >
+                {text} ({n})
+              </Button>
+            ))}
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-8 w-8"
+              aria-label="Read Gatana again"
+              title="Read Gatana again"
+              onClick={() => void gatana.refresh()}
+              disabled={gatana.refreshing || gatana.isLoading}
+            >
+              <RefreshCw className={gatana.refreshing ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="border rounded-lg">
@@ -280,12 +413,14 @@ export function McpServersPage() {
           <TableBody>
             {isLoading ? (
               <TableRowsSkeleton columns={4} />
-            ) : servers.length === 0 ? (
+            ) : rows.length === 0 && gatana.isLoading ? (
+              <TableRowsSkeleton columns={4} />
+            ) : rows.length === 0 ? (
               adminGateways.length === 0 ? (
                 <TableEmptyRow
                   colSpan={4}
                   title="Servers are managed in Gatana"
-                  description={NO_ADMIN_GATEWAY}
+                  description={gatanaProblem ?? NO_ADMIN_GATEWAY}
                 />
               ) : (
                 <TableEmptyRow
@@ -297,10 +432,12 @@ export function McpServersPage() {
             ) : shown.length === 0 ? (
               <TableEmptyRow colSpan={4} title="No server matches" />
             ) : (
-              shown.map((server) => {
+              shown.map((row) => {
+                if (row.kind === 'gatana') return renderGatanaRow(row);
+                const server = row.server;
                 const until = loggingUntil(server, now);
                 const fromFile = server.source === 'config';
-                const isMovingRow = moving(server);
+                const isMovingRow = row.moving;
                 return (
                   <TableRow key={`${server.gateway}/${server.name}`} data-testid={`server-row-${server.name}`}>
                     <TableCell>
@@ -447,16 +584,29 @@ export function McpServersPage() {
                 );
               })
             )}
+            {!isLoading && rows.length > 0 && gatana.isLoading && (
+              <TableRow data-testid="gatana-loading">
+                <TableCell colSpan={4} className="text-sm text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 mr-2 inline animate-spin" />
+                  Loading Gatana's servers…
+                </TableCell>
+              </TableRow>
+            )}
           </TableBody>
         </Table>
       </div>
 
       <AddServerWizard
-        open={adding}
+        key={moveName ?? 'new'}
+        open={adding || moveName !== null}
+        presetName={moveName ?? undefined}
         gateways={adminGateways.map((g) => g.name)}
         existingNames={servers.map((s) => s.name)}
         gatanaNames={gatana.names}
-        onClose={() => setAdding(false)}
+        onClose={() => {
+          setAdding(false);
+          setMoveName(null);
+        }}
         onAdded={refreshList}
       />
 

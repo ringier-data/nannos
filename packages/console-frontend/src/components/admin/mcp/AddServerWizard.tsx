@@ -65,6 +65,7 @@ export function AddServerWizard({
   gateways,
   existingNames,
   gatanaNames = [],
+  presetName,
   onClose,
   onAdded,
 }: {
@@ -73,11 +74,20 @@ export function AddServerWizard({
   existingNames: string[];
   /** The servers Gatana serves (for anyone): a name among them is taken over by adding it. */
   gatanaNames?: string[];
+  /**
+   * "Move to Nannos…" from a Gatana row: the name is that server's, locked — the same name is
+   * what takes it over. Mount with `key={presetName}` so the form starts from it.
+   */
+  presetName?: string;
   onClose: () => void;
   onAdded: (server: GatewayMcpServer) => void;
 }) {
   const [step, setStep] = useState<Step>(0);
-  const [form, setForm] = useState<ServerFormState>(() => emptyServerForm(gateways[0] ?? 'litellm'));
+  const startForm = (): ServerFormState => ({
+    ...emptyServerForm(gateways[0] ?? 'litellm'),
+    ...(presetName ? { name: presetName } : {}),
+  });
+  const [form, setForm] = useState<ServerFormState>(startForm);
   const [discovery, setDiscovery] = useState<GatewayMcpServerDiscovery | null>(null);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
@@ -94,7 +104,7 @@ export function AddServerWizard({
   const label = form.displayName || form.name || 'the server';
   const reset = () => {
     setStep(0);
-    setForm(emptyServerForm(gateways[0] ?? 'litellm'));
+    setForm(startForm());
     setDiscovery(null);
     setDiscoveryError(null);
     setManual(false);
@@ -107,7 +117,13 @@ export function AddServerWizard({
   };
   // Something typed that is not saved yet: an outside click or Escape must not lose it.
   const dirty =
-    !run?.server && (step > 0 || !!form.url.trim() || !!form.name || !!form.displayName.trim() || manual || !!discovery);
+    !run?.server &&
+    (step > 0 ||
+      !!form.url.trim() ||
+      (!!form.name && form.name !== presetName) ||
+      !!form.displayName.trim() ||
+      manual ||
+      !!discovery);
   const busy = create.isPending || listTools.isPending;
   const askToClose = () => {
     if (busy) return;
@@ -238,7 +254,11 @@ export function AddServerWizard({
         )}
         <DialogHeader>
           <DialogTitle>
-            {run ? `Adding ${serverLabelWithSlug({ name: form.name, display_name: form.displayName })}` : 'Add MCP server'}
+            {run
+              ? `Adding ${serverLabelWithSlug({ name: form.name, display_name: form.displayName })}`
+              : presetName
+                ? `Move ${presetName} to Nannos`
+                : 'Add MCP server'}
           </DialogTitle>
           {!run && (
             <DialogDescription asChild>
@@ -340,7 +360,17 @@ export function AddServerWizard({
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="add-name">Name</Label>
-                  <Input id="add-name" value={form.name} onChange={(e) => set('name', e.target.value.toLowerCase())} />
+                  <Input
+                    id="add-name"
+                    value={form.name}
+                    disabled={!!presetName}
+                    onChange={(e) => set('name', e.target.value.toLowerCase())}
+                  />
+                  {presetName && (
+                    <p className="text-xs text-muted-foreground" data-testid="name-locked">
+                      Locked: using the Gatana server's name is what moves it here.
+                    </p>
+                  )}
                   <p className="text-xs text-muted-foreground">
                     Lowercase letters, digits and “-”. Tools appear as <code>{form.name || 'name'}/create_issue</code>.
                     Agents, jobs and users' sign-ins refer to it by this name. It can't be changed later.

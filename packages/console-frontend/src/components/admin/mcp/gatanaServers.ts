@@ -1,27 +1,53 @@
-import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { GatanaServerList } from '@/api/generated';
-import { listGatanaServersApiV1AdminMcpServersGatanaServersGetOptions } from '@/api/generated/@tanstack/react-query.gen';
+import { listGatanaServersApiV1AdminMcpServersGatanaServersGet } from '@/api/generated';
+import {
+  listGatanaServersApiV1AdminMcpServersGatanaServersGetOptions,
+  listGatanaServersApiV1AdminMcpServersGatanaServersGetQueryKey,
+} from '@/api/generated/@tanstack/react-query.gen';
 
 /**
- * The servers Gatana serves, as the signed-in admin's Gatana account lists them: one request
- * per page (cached a minute), never per keystroke. `enabled` only when the deployment lists
- * the Gatana gateway. `names` is empty while loading or when Gatana could not be listed —
- * read `data.available` before treating an empty list as "Gatana serves nothing".
+ * The servers Gatana serves, read with the signed-in admin's own Gatana login: one request per
+ * page (the backend caches it a short while), never per keystroke. `enabled` only when the
+ * deployment lists the Gatana gateway. `access` adds which synced Nannos groups may use each
+ * server (one Gatana call per synced group, backend-side). `names` is empty while loading or
+ * when Gatana could not be listed — read `data.available` before treating an empty list as
+ * "Gatana serves nothing". `refresh()` reads Gatana again, past the backend's cache.
  */
-export function useGatanaServers(enabled: boolean): {
+export function useGatanaServers(
+  enabled: boolean,
+  { access = false }: { access?: boolean } = {}
+): {
   data: GatanaServerList | undefined;
   names: string[];
   isLoading: boolean;
+  refreshing: boolean;
+  refresh: () => Promise<void>;
 } {
+  const queryClient = useQueryClient();
+  const options = { query: { access } };
   const query = useQuery({
-    ...listGatanaServersApiV1AdminMcpServersGatanaServersGetOptions(),
+    ...listGatanaServersApiV1AdminMcpServersGatanaServersGetOptions(options),
     enabled,
     staleTime: 60_000,
   });
+  const [refreshing, setRefreshing] = useState(false);
   const names = useMemo(
     () => (query.data?.available ? (query.data.servers?.map((s) => s.name) ?? []) : []),
     [query.data]
   );
-  return { data: query.data, names, isLoading: enabled && query.isLoading };
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      const { data } = await listGatanaServersApiV1AdminMcpServersGatanaServersGet({
+        query: { access, refresh: true },
+        throwOnError: true,
+      });
+      queryClient.setQueryData(listGatanaServersApiV1AdminMcpServersGatanaServersGetQueryKey(options), data);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  return { data: query.data, names, isLoading: enabled && query.isLoading, refreshing, refresh };
 }

@@ -2804,21 +2804,47 @@ export type GatanaServer = {
      * Enabled
      */
     enabled?: boolean;
+    /**
+     * Auth
+     */
+    auth?: _0Enum3 | null;
+    /**
+     * Groups
+     */
+    groups?: Array<GatanaServerGroup> | null;
+};
+
+/**
+ * GatanaServerGroup
+ *
+ * A Nannos group (synced to Gatana) whose Gatana team may use a server.
+ */
+export type GatanaServerGroup = {
+    /**
+     * Group Id
+     */
+    group_id: number;
+    /**
+     * Name
+     */
+    name: string;
 };
 
 /**
  * GatanaServerList
  *
- * The servers Gatana serves, for the console's admin pages: the Add wizard warns when a
- * name would take one over, the group page grants them. ``available`` is false when Gatana
- * is not configured or could not be listed (``detail`` says why); ``servers`` is then empty
- * and means nothing, never "Gatana serves nothing".
+ * The servers Gatana serves, for the console's admin pages, read with the calling admin's
+ * own Gatana login. ``available`` is false when the server list could not be had
+ * (``status`` and ``detail`` say why); ``servers`` is then empty and means nothing, never
+ * "Gatana serves nothing". Group access is read separately (``access_status``): a failure
+ * there leaves every server's ``groups`` unknown (``None``), never empty.
  */
 export type GatanaServerList = {
     /**
      * Available
      */
     available: boolean;
+    status?: StatusEnum;
     /**
      * Servers
      */
@@ -2827,6 +2853,22 @@ export type GatanaServerList = {
      * Detail
      */
     detail?: string | null;
+    /**
+     * Access Status
+     */
+    access_status?: StatusEnum | null;
+    /**
+     * Access Detail
+     */
+    access_detail?: string | null;
+    /**
+     * Synced Groups
+     */
+    synced_groups?: number;
+    /**
+     * Fetched At
+     */
+    fetched_at?: string | null;
 };
 
 /**
@@ -2901,7 +2943,7 @@ export type GatewayMcpServer = {
      * Transport
      */
     transport?: string | null;
-    auth: AuthEnum;
+    auth: _0Enum3;
     /**
      * Shared Header Names
      */
@@ -2977,7 +3019,7 @@ export type GatewayMcpServerCreate = {
      */
     url: string;
     transport?: TransportEnum;
-    auth?: AuthEnum;
+    auth?: _0Enum3;
     /**
      * Shared Headers
      */
@@ -3091,7 +3133,7 @@ export type GatewayMcpServerDiscovery = {
     /**
      * Auth
      */
-    auth?: AuthEnum | null;
+    auth?: _0Enum3 | null;
     /**
      * Note
      */
@@ -3418,7 +3460,7 @@ export type GatewayMcpServerUpdate = {
     /**
      * Auth
      */
-    auth?: AuthEnum | null;
+    auth?: _0Enum3 | null;
     /**
      * Shared Headers
      */
@@ -6632,7 +6674,7 @@ export type ScheduledJobRun = {
     /**
      * Delivery Failure
      */
-    delivery_failure?: _0Enum3 | null;
+    delivery_failure?: _0Enum4 | null;
     condition_evaluation?: ConditionEvaluation | null;
     /**
      * Last Seen At
@@ -6695,7 +6737,7 @@ export type ScheduledJobUpdate = {
      *
      * Where a schedule change lands when the job has OTHER subscribers: 'mine' changes only your own schedule (an override), 'everyone' changes the job's default schedule for every subscriber who has not customised theirs (needs write permission). Meaningless while you are the only subscriber — both do the same. With other subscribers and no scope, 'mine' is assumed; ask the user which they meant before changing everyone's.
      */
-    scope?: _0Enum4 | null;
+    scope?: _0Enum5 | null;
     /**
      * Definition field: whether subscribers may keep their own schedule ('overridable') or must follow the default ('fixed'). Setting 'fixed' resets every override.
      */
@@ -7603,7 +7645,7 @@ export type SkillDefinition = {
      *
      * Registry scope: 'sub-agent' for inline-editable skills, 'standalone' for imported read-only. Set on read.
      */
-    scope?: _0Enum5 | null;
+    scope?: _0Enum6 | null;
     /**
      * Visibility
      *
@@ -9374,7 +9416,7 @@ export type UndeliveredReport = {
      * The installation that received the push, as its delivery channel is registered.
      */
     installation_id: string;
-    reason: _0Enum3;
+    reason: _0Enum4;
     /**
      * Detail
      *
@@ -10631,7 +10673,7 @@ export type WebPage = {
      * Url
      */
     url: string;
-    status: StatusEnum;
+    status: StatusEnum2;
     /**
      * Final Url
      */
@@ -10669,7 +10711,7 @@ export type WebQueryRequest = {
      *
      * Only results published within this window (dated results outside it are dropped).
      */
-    freshness?: _0Enum6 | null;
+    freshness?: _0Enum7 | null;
     /**
      * Country
      *
@@ -11031,6 +11073,13 @@ export type _0Enum2 = 'reachable' | 'unreachable' | 'unknown';
  */
 export type MatchKindEnum = 'client_id' | 'redirect_uri_prefix';
 
+export type _0Enum3 = 'none' | 'shared_key' | 'user_login';
+
+/**
+ * Status
+ */
+export type StatusEnum = 'ok' | 'unauthorized' | 'unreachable' | 'not_configured';
+
 /**
  * State
  */
@@ -11040,11 +11089,6 @@ export type StateEnum = 'active' | 'revoking';
  * Source
  */
 export type SourceEnum2 = 'console' | 'config';
-
-/**
- * Auth
- */
-export type AuthEnum = 'none' | 'shared_key' | 'user_login';
 
 /**
  * Hours
@@ -11104,16 +11148,16 @@ export type DecisionEnum = 'approved' | 'declined';
  */
 export type EffectivePermissionEnum = 'owner' | 'write' | 'read';
 
-export type _0Enum3 = 'no_recipient' | 'send_failed';
+export type _0Enum4 = 'no_recipient' | 'send_failed';
 
-export type _0Enum4 = 'mine' | 'everyone';
+export type _0Enum5 = 'mine' | 'everyone';
 
 /**
  * Op
  */
 export type OpEnum = 'add' | 'remove' | 'replace';
 
-export type _0Enum5 = 'standalone' | 'sub-agent';
+export type _0Enum6 = 'standalone' | 'sub-agent';
 
 /**
  * Gateway State
@@ -11138,9 +11182,9 @@ export type OperationEnum = 'set' | 'add' | 'remove';
 /**
  * Status
  */
-export type StatusEnum = 'ok' | 'blocked' | 'robots' | 'unsupported' | 'error' | 'timeout' | 'empty';
+export type StatusEnum2 = 'ok' | 'blocked' | 'robots' | 'unsupported' | 'error' | 'timeout' | 'empty';
 
-export type _0Enum6 = 'day' | 'week' | 'month' | 'year';
+export type _0Enum7 = 'day' | 'week' | 'month' | 'year';
 
 /**
  * ScheduledJob
@@ -12676,9 +12720,27 @@ export type ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostRespon
 export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetData = {
     body?: never;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Access
+         */
+        access?: boolean;
+        /**
+         * Refresh
+         */
+        refresh?: boolean;
+    };
     url: '/api/v1/admin/mcp-servers/gatana-servers';
 };
+
+export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetError = ListGatanaServersApiV1AdminMcpServersGatanaServersGetErrors[keyof ListGatanaServersApiV1AdminMcpServersGatanaServersGetErrors];
 
 export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetResponses = {
     /**
