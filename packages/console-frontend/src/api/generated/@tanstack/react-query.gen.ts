@@ -8025,7 +8025,9 @@ export const getUserMcpTokenApiV1VoiceUsersUserIdMcpTokenGetQueryKey = (options:
  * An inbound call has no user JWT to exchange: the voice-agent resolves the caller to a
  * user_id (by phone number) and registers the call (``POST /calls``) right before asking.
  * Each registered call allows one mint, within ``VOICE_INBOUND_CALL_MINT_WINDOW_SECONDS``
- * of its registration; otherwise 403, without saying which check failed. The mint is audited.
+ * of its registration; otherwise 403, without saying which check failed. The mint is claimed
+ * first (so an unregistered call is a 403 whatever the user's consent), and its outcome is
+ * audited once known: ``issued`` only when the token is in hand.
  *
  * Returns 404 when the user has no usable stored offline token (no consent yet, or expired).
  */
