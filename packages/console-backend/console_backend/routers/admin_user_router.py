@@ -229,6 +229,10 @@ async def update_user_groups(
             detail="User not found",
         )
 
+    # A service account's memberships are owner-only (ADR-0019).
+    if current_user.is_service_account:
+        ensure_owner(request, "Changing a service account's group memberships")
+
     # Get current group IDs
     current_group_ids = {g.group_id for g in current_user.groups}
     target_group_ids = set(update_request.group_ids)
@@ -336,6 +340,10 @@ async def update_user_group_role(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
         )
+
+    # A service account's memberships are owner-only (ADR-0019).
+    if user.is_service_account:
+        ensure_owner(request, "Changing a service account's group memberships")
 
     # Update the member's role in the group
     try:

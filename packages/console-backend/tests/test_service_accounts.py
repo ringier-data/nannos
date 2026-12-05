@@ -499,6 +499,90 @@ class TestEditorCannotWidenPowers:
         await self._call(route, _admin_request(PlatformRole.EDITOR, target), body)
 
 
+class TestServiceAccountMemberships:
+    """A service account's group memberships give it access that outlives a later downgrade
+    of its platform role: only an owner changes them. People's memberships stay open."""
+
+    SA_ROW = _user(id="t-sa", is_service_account=True)
+    PERSON = _user(id="t-p")
+
+    @staticmethod
+    def _request(platform_role: PlatformRole, target: User) -> MagicMock:
+        request = _admin_request(platform_role, target)
+        groups = MagicMock()
+        groups.add_members = AsyncMock(return_value=[])
+        groups.remove_members = AsyncMock(return_value=[])
+        groups.update_member_role = AsyncMock(return_value=MagicMock())
+        request.app.state.user_group_service = groups
+        return request
+
+    @staticmethod
+    async def _call(route: str, request, target: User):
+        from console_backend.models.user import UserGroupRoleUpdate, UserGroupsUpdate
+        from console_backend.routers import admin_user_router as r
+
+        admin = request.state.bearer_user
+        if route == "role":
+            body = UserGroupRoleUpdate(role="write")
+            return await r.update_user_group_role(target.id, 5, request, body, _db(), admin)
+        body = UserGroupsUpdate(group_ids=[5], operation=route)
+        return await r.update_user_groups(target.id, request, body, _db(), admin)
+
+    ROUTES = ["add", "set", "remove", "role"]
+
+    @pytest.mark.parametrize("route", ROUTES)
+    @pytest.mark.asyncio
+    async def test_an_editor_is_refused_on_a_service_account_row(self, route):
+        request = self._request(PlatformRole.EDITOR, self.SA_ROW)
+        with pytest.raises(HTTPException) as exc:
+            await self._call(route, request, self.SA_ROW)
+        assert exc.value.status_code == 403
+        groups = request.app.state.user_group_service
+        for write in (groups.add_members, groups.remove_members, groups.update_member_role):
+            write.assert_not_awaited()
+
+    @pytest.mark.parametrize("route", ROUTES)
+    @pytest.mark.parametrize("role", [PlatformRole.EDITOR, PlatformRole.OWNER])
+    @pytest.mark.asyncio
+    async def test_a_persons_memberships_stay_open(self, route, role):
+        await self._call(route, self._request(role, self.PERSON), self.PERSON)
+
+    @pytest.mark.parametrize("route", ROUTES)
+    @pytest.mark.asyncio
+    async def test_an_owner_may_change_a_service_accounts_memberships(self, route):
+        await self._call(route, self._request(PlatformRole.OWNER, self.SA_ROW), self.SA_ROW)
+
+    @pytest.mark.asyncio
+    async def test_the_group_side_member_routes_check_every_listed_user(self, pg_session, test_user_db):
+        """POST /groups/{id}/members, PUT .../members/{user_id} and .../members/remove use the
+        same check on their user ids (they also need a browser session today)."""
+        from console_backend.dependencies import ensure_owner_for_service_account_members
+
+        sa_row = (
+            await pg_session.execute(
+                text(
+                    "INSERT INTO users (id, sub, email, first_name, last_name, is_service_account) "
+                    "VALUES ('sa-row', 'sa-row-sub', '', 'CI', '', TRUE) RETURNING id"
+                )
+            )
+        ).scalar_one()
+        editor = _bearer_request(_user(is_service_account=True), _account(platform_role=PlatformRole.EDITOR))
+        owner = _bearer_request(_user(is_service_account=True), _account(platform_role=PlatformRole.OWNER))
+        await ensure_owner_for_service_account_members(editor, pg_session, [test_user_db.id])
+        await ensure_owner_for_service_account_members(owner, pg_session, [test_user_db.id, sa_row])
+        with pytest.raises(HTTPException) as exc:
+            await ensure_owner_for_service_account_members(editor, pg_session, [test_user_db.id, sa_row])
+        assert exc.value.status_code == 403
+
+    def test_the_group_side_member_routes_are_wired(self):
+        import inspect
+
+        from console_backend.routers import group_router
+
+        for handler in (group_router.add_members, group_router.update_member_role, group_router.remove_members):
+            assert "ensure_owner_for_service_account_members" in inspect.getsource(handler), handler.__name__
+
+
 def _sa_claims(client_id: str = "sa-x", **o) -> dict:
     return {
         "sub": "sa-sub",

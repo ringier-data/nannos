@@ -4,6 +4,7 @@ import logging
 
 from fastapi import HTTPException, Request, status
 from ringier_a2a_sdk.auth import JWTValidationError
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
@@ -485,21 +486,42 @@ def require_identity_admin(request: Request) -> User:
     return user
 
 
-def ensure_owner(request: Request, action: str) -> None:
-    """The field-level form of ``require_identity_admin``, for a route already behind
-    ``require_admin``: 403 when its caller is a service account whose platform role is not
-    ``owner``. Every other admin-route caller (a browser administrator in admin mode, a CLI
-    admin) acts as ``owner``. For a request that would change who is a platform administrator
-    (the flag, the ``admin`` system role, or an administrator's status) on a route whose other
-    fields an ``editor`` may edit. *action* names what was refused, for the 403 detail."""
+def _caller_is_owner(request: Request) -> bool:
+    """Whether the caller acts as ``owner``: everyone but a service account whose platform role
+    is not ``owner`` (a browser session, a person's token, a CLI admin, an owner account)."""
     if getattr(request.state, "user", None):
-        return  # a browser session: require_admin admitted an administrator in admin mode
+        return True  # a browser session
     account = getattr(request.state, "service_account", None)
-    if isinstance(account, ServiceAccount) and account.platform_role is not PlatformRole.OWNER:
+    return not isinstance(account, ServiceAccount) or account.platform_role is PlatformRole.OWNER
+
+
+def ensure_owner(request: Request, action: str) -> None:
+    """The field-level form of ``require_identity_admin``: 403 when the caller is a service
+    account whose platform role is not ``owner``; every other caller passes (on an admin route,
+    ``require_admin`` has already admitted them as ``owner``). For a request that would change
+    who is a platform administrator (the flag, the ``admin`` system role, an administrator's
+    status) or a service account's group memberships, on a route whose other uses an ``editor``
+    keeps. *action* names what was refused, for the 403 detail."""
+    if not _caller_is_owner(request):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"{action} needs the owner platform role",
         )
+
+
+async def ensure_owner_for_service_account_members(request: Request, db: AsyncSession, user_ids: list[str]) -> None:
+    """``ensure_owner`` when any of *user_ids* is a service account's user row: a service
+    account's group memberships give it access that would outlive a later downgrade of its
+    platform role, so only an owner changes them (ADR-0019). People's memberships stay open.
+    Looked up only for a caller that is not an owner."""
+    if _caller_is_owner(request) or not user_ids:
+        return
+    result = await db.execute(
+        text("SELECT 1 FROM users WHERE id = ANY(:ids) AND is_service_account IS TRUE LIMIT 1"),
+        {"ids": list(user_ids)},
+    )
+    if result.first() is not None:
+        ensure_owner(request, "Changing a service account's group memberships")
 
 
 def is_platform_administrator(user: User) -> bool:
