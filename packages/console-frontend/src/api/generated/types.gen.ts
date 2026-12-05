@@ -213,7 +213,7 @@ export type ApplyUpdateRequest = {
  *
  * Audit action enum.
  */
-export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read' | 'rotate' | 'tool_call';
+export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read' | 'rotate' | 'tool_call' | 'read';
 
 /**
  * AuditEntityType
@@ -5482,6 +5482,19 @@ export type PhoneVerificationRequest = {
 };
 
 /**
+ * PlatformRole
+ *
+ * What a service account may do on the admin routes (ADR-0019), after the clouds' split
+ * between running a platform and administering who may use it.
+ *
+ * - ``none``: no admin route; the account has its resource grants and nothing else.
+ * - ``editor``: every admin route except those that manage identities (service accounts,
+ * broker clients, SCIM tokens), so a leaked key cannot mint more keys or identities.
+ * - ``owner``: every admin route, identities included.
+ */
+export type PlatformRole = 'none' | 'editor' | 'owner';
+
+/**
  * PlaybookContent
  *
  * AGENTS.md content for an agent.
@@ -7153,10 +7166,7 @@ export type ServiceAccount = {
      * Owner Id
      */
     owner_id: string;
-    /**
-     * Is Administrator
-     */
-    is_administrator: boolean;
+    platform_role: PlatformRole;
     /**
      * Enabled
      */
@@ -7210,11 +7220,9 @@ export type ServiceAccountCreate = {
      */
     owner_id?: string | null;
     /**
-     * Is Administrator
-     *
-     * Platform administrator: every admin route. Prefer resource grants.
+     * none: resource grants only. editor: every admin route except managing identities (service accounts, broker clients, SCIM tokens). owner: every admin route. Prefer grants.
      */
-    is_administrator?: boolean;
+    platform_role?: PlatformRole;
 };
 
 /**
@@ -7266,10 +7274,7 @@ export type ServiceAccountUpdate = {
      * Owner Id
      */
     owner_id?: string | null;
-    /**
-     * Is Administrator
-     */
-    is_administrator?: boolean | null;
+    platform_role?: PlatformRole | null;
     /**
      * Enabled
      */

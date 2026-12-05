@@ -54,6 +54,7 @@ const actionColors: Record<AuditAction, 'default' | 'secondary' | 'destructive' 
   token_read: 'secondary',
   rotate: 'secondary',
   tool_call: 'secondary',
+  read: 'outline',
 };
 
 const entityTypeLabels: Record<AuditEntityType, string> = {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Check, Copy, KeyRound, Plus, RotateCw, Shield, Trash2 } from 'lucide-react';
+import { Bot, Check, Copy, KeyRound, Plus, RotateCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   createServiceAccountMutation,
@@ -16,6 +16,7 @@ import {
 } from '@/api/generated/@tanstack/react-query.gen';
 import type {
   GrantRole,
+  PlatformRole,
   ResourceType,
   ServiceAccount,
   ServiceAccountSecret,
@@ -25,7 +26,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import {
   Select,
@@ -53,6 +53,17 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
+
+/** A service account's platform role (ADR-0019): what it may do on the admin routes. */
+const PLATFORM_ROLES: { value: PlatformRole; label: string; help: string }[] = [
+  { value: 'none', label: 'None', help: 'No admin routes: only what its grants allow.' },
+  {
+    value: 'editor',
+    label: 'Editor',
+    help: 'Every admin route except managing service accounts, broker clients and SCIM tokens.',
+  },
+  { value: 'owner', label: 'Owner', help: 'Every admin route, including managing identities. Use sparingly.' },
+];
 
 const RESOURCE_TYPES: { value: ResourceType; label: string }[] = [
   { value: 'mcp_server', label: 'MCP server' },
@@ -277,7 +288,7 @@ export function ServiceAccountsPage() {
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [isAdministrator, setIsAdministrator] = useState(false);
+  const [platformRole, setPlatformRole] = useState<PlatformRole>('none');
   const [secret, setSecret] = useState<ServiceAccountSecret | null>(null);
   const [grantsFor, setGrantsFor] = useState<ServiceAccount | null>(null);
   const [confirm, setConfirm] = useState<{ kind: 'rotate' | 'delete'; account: ServiceAccount } | null>(null);
@@ -289,7 +300,7 @@ export function ServiceAccountsPage() {
     setSlug('');
     setName('');
     setDescription('');
-    setIsAdministrator(false);
+    setPlatformRole('none');
   };
 
   const createMutation = useMutation({
@@ -334,7 +345,7 @@ export function ServiceAccountsPage() {
           slug: slug.trim(),
           name: name.trim(),
           description: description.trim() || undefined,
-          is_administrator: isAdministrator,
+          platform_role: platformRole,
         },
       });
     } catch {
@@ -350,7 +361,7 @@ export function ServiceAccountsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Service Accounts</h1>
           <p className="text-muted-foreground">
-            Machine identities for CLIs, CI and integrations. Each one can do only what its grants allow.
+            Machine identities for CLIs, CI and integrations. Each one can do what its grants and its platform role allow.
           </p>
         </div>
         <Button onClick={() => setCreateOpen(true)}>
@@ -393,16 +404,32 @@ export function ServiceAccountsPage() {
                     <code className="text-xs bg-muted px-1.5 py-0.5 rounded">{account.client_id}</code>
                   </TableCell>
                   <TableCell>
-                    {account.is_administrator ? (
-                      <Badge variant="destructive" className="gap-1">
-                        <Shield className="h-3 w-3" />
-                        administrator
-                      </Badge>
-                    ) : (
+                    <div className="flex items-center gap-3">
+                      <Select
+                        value={account.platform_role}
+                        disabled={updateMutation.isPending}
+                        onValueChange={(value) =>
+                          updateMutation.mutate({
+                            path: { account_id: account.id },
+                            body: { platform_role: value as PlatformRole },
+                          })
+                        }
+                      >
+                        <SelectTrigger className="h-8 w-28" aria-label="Platform role">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {PLATFORM_ROLES.map((r) => (
+                            <SelectItem key={r.value} value={r.value}>
+                              {r.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                       <Button variant="link" className="h-auto p-0" onClick={() => setGrantsFor(account)}>
                         Grants
                       </Button>
-                    )}
+                    </div>
                   </TableCell>
                   <TableCell className="text-sm">{formatDate(account.last_used_at)}</TableCell>
                   <TableCell className="text-sm">{formatDate(account.secret_rotated_at)}</TableCell>
@@ -484,19 +511,29 @@ export function ServiceAccountsPage() {
                 onChange={(e) => setDescription(e.target.value)}
               />
             </div>
-            <label className="flex items-start gap-2 text-sm">
-              <Checkbox
-                checked={isAdministrator}
-                onCheckedChange={(checked) => setIsAdministrator(checked === true)}
-                className="mt-0.5"
-              />
-              <span>
-                Platform administrator
-                <span className="block text-xs text-muted-foreground">
-                  Every admin route. Prefer grants on the resources it needs.
-                </span>
-              </span>
-            </label>
+            <div className="space-y-1.5">
+              <Label htmlFor="sa-platform-role">Platform role</Label>
+              <Select value={platformRole} onValueChange={(v) => setPlatformRole(v as PlatformRole)}>
+                <SelectTrigger id="sa-platform-role">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {PLATFORM_ROLES.map((r) => (
+                    <SelectItem key={r.value} value={r.value}>
+                      {r.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <ul className="space-y-0.5 text-xs text-muted-foreground">
+                {PLATFORM_ROLES.map((r) => (
+                  <li key={r.value}>
+                    <span className="font-medium">{r.label}:</span> {r.help}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-muted-foreground">Prefer grants on the resources it needs.</p>
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
