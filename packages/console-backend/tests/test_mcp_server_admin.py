@@ -940,6 +940,17 @@ class TestGatanaServers:
         yield admin_mcp_server_router
         tool_gateways._build.cache_clear()
 
+    @staticmethod
+    def _request(teams=()):
+        from console_backend.services.gatana_server_overview import GatanaServerOverview
+
+        async def synced():
+            return list(teams)
+
+        request = MagicMock()
+        request.app.state.gatana_server_overview = GatanaServerOverview(synced_teams=synced)
+        return request
+
     @pytest.mark.asyncio
     async def test_lists_gatanas_servers_with_the_admins_token(self, gatana, admin):
         with respx.mock() as mock:
@@ -947,22 +958,24 @@ class TestGatanaServers:
                 200,
                 json={
                     "servers": [
-                        {"slug": "slack-riad", "visibility": "organization", "isEnabled": True},
-                        {"slug": "compression", "visibility": "private", "isEnabled": True},
+                        {"id": "s1", "slug": "slack-riad", "visibility": "organization", "isEnabled": True},
+                        {"id": "s2", "slug": "compression", "visibility": "private", "isEnabled": True},
                     ]
                 },
             )
-            listed = await gatana.list_gatana_servers(MagicMock(), admin)
+            listed = await gatana.list_gatana_servers(self._request(), admin)
         assert route.calls.last.request.headers["authorization"] == "Bearer gatana-token"
         assert listed.available and [s.name for s in listed.servers] == ["compression", "slack-riad"]
         assert listed.servers[1].visibility == "organization"
+        assert listed.access_status is None and listed.servers[0].groups is None  # not asked for
 
     @pytest.mark.asyncio
-    async def test_a_failure_is_unavailable_not_empty(self, gatana, admin):
+    async def test_a_failure_is_unauthorized_not_empty(self, gatana, admin):
         with respx.mock() as mock:
             mock.get("https://gatana.test/api/v1/mcp-servers").respond(403)
-            listed = await gatana.list_gatana_servers(MagicMock(), admin)
-        assert not listed.available and listed.servers == [] and "403" in (listed.detail or "")
+            listed = await gatana.list_gatana_servers(self._request(), admin)
+        assert not listed.available and listed.status == "unauthorized" and listed.servers == []
+        assert "403" in (listed.detail or "")
 
     @pytest.mark.asyncio
     async def test_without_gatana_there_is_nothing_to_list(self, gatana, admin, monkeypatch):
@@ -972,5 +985,5 @@ class TestGatanaServers:
         monkeypatch.setattr(config.mcp_gateway, "url", "")
         monkeypatch.setattr(config.mcp_gateway, "gateways", "")
         tool_gateways._build.cache_clear()
-        listed = await gatana.list_gatana_servers(MagicMock(), admin)
-        assert not listed.available and "not configured" in (listed.detail or "")
+        listed = await gatana.list_gatana_servers(self._request(), admin)
+        assert not listed.available and listed.status == "not_configured"

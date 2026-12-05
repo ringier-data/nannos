@@ -201,6 +201,19 @@ class GatewayMcpServerList(BaseModel):
     servers: list[GatewayMcpServer]
 
 
+#: How a read of Gatana went: ``ok``; ``unauthorized`` (the admin's Gatana login lacks the rights,
+#: 401/403, or no Gatana token could be had); ``unreachable`` (timeout, connection, 5xx or another
+#: error); ``not_configured`` (no Gatana gateway on this deployment).
+GatanaReadStatus = Literal["ok", "unauthorized", "unreachable", "not_configured"]
+
+
+class GatanaServerGroup(BaseModel):
+    """A Nannos group (synced to Gatana) whose Gatana team may use a server."""
+
+    group_id: int
+    name: str
+
+
 class GatanaServer(BaseModel):
     """A server Gatana serves, as the calling admin's Gatana account sees it."""
 
@@ -209,17 +222,34 @@ class GatanaServer(BaseModel):
     #: ``organization`` (everyone in the Gatana org) or ``private`` (its members only).
     visibility: str | None = None
     enabled: bool = True
+    #: How users sign in, on the console's three labels, mapped from Gatana's authorization
+    #: (method none: none; user-scoped credentials: user_login; one server-wide credential:
+    #: shared_key). ``None`` when Gatana did not say ("Set in Gatana").
+    auth: McpServerAuth | None = None
+    #: The Nannos groups synced to Gatana whose team may use it (from Gatana's access preview
+    #: per team). ``None`` when access was not asked for or could not be read (see
+    #: ``GatanaServerList.access_status``): never an empty list for "unknown".
+    groups: list[GatanaServerGroup] | None = None
 
 
 class GatanaServerList(BaseModel):
-    """The servers Gatana serves, for the console's admin pages: the Add wizard warns when a
-    name would take one over, the group page grants them. ``available`` is false when Gatana
-    is not configured or could not be listed (``detail`` says why); ``servers`` is then empty
-    and means nothing, never "Gatana serves nothing"."""
+    """The servers Gatana serves, for the console's admin pages, read with the calling admin's
+    own Gatana login. ``available`` is false when the server list could not be had
+    (``status`` and ``detail`` say why); ``servers`` is then empty and means nothing, never
+    "Gatana serves nothing". Group access is read separately (``access_status``): a failure
+    there leaves every server's ``groups`` unknown (``None``), never empty."""
 
     available: bool
+    status: GatanaReadStatus = "ok"
     servers: list[GatanaServer] = Field(default_factory=list)
     detail: str | None = None
+    #: Group access: ``None`` when not asked for.
+    access_status: GatanaReadStatus | None = None
+    access_detail: str | None = None
+    #: How many Nannos groups are synced to Gatana (each costs one access-preview call).
+    synced_groups: int = 0
+    #: When this answer was read from Gatana (cached answers keep their time).
+    fetched_at: datetime | None = None
 
 
 class GatewayMcpServerTool(BaseModel):

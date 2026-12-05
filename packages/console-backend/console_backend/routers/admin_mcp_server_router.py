@@ -13,6 +13,7 @@
   POST   /discover      — probe a URL and suggest the form's fields (registers nothing)
   POST   /redirect-uri  — reserve the redirect URI of a login that does not exist yet (stores nothing)
   GET    /gatana-servers — the servers Gatana serves, as the admin's Gatana account sees them
+                          (``access=true``: and which synced Nannos groups may use each; cached)
   PUT    /{name}/content-logging — log its tool calls' arguments and results (PII masked) for
                           1, 4 or 24 hours, then metadata only again (ADR-0018 Amendment 3)
   DELETE /{name}/content-logging — end that session now
@@ -25,7 +26,6 @@ from __future__ import annotations
 
 import logging
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from ringier_a2a_sdk.tools import GatanaGateway
 
@@ -37,7 +37,6 @@ from ..models.mcp_server_admin import (
     GatewayMcpServerCreate,
     GatewayMcpServerDiscoverRequest,
     GatewayMcpServerDiscovery,
-    GatanaServer,
     GatanaServerList,
     GatewayMcpServerList,
     GatewayMcpServerRedirectUri,
@@ -47,6 +46,7 @@ from ..models.mcp_server_admin import (
     GatewayMcpServerUpdate,
 )
 from ..models.user import User
+from ..services.gatana_server_overview import GatanaServerOverview
 from ..services.mcp_server_admin import McpServerAdminError, McpServerAdminService
 from ..services.tool_gateways import registry
 from ..utils.gatana_auth import get_gatana_token
@@ -114,29 +114,34 @@ async def reserve_mcp_server_redirect_uri(
 
 
 @router.get("/gatana-servers", response_model=GatanaServerList)
-async def list_gatana_servers(request: Request, admin: User = Depends(require_admin)) -> GatanaServerList:
-    """The servers Gatana serves, as the calling admin's Gatana account lists them: for the Add
-    wizard's takeover warning and the group page's Gatana grants. One Gatana request per call
-    (the console asks once per page or wizard, never per keystroke). Never a server another
-    gateway serves."""
+async def list_gatana_servers(
+    request: Request,
+    admin: User = Depends(require_admin),
+    access: bool = False,
+    refresh: bool = False,
+) -> GatanaServerList:
+    """The servers Gatana serves, read-only, as the calling admin's own Gatana login lists them.
+
+    ``access=true`` adds which Nannos groups (synced to Gatana) may use each one: one Gatana
+    access-preview call per synced group, never one per server. Answers are cached per admin
+    for a short while; ``refresh=true`` reads Gatana again (the page's manual refresh). A failed
+    read is a status (``unauthorized`` / ``unreachable``), never an empty list. The console's
+    own servers are listed by ``GET /api/v1/admin/mcp-servers``, which never waits on Gatana.
+    """
     gatana = next((g for g in registry() if isinstance(g, GatanaGateway)), None)
     if gatana is None:
-        return GatanaServerList(available=False, detail="Gatana is not configured on this deployment.")
-    token = await get_gatana_token(request, admin)
-    try:
-        servers = await gatana.list_servers_with_token(token)
-    except httpx.HTTPStatusError as e:
-        logger.warning("Gatana server list for admin %s answered %s", admin.id, e.response.status_code)
-        return GatanaServerList(available=False, detail=f"Gatana answered HTTP {e.response.status_code}.")
-    except httpx.HTTPError as e:
-        logger.warning("Gatana server list for admin %s failed: %s", admin.id, type(e).__name__)
-        return GatanaServerList(available=False, detail="Gatana could not be reached.")
-    return GatanaServerList(
-        available=True,
-        servers=[
-            GatanaServer(name=s.slug, description=s.description, visibility=s.visibility, enabled=s.enabled)
-            for s in sorted(servers, key=lambda s: s.slug)
-        ],
+        return GatanaServerList(
+            available=False, status="not_configured", detail="Gatana is not configured on this deployment."
+        )
+    overview = getattr(request.app.state, "gatana_server_overview", None)
+    if not isinstance(overview, GatanaServerOverview):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Gatana overview is not available")
+    return await overview.read(
+        admin_id=admin.id,
+        token_for=lambda: get_gatana_token(request, admin),
+        gateway=gatana,
+        access=access,
+        refresh=refresh,
     )
 
 

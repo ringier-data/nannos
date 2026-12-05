@@ -241,6 +241,13 @@ async def initialize_services(app: "FastAPI") -> None:
     # Initialize MCP gateway server access service
     app.state.mcp_gateway_server_access_service = McpGatewayServerAccessService()
     app.state.mcp_gateway_server_access_service.set_db_session_factory(get_async_session_factory())
+    # Gatana's servers on the MCP Servers page, read with each admin's own Gatana login and
+    # cached per admin (services/gatana_server_overview.py).
+    from .services.gatana_server_overview import GatanaServerOverview
+
+    app.state.gatana_server_overview = GatanaServerOverview(
+        synced_teams=app.state.mcp_gateway_server_access_service.synced_teams
+    )
 
     app.state.rate_card_service = RateCardService()
     app.state.rate_card_service.set_repository(app.state.rate_card_repository)

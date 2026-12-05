@@ -42,6 +42,14 @@ def _require_writable() -> None:
         raise HTTPException(status_code=403, detail=READ_ONLY_REASON)
 
 
+def _forget_overview(request: Request) -> None:
+    """Gatana access changed: the MCP Servers page's cached Gatana overview is stale for everyone."""
+    overview = getattr(request.app.state, "gatana_server_overview", None)
+    forget = getattr(overview, "forget", None)
+    if callable(forget):
+        forget()
+
+
 async def _touch_group_members(db: DbSession, group_id: int, reason: str) -> None:
     """Move the members' entitlement version so the orchestrator re-discovers their tools.
 
@@ -118,6 +126,7 @@ async def grant_mcp_gateway_server_access(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     await _touch_group_members(db, group_id, f"grant server '{server_slug}'")
+    _forget_overview(request)
 
 
 @router.delete(
@@ -141,3 +150,4 @@ async def revoke_mcp_gateway_server_access(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     await _touch_group_members(db, group_id, f"revoke server '{server_slug}'")
+    _forget_overview(request)

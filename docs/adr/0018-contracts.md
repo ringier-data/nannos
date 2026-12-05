@@ -238,11 +238,29 @@ Gatana is shared by every environment: a takeover is local to the environment th
 the copy, nothing in the console changes or removes Gatana's copy, and Gatana access is written
 only where `GATANA_ACCESS_WRITABLE=true` (`PUT|DELETE
 /api/v1/admin/groups/{group_id}/mcp-gateway-servers/{server}` answer 403 otherwise;
-`GET .../mcp-gateway-status` says `writable`). `GET /api/v1/admin/mcp-servers/gatana-servers`
-(`{available, servers: [{name, description, visibility, enabled}], detail}`) lists Gatana's
-servers with the admin's Gatana token: the Add wizard's takeover notice, the "Moving to Nannos"
-rows and the group page's Gatana grant picker read it; `available: false` never means "Gatana
-serves nothing".
+`GET .../mcp-gateway-status` says `writable`).
+
+`GET /api/v1/admin/mcp-servers/gatana-servers` lists Gatana's servers, read-only, with the
+calling admin's own Gatana login (`services/gatana_server_overview.py`): `{available, status,
+detail, servers: [{name, description, visibility, enabled, auth, groups}], access_status,
+access_detail, synced_groups, fetched_at}`. The Add wizard's takeover notice, the MCP Servers
+page (Gatana rows, "Moving to Nannos" rows) and the group page's Gatana grant picker read it.
+
+- One `GET /mcp-servers`; with `access=true`, one `GET /mcp-servers/access-preview?teamId=`
+  per Nannos group synced to Gatana (outbound SCIM sync state), at most 5 at a time, turned
+  into server → [groups] by Gatana's server ids. A page load costs `1 + N` Gatana requests for
+  N synced groups; never one per server, never `/members`.
+- Cached per admin and `access` flag for 90 s; `refresh=true` reads again. Failed reads are
+  not cached.
+- `status`: `ok`, `unauthorized` (401/403, or no Gatana token), `unreachable` (timeout, 5xx,
+  anything else), `not_configured`. A failed server list is `available: false`, never "Gatana
+  serves nothing"; a failed access preview sets `access_status` and leaves every server's
+  `groups` `null` (unknown), never `[]`. The console's own servers are a separate request that
+  never waits on Gatana.
+- `auth` maps Gatana's `authorization` onto the three labels (method `none`; user-scoped
+  credentials → `user_login`; one server-wide credential → `shared_key`); `null` = "Set in
+  Gatana". Gatana gives no display name, and the console knows no Gatana console URL, so
+  neither is shown.
 
 ## Scheduled-job pre-flight (ADR point 4)
 
