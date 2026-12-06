@@ -43,8 +43,9 @@ _TOKEN_ENDPOINT_SUFFIX = "/protocol/openid-connect/token"
 # so a run just under 24 h after the last store would skip it, and daily jobs would store
 # only every other day (at an idle timeout near 48 h, refreshing a token with seconds left).
 # A store stays safe while gate + job interval < idle timeout: 20 h makes every daily run
-# store, and a third of the lifetime keeps that margin down to an idle of about 36 h. Below
-# that a daily job is fragile whatever the gate, as it was on 26.7.
+# store, and a third of the lifetime keeps that margin down to an idle of about 36 h. Between
+# 24 h and 36 h a daily job alone still stores at every run, but another store landing shortly
+# before a run makes that run skip; below an idle of 24 h a daily job fails whatever the gate.
 # Skipping a store is safe because a refresh does not revoke the token it was made with.
 # A realm set to revoke refresh tokens on use is unsupported: the console session and the vault
 # start from the same sign-in token and refresh it independently, so storing every rotation
@@ -287,8 +288,10 @@ class SchedulerTokenService:
         user stored by signing in meanwhile is newer than this rotation and stays, one marked
         expired stays marked, and a suspended or deleted user's vault is never renewed.
         Of two concurrent refreshes the first to commit stores its token and the other matches no
-        row; both rotated tokens are valid, so either outcome is fine. Within a process the second
-        does not even encrypt (``_one_store_at_a_time``).
+        row; both rotated tokens are valid, so either outcome is fine. Within a process,
+        ``_one_store_at_a_time`` keeps callers that overlap from encrypting at once; one that
+        arrives after the winner committed may still pay one extra data key, at most once per
+        user each time a store falls due.
         """
         with self._one_store_at_a_time(user_id) as mine:
             if mine:
@@ -460,8 +463,9 @@ class SchedulerTokenService:
 
         logger.debug("Refreshed access token for user %s", user_id)
         rotated = data.get("refresh_token")
-        # Only an active user's vault takes a rotated token: checked here before any KMS call,
-        # and again by the store's compare-and-set against a status change meanwhile.
+        # Only an active user's vault takes a rotated token: checked here before the store's KMS
+        # GenerateDataKey (the Decrypt and the refresh above run for every user), and again by
+        # the store's compare-and-set against a status change meanwhile.
         if (
             user_active
             and rotated

@@ -626,7 +626,9 @@ class TestTheSessionRefreshFeedsTheVault(_RealVault):
         assert self.ROTATED not in caplog.text
 
     @pytest.mark.asyncio
-    async def test_concurrent_feeds_for_one_user_make_one_kms_call(self, service, pg_session, kms, own_sessions):
+    async def test_overlapping_feeds_for_one_user_make_one_kms_call(self, service, pg_session, kms, own_sessions):
+        """Feeds that overlap the winner's KMS call skip it. A feed arriving after the winner
+        committed may still pay one extra data key; the delay here keeps every feed overlapping."""
         await self._vault_real(service, pg_session, "u1", age_hours=25)
         kms.data_keys = 0
 
