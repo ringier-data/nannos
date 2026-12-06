@@ -14,7 +14,7 @@ Decryption:
 import logging
 import os
 import struct
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -26,6 +26,16 @@ logger = logging.getLogger(__name__)
 # KMS key alias reused from SecretsService — already has GenerateDataKey/Decrypt IAM perms
 _KMS_KEY_ID = os.environ.get("KMS_VAULT_KEY_ID", "alias/dev-nannos-sensitive-data-kms-key")
 _TOKEN_ENDPOINT_SUFFIX = "/protocol/openid-connect/token"
+
+# How old the vaulted token must be before a refresh stores the rotated one in its place.
+# Keycloak (26.8+) gives an offline refresh token a fixed expiry at the realm's offline
+# session idle timeout, counted from when that token was issued, and every refresh returns
+# a new one with a new expiry. A token is good for the idle timeout (days, 30 by default),
+# so rewriting it once a day keeps the vault fresh, while each store costs a KMS
+# GenerateDataKey and a row write that a frequent minter must not pay on every refresh.
+# Skipping a store is safe because a refresh does not revoke the token it was made with;
+# a realm set to revoke refresh tokens on use would need every rotation stored.
+_ROTATED_TOKEN_STORE_AFTER = timedelta(hours=24)
 
 
 def _get_kms_client():  # type: ignore[no-untyped-def]
@@ -105,16 +115,7 @@ class SchedulerTokenService:
         token_expiry: datetime | None = None,
     ) -> None:
         """Encrypt *refresh_token* with KMS envelope encryption and upsert into DB."""
-        async with _get_kms_client() as kms:
-            response = await kms.generate_data_key(KeyId=_KMS_KEY_ID, KeySpec="AES_256")
-            plaintext_dek: bytes = response["Plaintext"]
-            encrypted_dek: bytes = response["CiphertextBlob"]
-
-        nonce_and_ciphertext = _encrypt_token(plaintext_dek, refresh_token)
-
-        # Layout: [2-byte length][encrypted_dek][nonce+ciphertext]
-        encrypted_dek_len = struct.pack(">H", len(encrypted_dek))
-        blob = encrypted_dek_len + encrypted_dek + nonce_and_ciphertext
+        blob = await self._encrypt_blob(refresh_token)
 
         now = datetime.now(timezone.utc)
         await db.execute(
@@ -189,6 +190,51 @@ class SchedulerTokenService:
             )
         return bytes(row["encrypted_token"]), row["updated_at"]
 
+    async def _encrypt_blob(self, refresh_token: str) -> bytes:
+        """Encrypt *refresh_token* into the KMS-envelope blob layout the vault stores."""
+        async with _get_kms_client() as kms:
+            response = await kms.generate_data_key(KeyId=_KMS_KEY_ID, KeySpec="AES_256")
+            plaintext_dek: bytes = response["Plaintext"]
+            encrypted_dek: bytes = response["CiphertextBlob"]
+
+        nonce_and_ciphertext = _encrypt_token(plaintext_dek, refresh_token)
+
+        # Layout: [2-byte length][encrypted_dek][nonce+ciphertext]
+        encrypted_dek_len = struct.pack(">H", len(encrypted_dek))
+        return encrypted_dek_len + encrypted_dek + nonce_and_ciphertext
+
+    async def _store_rotated_token(
+        self, db: AsyncSession, user_id: str, rotated_token: str, stored_at: datetime
+    ) -> None:
+        """Replace the vaulted token stored at *stored_at* with *rotated_token*, the one the
+        refresh returned. Best effort: the access token is good either way, so a failure is
+        logged and swallowed, and the stored token keeps working until its own expiry.
+
+        Only the row this refresh loaded is replaced. A token the user stored by signing in
+        meanwhile is newer than this rotation and stays; one marked expired stays marked.
+        Two concurrent refreshes may both write: both rotated tokens are valid, the last wins.
+        """
+        try:
+            blob = await self._encrypt_blob(rotated_token)
+            result = await db.execute(
+                text("""
+                    UPDATE user_offline_tokens SET encrypted_token = :blob, updated_at = :now
+                    WHERE user_id = :user_id AND updated_at = :stored_at AND expired_at IS NULL
+                """),
+                {"user_id": user_id, "blob": blob, "stored_at": stored_at, "now": datetime.now(timezone.utc)},
+            )
+            await db.commit()
+        except Exception as exc:  # noqa: BLE001 — the refresh itself has succeeded
+            # The caller's session has only read so far, so a rollback costs it nothing and
+            # leaves it usable.
+            await db.rollback()
+            logger.warning("Could not store the rotated offline token of user %s (%s)", user_id, type(exc).__name__)
+            return
+        if result.rowcount:
+            logger.info("Stored the rotated offline token of user %s", user_id)
+        else:
+            logger.info("Did not store the rotated offline token of user %s: the vaulted one changed", user_id)
+
     async def _decrypt_blob(self, blob: bytes) -> str:
         """Decrypt the stored KMS-envelope blob and return the plaintext refresh token."""
         # Parse layout
@@ -204,6 +250,9 @@ class SchedulerTokenService:
 
     async def _refresh_access_token(self, db: AsyncSession, user_id: str) -> str:
         """Refresh the user's stored offline token into a fresh Keycloak access token.
+
+        Keycloak rotates the refresh token on every refresh; the rotated one replaces the
+        vaulted one once that is older than ``_ROTATED_TOKEN_STORE_AFTER`` (see there).
 
         Raises NoOfflineTokenError if no token is stored for the user, and its subclass
         OfflineTokenExpiredError if Keycloak refuses it (``invalid_grant``), which the
@@ -238,6 +287,13 @@ class SchedulerTokenService:
             data = resp.json()
 
         logger.debug("Refreshed access token for user %s", user_id)
+        rotated = data.get("refresh_token")
+        if (
+            rotated
+            and rotated != refresh_token
+            and datetime.now(timezone.utc) - stored_at >= _ROTATED_TOKEN_STORE_AFTER
+        ):
+            await self._store_rotated_token(db, user_id, rotated, stored_at)
         return data["access_token"]
 
     async def mint_user_access_token(self, db: AsyncSession, user_id: str) -> str:
