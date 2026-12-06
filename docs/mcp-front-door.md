@@ -34,15 +34,20 @@ Tags: **R** = read in a primary source, **I** = inferred. Sources are listed bel
 The MCP authorization specification (2025-11-25) [S1]: the server serves protected-resource
 metadata and answers 401 with `WWW-Authenticate`; clients try a pre-registered client, then
 CIMD, then DCR; PKCE S256 is required; the server MUST validate that a token was issued for
-it (audience) and MUST NOT pass the client's token through to upstream APIs.
+it (audience) and MUST NOT pass the client's token through to upstream APIs. The 2026-07-28
+revision deprecates DCR (kept for at least twelve months).
 
 **Consequences for Nannos:**
 
-- **DCR is the one route both clients take with a stock Keycloak.** CIMD does not cover
-  ChatGPT in Keycloak and is experimental; leaving it off also keeps claude.ai on DCR.
+- **Pre-registered clients are the default** (ADR-0018 Amendment 5): both products accept a
+  client id and secret entered once by the workspace administrator, the spec lists it first,
+  and the deployment controls every setting of the client. Dynamic registration stays closed.
+- **DCR is the one self-service route both clients take with a stock Keycloak.** CIMD does not
+  cover ChatGPT in Keycloak and is experimental; leaving it off also keeps claude.ai on DCR.
+  It remains possible for a deployment that wants it (§3.2, §3.3).
 - **A dynamically registered client has a random id**, and claude.ai registers a new one per
-  connection. A per-client profile therefore cannot be keyed on the client id alone: the
-  front door also recognises a client by its registered redirect URIs.
+  connection. For such deployments the front door also recognises a client by its registered
+  redirect URIs.
 - **The audience comes from a client scope with an Audience mapper**, not from resource
   indicators, until that feature leaves experimental status.
 
@@ -225,6 +230,9 @@ Nannos does not change the realm. Apply the following in the Keycloak admin cons
 later; 26.8 was current when this was written). `<resource>` below is the front door's URL,
 for example `https://console.example.com/mcp/front-door`.
 
+Apply §3.1, §3.4 and §3.6. §3.2 and §3.3 are only for a deployment that opens dynamic client
+registration instead of pre-registered clients (ADR-0018 Amendment 5).
+
 ### 3.1 The front-door audience: a client scope
 
 1. **Create the scope.** Client scopes → Create client scope:
@@ -251,7 +259,7 @@ for example `https://console.example.com/mcp/front-door`.
    `--features=resource-indicators` and leave `FRONT_DOOR_AUDIENCE` at the resource URL.
    Both clients send `resource`, and `aud` then holds only the resource.
 
-### 3.2 Dynamic client registration: only the allowed clients' redirect URIs
+### 3.2 Dynamic client registration (only if chosen): only the allowed clients' redirect URIs
 
 Realm settings → Client registration → **Anonymous access policies**:
 
@@ -272,7 +280,7 @@ Realm settings → Client registration → **Anonymous access policies**:
 
 Authenticated registration (with an initial access token) is not used by these clients.
 
-### 3.3 PKCE on every dynamically registered client
+### 3.3 PKCE on every dynamically registered client (only if 3.2 is used)
 
 Realm settings → **Client policies**:
 
@@ -282,19 +290,28 @@ Realm settings → **Client policies**:
    - Condition **client-updater-context**: Update Client Source = `ByAnonymous`.
    - Profile: `front-door-dcr`.
 
-### 3.4 Pre-registered clients (if DCR is not wanted)
+### 3.4 Pre-registered clients (the default)
 
-For each product, create an OpenID Connect client:
+For each product and deployment, create an OpenID Connect client (in a provisioned realm, through
+the provisioning, not by hand):
 
-- Client authentication: OFF (public)
-- Standard flow: ON; every other flow OFF
+- Client authentication: **ON** (confidential). Fall back to OFF (public) only for a product
+  that cannot refresh with a secret; test that first.
+- Standard flow: ON; every other flow OFF (no direct grant, implicit, device or service
+  account)
 - PKCE method: S256
-- Valid redirect URIs: the exact value the product shows
-  (`https://claude.ai/api/mcp/auth_callback`; ChatGPT's from the app's OAuth settings)
-- Client scopes: `nannos-front-door` as a **default** scope
+- Valid redirect URIs: exactly the product's callback
+  (`https://claude.ai/api/mcp/auth_callback`; ChatGPT's
+  `https://chatgpt.com/connector_platform_oauth_redirect`, used because Keycloak returns `iss`
+  in the authorization response per RFC 9207 — check it in the app's OAuth settings)
+- Client scopes: the front-door scope (§3.1) as a **default** scope, `offline_access` as an
+  **optional** scope, no other optional scopes
+- Full scope allowed: OFF; Consent required: ON
+- Advanced → Client Offline Session Idle: shorter than the realm's (for example 7 days), so an
+  unused connection ends without changing the console's own sessions
 
-Enter its client id in the product ("Use your own OAuth client" / "User-defined OAuth
-client"), and add a `client_id` rule for it in Nannos.
+Enter its client id and secret in the product ("Use your own OAuth client" / "User-defined
+OAuth client"), and add a `client_id` rule for it in Nannos.
 
 ### 3.5 Leave CIMD off
 

@@ -403,8 +403,10 @@ console-backend serves outside chat clients (ChatGPT, claude.ai) at `/mcp/front-
   `sub` and the client's `azp`. Never forwarded. console-backend's own bearer paths refuse a
   token that carries the front-door audience without also naming console-backend's client.
 - **Client → profile.** `front_door_clients` (migration 123) matches `azp` exactly
-  (`client_id`) or by a prefix every registered redirect URI must start with
-  (`redirect_uri_prefix`, read from the identity provider's admin API). No match = no tools.
+  (`client_id`: a pre-registered client, the default since Amendment 5, or later a CIMD URL) or
+  by a prefix every registered redirect URI must start with (`redirect_uri_prefix`, read from
+  the identity provider's admin API, only for deployments that open dynamic registration). No
+  match = no tools.
   Admin API under `/api/v1/admin/front-door`.
 - **`tools/list`.** The user's gateway tools (the console's per-user listing through the
   gateway seam) ∩ the profile's selectors (`<server>/<tool>`, `<server>/*`) ∩ risk below

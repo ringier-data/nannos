@@ -4,11 +4,70 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
   gateway; tools go through LiteLLM or Gatana). Amended 2026-12-04 (Amendment 3: tool-call
   content is not logged by default; short, audited, masked debug sessions per server). Amended
   2026-12-05 (Amendment 4: a server name two gateways serve is taken over by the Nannos copy, per
-  environment; redirect URIs keyed on an immutable id; renames are a known limitation). Nothing ships until the whole package has run
+  environment; redirect URIs keyed on an immutable id; renames are a known limitation). Amended
+  2026-12-06 (Amendment 5: outside chat clients use pre-registered clients, one per product and
+  deployment; dynamic client registration stays closed). Nothing ships until the whole package has run
   end to end on a staging deployment, in both the Gatana mode and the LiteLLM-only mode.
 ---
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
+
+> **Amendment 5 (2026-12-06) — outside chat clients use pre-registered clients.** Point 9 had
+> outside chat clients register themselves at the identity provider through anonymous dynamic
+> client registration (RFC 7591). They now use clients the deployment creates in advance; dynamic
+> registration stays closed.
+>
+> - **Why not dynamic registration.**
+>   - The MCP authorization spec prefers a pre-registered client, then a Client ID Metadata
+>     Document (CIMD), then DCR; the 2026-07-28 revision deprecates DCR.
+>   - Anonymous registration lets anyone the policies admit create clients in the realm that also
+>     holds the deployment's own clients. Every safeguard (trusted hosts, allowed scopes, PKCE,
+>     refusing the device grant) is configuration that a later realm change can quietly weaken.
+>   - claude.ai registers a new client on every fresh connection, and Keycloak never removes
+>     them, so clients pile up against the realm's client limit.
+>   - Session and offline lifetimes cannot be set on a client the realm creates on the fly, so
+>     outside clients would get the realm's offline idle, the same as the console's own sessions.
+> - **Why not CIMD (yet).** Keycloak's support is experimental and does not accept ChatGPT's
+>   metadata document; other identity providers have reported the same.
+> - **Why not Nannos as the authorization server** (issuing its own tokens, Keycloak only for the
+>   login). The identity provider already implements registration, PKCE, consent, refresh and
+>   revocation; owning that code means owning the MCP spec's confused-deputy obligations for
+>   proxy servers, and OAuth facades have shipped PKCE and redirect-URI bugs in practice. No
+>   requirement needs tokens that never come from the identity provider.
+> - **Why not a separate realm for outside clients.** It isolates them by issuer, but with
+>   pre-registered clients the deployment controls every client's settings, which removes the
+>   risk the separate realm addressed, at the cost of a second realm and a brokered login.
+> - **The rule.** One client per product (ChatGPT, claude.ai) per deployment, created by the
+>   deployment's realm provisioning, never by hand:
+>   - **Confidential**, standard flow with PKCE S256 only; the secret is entered once in the
+>     product by the workspace administrator ("user-defined OAuth client" / "use your own OAuth
+>     client"). A public client is the fallback only for a product that cannot refresh with a
+>     secret; it then relies on Keycloak's refresh-token rotation.
+>   - **Exact redirect URIs**: claude.ai's fixed callback; ChatGPT's platform callback, which it
+>     uses when the authorization server returns `iss` in the authorization response (RFC 9207,
+>     which Keycloak does).
+>   - **Scopes**: the deployment's front-door scope (audience mapper) as a default scope,
+>     `offline_access` as an optional one, nothing else. Full scope off, consent on.
+>   - **Lifetimes on the client**: a client offline session idle shorter than the realm's (for
+>     example 7 days), so an unused connection expires without changing console sessions.
+> - **Recognition.** The front door matches the token's `azp` against an exact `client_id` rule
+>   (Contract 6, `front_door_clients`); each rule names its profile. The `redirect_uri_prefix`
+>   rule stays for deployments that do choose dynamic registration.
+> - **Cost.** Each product needs its client id and secret entered once per workspace, so this fits
+>   connectors a deployment sets up for its own users, not a public directory listing. The
+>   products hold the client secrets; rotating one means updating the product's settings.
+> - **Next step: CIMD**, once Keycloak supports it as stable and accepts ChatGPT's document. It
+>   removes the per-workspace setup and the secrets; the front door only gains a `client_id` rule
+>   for each product's metadata-document URL, and users reconnect once. Check before switching:
+>   (a) whether a client policy can give CIMD clients a shorter offline idle (they are created on
+>   the fly, like registered ones), and (b) refresh-token rotation, which the spec requires for
+>   public clients: Keycloak's revocation of a used refresh token is a realm setting that would
+>   also affect the console, and claude.ai has a reported race between two of its components
+>   refreshing the same grant.
+> - **To verify on a test deployment first**: login, refresh after expiry and revocation with each
+>   product; whether ChatGPT requests `offline_access` when it is optional on the client; and
+>   whether claude.ai refreshes with a client secret (a refresh failing with `invalid_client` has
+>   been reported).
 
 > **Amendment 4 (2026-12-05) — a name two gateways serve is taken over, per environment.**
 > Point 2 said a server slug is unique across gateways and two gateways serving one is a
@@ -349,6 +408,8 @@ already exists for console tools.
 
 - **Authorization server:** Keycloak, announced through protected-resource metadata. Dynamic
   client registration is open only for the redirect URIs of allowed clients.
+  _Amended by Amendment 5 (2026-12-06): pre-registered clients, one per product and deployment;
+  dynamic registration stays closed._
 - **Tools:** filtered by the user's access policy, narrowed further by a per-client profile
   owned by Nannos.
 - **Calls:** pass the risk gate and carry the user's Nannos-held connection.
@@ -433,4 +494,5 @@ together on staging in both reference configurations.
   to MCP servers? _Yes ([findings](../litellm-mcp-gateway-findings.md), B)._
 - Does Gatana accept a caller-supplied credential for a server?
 - Which authorization options does each outside chat client support (dynamic registration
-  only, or a pre-registered client)?
+  only, or a pre-registered client)? _Both, plus CIMD; see Amendment 5 and
+  [../mcp-front-door.md](../mcp-front-door.md) §1._
