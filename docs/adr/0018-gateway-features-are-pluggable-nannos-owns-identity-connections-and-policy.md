@@ -67,8 +67,10 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >     Token") is a realm setting that would also apply to the console's own offline tokens. The
 >     spec asks the authorization server to rotate public clients' refresh tokens. Mitigations:
 >     the shorter client offline idle, consent, and an audience that only the front door accepts.
->   - One client per tool serves every deployment sharing the realm; a user who asks for several
->     front-door scopes at once gets a token valid on each of those front doors (still their own).
+>   - One client per tool serves every deployment sharing the realm. A tool that asks for several
+>     front-door scopes at once gets a token naming several audiences; every front door refuses
+>     such a token (its audience must be exactly the front door's), so it is useless rather than
+>     valid on each.
 >   - The flag is experimental and server-wide (every realm advertises CIMD).
 > - **The trap.** A CIMD policy covering a tool's domain, added later, makes that tool's sign-in fail
 >   ("Client Identifier in use") and lets Keycloak create clients from documents again. The

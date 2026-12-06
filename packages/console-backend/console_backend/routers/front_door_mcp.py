@@ -98,7 +98,8 @@ def announced_scopes() -> list[str]:
 
 class FrontDoorTokenVerifier(TokenVerifier):
     """A front-door bearer: an access token from the identity provider (``issuer``, the same
-    the metadata announces) with the front door's audience, naming a subject and a client.
+    the metadata announces) whose audience is exactly the front door's, naming a subject and a
+    client.
 
     Anything else is ``None`` (FastMCP answers 401 ``invalid_token``). A service account's
     token passes here and is refused with 403 after authentication (:class:`_RefuseServiceAccounts`).
@@ -120,6 +121,13 @@ class FrontDoorTokenVerifier(TokenVerifier):
         # As on every console Bearer path: an ID or refresh token never authenticates a call.
         if not is_access_token(claims):
             logger.info("Front door: token refused (not an access token)")
+            return None
+        # The audience must be exactly this front door's. A token naming further audiences (for
+        # example another deployment's front door, when one realm serves several and a client may
+        # request several front-door scopes at once) would be valid in each of them.
+        aud = claims.get("aud")
+        if (aud if isinstance(aud, list) else [aud]) != [self._audience]:
+            logger.info("Front door: token refused (audience is not exactly the front door's)")
             return None
         sub, azp = claims.get("sub"), claims.get("azp")
         if not sub or not azp:

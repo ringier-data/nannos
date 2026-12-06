@@ -481,6 +481,10 @@ async def test_get_on_the_endpoint_is_405_allowing_post(pg_session):
     [
         pytest.param(lambda: _token(aud=CONSOLE_CLIENT), id="console-audience"),
         pytest.param(lambda: _token(aud="gatana"), id="other-audience"),
+        pytest.param(
+            lambda: _token(aud=[RESOURCE, "https://mcp.other-deployment.example.test/mcp"]),
+            id="front-door-plus-another-audience",
+        ),
         pytest.param(lambda: _token(exp=int(time.time()) - 120), id="expired"),
         pytest.param(lambda: _token(iss="https://evil.example.test/realms/x"), id="other-issuer"),
         pytest.param(lambda: _token(typ="ID"), id="id-token"),
@@ -498,6 +502,14 @@ async def test_a_token_not_minted_for_the_front_door_is_refused(pg_session, user
     assert 'error="invalid_token"' in challenge
     assert f'resource_metadata="{METADATA}"' in challenge
     assert response.json()["error"] == "invalid_token"
+
+
+@pytest.mark.asyncio
+async def test_a_token_whose_audience_list_holds_only_the_front_door_is_accepted(pg_session, user):
+    harness = FrontDoorHarness(_service(), pg_session)
+    async with harness.client() as http:
+        response, _ = await _rpc(http, "tools/list", token=_token(aud=[RESOURCE]))
+    assert response.status_code == 200
 
 
 @pytest.mark.asyncio

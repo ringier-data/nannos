@@ -405,7 +405,7 @@ Research, design and the realm configuration are in [../mcp-front-door.md](../mc
   `FRONT_DOOR_RESOURCE_URL` exactly, `authorization_servers` = `[OIDC_ISSUER]` (the same issuer
   tokens are validated against), `scopes_supported` = `FRONT_DOOR_SCOPES` without
   `offline_access`.
-- **Token.** Issued by the identity provider with `aud` ∋ `FRONT_DOOR_AUDIENCE`, a person's
+- **Token.** Issued by the identity provider with `aud` exactly `FRONT_DOOR_AUDIENCE` (no other audience), a person's
   `sub` and the client's `azp`. No token: 401 with an empty body; a refused token: 401
   `invalid_token`; a service account's token: 403 `insufficient_scope` (each with
   `resource_metadata`). A present `Origin` other than the mcp host's own: 403. Never forwarded.
