@@ -172,7 +172,10 @@ class TestListMcpTools:
         request.state.refresh_token = "valid_refresh_token"
         request.state.original_user = None
         request.headers.get = MagicMock(return_value=None)  # No Authorization header
-        # The rotated refresh token also feeds the user's vaulted offline token.
+        # The refresh is written back to the session and its rotated token feeds the vault of
+        # the session's owner.
+        request.state.session = MagicMock(user_id=mock_user.id, refresh_token="valid_refresh_token", id_token="id")
+        request.app.state.session_service.update_session = AsyncMock()
         request.app.state.scheduler_token_service.store_session_rotation = AsyncMock()
 
         with patch("console_backend.utils.gatana_auth.OidcOAuth2Client") as mock_oauth_class:
@@ -209,6 +212,9 @@ class TestListMcpTools:
                 mock_oauth_refresh.refresh_token.assert_awaited_once_with("valid_refresh_token")
                 request.app.state.scheduler_token_service.store_session_rotation.assert_awaited_once_with(
                     mock_user.id, "new_refresh_token"
+                )
+                assert request.app.state.session_service.update_session.await_args.kwargs["refresh_token"] == (
+                    "new_refresh_token"
                 )
 
                 # Verify token exchange used refreshed token

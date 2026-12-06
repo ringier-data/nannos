@@ -283,8 +283,10 @@ class SchedulerTokenService:
         token expired. The same gate and the same compare-and-set as the refresh path apply;
         there is no ``stored_at`` from a load here, so this reads it first.
 
-        The caller passes only a token Keycloak actually rotated, never the one it refreshed
-        with, which may be older than the vaulted one. Session refreshes happen outside any
+        Call it through ``services.session_refresh.refresh_session_tokens``. *user_id* is the
+        owner of the session whose token was refreshed, never the request's user: while an
+        admin impersonates, those differ. The caller passes only a token Keycloak actually
+        rotated, never the one it refreshed with, which may be older than the vaulted one. Session refreshes happen outside any
         request transaction, so this opens its own session unless given *db*. Best effort:
         never raises, logs the user id and exception type only.
         """

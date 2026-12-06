@@ -12,6 +12,7 @@ import httpx
 from ..config import config
 from ..utils.orchestrator_url import is_orchestrator_url
 from ..services.oauth_service import OAuthService
+from ..services.session_refresh import refresh_session_tokens
 from ..utils.cookie_utils import (
     extract_cookie_attributes,
     find_cookie_in_headers,
@@ -57,7 +58,7 @@ class OrchestratorAuth(httpx.Auth):
             cookie_cache: The orchestrator cookie cache for DynamoDB-backed storage
             custom_headers: Optional custom headers to forward to the orchestrator
             scheduler_token_service: When given, a refresh token Keycloak rotates here also
-                feeds the user's vaulted offline token (``store_session_rotation``)
+                feeds the session owner's vaulted offline token (``refresh_session_tokens``)
         """
         self.user_access_token = user_token
         self.session_id = session_id
@@ -115,37 +116,21 @@ class OrchestratorAuth(httpx.Auth):
                 f"User access token is expired or expiring soon (expires in {time_until_expiry:.1f}s), refreshing..."
             )
             try:
-                # Refresh the access token
-                refreshed_tokens = await self.oauth_service.refresh_token(session.refresh_token)
+                # Refresh, write back to the session, and feed the session owner's vault
+                # (one helper, shared with gatana_auth).
+                refreshed = await refresh_session_tokens(
+                    session_id=self.session_id,
+                    session=session,
+                    session_service=self.session_service,
+                    oauth_client=self.oauth_service,
+                    token_service=self.scheduler_token_service,
+                )
 
                 # Update the user_access_token for future use
-                self.user_access_token = refreshed_tokens["access_token"]
-
-                # Calculate new expiration time
-                expires_in = int(refreshed_tokens["expires_in"])
-                new_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+                self.user_access_token = refreshed.access_token
                 logger.info(
-                    f"User access token refreshed, new expiry at {new_expires_at.isoformat()} "
-                    f"({expires_in} seconds from now)"
+                    f"User access token refreshed, new expiry at {refreshed.access_token_expires_at.isoformat()}"
                 )
-
-                # Update the session with new tokens
-                await self.session_service.update_session(
-                    session_id=self.session_id,
-                    user_id=session.user_id,
-                    access_token=refreshed_tokens["access_token"],
-                    access_token_expires_at=new_expires_at,
-                    refresh_token=refreshed_tokens.get("refresh_token", session.refresh_token),
-                    id_token=refreshed_tokens.get("id_token", session.id_token),
-                    issued_at=datetime.now(timezone.utc),
-                )
-
-                # The session's token is the offline token vaulted at sign-in, rotated: keep the
-                # vault fresh with it too. Only a token Keycloak actually rotated (the client
-                # falls back to the one sent). Best effort, never raises.
-                rotated = refreshed_tokens.get("refresh_token")
-                if self.scheduler_token_service is not None and rotated and rotated != session.refresh_token:
-                    await self.scheduler_token_service.store_session_rotation(session.user_id, rotated)
 
                 # Clear the cached exchanged token since we have a new access token
                 self._exchanged_token = None
