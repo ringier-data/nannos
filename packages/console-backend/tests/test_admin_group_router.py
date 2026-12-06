@@ -26,6 +26,7 @@ from console_backend.models.user_group import (
     UserGroupUpdate,
 )
 from console_backend.routers import admin_group_router
+from console_backend.services.keycloak_admin_service import GroupMapperCheck
 
 
 @pytest.fixture(autouse=True)
@@ -55,8 +56,8 @@ def mock_keycloak_service(monkeypatch):
     async def mock_remove_user_from_group(self, user_id: str, group_id: str) -> None:
         pass
 
-    async def mock_ensure_group_mapper_configured(self) -> None:
-        pass
+    async def mock_check_group_mapper_configured(self) -> GroupMapperCheck:
+        return GroupMapperCheck()
 
     # Patch the methods on the KeycloakAdminService class
     monkeypatch.setattr(
@@ -77,8 +78,8 @@ def mock_keycloak_service(monkeypatch):
         mock_remove_user_from_group,
     )
     monkeypatch.setattr(
-        "console_backend.services.keycloak_admin_service.KeycloakAdminService.ensure_group_mapper_configured",
-        mock_ensure_group_mapper_configured,
+        "console_backend.services.keycloak_admin_service.KeycloakAdminService.check_group_mapper_configured",
+        mock_check_group_mapper_configured,
     )
 
     yield

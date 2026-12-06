@@ -196,8 +196,14 @@ async def initialize_services(app: "FastAPI") -> None:
             admin_client_secret=keycloak_secret,
             oidc_client_id=config.oidc.client_id,
             group_name_prefix=config.keycloak_admin.group_name_prefix,
+            # Token-exchange targets whose groups mapper is checked too, keyed on the client ids the
+            # exchanges use. A realm without one of them (e.g. no MCP gateway) is reported at INFO.
+            exchange_client_ids=[
+                config.orchestrator.client_id or "orchestrator",
+                *([config.mcp_gateway.client_id] if config.mcp_gateway.client_id else []),
+            ],
         )
-        await app.state.keycloak_admin_service.ensure_group_mapper_configured()
+        await app.state.keycloak_admin_service.check_group_mapper_configured()
         app.state.user_group_service.set_keycloak_service(app.state.keycloak_admin_service)
         # First login of a SCIM-provisioned user replaces their placeholder subject with the
         # real one; UserService then pushes the memberships granted before they had an account.
