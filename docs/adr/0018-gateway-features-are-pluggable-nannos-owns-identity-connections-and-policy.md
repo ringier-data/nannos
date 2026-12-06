@@ -9,14 +9,14 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
   deployment; dynamic client registration stays closed). Amended 2026-12-06 (Amendment 6: local
   MCP tools use public clients named by their metadata-document URL, found through Keycloak's CIMD
   discovery flag; Keycloak never creates clients from documents). Amended 2026-12-06 (Amendment 7: one
-  rule for every outside client — a client that publishes a metadata document gets a client named by
-  its URL, remote or local; Amendment 5's per-deployment clients are the fallback). Nothing ships until the whole package has run
+  registry of outside clients, one rule — a client that publishes a metadata document is named by its
+  URL, one without by a plain id; Amendment 5's per-deployment confidential clients are dropped). Nothing ships until the whole package has run
   end to end on a staging deployment, in both the Gatana mode and the LiteLLM-only mode.
 ---
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
 
-> **Amendment 7 (2026-12-06) — one rule: does the client publish a metadata document?**
+> **Amendment 7 (2026-12-06) — one registry of outside clients, one rule.**
 > Amendments 5 and 6 split outside clients into server products (pre-registered confidential
 > clients per deployment, set up by an administrator) and local tools (clients named by their
 > metadata-document URL). The split followed where a client runs; what matters is whether it
@@ -32,9 +32,17 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   - **`private_key_jwt`**: ChatGPT. Its client is confidential with Keycloak's signed-JWT client
 >     authenticator, checked against the JWKS URL its document names. No secret exists; the vendor
 >     signs with its own key.
-> - **A client without a metadata document** (for example Cursor, or an internal client) gets
->   Amendment 5's confidential client per deployment, whose id and secret an administrator enters
->   once. This is now the fallback, configured only when such a client is wanted.
+> - **A client without a metadata document** (for example Cursor, or an internal client) is an
+>   entry in the same registry with a plain client id, and is treated the same way: one client for
+>   every deployment, public unless it can authenticate with its own key, entered by its users as
+>   the client id. None is configured yet. Amendment 5's confidential clients per product and
+>   deployment, with a secret an administrator enters in the product, are dropped: no client needs
+>   a shared secret any more, and a desktop client must not get one.
+> - **Every entry gets the same settings:** authorization code with PKCE S256 only, its exact
+>   redirect URIs, consent, full scope off, a client offline idle shorter than the realm's, default
+>   scopes `basic`/`profile`/`email`, every deployment's front-door scope and `offline_access` as
+>   optional scopes, the provisioning's ownership marker; a client taken out of the registry is
+>   disabled, never deleted.
 > - **What it changes for claude.ai:** a public client instead of a confidential one, so its
 >   refresh token works without a secret and rotation is not strict (Amendment 6's deviation).
 >   In exchange, no secret is shared with the vendor, and claude.ai's reported failures refreshing
@@ -132,8 +140,9 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   adding a tool means adding its URL-named client to the provisioning.
 
 > **Amendment 5 (2026-12-06) — outside chat clients use pre-registered clients.**
-> _Narrowed by Amendment 7: these per-deployment clients are now the fallback for clients without a
-> metadata document; claude.ai and ChatGPT use clients named by their metadata-document URL._ Point 9 had
+> _Superseded by Amendment 7: the per-deployment confidential clients are dropped; claude.ai and
+> ChatGPT use clients named by their metadata-document URL. Its reasons against dynamic
+> registration, CIMD client creation and a Nannos authorization server still hold._ Point 9 had
 > outside chat clients register themselves at the identity provider through anonymous dynamic
 > client registration (RFC 7591). They now use clients the deployment creates in advance; dynamic
 > registration stays closed.

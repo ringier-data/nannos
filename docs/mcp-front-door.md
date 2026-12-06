@@ -45,9 +45,9 @@ revision deprecates DCR (kept for at least twelve months).
   CIMD and the clients send their URL as client id; with no CIMD client policy, Keycloak finds our
   client and never fetches the document. Public clients, except ChatGPT, which authenticates with
   `private_key_jwt` against the JWKS URL its document names. No administrator setup in the product.
-- **Clients without a metadata document** (for example Cursor) use a confidential client per
-  deployment whose id and secret an administrator enters once (Amendment 5, now the fallback).
-  Dynamic registration stays closed.
+- **Clients without a metadata document** (for example Cursor) get a client with a plain id,
+  otherwise the same: one per realm, public unless they can authenticate with their own key, the
+  id entered by users (Amendment 7). Dynamic registration stays closed.
 - **DCR is the one self-service route both clients take with a stock Keycloak.** CIMD does not
   cover ChatGPT in Keycloak and is experimental; leaving it off also keeps claude.ai on DCR.
   It remains possible for a deployment that wants it (§3.2, §3.3).
@@ -304,7 +304,7 @@ Typical rules once the realm is configured as below:
 | claude.ai (DCR) | `redirect_uri_prefix` | `https://claude.ai/api/mcp/auth_callback` |
 | ChatGPT (DCR) | `redirect_uri_prefix` | `https://chatgpt.com/connector_platform_oauth_redirect` (or `https://chatgpt.com/connector/oauth/` if ChatGPT uses per-app callbacks) |
 | A client with a metadata document (Amendments 6, 7) | `client_id` | its metadata-document URL, e.g. `https://claude.ai/oauth/mcp-oauth-client-metadata`, `https://chatgpt.com/oauth/client.json`, `https://claude.ai/oauth/claude-code-client-metadata` |
-| A client without one (Amendment 5 fallback) | `client_id` | its client id, e.g. `front-door-cursor-dev` |
+| A client without one (Amendment 7) | `client_id` | its plain client id, e.g. `front-door-cursor` |
 
 ## 3. Realm configuration (for an administrator to apply)
 
@@ -312,7 +312,7 @@ Nannos does not change the realm. Apply the following in the Keycloak admin cons
 later; 26.8 was current when this was written). `<resource>` below is the front door's URL,
 for example `https://mcp.example.com/mcp`.
 
-Apply §3.1, §3.5 and §3.6, and §3.4 only for clients without a metadata document. §3.2 and §3.3 are only for a deployment that opens dynamic client
+Apply §3.1, §3.5 and §3.6; §3.4 only for a client without a metadata document. §3.2 and §3.3 are only for a deployment that opens dynamic client
 registration instead of pre-registered clients (ADR-0018 Amendment 5).
 
 ### 3.1 The front-door audience: a client scope
@@ -372,28 +372,13 @@ Realm settings → **Client policies**:
    - Condition **client-updater-context**: Update Client Source = `ByAnonymous`.
    - Profile: `front-door-dcr`.
 
-### 3.4 Clients without a metadata document (fallback)
+### 3.4 Clients without a metadata document
 
-For each product and deployment, create an OpenID Connect client (in a provisioned realm, through
-the provisioning, not by hand):
-
-- Client authentication: **ON** (confidential). Fall back to OFF (public) only for a product
-  that cannot refresh with a secret; test that first.
-- Standard flow: ON; every other flow OFF (no direct grant, implicit, device or service
-  account)
-- PKCE method: S256
-- Valid redirect URIs: exactly the product's callback
-  (`https://claude.ai/api/mcp/auth_callback`; ChatGPT's
-  `https://chatgpt.com/connector_platform_oauth_redirect`, used because Keycloak returns `iss`
-  in the authorization response per RFC 9207 — check it in the app's OAuth settings)
-- Client scopes: the front-door scope (§3.1) as a **default** scope, `offline_access` as an
-  **optional** scope, no other optional scopes
-- Full scope allowed: OFF; Consent required: ON
-- Advanced → Client Offline Session Idle: shorter than the realm's (for example 7 days), so an
-  unused connection ends without changing the console's own sessions
-
-Enter its client id and secret in the product ("Use your own OAuth client" / "User-defined
-OAuth client"), and add a `client_id` rule for it in Nannos.
+Create the client as in §3.5 step 3, with a plain client id (for example `front-door-cursor`)
+instead of a URL: public unless it can authenticate with its own key (Signed JWT with its JWKS
+URL), the redirect URIs its vendor documents, the same scopes, consent and offline idle. Its users
+enter that client id in the product. Add a `client_id` rule for it in Nannos. Do not give a desktop
+client a client secret: every installation would hold the same one.
 
 ### 3.5 Clients with a metadata document: CIMD discovery on, no CIMD policy (ADR-0018 Amendments 6, 7)
 
