@@ -482,20 +482,34 @@ One consequence worth knowing: a placeholder subject resolves to nobody, so
 `spend_attribution.resolve_user_sub` returns `None` for one and `billing_subject` falls back to the
 internal id, which the usage ingest does resolve.
 
-### The Console Checks the Groups Mapper, the Keycloak Provisioning Owns It (keycloak_admin_service)
+### The Console Checks the Groups Mapper, the Realm's Provisioning Owns It (keycloak_admin_service)
 
 The flat `groups` claim comes from an `oidc-group-membership-mapper` named `groups` on the
-console's OIDC client and on the token-exchange targets `gatana` and `orchestrator` (exchange
-copies claims from the *target* client's mappers). The console used to create it at startup
-through the admin API. Keycloak 26.8.2 makes protocol-mapper writes require `manage-realm`, which
-`nannos-admin` deliberately lacks, so the Keycloak provisioning now owns the mapper and
-`check_group_mapper_configured` only reads it and compares it with `EXPECTED_GROUPS_MAPPER` — the
-one place its expected configuration lives, to be kept in step with the provisioner's. A missing
-or differing mapper, a missing client or an admin API error is one WARNING per process (client
-ids, mapper name, config keys, HTTP status; never a response body) and never fails startup or a
-request. Reading needs `view-clients` or `manage-clients`; on 26.8.2+ `nannos-admin` also needs
-the `kc-admin-api` client scope, which the provisioning assigns. Do not add mapper or client-scope
-writes back: they would 403 on 26.8.2.
+console's OIDC client and on the token-exchange targets: the orchestrator's client
+(`ORCHESTRATOR_CLIENT_ID`) and, when an MCP gateway is configured (`MCP_GATEWAY_URL` non-empty),
+the gateway's client (`MCP_GATEWAY_CLIENT_ID`). Exchange copies claims from the *target* client's
+mappers. The console used to create the mapper at startup through the admin API. Keycloak 26.8.2
+makes protocol-mapper writes require `manage-realm`, which the console's admin client
+deliberately lacks, so whoever provisions the realm now owns the mapper and
+`check_group_mapper_configured` only reads it and compares it with the `GROUPS_MAPPER_*`
+constants and `EXPECTED_GROUPS_MAPPER_CONFIG`. That is the console's single expected copy; the
+local realm export (`scripts/local-dev/keycloak/realm-export.json`) and the external Keycloak
+provisioning hold copies that must match it. Self-hosters set it up from the root README
+("Keycloak: the groups mapper").
+
+The check never writes, never fails startup or a request, and runs once per process, so it logs
+without a warn-once guard. Three outcomes, three lines (client ids, mapper name, config keys, HTTP
+status; never a response body):
+- mapper missing or differing → WARNING that the realm's provisioning must add it, with the
+  expected config;
+- read failed (403, unreachable) → a separate WARNING about the admin client's roles
+  (`view-clients` or `manage-clients`), its `kc-admin-api` client scope on 26.8.2+, or Keycloak's
+  reachability; it says nothing about the mapper's state;
+- client absent from the realm → INFO only, nothing claimed.
+
+agent-runner is also a token-exchange target but is deliberately not checked: the console never
+ensured the mapper there either. Do not add mapper or client-scope writes back: they would 403 on
+26.8.2.
 
 ### One Alias = One Deployment (admin_model_gateway_router)
 

@@ -135,6 +135,38 @@ You can enable tracing by setting
 
 We recommend KeyCloak, as the Console has connector for managing users and groups in KeyCloak from within the Console frontend app.
 
+#### Keycloak: the groups mapper
+
+Other components (the orchestrator, the MCP gateway) authorize by the flat `groups` claim in the
+tokens they receive. Keycloak only puts it there when the client the token is issued for carries a
+Group Membership mapper. Token exchange copies claims from the **target** client's mappers, so the
+mapper must exist on each of these clients:
+
+- the console's client (`OIDC_CLIENT_ID`, e.g. `agent-console`): user login tokens;
+- the orchestrator's client (`ORCHESTRATOR_CLIENT_ID`, e.g. `orchestrator`): exchanged tokens;
+- the MCP gateway's client (`MCP_GATEWAY_CLIENT_ID`, e.g. `gatana`), if you use an MCP gateway.
+
+Create it as part of your realm setup, with exactly this configuration:
+
+| Field | Value |
+|-------|-------|
+| Mapper type (`protocolMapper`) | `oidc-group-membership-mapper` (Group Membership) |
+| Name | `groups` |
+| Protocol | `openid-connect` |
+| Token Claim Name (`claim.name`) | `groups` |
+| Full group path (`full.path`) | `false` |
+| Add to ID token (`id.token.claim`) | `true` |
+| Add to access token (`access.token.claim`) | `true` |
+| Add to lightweight access token (`lightweight.claim`) | `true` |
+| Add to userinfo (`userinfo.token.claim`) | `true` |
+
+The console does not create it. Earlier versions did, through the admin API, but from Keycloak
+26.8.2 writing protocol mappers needs `manage-realm`, which the console's admin client should not
+hold. At startup the console reads the mappers and logs a warning if one is missing or differs, or
+if it cannot read them. The admin client (`KEYCLOAK_ADMIN_CLIENT_ID`) needs the realm-management
+roles `manage-users`, `manage-groups`, and `view-clients` or `manage-clients`; on Keycloak 26.8.2
+or later it also needs the `kc-admin-api` client scope.
+
 ### PostgreSQL
 
 Full scope extensions required: pgcrypto and pgvector.

@@ -9,6 +9,14 @@ base/      Deployments + Services for each component (apps, clients, litellm-pro
 overlay/   image patch, kustomization, and the Secret stubs you must fill in
 ```
 
+## Identity provider (Keycloak)
+
+The realm is yours to provision. Besides the clients, it needs a `groups` Group Membership mapper
+on the console's, the orchestrator's and (if used) the MCP gateway's client: the console checks
+it at startup but does not create it. See **Keycloak: the groups mapper** in the
+[root README](../README.md#keycloak-the-groups-mapper) for the exact configuration and the
+console admin client's roles.
+
 ## Model Gateway is the sole LLM path
 
 Every LLM/embedding call goes through the LiteLLM proxy (`litellm-proxy.nannos.svc`); apps
