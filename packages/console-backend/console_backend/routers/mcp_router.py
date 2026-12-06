@@ -321,11 +321,11 @@ def _get_console_mcp_tools(request: Request, user: User | None = None) -> list[M
         )
 
     app = request.app
-    # The input schemas come from the FastApiMCP instance that serves these tools on /mcp, so
+    # The input schemas come from the ConsoleMcp that serves these tools on /mcp, so
     # the arguments a form or a drafting model is offered are the ones a call is checked
     # against. Without them a console tool read as argument-less.
     served = getattr(app.state, "console_mcp", None)
-    schemas = {tool.name: tool.inputSchema for tool in served.tools} if served is not None else {}
+    schemas = {tool.name: tool.input_schema for tool in served.tools} if served is not None else {}
     tools = []
     for route in app.routes:
         if not hasattr(route, "tags") or "MCP" not in route.tags:

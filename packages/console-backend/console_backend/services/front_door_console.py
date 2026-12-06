@@ -2,7 +2,8 @@
 
 The front door serves an outside chat client (ChatGPT, claude.ai) the user's gateway tools;
 it also serves the console's own tools (``console_*``, ``scheduler_*``: the routes tagged
-``MCP`` that fastapi_mcp exposes) when the client's profile selects them, server ``console``.
+``MCP`` that the console's ``/mcp`` serves, ``routers.console_mcp``) when the client's profile
+selects them, server ``console``.
 
 * **What a profile gets.** ``console/*`` covers the READ-ONLY console tools only (GET routes,
   plus web search/query/fetch and skill search, which read through a POST). A console tool
@@ -14,8 +15,9 @@ it also serves the console's own tools (``console_*``, ``scheduler_*``: the rout
   every other tool.
 * **How a call runs.** In process, as the user the front door resolved from the client's
   token — never with that token (it is for the front door alone). The route is called
-  through fastapi_mcp's own executor over an in-process ASGI transport carrying the user
-  (``utils.in_process``), so the route's own permission checks apply to exactly that user.
+  through the console's MCP server over its in-process ASGI transport, carrying the user
+  (``ConsoleMcp.call``, ``utils.in_process``), so the route's own permission checks apply to
+  exactly that user.
 """
 
 from __future__ import annotations
@@ -24,11 +26,9 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-import httpx
 import mcp.types as mcp_types
 
 from ..models.user import User
-from ..utils.in_process import as_user
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +55,9 @@ def front_door_console_name(tool: str) -> str:
 class ConsoleTools:
     """The console's MCP tools as the front door lists and calls them."""
 
-    def __init__(self, mcp_server: Callable[[], Any], app: Callable[[], Any]) -> None:
-        self._mcp = mcp_server
-        self._app = app
+    def __init__(self, console_mcp: Callable[[], Any]) -> None:
+        #: The console's MCP server (``routers.console_mcp.ConsoleMcp``), or None.
+        self._mcp = console_mcp
 
     def _server(self) -> Any:
         return self._mcp()
@@ -68,8 +68,8 @@ class ConsoleTools:
             return False
         if name in _READ_ONLY_POSTS:
             return True
-        operation = (getattr(self._server(), "operation_map", None) or {}).get(name) or {}
-        return str(operation.get("method", "")).lower() == "get"
+        server = self._server()
+        return server is not None and server.method(name) == "get"
 
     def tools(self, user: User) -> list[mcp_types.Tool]:
         """The console tools this user could call (hidden and triage-only ones left out)."""
@@ -92,30 +92,29 @@ class ConsoleTools:
         """Run the console tool ``name`` in process as ``user``. A refusal or failure of the
         route is a tool error naming its status, never echoing the request."""
         server = self._server()
-        if server is None or name not in server.operation_map:
+        if server is None or server.method(name) is None:
             return _error(f"Unknown console tool '{name}'.")
-        transport = httpx.ASGITransport(app=as_user(self._app(), user), raise_app_exceptions=False)
-        async with httpx.AsyncClient(transport=transport, base_url="http://apiserver") as client:
-            try:
-                # The class's executor, not the instance's keepalive shadow (which needs the
-                # console /mcp request context this call does not have).
-                content = await type(server)._execute_api_tool(
-                    server,
-                    client=client,
-                    tool_name=name,
-                    arguments=arguments,
-                    operation_map=server.operation_map,
-                    http_request_info=None,
-                )
-            except Exception as e:  # noqa: BLE001 - fastapi_mcp raises on any 4xx/5xx
-                status = _status_of(str(e))
-                logger.info("Front door: console tool %s refused or failed (%s)", name, status or type(e).__name__)
-                return _error(
-                    f"'{front_door_console_name(name)}' did not succeed"
-                    + (f" (status {status})" if status else "")
-                    + ": you may not be allowed to do this, or the request was invalid."
-                )
-        return mcp_types.CallToolResult(content=list(content), isError=False)
+        try:
+            result = await server.call(name, arguments, user=user)
+        except Exception as e:  # noqa: BLE001 - reported as a failure, never echoing the request
+            return _did_not_succeed(name, None, type(e).__name__)
+        if result.is_error:
+            return _did_not_succeed(name, _status_of(_text(result)), "error")
+        return mcp_types.CallToolResult(content=list(result.content), is_error=False)
+
+
+def _did_not_succeed(name: str, status: str | None, kind: str) -> mcp_types.CallToolResult:
+    """A refused or failed console tool, naming its status but never echoing the response."""
+    logger.info("Front door: console tool %s refused or failed (%s)", name, status or kind)
+    return _error(
+        f"'{front_door_console_name(name)}' did not succeed"
+        + (f" (status {status})" if status else "")
+        + ": you may not be allowed to do this, or the request was invalid."
+    )
+
+
+def _text(result: mcp_types.CallToolResult) -> str:
+    return " ".join(c.text for c in result.content if isinstance(c, mcp_types.TextContent))
 
 
 def _status_of(message: str) -> str | None:
@@ -126,4 +125,4 @@ def _status_of(message: str) -> str | None:
 
 
 def _error(text: str) -> mcp_types.CallToolResult:
-    return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text=text)], isError=True)
+    return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text=text)], is_error=True)

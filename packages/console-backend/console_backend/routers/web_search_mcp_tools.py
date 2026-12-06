@@ -1,6 +1,6 @@
 """Web-search MCP tool — grounded web search for the orchestrator and sub-agents.
 
-Exposes ``console_web_search`` as an MCP tool (tagged "MCP" so FastApiMCP auto-discovers it),
+Exposes ``console_web_search`` as an MCP tool (tagged "MCP" so the console's /mcp serves it),
 listed in the Configure MCP Tools picker and selectable by any sub-agent. The ``console_`` prefix
 is required: sub-agent MCP discovery routes ``console_*`` tools to console-backend's MCP server
 (everything else goes to the Gatana gateway), so the prefix is what makes the tool reachable when

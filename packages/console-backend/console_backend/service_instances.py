@@ -545,7 +545,7 @@ async def initialize_services(app: "FastAPI") -> None:
         registry=tool_gateway_registry,
         raw_lister=list_gateway_raw_tools,
         # The console's own MCP tools too, run in process as the user (front_door_console).
-        console_tools=ConsoleTools(lambda: getattr(app.state, "console_mcp", None), lambda: app),
+        console_tools=ConsoleTools(lambda: getattr(app.state, "console_mcp", None)),
     )
 
     app.state.scheduler_engine = SchedulerEngine(

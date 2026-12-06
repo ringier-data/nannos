@@ -31,10 +31,8 @@ from a2a.types import (
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi_mcp import FastApiMCP
 from google.protobuf.json_format import MessageToDict, ParseDict
 from google.protobuf.struct_pb2 import Value
-from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from opentelemetry import trace as otel_trace
 from rcplus_alloy_common.logging import (
     configure_existing_logger,
@@ -43,7 +41,6 @@ from rcplus_alloy_common.logging import (
 from sqlalchemy import text as sa_text
 from sqlalchemy.exc import IntegrityError
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.types import Receive, Scope, Send
 
 from console_backend.config import config
 from console_backend.db import close_db, get_async_session_factory, init_db
@@ -82,6 +79,8 @@ from console_backend.routers.feedback_router import router as feedback_router
 from console_backend.routers.file_router import router as file_router
 from console_backend.routers.group_router import router as group_router
 from console_backend.routers.admin_front_door_router import router as admin_front_door_router
+from console_backend.routers.console_mcp import ConsoleMcp
+from console_backend.routers.console_mcp import lifespan as console_mcp_lifespan
 from console_backend.routers.front_door_mcp import FrontDoorMcp
 from console_backend.routers.mcp_router import router as mcp_router
 from console_backend.routers.message_router import router as message_router
@@ -110,8 +109,6 @@ from console_backend.services.messages_service import MessagesService, _parse_ta
 from console_backend.services.socket_notification_manager import SocketNotificationManager
 from console_backend.utils.connection_pool import connection_pool
 from console_backend.utils.cookie_signer import verify_cookie
-from console_backend.utils.fastapi_mcp_patch import apply_patch
-from console_backend.utils.mcp_keepalive import with_progress_keepalive
 from console_backend.utils.orchestrator_url import is_orchestrator_url, orchestrator_url
 from console_backend.utils.socket_errors import (
     SocketError,
@@ -122,10 +119,6 @@ from console_backend.utils.socket_events import SocketEvents
 from console_backend.utils.socketio_auth import require_auth as require_socket_auth
 from console_backend.cors_origins import parse_origin_allowlist
 from console_backend.validators import validate_agent_card, validate_message
-
-# NOTE: Apply fastapi_mcp patch (waiting for https://github.com/tadata-org/fastapi_mcp/pull/156)
-apply_patch()
-
 
 logger = configure_logger("chat-inspector")
 configure_existing_logger(logging.getLogger("console_backend"))
@@ -318,22 +311,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         logger.info("LiteLLM tool-key projector started")
 
-    # Start the MCP StreamableHTTP session manager (streaming SSE transport mounted
-    # at /mcp). Its run() context owns the background task that services /mcp requests.
-    # A fresh instance is created here each startup because run() can only be entered
-    # once per instance; the /mcp mount delegate reads it back off app.state.
-    app.state.mcp_session_manager = StreamableHTTPSessionManager(
-        app=mcp.server,
-        json_response=False,  # SSE so intermediate keepalive notifications stream
-        # Stateless: no Mcp-Session-Id required, so a bare `POST tools/list` (the
-        # orchestrator's raw-bytes catalogue fast path) is served, and requests are not
-        # pinned to one ECS task behind the ALB. Progress/keepalive notifications still
-        # stream on the calling request's SSE response; we never push notifications
-        # between requests, so nothing depends on session state.
-        stateless=True,
-    )
+    # Start the console's /mcp transport (ConsoleMcp: streamable HTTP, stateless, SSE). Its
+    # lifespan builds a fresh session manager each time, so it can be entered once per
+    # application lifespan (every test, `uvicorn --reload`).
     app.state.mcp_sm_stack = AsyncExitStack()
-    await app.state.mcp_sm_stack.enter_async_context(app.state.mcp_session_manager.run())
+    await app.state.mcp_sm_stack.enter_async_context(console_mcp_lifespan(console_mcp_app))
     logger.info("MCP StreamableHTTP session manager started")
     # The MCP front door for outside chat clients (ADR-0018 point 9), its own transport.
     app.state.front_door_session_manager = front_door_mcp.session_manager()
@@ -499,7 +481,7 @@ app.include_router(admin_budget_router)
 app.include_router(admin_system_status_router)
 app.include_router(models_router)
 app.include_router(notification_router)
-# Scheduler router MUST be registered before FastApiMCP instantiation below
+# Scheduler router MUST be registered before ConsoleMcp is built below
 app.include_router(scheduler_router)
 app.include_router(delivery_channel_router)
 app.include_router(catalog_router)
@@ -512,7 +494,7 @@ app.include_router(catalog_router)
 # "/{report_id}/status").
 app.include_router(bug_report_mcp_router)
 app.include_router(bug_report_router)
-# web_search MCP tool (console_web_search) — must be registered before FastApiMCP below.
+# web_search MCP tool (console_web_search) — must be registered before ConsoleMcp below.
 app.include_router(web_search_mcp_router)
 # Web grounding MCP tools (console_web_query / console_web_fetch), hidden unless enabled.
 app.include_router(web_grounding_mcp_router)
@@ -533,127 +515,13 @@ app.include_router(voice_agent_router)
 # registration above — keeping REST and socket origin policy in lockstep (they
 # drifted apart before, which broke embed-sdk hosts on deployed environments).
 
-# Create FastAPI-MCP server without auth_config
-# Authentication is handled by individual tool endpoints via require_auth_or_bearer_token
-# The MCP protocol handshake doesn't require authentication - only tool calls do
-mcp = FastApiMCP(
-    app,
-    include_tags=["MCP"],
-    # FastApiMCP only forwards allowlisted headers to the underlying route (default: authorization).
-    # x-nannos-context carries the caller's cost-attribution (conversation_id, …) the orchestrator
-    # stamps on each console MCP call — forward it so console_web_search / console_create_bug_report
-    # can read it (see services.forwarded_attribution). Without this it's silently stripped.
-    headers=["authorization", "x-nannos-context"],
-)
-# The console tool listing (mcp_router) reads each tool's input schema from here.
-app.state.console_mcp = mcp
-
-# Override list_tools handler to hide triage-only tools from users without triage capability.
-# fastapi-mcp registers a static handler that returns all tools unconditionally.
-# We re-register it to inspect the request's bearer token and filter accordingly.
-_TRIAGE_ONLY_MCP_TOOLS = {
-    "console_set_bug_report_external_link",
-}
-
-
-@mcp.server.list_tools()
-async def _handle_list_tools() -> list:
-    """Return MCP tools, hiding triage-only tools from users without triage capability."""
-    from console_backend.config import config as app_config
-    from console_backend.services.web_grounding import hidden_console_tools
-
-    hidden = hidden_console_tools(app_config.web_grounding)
-    all_tools = [t for t in mcp.tools if t.name not in hidden]
-    try:
-        ctx = mcp.server.request_context
-        http_request = getattr(ctx, "request", None)
-        if http_request is None:
-            return all_tools
-
-        auth_header = getattr(http_request, "headers", {}).get("authorization", "")
-        if not auth_header.startswith("Bearer "):
-            return all_tools
-
-        token = auth_header.split(" ", 1)[1]
-        from console_backend.utils.jwt_validators import validate_console_bearer
-
-        # The same rule as every Bearer path (an MCP listing): a token refused there shows
-        # nothing here beyond what any caller sees.
-        payload = await validate_console_bearer(token, route="/mcp")
-        sub = payload.get("sub")
-        if not sub:
-            return all_tools
-
-        # Look up user role to check triage capability
-        from console_backend.authorization import check_capability
-        from console_backend.db import get_async_session_factory
-
-        async with get_async_session_factory()() as db:
-            result = await db.execute(
-                sa_text("SELECT role, is_administrator FROM users WHERE sub = :sub"),
-                {"sub": sub},
-            )
-            row = result.first()
-            if row:
-                user_role, is_admin = row[0], row[1]
-                if is_admin:
-                    return all_tools
-                has_triage = check_capability(user_role, "bug_reports", "triage") or check_capability(
-                    user_role, "bug_reports", "triage.admin"
-                )
-                if has_triage:
-                    return all_tools
-
-        # User lacks triage capability — hide triage-only tools
-        return [t for t in all_tools if t.name not in _TRIAGE_ONLY_MCP_TOOLS]
-    except Exception:
-        # On any error (no context, invalid token, etc.), return all tools
-        # The endpoint-level RBAC check is the real security gate
-        logger.debug("MCP list_tools: could not determine user role, returning all tools", exc_info=True)
-        return all_tools
-
-
-# Wrap tool execution with a progress-notification keepalive so long-running tools
-# (e.g. console_web_search) don't trip the ALB idle timeout → 504 on the /mcp connection.
-# fastapi_mcp's handle_call_tool calls self._execute_api_tool; shadowing it on the instance
-# routes every tool call through the keepalive. See utils.mcp_keepalive for why progress
-# notifications (rather than raw whitespace) are the signal that reaches the ALB here.
-#
-# The shadow targets a *private* fastapi_mcp attribute; if a future upgrade renames or
-# inlines it the keepalive would silently no-op and the /mcp 504s would return with no
-# error. Fail loudly at import instead so the regression is caught on upgrade.
-assert hasattr(mcp, "_execute_api_tool"), (
-    "fastapi_mcp no longer exposes `_execute_api_tool`; the MCP keepalive shadow is broken "
-    "and /mcp will 504 on long tool calls. Re-wire after the fastapi_mcp upgrade."
-)
-_original_execute_api_tool = mcp._execute_api_tool
-
-
-async def _execute_api_tool_with_keepalive(*args: Any, **kwargs: Any) -> Any:
-    return await with_progress_keepalive(_original_execute_api_tool(*args, **kwargs), mcp.server)
-
-
-mcp._execute_api_tool = _execute_api_tool_with_keepalive
-
-
-# Mount the MCP server over a *streaming* StreamableHTTP transport.
-#
-# We deliberately do NOT use mcp.mount_http(): fastapi_mcp's handle_fastapi_request
-# buffers the whole ASGI response and returns it as one Response only after the tool
-# call finishes — so the keepalive notifications above never reach the wire and the
-# ALB still times out (→ 504 ExceptionGroup on /mcp). Mounting the SDK's session
-# manager as a native ASGI app with json_response=False instead lets each progress/
-# log notification flush as an SSE event as it is produced, keeping the connection
-# alive.
-#
-# The StreamableHTTPSessionManager instance is created per-startup inside the lifespan
-# (its run() context can only be entered once per instance — a module-level singleton
-# would raise RuntimeError the second time the lifespan runs, e.g. every test after the
-# first, or under `uvicorn --reload`). The delegate resolves the live manager off the
-# app on each request via scope["app"], which Starlette sets to the root app.
-async def _mcp_streamable_asgi(scope: Scope, receive: Receive, send: Send) -> None:
-    session_manager: StreamableHTTPSessionManager = scope["app"].state.mcp_session_manager
-    await session_manager.handle_request(scope, receive, send)
+# The console's own MCP endpoint at /mcp: the routes tagged "MCP" as tools (see
+# routers/console_mcp.py for the auth rule, forwarded headers, keepalive and transport). Built
+# after every router is included: it reads the app's OpenAPI document once, here.
+console_mcp = ConsoleMcp(app)
+# The console tool listing (mcp_router) and the MCP front door read the tools from here.
+app.state.console_mcp = console_mcp
+console_mcp_app = console_mcp.http_app()
 
 
 # The MCP front door for outside chat clients (ADR-0018 point 9) at /mcp/front-door, with
@@ -661,7 +529,7 @@ async def _mcp_streamable_asgi(scope: Scope, receive: Receive, send: Send) -> No
 # otherwise take /mcp/front-door as one of its own paths.
 front_door_mcp = FrontDoorMcp()
 app.router.routes.extend(front_door_mcp.routes())
-app.mount("/mcp", _mcp_streamable_asgi)
+app.mount("/mcp", console_mcp_app)
 # Initialize Socket.IO server with optimized settings.
 # NOTE: no cross-node client_manager (Redis/pub-sub) — conversation rooms, active_tasks,
 # and the in-memory turn buffers are per-process. Stream resume and the one-turn-per-

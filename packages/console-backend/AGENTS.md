@@ -764,6 +764,18 @@ The `skill_registry` PostgreSQL table is the single source of truth for all skil
 
 **Locked activations**: Created by config version approval only. Users cannot remove them. Stored in the same `skill_activations` table with `locked=true`.
 
+### The Console's Own `/mcp` (routers/console_mcp.py)
+
+Every route tagged `MCP` is a tool on `/mcp`, served by FastMCP's OpenAPI provider over this
+app's own OpenAPI document (`ConsoleMcp`); the tool's name is the route's `operation_id`, and
+`tests/test_console_mcp.py` snapshots the names because sub-agents' `mcp_tools` and watches'
+`check_tool` store them. A call runs the route in process over an ASGI transport, carrying only
+`Authorization` and `X-Nannos-Context` from the `/mcp` request, so the route's own auth decides
+(the handshake and `tools/list` need no token). The MCP front door calls the same tools as a user
+through `ConsoleMcp.call(..., user=)` (`utils/in_process.py`). Behaviour is shaped only through
+FastMCP's public hooks (`mcp_component_fn`, `Middleware`, the client's event hook): no
+monkeypatching or shadowing of library internals.
+
 ### MCP Tool Endpoints (routers/playbook_router.py)
 
 The playbook router exposes MCP-callable endpoints for agent self-improvement. These are called by agents via the console-backend MCP server:

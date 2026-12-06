@@ -731,7 +731,7 @@ class FrontDoorService:
         if tool.console:
             # In process, as the user the front door resolved — never with the client's token.
             result = await self._console_tools.call(caller.user, tool.ref.tool, arguments)
-            return await finish("tool_error" if result.isError else "ok", result, forwarded=True)
+            return await finish("tool_error" if result.is_error else "ok", result, forwarded=True)
 
         try:
             url, identity = await self._call_target(db, caller, tool)
@@ -772,7 +772,7 @@ class FrontDoorService:
                 "failed", tool_error(f"The call to '{name}' failed: {_gateway_failure(e)}"), forwarded=True
             )
 
-        if result.isError:
+        if result.is_error:
             need = detect_need_credentials(
                 result.model_dump(mode="json", exclude_none=True).get("content", []),
                 server=tool.ref.server,

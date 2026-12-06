@@ -608,7 +608,7 @@ async def test_a_tool_outside_the_listing_is_refused(pg_session, user, test_admi
         _mock_tools(router, calls)
         deleted = await service.call_tool(pg_session, caller, "crm_delete_account", {"id": "1"})
         held = await service.call_tool(pg_session, caller, "held_search_issues", {})
-    assert deleted.isError and held.isError
+    assert deleted.is_error and held.is_error
     assert calls == []
     assert [r["changes"]["outcome"] for r in await _audit_rows(pg_session)] == ["refused_unknown", "refused_unknown"]
 
@@ -631,7 +631,7 @@ async def test_a_score_raised_after_listing_refuses_the_call(pg_session, user, t
         )
         await pg_session.commit()
         result = await service.call_tool(pg_session, caller, "crm_list_accounts", {})
-    assert result.isError
+    assert result.is_error
     assert "cannot ask you to approve" in result.content[0].text
     assert calls == []
     [row] = await _audit_rows(pg_session)
@@ -650,7 +650,7 @@ async def test_a_nannos_held_server_gets_the_users_connection(pg_session, user, 
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
         result = await service.call_tool(pg_session, caller, "held_search_issues", {"q": "x"})
-    assert not result.isError
+    assert not result.is_error
     assert connections.asked == [(user.id, "held", "search_issues")]
     assert calls[0]["headers"]["authorization"] == "Bearer upstream-token"
     assert calls[0]["url"] == HELD_URL
@@ -685,7 +685,7 @@ async def test_a_rejected_nannos_held_token_is_refreshed_and_the_call_re_run_onc
     with respx.mock(assert_all_called=False) as router:
         _held_server(router, marker, calls)
         result = await service.call_tool(pg_session, caller, "held_search_issues", {})
-    assert not result.isError and result.content[0].text == "found"
+    assert not result.is_error and result.content[0].text == "found"
     assert calls == ["Bearer upstream-token", "Bearer fresh-token"]
     assert connections.forced == [False, True]
     [row] = await _audit_rows(pg_session)
@@ -706,8 +706,8 @@ async def test_a_proxy_401_on_a_tool_that_may_write_asks_to_reconnect_without_a_
     with respx.mock(assert_all_called=False) as router:
         _held_server(router, "Error: upstream authentication required (HTTP 401)", calls)
         result = await service.call_tool(pg_session, caller, "held_search_issues", {})
-    assert result.isError
-    assert result.structuredContent["need_credentials"]["reason"] == "rejected"
+    assert result.is_error
+    assert result.structured_content["need_credentials"]["reason"] == "rejected"
     assert f"{CONSOLE}/api/v1/connections/held/authorize" in result.content[0].text
     assert calls == ["Bearer upstream-token"] and connections.forced == [False]
     [row] = await _audit_rows(pg_session)
@@ -725,11 +725,11 @@ async def test_a_missing_connection_is_a_tool_error_with_the_connect_link(pg_ses
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
         result = await service.call_tool(pg_session, caller, "held_search_issues", {})
-    assert result.isError
+    assert result.is_error
     message = result.content[0].text
     assert f"{CONSOLE}/api/v1/connections/held/authorize" in message
     assert f"{CONSOLE}/app/connections" in message
-    assert result.structuredContent["need_credentials"]["reason"] == "not_connected"
+    assert result.structured_content["need_credentials"]["reason"] == "not_connected"
     assert calls == []
     [row] = await _audit_rows(pg_session)
     assert row["changes"]["outcome"] == "need_credentials"
@@ -763,9 +763,9 @@ async def test_a_gateway_need_credentials_answer_is_translated(pg_session, user,
         )
         router.post(HELD_URL).mock(return_value=_rpc_reply({"tools": []}))
         result = await service.call_tool(pg_session, caller, "crm_list_accounts", {})
-    assert result.isError
+    assert result.is_error
     assert "https://gw.example.test/authorize/crm" in result.content[0].text
-    assert result.structuredContent["need_credentials"]["holder"] == "gateway"
+    assert result.structured_content["need_credentials"]["holder"] == "gateway"
 
 
 # ------------------------------------------------------------------ client resolution
@@ -993,13 +993,13 @@ async def test_a_server_to_connect_first_is_one_stand_in_pointing_at_the_connect
     caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT))
     listed = await service.list_tools(pg_session, caller)
     assert [t.name for t in listed] == ["connect_held"]
-    assert listed[0].risk == 0.0 and listed[0].as_mcp().annotations.readOnlyHint is True
+    assert listed[0].risk == 0.0 and listed[0].as_mcp().annotations.read_only_hint is True
 
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
         result = await service.call_tool(pg_session, caller, "connect_held", {})
-    assert result.isError and calls == []
+    assert result.is_error and calls == []
     assert f"{CONSOLE}/app/connections" in result.content[0].text
 
 
@@ -1041,5 +1041,5 @@ async def test_a_name_both_gateways_serve_is_listed_and_called_on_the_users_copy
         listed = await service.list_tools(pg_session, caller)
         assert [(t.name, t.gateway.name) for t in listed] == [("crm_list_accounts", "litellm" if granted else "gatana")]
         result = await service.call_tool(pg_session, caller, "crm_list_accounts", {})
-    assert result.isError is False
+    assert result.is_error is False
     assert [c["url"] for c in calls] == [url]

@@ -15,11 +15,12 @@ import pytest
 import pytest_asyncio
 import respx
 from fastapi import Depends, FastAPI
-from fastapi_mcp import FastApiMCP
+from pydantic import BaseModel
 
 from console_backend.dependencies import require_auth
 from console_backend.middleware.session_middleware import SessionMiddleware as CustomSessionMiddleware
 from console_backend.models.user import User
+from console_backend.routers.console_mcp import ConsoleMcp
 from console_backend.services.front_door_console import ConsoleTools, front_door_console_name
 from console_backend.services.front_door_service import FrontDoorCaller
 from tests.test_front_door import CHATGPT, _add_user, _assign, _audit_rows, _mock_tools, _service
@@ -30,7 +31,15 @@ async def user(pg_session) -> User:
     return await _add_user(pg_session, "fd-console")
 
 
-def _console_app() -> tuple[FastAPI, FastApiMCP]:
+class _Job(BaseModel):
+    name: str
+
+
+class _Search(BaseModel):
+    query: str
+
+
+def _console_app() -> tuple[FastAPI, ConsoleMcp]:
     """A small console: one read, one write, one read-through-POST, the gateway lister."""
     app = FastAPI()
     app.add_middleware(CustomSessionMiddleware)
@@ -42,26 +51,26 @@ def _console_app() -> tuple[FastAPI, FastApiMCP]:
         return {"user": user.id}
 
     @app.post("/things", tags=["MCP"], operation_id="scheduler_create_job")
-    async def create(body: dict, user: User = Depends(require_auth)) -> dict:
-        return {"created_by": user.id, "keys": sorted(body)}
+    async def create(body: _Job, user: User = Depends(require_auth)) -> dict:
+        return {"created_by": user.id, "keys": sorted(body.model_dump())}
 
     @app.post("/search", tags=["MCP"], operation_id="console_web_search")
-    async def search(body: dict, user: User = Depends(require_auth)) -> dict:
-        return {"q": body.get("query")}
+    async def search(body: _Search, user: User = Depends(require_auth)) -> dict:
+        return {"q": body.query}
 
     @app.get("/grep", tags=["MCP"], operation_id="console_grep_mcp_tools")
     async def grep(user: User = Depends(require_auth)) -> dict:
         return {}
 
-    return app, FastApiMCP(app, include_tags=["MCP"])
+    return app, ConsoleMcp(app)
 
 
 @pytest.mark.asyncio
 async def test_a_console_tool_runs_in_process_as_the_user(user):
     app, server = _console_app()
-    tools = ConsoleTools(lambda: server, lambda: app)
+    tools = ConsoleTools(lambda: server)
     result = await tools.call(user, "console_whoami", {})
-    assert not result.isError and f'"user": "{user.id}"' in result.content[0].text
+    assert not result.is_error and f'"user": "{user.id}"' in result.content[0].text
     write = await tools.call(user, "scheduler_create_job", {"name": "x"})
     assert f'"created_by": "{user.id}"' in write.content[0].text
 
@@ -78,7 +87,7 @@ async def test_without_the_in_process_user_the_route_refuses(user):
 
 def test_only_reads_are_covered_by_the_server_selector():
     app, server = _console_app()
-    tools = ConsoleTools(lambda: server, lambda: app)
+    tools = ConsoleTools(lambda: server)
     assert tools.read_only("console_whoami") and tools.read_only("console_web_search")
     assert not tools.read_only("scheduler_create_job")
     assert not tools.read_only("console_grep_mcp_tools"), "the gateway lister is never in console/*"
@@ -162,7 +171,7 @@ async def test_a_write_is_offered_only_when_named_and_under_the_ceiling(pg_sessi
 async def test_a_call_runs_as_the_user_and_is_audited_by_argument_names(pg_session, user, test_admin_user_db):
     service, caller, console = await _caller(pg_session, test_admin_user_db, user, ["console/*"], ceiling=0.8)
     result = await service.call_tool(pg_session, caller, "console_list_models", {"secret_filter": "s3cret"})
-    assert not result.isError
+    assert not result.is_error
     assert console.calls == [(user.id, "console_list_models", {"secret_filter": "s3cret"})]
     [row] = await _audit_rows(pg_session)
     assert row["changes"]["outcome"] == "ok" and row["changes"]["server"] == "console"
@@ -173,6 +182,6 @@ async def test_a_call_runs_as_the_user_and_is_audited_by_argument_names(pg_sessi
 async def test_an_excluded_console_tool_is_refused(pg_session, user, test_admin_user_db):
     service, caller, console = await _caller(pg_session, test_admin_user_db, user, ["console/*"], ceiling=0.8)
     result = await service.call_tool(pg_session, caller, "console_scheduler_delete_job", {})
-    assert result.isError and console.calls == []
+    assert result.is_error and console.calls == []
     [row] = await _audit_rows(pg_session)
     assert row["changes"]["outcome"] == "refused_unknown"

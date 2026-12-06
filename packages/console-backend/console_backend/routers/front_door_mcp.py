@@ -32,9 +32,10 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import mcp.types as mcp_types
+from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from mcp.shared.exceptions import McpError
+from mcp.shared.exceptions import MCPError
 from ringier_a2a_sdk.auth import JWTValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
@@ -48,7 +49,7 @@ from ..dependencies import token_is_service_account
 from ..models.user import UserStatus
 from ..services.front_door_service import FrontDoorCaller, FrontDoorRefusal, FrontDoorService
 from ..utils.jwt_validators import get_jwt_validator, is_access_token
-from ..utils.mcp_keepalive import with_progress_keepalive
+from ..utils.mcp_keepalive import PROGRESS_MESSAGE, log_message, with_progress_keepalive
 
 logger = logging.getLogger(__name__)
 
@@ -121,12 +122,9 @@ class FrontDoorMcp:
 
     def __init__(self, session_factory: SessionFactory | None = None) -> None:
         self._session_factory = session_factory or _default_session_factory
-        self.server: Server = Server(_SERVER_NAME)
-        # Raw handlers rather than the decorators: the decorators keep one tool cache on
-        # the server, shared by every caller, and validate calls against it. Here every
-        # user sees different tools, so nothing may be shared between requests.
-        self.server.request_handlers[mcp_types.ListToolsRequest] = self._list_tools
-        self.server.request_handlers[mcp_types.CallToolRequest] = self._call_tool
+        # Plain handlers, no tool cache: every user sees different tools, so nothing may be
+        # shared between requests.
+        self.server: Server = Server(_SERVER_NAME, on_list_tools=self._list_tools, on_call_tool=self._call_tool)
 
     # ------------------------------------------------------------------------ wiring
 
@@ -201,27 +199,43 @@ class FrontDoorMcp:
 
     # ------------------------------------------------------------------- MCP handlers
 
-    def _context(self) -> tuple[FrontDoorService, FrontDoorCaller]:
-        request: Request = self.server.request_context.request  # type: ignore[assignment]
+    @staticmethod
+    def _context(ctx: ServerRequestContext[Any, Any]) -> tuple[FrontDoorService, FrontDoorCaller]:
+        request: Request = ctx.request  # type: ignore[assignment]
         return request.app.state.front_door_service, request.state.front_door_caller
 
-    async def _list_tools(self, req: mcp_types.ListToolsRequest) -> mcp_types.ServerResult:
-        service, caller = self._context()
+    async def _list_tools(
+        self, ctx: ServerRequestContext[Any, Any], params: mcp_types.PaginatedRequestParams | None
+    ) -> mcp_types.ListToolsResult:
+        service, caller = self._context(ctx)
         async with self._db() as db:
             try:
                 tools = await service.list_tools(db, caller)
             except FrontDoorRefusal as e:
-                raise McpError(mcp_types.ErrorData(code=mcp_types.INVALID_REQUEST, message=e.message)) from None
-        return mcp_types.ServerResult(mcp_types.ListToolsResult(tools=[t.as_mcp() for t in tools]))
+                raise MCPError(mcp_types.INVALID_REQUEST, e.message) from None
+        return mcp_types.ListToolsResult(tools=[t.as_mcp() for t in tools])
 
-    async def _call_tool(self, req: mcp_types.CallToolRequest) -> mcp_types.ServerResult:
-        service, caller = self._context()
-        arguments = req.params.arguments or {}
+    async def _call_tool(
+        self, ctx: ServerRequestContext[Any, Any], params: mcp_types.CallToolRequestParams
+    ) -> mcp_types.CallToolResult:
+        service, caller = self._context(ctx)
+        arguments = params.arguments or {}
         async with self._db() as db:
-            result = await with_progress_keepalive(
-                service.call_tool(db, caller, req.params.name, arguments), self.server
-            )
-        return mcp_types.ServerResult(result)
+            return await with_progress_keepalive(service.call_tool(db, caller, params.name, arguments), _ping(ctx))
+
+
+def _ping(ctx: ServerRequestContext[Any, Any]) -> Any:
+    """The keepalive of a front-door call: a progress notification (when the client gave a
+    token) and a log notification, each allowed to fail on its own (``utils.mcp_keepalive``)."""
+
+    async def ping(fraction: float) -> None:
+        try:
+            await ctx.session.report_progress(fraction, 1.0, PROGRESS_MESSAGE)
+        except Exception:
+            logger.debug("MCP keepalive: progress notification failed", exc_info=True)
+        await ctx.session.send_log_message("debug", log_message(fraction), related_request_id=ctx.request_id)
+
+    return ping
 
 
 async def _metadata(request: Request) -> Response:

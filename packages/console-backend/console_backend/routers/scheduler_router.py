@@ -1,6 +1,6 @@
 """Scheduler API router — exposes schedule management as MCP tools.
 
-All endpoints are tagged "MCP" so FastApiMCP auto-exposes them as MCP tools,
+All endpoints are tagged "MCP" so the console's /mcp (routers/console_mcp.py) serves them as MCP tools,
 allowing the orchestrator to create and manage scheduled jobs conversationally.
 """
 

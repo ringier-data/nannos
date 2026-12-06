@@ -1709,7 +1709,7 @@ def _extract_description(content: str) -> str:
 
 
 # ─── MCP Tool Endpoints ──────────────────────────────────────────────────────
-# These endpoints are auto-discovered by FastApiMCP via the "MCP" tag.
+# The console's /mcp (routers/console_mcp.py) serves these endpoints via the "MCP" tag.
 # They provide skill search/import capabilities to orchestrator and sub-agents.
 
 

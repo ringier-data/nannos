@@ -488,10 +488,10 @@ class TestConsoleMcpToolSchemas:
 
         from ringier_a2a_sdk.utils.schema_cleaning import clean_gemini_schema
 
-        from app import app, mcp
+        from app import app, console_mcp
 
         tools = {t.name: t for t in _get_console_mcp_tools(SimpleNamespace(app=app), None)}
-        served = {t.name: t.inputSchema for t in mcp.tools}
+        served = {t.name: t.input_schema for t in console_mcp.tools}
 
         listed = tools["console_list_bug_reports"]
         assert listed.input_schema == clean_gemini_schema(served["console_list_bug_reports"])
