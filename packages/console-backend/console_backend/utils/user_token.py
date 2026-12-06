@@ -77,8 +77,9 @@ async def get_user_subject_token(request: Request, user: User) -> str:
         # see orchestrator discovery), NOT a token for whatever we are about to call.
         # Returned unexchanged on purpose: this function's job is to identify the user,
         # and the exchange belongs to the caller that knows the target audience —
-        # `token_for` (services/mcp_tool_client.py) when the audience follows the tool. Both paths of this function return a subject token, and every caller
-        # exchanges it; a gateway call made with this token directly would be a 401.
+        # `token_for` (services/mcp_tool_client.py) when the audience follows the tool.
+        # Both paths of this function return a subject token, and every caller exchanges
+        # it; a gateway call made with this token directly would be a 401.
         if not auth_header.startswith("Bearer "):
             logger.error("Invalid Authorization header format")
             raise HTTPException(
