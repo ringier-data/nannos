@@ -6,10 +6,13 @@ import pytest
 from keycloak import KeycloakError
 
 from console_backend.services.keycloak_admin_service import (
-    EXPECTED_GROUPS_MAPPER,
+    EXPECTED_GROUPS_MAPPER_CONFIG,
+    GROUPS_MAPPER_NAME,
+    GROUPS_MAPPER_PROTOCOL,
+    GROUPS_MAPPER_TYPE,
+    GroupMapperCheck,
     KeycloakAdminService,
     KeycloakSyncError,
-    _logged_mapper_warnings,
 )
 
 
@@ -66,25 +69,26 @@ class TestKeycloakAdminServiceInit:
 
 
 def _matching_mapper(**config_overrides: str) -> dict:
-    """The groups mapper as Keycloak returns it, matching EXPECTED_GROUPS_MAPPER unless overridden."""
-    config = {**EXPECTED_GROUPS_MAPPER["config"], "introspection.token.claim": "true", **config_overrides}
+    """The groups mapper as Keycloak returns it, matching the expected one unless overridden."""
+    config = {**EXPECTED_GROUPS_MAPPER_CONFIG, "introspection.token.claim": "true", **config_overrides}
     return {
         "id": "mapper-uuid",
-        "name": "groups",
-        "protocol": "openid-connect",
-        "protocolMapper": "oidc-group-membership-mapper",
+        "name": GROUPS_MAPPER_NAME,
+        "protocol": GROUPS_MAPPER_PROTOCOL,
+        "protocolMapper": GROUPS_MAPPER_TYPE,
         "consentRequired": False,
         "config": config,
     }
 
 
-def _service() -> KeycloakAdminService:
+def _service(exchange_client_ids: tuple[str, ...] = ("orchestrator", "gatana")) -> KeycloakAdminService:
     return KeycloakAdminService(
         issuer="https://login.p.nannos.rcplus.io/realms/nannos",
         admin_client_id="nannos-admin",
         admin_client_secret="secret",
         oidc_client_id="agent-console",
         group_name_prefix="",
+        exchange_client_ids=exchange_client_ids,
     )
 
 
@@ -100,11 +104,8 @@ def _assert_no_mapper_writes(mock_keycloak_admin) -> None:
         getattr(mock_keycloak_admin, method).assert_not_called()
 
 
-@pytest.fixture(autouse=True)
-def _reset_mapper_warning_guard():
-    _logged_mapper_warnings.clear()
-    yield
-    _logged_mapper_warnings.clear()
+def _warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
 
 
 @pytest.fixture
@@ -123,10 +124,11 @@ class TestCheckGroupMapperConfigured:
         clients_present.a_get_mappers_from_client = AsyncMock(return_value=[_matching_mapper()])
 
         with caplog.at_level("INFO"):
-            problems = await _service().check_group_mapper_configured()
+            result = await _service().check_group_mapper_configured()
 
-        assert problems == []
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert result.ok
+        assert result == GroupMapperCheck()
+        assert _warnings(caplog) == []
         assert {c.args[0] for c in clients_present.a_get_mappers_from_client.call_args_list} == {
             "ac-uuid",
             "gatana-uuid",
@@ -135,13 +137,13 @@ class TestCheckGroupMapperConfigured:
         _assert_no_mapper_writes(clients_present)
 
     @pytest.mark.asyncio
-    async def test_boolean_config_values_match(self, clients_present, caplog):
+    async def test_boolean_config_values_match(self, clients_present):
         """Keycloak stores "true"/"false"; a real boolean is the same value."""
         mapper = _matching_mapper()
         mapper["config"]["full.path"] = False
         clients_present.a_get_mappers_from_client = AsyncMock(return_value=[mapper])
 
-        assert await _service().check_group_mapper_configured() == []
+        assert (await _service().check_group_mapper_configured()).ok
 
     @pytest.mark.asyncio
     async def test_missing_warns_without_writing_or_raising(self, clients_present, caplog):
@@ -150,13 +152,15 @@ class TestCheckGroupMapperConfigured:
         )
 
         with caplog.at_level("WARNING"):
-            problems = await _service().check_group_mapper_configured()
+            result = await _service().check_group_mapper_configured()
 
-        assert problems == ["client 'agent-console': mapper 'groups' missing"]
-        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
-        assert len(warnings) == 1
-        assert "agent-console" in warnings[0].getMessage()
-        assert "Keycloak provisioning must create" in warnings[0].getMessage()
+        assert result.mismatched == ("client 'agent-console': mapper 'groups' missing",)
+        assert not result.unreadable and not result.clients_not_found
+        (warning,) = _warnings(caplog)
+        assert "agent-console" in warning
+        assert "whoever provisions the realm must add" in warning
+        assert "README" in warning
+        assert "full.path=false" in warning
         _assert_no_mapper_writes(clients_present)
 
     @pytest.mark.asyncio
@@ -170,13 +174,24 @@ class TestCheckGroupMapperConfigured:
         )
 
         with caplog.at_level("WARNING"):
-            problems = await _service().check_group_mapper_configured()
+            result = await _service().check_group_mapper_configured()
 
-        assert problems == [
-            "client 'orchestrator': mapper 'groups' differs in config.full.path, config.lightweight.claim"
-        ]
-        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+        assert result.mismatched == (
+            "client 'orchestrator': mapper 'groups' differs in config.full.path, config.lightweight.claim",
+        )
+        assert len(_warnings(caplog)) == 1
         _assert_no_mapper_writes(clients_present)
+
+    @pytest.mark.asyncio
+    async def test_absent_config_key_differs(self, clients_present):
+        mapper = _matching_mapper()
+        del mapper["config"]["lightweight.claim"]
+        clients_present.a_get_mappers_from_client = AsyncMock(return_value=[mapper])
+
+        result = await _service().check_group_mapper_configured()
+
+        assert len(result.mismatched) == 3
+        assert all(m.endswith("differs in config.lightweight.claim") for m in result.mismatched)
 
     @pytest.mark.asyncio
     async def test_wrong_mapper_type_differs(self, clients_present):
@@ -184,62 +199,99 @@ class TestCheckGroupMapperConfigured:
         mapper["protocolMapper"] = "oidc-usermodel-attribute-mapper"
         clients_present.a_get_mappers_from_client = AsyncMock(return_value=[mapper])
 
-        problems = await _service().check_group_mapper_configured()
+        result = await _service().check_group_mapper_configured()
 
-        assert len(problems) == 3
-        assert all("differs in protocolMapper" in p for p in problems)
-
-    @pytest.mark.asyncio
-    async def test_client_not_found_warns(self, clients_present, caplog):
-        clients_present.a_get_client_id = AsyncMock(return_value=None)
-
-        with caplog.at_level("WARNING"):
-            problems = await _service().check_group_mapper_configured()
-
-        assert "client 'agent-console' not found" in problems
-        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
-        _assert_no_mapper_writes(clients_present)
+        assert len(result.mismatched) == 3
+        assert all("differs in protocolMapper" in m for m in result.mismatched)
 
     @pytest.mark.asyncio
-    async def test_admin_api_error_warns_without_raising(self, mock_keycloak_admin, caplog):
+    async def test_missing_exchange_client_is_a_soft_info_line(self, mock_keycloak_admin, caplog):
+        """A realm without the gateway's client: no warning, no claim the provisioning must act."""
+        uuids = {"agent-console": "ac-uuid", "orchestrator": "orch-uuid"}
+        mock_keycloak_admin.a_get_client_id = AsyncMock(side_effect=lambda client_id: uuids.get(client_id))
+        mock_keycloak_admin.a_get_mappers_from_client = AsyncMock(return_value=[_matching_mapper()])
+
+        with caplog.at_level("INFO"):
+            result = await _service().check_group_mapper_configured()
+
+        assert result.clients_not_found == ("gatana",)
+        assert not result.mismatched and not result.unreadable
+        assert _warnings(caplog) == []
+        info = [r.getMessage() for r in caplog.records if r.levelname == "INFO" and "not found" in r.getMessage()]
+        assert len(info) == 1 and "gatana" in info[0]
+        assert "provision" not in info[0]
+        _assert_no_mapper_writes(mock_keycloak_admin)
+
+    @pytest.mark.asyncio
+    async def test_only_configured_exchange_clients_are_checked(self, clients_present):
+        clients_present.a_get_mappers_from_client = AsyncMock(return_value=[_matching_mapper()])
+
+        result = await _service(exchange_client_ids=("orchestrator",)).check_group_mapper_configured()
+
+        assert result.ok
+        looked_up = [c.args[0] for c in clients_present.a_get_client_id.call_args_list]
+        assert looked_up == ["agent-console", "orchestrator"]
+
+    @pytest.mark.asyncio
+    async def test_admin_api_error_gets_its_own_warning(self, mock_keycloak_admin, caplog):
         mock_keycloak_admin.a_get_client_id = AsyncMock(
             side_effect=KeycloakError("secret-bearing body", response_code=403)
         )
 
         with caplog.at_level("WARNING"):
-            problems = await _service().check_group_mapper_configured()
+            result = await _service().check_group_mapper_configured()
 
-        assert problems == [
-            "client 'agent-console': admin API error (HTTP 403)",
-            "client 'gatana': admin API error (HTTP 403)",
-            "client 'orchestrator': admin API error (HTTP 403)",
-        ]
-        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
-        assert len(warnings) == 1
+        assert result.unreadable == (
+            "'agent-console' (HTTP 403)",
+            "'orchestrator' (HTTP 403)",
+            "'gatana' (HTTP 403)",
+        )
+        assert not result.mismatched
+        (warning,) = _warnings(caplog)
+        assert "Could not read" in warning
+        assert "view-clients or manage-clients" in warning
+        assert "kc-admin-api" in warning
+        assert "reachable" in warning
+        # Says nothing about the mapper's state or who must create it.
+        assert "provision" not in warning
+        assert "missing" not in warning
         # The response body is never logged.
         assert "secret-bearing body" not in caplog.text
         _assert_no_mapper_writes(mock_keycloak_admin)
 
     @pytest.mark.asyncio
-    async def test_unexpected_error_warns_without_raising(self, clients_present, caplog):
+    async def test_unexpected_error_is_unreadable_without_raising(self, clients_present, caplog):
         clients_present.a_get_mappers_from_client = AsyncMock(side_effect=RuntimeError("boom"))
 
         with caplog.at_level("WARNING"):
-            problems = await _service().check_group_mapper_configured()
+            result = await _service().check_group_mapper_configured()
 
-        assert all("unexpected error (RuntimeError)" in p for p in problems)
-        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+        assert all(u.endswith("(RuntimeError)") for u in result.unreadable)
+        assert len(result.unreadable) == 3
+        (warning,) = _warnings(caplog)
+        assert "Could not read" in warning
 
     @pytest.mark.asyncio
-    async def test_warns_once_per_process(self, clients_present, caplog):
-        clients_present.a_get_mappers_from_client = AsyncMock(return_value=[])
+    async def test_mismatch_and_read_error_are_separate_warnings(self, clients_present, caplog):
+        clients_present.a_get_mappers_from_client = AsyncMock(
+            side_effect=lambda uuid: (
+                []
+                if uuid == "ac-uuid"
+                else (_ for _ in ()).throw(KeycloakError("x", response_code=403))
+                if uuid == "gatana-uuid"
+                else [_matching_mapper()]
+            )
+        )
 
         with caplog.at_level("WARNING"):
-            first = await _service().check_group_mapper_configured()
-            second = await _service().check_group_mapper_configured()
+            result = await _service().check_group_mapper_configured()
 
-        assert first and second == first
-        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+        assert result.mismatched == ("client 'agent-console': mapper 'groups' missing",)
+        assert result.unreadable == ("'gatana' (HTTP 403)",)
+        warnings = _warnings(caplog)
+        assert len(warnings) == 2
+        assert "agent-console" in warnings[0] and "gatana" not in warnings[0]
+        assert "gatana" in warnings[1] and "agent-console" not in warnings[1]
 
 
 class TestCreateGroup:
