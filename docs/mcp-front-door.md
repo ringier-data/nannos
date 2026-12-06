@@ -42,6 +42,10 @@ revision deprecates DCR (kept for at least twelve months).
 - **Pre-registered clients are the default** (ADR-0018 Amendment 5): both products accept a
   client id and secret entered once by the workspace administrator, the spec lists it first,
   and the deployment controls every setting of the client. Dynamic registration stays closed.
+- **Local tools (Claude Code, Codex, OpenCode, VS Code) use public clients named by their
+  metadata-document URL** (ADR-0018 Amendment 6): the realm provisioning creates them; Keycloak
+  runs with `--features=cimd` only so its discovery advertises CIMD and the tools send that URL as
+  client id; with no CIMD client policy, Keycloak finds our client and never fetches the document.
 - **DCR is the one self-service route both clients take with a stock Keycloak.** CIMD does not
   cover ChatGPT in Keycloak and is experimental; leaving it off also keeps claude.ai on DCR.
   It remains possible for a deployment that wants it (§3.2, §3.3).
@@ -297,8 +301,8 @@ Typical rules once the realm is configured as below:
 |---|---|---|
 | claude.ai (DCR) | `redirect_uri_prefix` | `https://claude.ai/api/mcp/auth_callback` |
 | ChatGPT (DCR) | `redirect_uri_prefix` | `https://chatgpt.com/connector_platform_oauth_redirect` (or `https://chatgpt.com/connector/oauth/` if ChatGPT uses per-app callbacks) |
-| A pre-registered client | `client_id` | its client id |
-| claude.ai via CIMD (if enabled) | `client_id` | `https://claude.ai/oauth/mcp-oauth-client-metadata` |
+| A pre-registered client (Amendment 5) | `client_id` | its client id, e.g. `front-door-claude-dev` |
+| A local tool (Amendment 6) | `client_id` | its metadata-document URL, e.g. `https://claude.ai/oauth/claude-code-client-metadata` |
 
 ## 3. Realm configuration (for an administrator to apply)
 
@@ -306,7 +310,7 @@ Nannos does not change the realm. Apply the following in the Keycloak admin cons
 later; 26.8 was current when this was written). `<resource>` below is the front door's URL,
 for example `https://mcp.example.com/mcp`.
 
-Apply §3.1, §3.4 and §3.6. §3.2 and §3.3 are only for a deployment that opens dynamic client
+Apply §3.1, §3.4, §3.5 and §3.6. §3.2 and §3.3 are only for a deployment that opens dynamic client
 registration instead of pre-registered clients (ADR-0018 Amendment 5).
 
 ### 3.1 The front-door audience: a client scope
@@ -389,11 +393,34 @@ the provisioning, not by hand):
 Enter its client id and secret in the product ("Use your own OAuth client" / "User-defined
 OAuth client"), and add a `client_id` rule for it in Nannos.
 
-### 3.5 Leave CIMD off
+### 3.5 Local tools: CIMD discovery on, no CIMD policy (ADR-0018 Amendment 6)
 
-`--features=cimd` is experimental, does not accept ChatGPT's metadata document, and makes
-claude.ai switch from DCR to CIMD. Enable it only together with Keycloak's claude.ai recipe
-[K3] and a `client_id` rule for `https://claude.ai/oauth/mcp-oauth-client-metadata`.
+1. **Start Keycloak with `--features=cimd`.** On 26.8.2 this changes only discovery:
+   `client_id_metadata_document_supported: true`, and `none` among the token, introspection and
+   revocation endpoint auth methods. Existing clients are unaffected; anonymous registration stays
+   closed. The flag is experimental and server-wide.
+2. **Create no CIMD client policy**: no `client-id-uri` condition and no
+   `client-id-metadata-document` executor anywhere in the realm. Keycloak then never fetches a
+   metadata document or creates a client from one (Amendment 6, "Why not let Keycloak create the clients": the document's
+   `scope` could claim any realm scope, lifetimes cannot be set, strict parsing refuses some tools).
+   A policy covering a tool's domain also breaks that tool's sign-in ("Client Identifier in use").
+3. **For each supported tool, create a public client whose client id is its metadata URL:**
+   - Client authentication: OFF (public); standard flow only; PKCE method S256
+   - Valid redirect URIs: exactly those in the tool's document (loopback redirects without a port
+     match any port on `localhost` and `127.0.0.1`)
+   - Consent required: ON; Full scope allowed: OFF
+   - Client scopes: `basic`, `profile`, `email` as default; every deployment's front-door scope
+     and `offline_access` as optional (the front door names its own scope, so the token carries
+     only that audience)
+   - Advanced → Client Offline Session Idle shorter than the realm's (for example 7 days)
+4. **Add a `client_id` rule** for each tool's URL in Nannos (Admin API above), with its profile.
+
+How a connection is made: the tool reads discovery, sees CIMD advertised, and sends its URL as
+`client_id`; Keycloak finds the client created in step 3 and signs the user in with it. A tool
+without such a client gets "Client not found".
+
+With the flag on, a ChatGPT or claude.ai connector that is not configured with its pre-registered
+client (§3.4) would send its own metadata URL and get "Client not found": configure §3.4 there.
 
 ### 3.6 Routing
 

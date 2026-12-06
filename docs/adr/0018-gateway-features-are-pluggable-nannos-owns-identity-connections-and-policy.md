@@ -6,11 +6,95 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
   2026-12-05 (Amendment 4: a server name two gateways serve is taken over by the Nannos copy, per
   environment; redirect URIs keyed on an immutable id; renames are a known limitation). Amended
   2026-12-06 (Amendment 5: outside chat clients use pre-registered clients, one per product and
-  deployment; dynamic client registration stays closed). Nothing ships until the whole package has run
+  deployment; dynamic client registration stays closed). Amended 2026-12-06 (Amendment 6: local
+  MCP tools use public clients named by their metadata-document URL, found through Keycloak's CIMD
+  discovery flag; Keycloak never creates clients from documents). Nothing ships until the whole package has run
   end to end on a staging deployment, in both the Gatana mode and the LiteLLM-only mode.
 ---
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
+
+> **Amendment 6 (2026-12-06) — local MCP tools: URL-named clients behind the CIMD discovery flag.**
+> Amendment 5 covers server-side products (ChatGPT, claude.ai) with one confidential client per
+> product and deployment, entered once by an administrator. Local tools (Claude Code, OpenAI Codex,
+> OpenCode, VS Code) are different: they run on each user's machine, cannot keep a secret, and
+> nobody should have to type a client id into every installation. The MCP spec's mechanism for them
+> is the Client ID Metadata Document (CIMD): the tool's client id is an HTTPS URL serving its
+> metadata. Keycloak 26.8 implements CIMD as an experimental feature (`--features=cimd`).
+>
+> - **The rule.** Keycloak runs with `--features=cimd`, and the realm has **no CIMD client policy**
+>   (no `client-id-uri` condition, no `client-id-metadata-document` executor). The deployment's realm
+>   provisioning creates, for each supported tool, an ordinary **public** client whose client id
+>   *is* the tool's metadata-document URL (for example
+>   `https://claude.ai/oauth/claude-code-client-metadata`): authorization code with PKCE S256 only,
+>   the redirect URIs the tool's document lists, consent required, full scope off, a client offline
+>   session idle shorter than the realm's, default scopes `basic`, `profile`, `email`, and as
+>   optional scopes every deployment's front-door scope plus `offline_access`.
+> - **How a connection is made.**
+>   1. The tool calls the front door, gets the 401, and finds the authorization server through the
+>      protected-resource metadata.
+>   2. It reads Keycloak's discovery document. Because of the flag, it says
+>      `client_id_metadata_document_supported: true`, so the tool sends its metadata URL as
+>      `client_id` (without that line, the tools try dynamic registration, which is closed).
+>   3. Keycloak looks the client id up like any other. A client with exactly that id exists,
+>      created by the provisioning, so Keycloak uses it: our redirect URIs, scopes, consent and
+>      lifetime. **The document is never fetched**, and no client is created from it. A tool
+>      without such a client gets "Client not found".
+>   4. The tool asks for the scope the front door's metadata and 401 name (that deployment's
+>      front-door scope) plus `offline_access`; the token's `aud` is that front door only.
+>
+>   The client id is just a string to Keycloak; the flag's only job is the discovery line that
+>   makes the tools send that string. The CIMD machinery (fetch the document, create a client)
+>   would run only for an unknown URL on a domain a CIMD policy covers, and there is no such policy.
+> - **Why not let Keycloak create the clients** (its intended CIMD use), measured on 26.8.2:
+>   - the document's `scope` member sets the created client's scopes and may name any realm scope
+>     (a test document obtained `kc-admin-api`, another deployment's front-door scope and `phone`);
+>     no client-policy executor limits scopes, and the "allowed client scopes" policy applies only
+>     to dynamic registration, which these clients bypass;
+>   - no executor sets session or offline lifetimes: created clients get the realm's;
+>   - documents with a property Keycloak does not know are refused outright (Codex, OpenCode:
+>     keycloak#51236; fixed for 27.0, the 26.8 backport keycloak#55366 still open);
+>   - VS Code's document lists the device grant, which the realm refuses, so its sign-in fails;
+>   - created clients keep re-reading the document (cache at least 300 s), so the tool's publisher,
+>     not the deployment, controls their redirect URIs and name.
+> - **Server products are unchanged** (Amendment 5). With the flag on, a ChatGPT or claude.ai
+>   connector that is *not* configured with its pre-registered client id and secret sends its own
+>   metadata URL and gets "Client not found": the administrator setup in Amendment 5 is required.
+> - **Known deviations, accepted:**
+>   - The discovery document promises CIMD in general, though only the provisioned tools work.
+>   - Refresh-token rotation is not strict for these public clients: Keycloak returns a new refresh
+>     token on each refresh, but the old one stays usable, because strict rotation ("Revoke Refresh
+>     Token") is a realm setting that would also apply to the console's own offline tokens. The
+>     spec asks the authorization server to rotate public clients' refresh tokens. Mitigations:
+>     the shorter client offline idle, consent, and an audience that only the front door accepts.
+>   - One client per tool serves every deployment sharing the realm; a user who asks for several
+>     front-door scopes at once gets a token valid on each of those front doors (still their own).
+>   - The flag is experimental and server-wide (every realm advertises CIMD).
+> - **The trap.** A CIMD policy covering a tool's domain, added later, makes that tool's sign-in fail
+>   ("Client Identifier in use") and lets Keycloak create clients from documents again. The
+>   provisioning refuses to run while such a policy exists.
+> - **Baseline for comparison** (Keycloak 26.8.2, 2026-12-06, a realm built by the provisioning):
+>
+>   | Behaviour | Measured |
+>   |---|---|
+>   | What the flag changes | discovery only: `client_id_metadata_document_supported: true`; `none` added to the token, introspection and revocation endpoint auth methods |
+>   | Existing clients with the flag on | unchanged (same token, scopes, lifetimes, refused grants) |
+>   | Anonymous registration with the flag on | still closed |
+>   | Metadata URL with no client and no policy | "Client not found" |
+>   | URL-named client present (flag on or off) | used; document never fetched; Claude Code, Codex, OpenCode sign in |
+>   | Same domain also covered by a CIMD policy | "Client Identifier in use" |
+>   | Loopback redirects | any port on `localhost` and `127.0.0.1`; `[::1]` and other paths refused; VS Code pins port 33418 |
+>   | Claude Code without the discovery line | does not send its URL; tries dynamic registration |
+>   | Keycloak-created client: scopes | from the document's `scope`, any realm scope |
+>   | Keycloak-created client: lifetime | realm offline idle (30 days); can only be changed by hand afterwards |
+>   | Keycloak-created client: refresh rotation | not strict unless the realm setting is on |
+>   | Documents with unknown properties | refused (keycloak#51236) |
+>
+> - **When CIMD leaves experimental (or on Keycloak 27):** re-run the baseline. Letting Keycloak
+>   create clients for allow-listed domains becomes worth considering only if it can limit the
+>   scopes a document may claim, set lifetimes per policy, parse documents leniently, and either
+>   rotate strictly per client or the console's offline tokens tolerate strict rotation. Until then
+>   adding a tool means adding its URL-named client to the provisioning.
 
 > **Amendment 5 (2026-12-06) — outside chat clients use pre-registered clients.** Point 9 had
 > outside chat clients register themselves at the identity provider through anonymous dynamic

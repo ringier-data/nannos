@@ -414,7 +414,7 @@ Research, design and the realm configuration are in [../mcp-front-door.md](../mc
 - **Person not servable** (not onboarded, not active, no vaulted sign-in, client without a
   profile): an empty `tools/list` and tool errors saying why, never an HTTP status.
 - **Client → profile.** `front_door_clients` (migration 123) matches `azp` exactly
-  (`client_id`: a pre-registered client, the default since Amendment 5, or later a CIMD URL) or
+  (`client_id`: a pre-registered client, the default since Amendment 5, or a local tool's metadata-document URL, Amendment 6) or
   by a prefix every registered redirect URI must start with (`redirect_uri_prefix`, read from
   the identity provider's admin API, only for deployments that open dynamic registration). No
   match = no tools.
