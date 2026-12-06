@@ -135,6 +135,14 @@ async def get_user_subject_token(request: Request, user: User) -> str:
             # Update access token for current request
             access_token = refreshed_tokens["access_token"]
 
+            # The session's token is the offline token vaulted at sign-in: feed the vault a
+            # token Keycloak actually rotated (the client falls back to the one sent). Best
+            # effort, never raises.
+            rotated = refreshed_tokens.get("refresh_token")
+            token_service = getattr(request.app.state, "scheduler_token_service", None)
+            if token_service is not None and rotated and rotated != refresh_token:
+                await token_service.store_session_rotation(user.id, rotated)
+
             # Calculate new expiration time
             expires_in = int(refreshed_tokens["expires_in"])
             new_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)

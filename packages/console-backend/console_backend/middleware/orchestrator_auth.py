@@ -19,6 +19,7 @@ from ..utils.cookie_utils import (
 )
 
 if TYPE_CHECKING:
+    from services.scheduler_token_service import SchedulerTokenService
     from services.session_service import SessionService
     from utils.orchestrator_cookie_cache import OrchestratorCookieCache
 
@@ -44,6 +45,7 @@ class OrchestratorAuth(httpx.Auth):
         oauth_service: OAuthService,
         cookie_cache: "OrchestratorCookieCache",
         custom_headers: dict[str, str] | None = None,
+        scheduler_token_service: "SchedulerTokenService | None" = None,
     ) -> None:
         """Initialize the auth handler.
 
@@ -54,6 +56,8 @@ class OrchestratorAuth(httpx.Auth):
             oauth_service: The OAuth service for token operations
             cookie_cache: The orchestrator cookie cache for DynamoDB-backed storage
             custom_headers: Optional custom headers to forward to the orchestrator
+            scheduler_token_service: When given, a refresh token Keycloak rotates here also
+                feeds the user's vaulted offline token (``store_session_rotation``)
         """
         self.user_access_token = user_token
         self.session_id = session_id
@@ -61,6 +65,7 @@ class OrchestratorAuth(httpx.Auth):
         self.oauth_service = oauth_service
         self.cookie_cache = cookie_cache
         self.custom_headers = custom_headers or {}
+        self.scheduler_token_service = scheduler_token_service
         self.orchestrator_client_id = config.orchestrator.client_id
 
         # Determine schema based on orchestrator environment and base domain
@@ -134,6 +139,13 @@ class OrchestratorAuth(httpx.Auth):
                     id_token=refreshed_tokens.get("id_token", session.id_token),
                     issued_at=datetime.now(timezone.utc),
                 )
+
+                # The session's token is the offline token vaulted at sign-in, rotated: keep the
+                # vault fresh with it too. Only a token Keycloak actually rotated (the client
+                # falls back to the one sent). Best effort, never raises.
+                rotated = refreshed_tokens.get("refresh_token")
+                if self.scheduler_token_service is not None and rotated and rotated != session.refresh_token:
+                    await self.scheduler_token_service.store_session_rotation(session.user_id, rotated)
 
                 # Clear the cached exchanged token since we have a new access token
                 self._exchanged_token = None

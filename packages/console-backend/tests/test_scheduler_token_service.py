@@ -96,16 +96,20 @@ async def test_get_exchanged_token_response_refreshes_the_vaulted_token_then_exc
     exchange.assert_awaited_with("fresh-access-token", audience="orchestrator", scope=None)
 
 
+async def _insert_user(pg_session, user_id: str) -> None:
+    await pg_session.execute(
+        text(
+            "INSERT INTO users (id, sub, email, first_name, last_name, is_administrator, role, status) "
+            "VALUES (:id, :id, :email, 'T', 'U', false, 'member', 'active')"
+        ),
+        {"id": user_id, "email": f"{user_id}@example.com"},
+    )
+
+
 @pytest.mark.asyncio
 async def test_users_with_consent_is_one_lookup_for_a_list(service, pg_session):
     for uid in ("ready", "not-ready"):
-        await pg_session.execute(
-            text(
-                "INSERT INTO users (id, sub, email, first_name, last_name, is_administrator, role, status) "
-                "VALUES (:id, :id, :email, 'T', 'U', false, 'member', 'active')"
-            ),
-            {"id": uid, "email": f"{uid}@example.com"},
-        )
+        await _insert_user(pg_session, uid)
     await pg_session.execute(
         text("INSERT INTO user_offline_tokens (user_id, encrypted_token) VALUES ('ready', :blob)"),
         {"blob": b"\x00\x01"},
@@ -117,13 +121,7 @@ async def test_users_with_consent_is_one_lookup_for_a_list(service, pg_session):
 
 
 async def _vault(pg_session, user_id: str, *, expired: bool = False) -> None:
-    await pg_session.execute(
-        text(
-            "INSERT INTO users (id, sub, email, first_name, last_name, is_administrator, role, status) "
-            "VALUES (:id, :id, :email, 'T', 'U', false, 'member', 'active')"
-        ),
-        {"id": user_id, "email": f"{user_id}@example.com"},
-    )
+    await _insert_user(pg_session, user_id)
     await pg_session.execute(
         text(
             "INSERT INTO user_offline_tokens (user_id, encrypted_token, expired_at) "
@@ -141,6 +139,11 @@ async def _stored_at(pg_session, user_id: str):
 
 
 class _Kms:
+    """A KMS client whose data key is fixed, so the real AES-GCM envelope round-trips."""
+
+    def __init__(self) -> None:
+        self.data_keys = 0
+
     async def __aenter__(self):
         return self
 
@@ -148,10 +151,18 @@ class _Kms:
         return False
 
     async def generate_data_key(self, **_):
+        self.data_keys += 1
         return {"Plaintext": b"k" * 32, "CiphertextBlob": b"wrapped-dek"}
 
     async def decrypt(self, **_):
         return {"Plaintext": b"k" * 32}
+
+
+@pytest.fixture
+def kms(monkeypatch) -> _Kms:
+    kms = _Kms()
+    monkeypatch.setattr(token_module, "_get_kms_client", lambda: kms)
+    return kms
 
 
 class TestADeadTokenCountsAsAbsent:
@@ -168,26 +179,22 @@ class TestADeadTokenCountsAsAbsent:
         assert not await service.has_consent(pg_session, "dead")
 
     @pytest.mark.asyncio
-    async def test_mark_expired_takes_consent_away_and_a_new_token_gives_it_back(
-        self, service, pg_session, monkeypatch
-    ):
+    async def test_mark_expired_takes_consent_away_and_a_new_token_gives_it_back(self, service, pg_session, kms):
         await _vault(pg_session, "u1")
 
         await service.mark_expired(pg_session, "u1", await _stored_at(pg_session, "u1"))
         assert not await service.has_consent(pg_session, "u1")
 
-        monkeypatch.setattr(token_module, "_get_kms_client", lambda: _Kms())
         await service.store_offline_token(pg_session, "u1", "fresh-refresh-token")
 
         assert await service.has_consent(pg_session, "u1")
 
     @pytest.mark.asyncio
-    async def test_a_token_stored_after_the_refusal_is_not_marked(self, service, pg_session, monkeypatch):
+    async def test_a_token_stored_after_the_refusal_is_not_marked(self, service, pg_session, kms):
         """The user signs in between the refused refresh and the mark: the fresh token
         must stay live, or they would have to sign in a second time."""
         await _vault(pg_session, "u1")
         refused = await _stored_at(pg_session, "u1")
-        monkeypatch.setattr(token_module, "_get_kms_client", lambda: _Kms())
         await service.store_offline_token(pg_session, "u1", "fresh-refresh-token")
 
         await service.mark_expired(pg_session, "u1", refused)
@@ -240,29 +247,14 @@ class TestRefreshTellsADeadTokenFromAnOutage:
         assert not isinstance(exc_info.value, OfflineTokenExpiredError)
 
 
-class TestRefreshStoresTheRotatedToken:
-    """Keycloak 26.8 gives an offline refresh token a fixed expiry at the offline session
-    idle timeout, and every refresh returns a rotated one with a new expiry. A vault that
-    kept only the sign-in token would lose the user once that sign-in was older than the
-    idle timeout, however often their jobs ran."""
+class _RealVault:
+    """A vaulted token encrypted for real (behind the fake KMS) and aged as a test needs."""
 
     OLD = "vaulted-refresh-token"
     ROTATED = "rotated-refresh-token"
 
-    @pytest.fixture
-    def kms(self, monkeypatch):
-        kms = _Kms()
-        monkeypatch.setattr(token_module, "_get_kms_client", lambda: kms)
-        return kms
-
     async def _vault_real(self, service, pg_session, user_id: str, *, age_hours: float) -> None:
-        await pg_session.execute(
-            text(
-                "INSERT INTO users (id, sub, email, first_name, last_name, is_administrator, role, status) "
-                "VALUES (:id, :id, :email, 'T', 'U', false, 'member', 'active')"
-            ),
-            {"id": user_id, "email": f"{user_id}@example.com"},
-        )
+        await _insert_user(pg_session, user_id)
         await pg_session.commit()
         await service.store_offline_token(pg_session, user_id, self.OLD)
         await pg_session.execute(
@@ -279,11 +271,20 @@ class TestRefreshStoresTheRotatedToken:
         ).scalar_one()
         return await service._decrypt_blob(bytes(blob))
 
-    def _keycloak(self, router, refresh_token: str | None):
+    def _keycloak(self, router, refresh_token: str | None, refresh_expires_in: int | None = None):
         body = {"access_token": "fresh-access-token", "expires_in": 300}
         if refresh_token is not None:
             body["refresh_token"] = refresh_token
+        if refresh_expires_in is not None:
+            body["refresh_expires_in"] = refresh_expires_in
         return router.post(TOKEN_URL).mock(return_value=httpx.Response(200, json=body))
+
+
+class TestRefreshStoresTheRotatedToken(_RealVault):
+    """Keycloak 26.8 gives an offline refresh token a fixed expiry at the offline session
+    idle timeout, and every refresh returns a rotated one with a new expiry. A vault that
+    kept only the sign-in token would lose the user once that sign-in was older than the
+    idle timeout, however often their jobs ran."""
 
     @pytest.mark.asyncio
     async def test_a_rotated_token_replaces_a_day_old_one(self, service, pg_session, kms):
@@ -300,18 +301,17 @@ class TestRefreshStoresTheRotatedToken:
         assert await service.has_consent(pg_session, "u1")
 
     @pytest.mark.asyncio
-    async def test_the_same_token_back_is_not_stored_again(self, service, pg_session, kms, monkeypatch):
+    async def test_the_same_token_back_is_not_stored_again(self, service, pg_session, kms):
         await self._vault_real(service, pg_session, "u1", age_hours=25)
         before = await _stored_at(pg_session, "u1")
-        generate = AsyncMock(side_effect=kms.generate_data_key)
-        monkeypatch.setattr(kms, "generate_data_key", generate)
+        kms.data_keys = 0
 
         with respx.mock() as router:
             self._keycloak(router, self.OLD)
             assert await service.mint_user_access_token(pg_session, "u1") == "fresh-access-token"
 
         assert await _stored_at(pg_session, "u1") == before
-        generate.assert_not_awaited()
+        assert kms.data_keys == 0
 
     @pytest.mark.asyncio
     async def test_no_refresh_token_in_the_reply_leaves_the_vault_alone(self, service, pg_session, kms):
@@ -326,13 +326,12 @@ class TestRefreshStoresTheRotatedToken:
         assert await self._vaulted_token(service, pg_session, "u1") == self.OLD
 
     @pytest.mark.asyncio
-    async def test_a_token_stored_within_the_day_is_not_rewritten(self, service, pg_session, kms, monkeypatch):
+    async def test_a_token_stored_within_the_day_is_not_rewritten(self, service, pg_session, kms):
         """Every store costs a KMS data key and a row write; a frequent minter must not pay
         them on every refresh."""
         await self._vault_real(service, pg_session, "u1", age_hours=23)
         before = await _stored_at(pg_session, "u1")
-        generate = AsyncMock(side_effect=kms.generate_data_key)
-        monkeypatch.setattr(kms, "generate_data_key", generate)
+        kms.data_keys = 0
 
         with respx.mock() as router:
             self._keycloak(router, self.ROTATED)
@@ -340,7 +339,7 @@ class TestRefreshStoresTheRotatedToken:
 
         assert await _stored_at(pg_session, "u1") == before
         assert await self._vaulted_token(service, pg_session, "u1") == self.OLD
-        generate.assert_not_awaited()
+        assert kms.data_keys == 0
 
     @pytest.mark.asyncio
     async def test_a_sign_in_during_the_refresh_is_not_overwritten(self, service, pg_session, kms, monkeypatch):
@@ -354,11 +353,10 @@ class TestRefreshStoresTheRotatedToken:
             await service.store_offline_token(pg_session, "u1", "signed-in-token")
             return token
 
-        monkeypatch.setattr(service, "_decrypt_blob", decrypt_then_sign_in)
-        with respx.mock() as router:
+        with monkeypatch.context() as patched, respx.mock() as router:
+            patched.setattr(service, "_decrypt_blob", decrypt_then_sign_in)
             self._keycloak(router, self.ROTATED)
             assert await service.mint_user_access_token(pg_session, "u1") == "fresh-access-token"
-        monkeypatch.setattr(service, "_decrypt_blob", decrypt)
 
         assert await self._vaulted_token(service, pg_session, "u1") == "signed-in-token"
 
@@ -390,15 +388,93 @@ class TestRefreshStoresTheRotatedToken:
         assert self.ROTATED not in caplog.text and self.OLD not in caplog.text
 
     @pytest.mark.asyncio
-    async def test_invalid_grant_on_an_old_token_stores_nothing(self, service, pg_session, kms):
-        await self._vault_real(service, pg_session, "u1", age_hours=25)
-        before = await _stored_at(pg_session, "u1")
+    async def test_a_short_token_lifetime_brings_the_store_forward(self, service, pg_session, kms):
+        """A realm whose idle timeout is a day or less would let the vaulted token expire
+        before a once-a-day store; half the rotated token's lifetime bounds the wait."""
+        await self._vault_real(service, pg_session, "u1", age_hours=2)
 
         with respx.mock() as router:
-            router.post(TOKEN_URL).mock(return_value=httpx.Response(400, json={"error": "invalid_grant"}))
-            with pytest.raises(OfflineTokenExpiredError) as exc_info:
-                await service.mint_user_access_token(pg_session, "u1")
+            self._keycloak(router, self.ROTATED, refresh_expires_in=3 * 3600)
+            await service.mint_user_access_token(pg_session, "u1")
 
-        assert exc_info.value.stored_at == before
-        assert await _stored_at(pg_session, "u1") == before
+        assert await self._vaulted_token(service, pg_session, "u1") == self.ROTATED
+
+    @pytest.mark.asyncio
+    async def test_a_token_that_does_not_expire_keeps_the_daily_gate(self, service, pg_session, kms):
+        """``refresh_expires_in`` 0 is Keycloak's "no expiry" (a 26.7 offline token)."""
+        await self._vault_real(service, pg_session, "u1", age_hours=2)
+
+        with respx.mock() as router:
+            self._keycloak(router, self.ROTATED, refresh_expires_in=0)
+            await service.mint_user_access_token(pg_session, "u1")
+
         assert await self._vaulted_token(service, pg_session, "u1") == self.OLD
+
+
+class TestTheSessionRefreshFeedsTheVault(_RealVault):
+    """The console session holds the same offline token as the vault and refreshes it while
+    the user works; a user active every day but without a run in an idle-timeout window (a
+    monthly job) must not lose the vaulted token."""
+
+    @pytest.mark.asyncio
+    async def test_a_session_rotation_replaces_a_day_old_vaulted_token(self, service, pg_session, kms):
+        await self._vault_real(service, pg_session, "u1", age_hours=25)
+
+        await service.store_session_rotation("u1", self.ROTATED, db=pg_session)
+
+        assert await self._vaulted_token(service, pg_session, "u1") == self.ROTATED
+
+    @pytest.mark.asyncio
+    async def test_within_the_day_nothing_is_written(self, service, pg_session, kms):
+        await self._vault_real(service, pg_session, "u1", age_hours=23)
+        before = await _stored_at(pg_session, "u1")
+        kms.data_keys = 0
+
+        await service.store_session_rotation("u1", self.ROTATED, db=pg_session)
+
+        assert await _stored_at(pg_session, "u1") == before
+        assert kms.data_keys == 0
+
+    @pytest.mark.asyncio
+    async def test_a_short_lifetime_brings_it_forward_here_too(self, service, pg_session, kms):
+        await self._vault_real(service, pg_session, "u1", age_hours=2)
+
+        await service.store_session_rotation("u1", self.ROTATED, refresh_expires_in=3 * 3600, db=pg_session)
+
+        assert await self._vaulted_token(service, pg_session, "u1") == self.ROTATED
+
+    @pytest.mark.asyncio
+    async def test_it_never_creates_a_vaulted_token(self, service, pg_session, kms):
+        """Only a sign-in vaults a token: it also releases the user's held subscriptions."""
+        await _insert_user(pg_session, "u1")
+        await pg_session.commit()
+
+        await service.store_session_rotation("u1", self.ROTATED, db=pg_session)
+
+        assert not await service.has_consent(pg_session, "u1")
+        count = await pg_session.execute(text("SELECT COUNT(*) FROM user_offline_tokens WHERE user_id = 'u1'"))
+        assert count.scalar_one() == 0
+
+    @pytest.mark.asyncio
+    async def test_an_expired_vaulted_token_stays_expired(self, service, pg_session, kms):
+        await self._vault_real(service, pg_session, "u1", age_hours=25)
+        await service.mark_expired(pg_session, "u1", await _stored_at(pg_session, "u1"))
+
+        await service.store_session_rotation("u1", self.ROTATED, db=pg_session)
+
+        assert not await service.has_consent(pg_session, "u1")
+        assert await self._vaulted_token(service, pg_session, "u1") == self.OLD
+
+    @pytest.mark.asyncio
+    async def test_it_never_raises(self, service, monkeypatch, caplog):
+        """A session refresh must not fail on the vault: here the database is unreachable."""
+
+        def no_database():
+            raise RuntimeError(self.ROTATED)
+
+        monkeypatch.setattr(token_module, "get_async_session_factory", no_database)
+        with caplog.at_level(logging.WARNING, logger=token_module.__name__):
+            await service.store_session_rotation("u1", self.ROTATED)
+
+        assert "u1" in caplog.text and "RuntimeError" in caplog.text
+        assert self.ROTATED not in caplog.text

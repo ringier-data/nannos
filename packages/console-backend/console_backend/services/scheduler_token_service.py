@@ -21,21 +21,37 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..db.connection import get_async_session_factory
+
 logger = logging.getLogger(__name__)
 
 # KMS key alias reused from SecretsService — already has GenerateDataKey/Decrypt IAM perms
 _KMS_KEY_ID = os.environ.get("KMS_VAULT_KEY_ID", "alias/dev-nannos-sensitive-data-kms-key")
 _TOKEN_ENDPOINT_SUFFIX = "/protocol/openid-connect/token"
 
-# How old the vaulted token must be before a refresh stores the rotated one in its place.
+# How old the vaulted token must be before a refresh stores the rotated one in its place:
+# this, or half the rotated token's lifetime (``refresh_expires_in``) when that is shorter.
 # Keycloak (26.8+) gives an offline refresh token a fixed expiry at the realm's offline
 # session idle timeout, counted from when that token was issued, and every refresh returns
 # a new one with a new expiry. A token is good for the idle timeout (days, 30 by default),
 # so rewriting it once a day keeps the vault fresh, while each store costs a KMS
-# GenerateDataKey and a row write that a frequent minter must not pay on every refresh.
-# Skipping a store is safe because a refresh does not revoke the token it was made with;
-# a realm set to revoke refresh tokens on use would need every rotation stored.
+# GenerateDataKey and a row write that a frequent minter must not pay on every refresh. The
+# half-lifetime bound keeps a realm with an idle timeout of a day or less covered too; a
+# ``refresh_expires_in`` of 0 or none means the token does not expire, so the day applies.
+# Skipping a store is safe because a refresh does not revoke the token it was made with.
+# A realm set to revoke refresh tokens on use is unsupported: the console session and the vault
+# start from the same sign-in token and refresh it independently, so storing every rotation
+# would not save it.
 _ROTATED_TOKEN_STORE_AFTER = timedelta(hours=24)
+
+
+def _rotation_due(stored_at: datetime, refresh_expires_in: object) -> bool:
+    """Whether a vaulted token stored at *stored_at* is old enough to be replaced by a rotated
+    one that lives *refresh_expires_in* seconds (see ``_ROTATED_TOKEN_STORE_AFTER``)."""
+    threshold = _ROTATED_TOKEN_STORE_AFTER
+    if isinstance(refresh_expires_in, (int, float)) and refresh_expires_in > 0:
+        threshold = min(threshold, timedelta(seconds=refresh_expires_in / 2))
+    return datetime.now(timezone.utc) - stored_at >= threshold
 
 
 def _get_kms_client():  # type: ignore[no-untyped-def]
@@ -212,7 +228,8 @@ class SchedulerTokenService:
 
         Only the row this refresh loaded is replaced. A token the user stored by signing in
         meanwhile is newer than this rotation and stays; one marked expired stays marked.
-        Two concurrent refreshes may both write: both rotated tokens are valid, the last wins.
+        Of two concurrent refreshes the first to commit stores its token and the other matches no
+        row; both rotated tokens are valid, so either outcome is fine.
         """
         try:
             blob = await self._encrypt_blob(rotated_token)
@@ -225,15 +242,82 @@ class SchedulerTokenService:
             )
             await db.commit()
         except Exception as exc:  # noqa: BLE001 — the refresh itself has succeeded
-            # The caller's session has only read so far, so a rollback costs it nothing and
-            # leaves it usable.
-            await db.rollback()
             logger.warning("Could not store the rotated offline token of user %s (%s)", user_id, type(exc).__name__)
+            await self._rollback_quietly(db, user_id)
             return
         if result.rowcount:
             logger.info("Stored the rotated offline token of user %s", user_id)
         else:
-            logger.info("Did not store the rotated offline token of user %s: the vaulted one changed", user_id)
+            logger.info(
+                "Did not store the rotated offline token of user %s: the vaulted row was replaced or marked "
+                "expired since it was read",
+                user_id,
+            )
+
+    @staticmethod
+    async def _rollback_quietly(db: AsyncSession, user_id: str) -> None:
+        """Roll back after a failed best-effort store. The caller's session has only read so far,
+        so this costs it nothing and leaves it usable; a rollback that raises itself (a dead
+        connection) must not fail the refresh that already succeeded."""
+        try:
+            await db.rollback()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "Rollback after a failed offline token store failed for user %s (%s)", user_id, type(exc).__name__
+            )
+
+    async def store_session_rotation(
+        self,
+        user_id: str,
+        refresh_token: str,
+        refresh_expires_in: object = None,
+        *,
+        db: AsyncSession | None = None,
+    ) -> None:
+        """Feed the vault from the console session's own refresh.
+
+        At sign-in the session and the vault get the same offline token (one token response,
+        scope ``offline_access``), and the session refreshes its copy whenever the user works
+        in the console. Without this, a user active every day but with no scheduled run or
+        broker mint inside an idle-timeout window (a monthly job, say) would find the vaulted
+        token expired. The same gate and the same compare-and-set as the refresh path apply;
+        there is no ``stored_at`` from a load here, so this reads it first.
+
+        The caller passes only a token Keycloak actually rotated, never the one it refreshed
+        with, which may be older than the vaulted one. Session refreshes happen outside any
+        request transaction, so this opens its own session unless given *db*. Best effort:
+        never raises, logs the user id and exception type only.
+        """
+        try:
+            if db is not None:
+                await self._store_session_rotation(db, user_id, refresh_token, refresh_expires_in)
+                return
+            async with get_async_session_factory()() as own_db:
+                await self._store_session_rotation(own_db, user_id, refresh_token, refresh_expires_in)
+        except Exception as exc:  # noqa: BLE001 — the session refresh itself has succeeded
+            logger.warning(
+                "Could not feed the session's rotated token to the vault for user %s (%s)", user_id, type(exc).__name__
+            )
+
+    async def _store_session_rotation(
+        self, db: AsyncSession, user_id: str, refresh_token: str, refresh_expires_in: object
+    ) -> None:
+        row = (
+            (
+                await db.execute(
+                    text("SELECT updated_at, expired_at FROM user_offline_tokens WHERE user_id = :user_id"),
+                    {"user_id": user_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        # No row: the user never vaulted a token, and only a sign-in may create one (it also
+        # releases held subscriptions). Marked expired: only a sign-in clears the mark.
+        if row is None or row["expired_at"] is not None:
+            return
+        if _rotation_due(row["updated_at"], refresh_expires_in):
+            await self._store_rotated_token(db, user_id, refresh_token, row["updated_at"])
 
     async def _decrypt_blob(self, blob: bytes) -> str:
         """Decrypt the stored KMS-envelope blob and return the plaintext refresh token."""
@@ -252,7 +336,7 @@ class SchedulerTokenService:
         """Refresh the user's stored offline token into a fresh Keycloak access token.
 
         Keycloak rotates the refresh token on every refresh; the rotated one replaces the
-        vaulted one once that is older than ``_ROTATED_TOKEN_STORE_AFTER`` (see there).
+        vaulted one once that is old enough (``_ROTATED_TOKEN_STORE_AFTER``, see there).
 
         Raises NoOfflineTokenError if no token is stored for the user, and its subclass
         OfflineTokenExpiredError if Keycloak refuses it (``invalid_grant``), which the
@@ -288,11 +372,7 @@ class SchedulerTokenService:
 
         logger.debug("Refreshed access token for user %s", user_id)
         rotated = data.get("refresh_token")
-        if (
-            rotated
-            and rotated != refresh_token
-            and datetime.now(timezone.utc) - stored_at >= _ROTATED_TOKEN_STORE_AFTER
-        ):
+        if rotated and rotated != refresh_token and _rotation_due(stored_at, data.get("refresh_expires_in")):
             await self._store_rotated_token(db, user_id, rotated, stored_at)
         return data["access_token"]
 

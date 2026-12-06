@@ -2124,6 +2124,8 @@ async def handle_initialize_client(sid: str, data: dict[str, Any]) -> dict[str, 
                 oauth_service=sio.app_instance.state.oauth_service,  # type: ignore[attr-defined]
                 cookie_cache=sio.app_instance.state.orchestrator_cookie_cache,  # type: ignore[attr-defined]
                 custom_headers=custom_headers,
+                # The session's rotated refresh token also keeps the vaulted offline token fresh.
+                scheduler_token_service=getattr(sio.app_instance.state, "scheduler_token_service", None),
             )
             httpx_client = httpx.AsyncClient(
                 timeout=600.0,

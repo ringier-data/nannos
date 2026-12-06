@@ -141,6 +141,70 @@ class TestOrchestratorAuthTokenExchange:
         mock_cookie_cache.clear_cookie.assert_called_once_with("session_123")
 
 
+class TestSessionRefreshFeedsTheVault:
+    """The session's refresh token is the offline token vaulted at sign-in; its rotation
+    keeps the vaulted copy fresh too (``SchedulerTokenService.store_session_rotation``)."""
+
+    @staticmethod
+    def _expiring_session(mock_session_service) -> None:
+        mock_session = MagicMock()
+        mock_session.access_token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=30)
+        mock_session.refresh_token = "refresh_token_123"
+        mock_session.user_id = "user_123"
+        mock_session.id_token = "id_token_123"
+        mock_session_service.get_session = AsyncMock(return_value=mock_session)
+
+    @staticmethod
+    def _auth(mock_oauth_service, mock_session_service, mock_cookie_cache, token_service) -> OrchestratorAuth:
+        return OrchestratorAuth(
+            user_token="expired_token",
+            session_id="session_123",
+            session_service=mock_session_service,
+            oauth_service=mock_oauth_service,
+            cookie_cache=mock_cookie_cache,
+            scheduler_token_service=token_service,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_rotated_token_goes_to_the_vault(self, mock_oauth_service, mock_session_service, mock_cookie_cache):
+        self._expiring_session(mock_session_service)
+        token_service = MagicMock(store_session_rotation=AsyncMock())
+
+        await self._auth(
+            mock_oauth_service, mock_session_service, mock_cookie_cache, token_service
+        )._get_orchestrator_token()
+
+        token_service.store_session_rotation.assert_awaited_once_with("user_123", "new_refresh_token")
+
+    @pytest.mark.asyncio
+    async def test_an_unrotated_token_does_not(self, mock_oauth_service, mock_session_service, mock_cookie_cache):
+        """The OIDC client hands back the token it sent when Keycloak returns none; that one
+        may be older than the vaulted token."""
+        self._expiring_session(mock_session_service)
+        mock_oauth_service.refresh_token.return_value = {
+            "access_token": "refreshed_token_456",
+            "refresh_token": "refresh_token_123",
+            "expires_in": 3600,
+        }
+        token_service = MagicMock(store_session_rotation=AsyncMock())
+
+        await self._auth(
+            mock_oauth_service, mock_session_service, mock_cookie_cache, token_service
+        )._get_orchestrator_token()
+
+        token_service.store_session_rotation.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_a_token_service_the_refresh_is_unchanged(
+        self, mock_oauth_service, mock_session_service, mock_cookie_cache
+    ):
+        self._expiring_session(mock_session_service)
+
+        await self._auth(mock_oauth_service, mock_session_service, mock_cookie_cache, None)._get_orchestrator_token()
+
+        mock_session_service.update_session.assert_called_once()
+
+
 class TestOrchestratorAuthCookieManagement:
     """Test orchestrator cookie caching with DynamoDB."""
 
