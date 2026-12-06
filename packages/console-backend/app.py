@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from typing import Any
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse, urlsplit, urlunparse
 from uuid import uuid4
 
 import bleach
@@ -41,6 +41,7 @@ from rcplus_alloy_common.logging import (
 from sqlalchemy import text as sa_text
 from sqlalchemy.exc import IntegrityError
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.routing import Host
 
 from console_backend.config import config
 from console_backend.db import close_db, get_async_session_factory, init_db
@@ -318,8 +319,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await app.state.mcp_sm_stack.enter_async_context(console_mcp_lifespan(console_mcp_app))
     logger.info("MCP StreamableHTTP session manager started")
     # The MCP front door for outside chat clients (ADR-0018 point 9), its own transport.
-    app.state.front_door_session_manager = front_door_mcp.session_manager()
-    await app.state.mcp_sm_stack.enter_async_context(app.state.front_door_session_manager.run())
+    await app.state.mcp_sm_stack.enter_async_context(front_door_mcp.lifespan())
 
     logger.info("Application startup complete")
 
@@ -524,12 +524,21 @@ app.state.console_mcp = console_mcp
 console_mcp_app = console_mcp.http_app()
 
 
-# The MCP front door for outside chat clients (ADR-0018 point 9) at /mcp/front-door, with
-# its OAuth protected-resource metadata. Registered BEFORE the /mcp mount, which would
-# otherwise take /mcp/front-door as one of its own paths.
-front_door_mcp = FrontDoorMcp()
-app.router.routes.extend(front_door_mcp.routes())
 app.mount("/mcp", console_mcp_app)
+
+# The MCP front door for outside chat clients (ADR-0018 point 9) on a host of its own
+# (FRONT_DOOR_RESOURCE_URL, https://mcp.<env domain>/mcp; routers/front_door_mcp.py). Its Host
+# route goes FIRST: every request for that host is the front door's (its endpoint, its
+# metadata, else 404), so nothing else of this app, the console's /mcp included, is
+# reachable through it, and the front door is reachable through no other host.
+front_door_mcp = FrontDoorMcp(app.state)
+if front_door_mcp.host and front_door_mcp.host != (urlsplit(config.frontend_url).hostname or "").lower():
+    app.router.routes.insert(0, Host(front_door_mcp.host, app=front_door_mcp, name="front-door"))
+else:
+    logger.error(
+        "MCP front door not served: FRONT_DOOR_RESOURCE_URL must name a host of its own, not the console's (%s)",
+        config.front_door_resource_url,
+    )
 # Initialize Socket.IO server with optimized settings.
 # NOTE: no cross-node client_manager (Redis/pub-sub) — conversation rooms, active_tasks,
 # and the in-memory turn buffers are per-process. Stream resume and the one-turn-per-

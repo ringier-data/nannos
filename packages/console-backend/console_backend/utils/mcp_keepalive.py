@@ -50,6 +50,24 @@ def log_message(fraction: float) -> str:
     return f"Processing… {fraction:.0%}"
 
 
+def fastmcp_ping(context: Any) -> Ping | None:
+    """The keepalive of a call served by a FastMCP server, from its middleware context; None
+    for a call with no MCP request to keep alive (an in-process call)."""
+    ctx = getattr(context, "fastmcp_context", None)
+    if ctx is None or ctx.request_context is None:
+        return None
+
+    async def ping(fraction: float) -> None:
+        # Two notifications, each allowed to fail on its own (see the module docstring).
+        try:
+            await ctx.report_progress(fraction, 1.0, PROGRESS_MESSAGE)
+        except Exception:
+            logger.debug("MCP keepalive: progress notification failed", exc_info=True)
+        await ctx.log(log_message(fraction), level="debug")
+
+    return ping
+
+
 async def with_progress_keepalive(
     coro: Coroutine[Any, Any, Any],
     ping: Ping | None,

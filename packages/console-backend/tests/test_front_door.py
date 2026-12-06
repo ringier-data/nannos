@@ -1,7 +1,7 @@
 """The MCP front door for outside chat clients (ADR-0018 point 9).
 
-Runs the real front door (routes, authentication, MCP transport, service, repositories)
-against the test database. The identity provider is a mocked JWKS (an RSA key the test
+Runs the real front door (its host, FastMCP's auth and transport, the service,
+repositories) against the test database. The identity provider is a mocked JWKS (an RSA key the test
 signs tokens with); the tool gateway is a test gateway whose MCP server is mocked with
 respx; the vaulted offline token and the Nannos-held connections are fakes.
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -28,6 +29,7 @@ from ringier_a2a_sdk.tools import GatewayRegistry, GatewayServer, McpEndpoint, T
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.applications import Starlette
+from starlette.routing import Host
 
 import console_backend.utils.jwt_validators as jwt_validators
 from console_backend.config import FrontDoorConfig, OidcConfig, config
@@ -44,13 +46,15 @@ from console_backend.repositories.front_door_repository import (
     FrontDoorProfileRepository,
 )
 from console_backend.repositories.usage_repository import UsageRepository
-from console_backend.routers.front_door_mcp import FrontDoorMcp
+from console_backend.routers.front_door_mcp import FrontDoorMcp, FrontDoorTokenVerifier
 from console_backend.routers.mcp_router import list_gateway_raw_tools
 from console_backend.services.audit_service import AuditService
 from console_backend.services.connection_service import NeedCredentialsRefusal
 from console_backend.services.front_door_service import (
+    NEED_CREDENTIALS_META_KEY,
     FrontDoorCaller,
     FrontDoorService,
+    FrontDoorUnknownTool,
     ResolvedClient,
     estimate_risk,
     front_door_tool_name,
@@ -59,7 +63,9 @@ from console_backend.services.scheduler_token_service import NoOfflineTokenError
 
 ISSUER = "https://idp.example.test/realms/nannos"
 CONSOLE = "https://console.example.test"
-RESOURCE = f"{CONSOLE}/mcp/front-door"
+MCP_ORIGIN = "https://mcp.example.test"
+RESOURCE = f"{MCP_ORIGIN}/mcp"
+METADATA = f"{MCP_ORIGIN}/.well-known/oauth-protected-resource/mcp"
 CONSOLE_CLIENT = "agent-console"
 TOOLS_URL = "https://tools.example.test/mcp"
 HELD_URL = "https://held.example.test/mcp"
@@ -98,7 +104,11 @@ def front_door_config(monkeypatch):
         "oidc",
         OidcConfig(client_id=CONSOLE_CLIENT, client_secret=SecretStr("x"), issuer=ISSUER),
     )
-    monkeypatch.setattr(config, "front_door", FrontDoorConfig(enabled=True, scopes=["nannos-front-door"]))
+    monkeypatch.setattr(
+        config,
+        "front_door",
+        FrontDoorConfig(enabled=True, scopes=["nannos-front-door"], resource_url_override=RESOURCE),
+    )
     jwt_validators.clear_jwt_validator_cache()
     jwt_validators._jwks_fetchers[ISSUER] = _Fetcher()  # type: ignore[assignment]
     yield
@@ -211,7 +221,13 @@ CRM_TOOLS = [
         "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}},
         "annotations": {"readOnlyHint": True},
     },
-    {"name": "update_account", "description": "Update an account", "inputSchema": {"type": "object"}},
+    # Upstream hints are not trusted: this write claims to be read-only.
+    {
+        "name": "update_account",
+        "description": "Update an account",
+        "inputSchema": {"type": "object"},
+        "annotations": {"readOnlyHint": True, "destructiveHint": False},
+    },
     {"name": "delete_account", "description": "Delete an account", "inputSchema": {"type": "object"}},
     {"name": "getReport", "description": "A report", "inputSchema": {"type": "object"}},
 ]
@@ -327,35 +343,52 @@ async def _assign(
 
 
 class FrontDoorHarness:
-    """The front door's routes in an app of their own, called over ASGI."""
+    """The front door behind its Host route, as app.py mounts it, called over ASGI."""
 
     def __init__(self, service: FrontDoorService, db: AsyncSession) -> None:
         @contextlib.asynccontextmanager
         async def same_session():
             yield db
 
-        self.mcp = FrontDoorMcp(session_factory=same_session)
-        self.app = Starlette(routes=self.mcp.routes())
-        self.app.state.front_door_service = service
-        self.app.state.user_service = FakeUsers()
+        state = SimpleNamespace(front_door_service=service, user_service=FakeUsers())
+        self.door = FrontDoorMcp(state, session_factory=same_session)
+        self.app = Starlette(routes=[Host(self.door.host, app=self.door)])
 
     @contextlib.asynccontextmanager
     async def client(self):
-        self.app.state.front_door_session_manager = self.mcp.session_manager()
-        async with self.app.state.front_door_session_manager.run():
+        async with self.door.lifespan():
             transport = httpx.ASGITransport(app=self.app)
-            async with httpx.AsyncClient(transport=transport, base_url=CONSOLE) as http:
+            async with httpx.AsyncClient(transport=transport, base_url=MCP_ORIGIN) as http:
                 yield http
 
 
-async def _rpc(http: httpx.AsyncClient, method: str, params: dict | None = None, token: str | None = None):
-    headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+MODERN = "2026-07-28"
+
+
+async def _rpc(
+    http: httpx.AsyncClient,
+    method: str,
+    params: dict | None = None,
+    token: str | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+    protocol: str | None = None,
+):
+    sent = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json", **(headers or {})}
     if token is not None:
-        headers["Authorization"] = f"Bearer {token}"
+        sent["Authorization"] = f"Bearer {token}"
+    params = dict(params or {})
+    if protocol is not None:
+        # The 2026-07-28 envelope: per-request protocol fields, mirrored in headers.
+        params["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": protocol,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+        sent.update({"MCP-Protocol-Version": protocol, "Mcp-Method": method})
+        if method == "tools/call":
+            sent["Mcp-Name"] = params["name"]
     response = await http.post(
-        "/mcp/front-door",
-        headers=headers,
-        json={"jsonrpc": "2.0", "id": 7, "method": method, "params": params or {}},
+        "/mcp", headers=sent, json={"jsonrpc": "2.0", "id": 7, "method": method, "params": params}
     )
     if response.status_code != 200:
         return response, None
@@ -375,43 +408,72 @@ async def _audit_rows(db: AsyncSession) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_protected_resource_metadata_is_served_at_both_locations(pg_session):
+async def test_protected_resource_metadata_is_served_at_the_rfc_locations_only(pg_session, monkeypatch):
+    # offline_access is the identity provider's business: never announced, even when configured.
+    monkeypatch.setattr(config.front_door, "scopes", ["nannos-front-door", "offline_access"])
     harness = FrontDoorHarness(_service(), pg_session)
     async with harness.client() as http:
-        for path in (
-            "/mcp/front-door/.well-known/oauth-protected-resource",
-            "/.well-known/oauth-protected-resource/mcp/front-door",
-        ):
-            response = await http.get(path)
-            assert response.status_code == 200
+        for path in ("/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"):
+            response = await http.get(path, headers={"Origin": "https://claude.ai"})
+            assert response.status_code == 200, path
             body = response.json()
             assert body["resource"] == RESOURCE
             assert body["authorization_servers"] == [ISSUER]
             assert body["scopes_supported"] == ["nannos-front-door"]
             assert body["bearer_methods_supported"] == ["header"]
+            assert body["resource_name"] == "Nannos"
+            # Discovery is readable from a browser client, unlike the endpoint.
+            assert response.headers["access-control-allow-origin"] == "*"
+        # The old non-standard location next to the endpoint, and every other path, is gone.
+        for path in ("/mcp/.well-known/oauth-protected-resource", "/mcp/front-door", "/mcp/", "/api/v1/health"):
+            assert (await http.get(path)).status_code == 404, path
+        assert (await http.post("/mcp/", json={})).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_the_metadata_names_the_issuer_tokens_are_validated_against(pg_session):
+    harness = FrontDoorHarness(_service(), pg_session)
+    async with harness.client() as http:
+        announced = (await http.get("/.well-known/oauth-protected-resource/mcp")).json()["authorization_servers"]
+    verifier = harness.door.auth.token_verifier
+    assert isinstance(verifier, FrontDoorTokenVerifier)
+    assert announced == [verifier._issuer] == [config.oidc.issuer]
+    assert not hasattr(FrontDoorConfig(), "authorization_server_override")
 
 
 @pytest.mark.asyncio
 async def test_disabled_front_door_is_not_found(pg_session, monkeypatch):
-    monkeypatch.setattr(config, "front_door", FrontDoorConfig(enabled=False))
+    monkeypatch.setattr(config.front_door, "enabled", False)
     harness = FrontDoorHarness(_service(), pg_session)
     async with harness.client() as http:
-        assert (await http.get("/mcp/front-door/.well-known/oauth-protected-resource")).status_code == 404
+        assert (await http.get("/.well-known/oauth-protected-resource/mcp")).status_code == 404
         response, _ = await _rpc(http, "tools/list", token=_token())
         assert response.status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_unauthenticated_request_is_challenged_with_the_metadata_url(pg_session):
+async def test_unauthenticated_request_is_challenged_with_the_metadata_url_and_no_body(pg_session):
     harness = FrontDoorHarness(_service(), pg_session)
     async with harness.client() as http:
         response, _ = await _rpc(http, "initialize")
     assert response.status_code == 401
+    assert response.content == b""
     challenge = response.headers["www-authenticate"]
     assert challenge.startswith("Bearer ")
-    assert f'resource_metadata="{RESOURCE}/.well-known/oauth-protected-resource"' in challenge
+    assert f'resource_metadata="{METADATA}"' in challenge
     assert 'scope="nannos-front-door"' in challenge
     assert "error=" not in challenge
+
+
+@pytest.mark.asyncio
+async def test_get_on_the_endpoint_is_405_allowing_post(pg_session):
+    harness = FrontDoorHarness(_service(), pg_session)
+    async with harness.client() as http:
+        response = await http.get(
+            "/mcp", headers={"Accept": "text/event-stream", "Authorization": f"Bearer {_token()}"}
+        )
+    assert response.status_code == 405
+    assert "POST" in [m.strip() for m in response.headers["allow"].split(",")]
 
 
 @pytest.mark.parametrize(
@@ -421,8 +483,8 @@ async def test_unauthenticated_request_is_challenged_with_the_metadata_url(pg_se
         pytest.param(lambda: _token(aud="gatana"), id="other-audience"),
         pytest.param(lambda: _token(exp=int(time.time()) - 120), id="expired"),
         pytest.param(lambda: _token(iss="https://evil.example.test/realms/x"), id="other-issuer"),
-        pytest.param(lambda: _token(preferred_username="service-account-x"), id="service-account"),
         pytest.param(lambda: _token(typ="ID"), id="id-token"),
+        pytest.param(lambda: _token(azp=None), id="no-client"),
         pytest.param(lambda: "not-a-jwt", id="garbage"),
     ],
 )
@@ -432,19 +494,52 @@ async def test_a_token_not_minted_for_the_front_door_is_refused(pg_session, user
     async with harness.client() as http:
         response, _ = await _rpc(http, "tools/list", token=token())
     assert response.status_code == 401
-    assert 'error="invalid_token"' in response.headers["www-authenticate"]
+    challenge = response.headers["www-authenticate"]
+    assert 'error="invalid_token"' in challenge
+    assert f'resource_metadata="{METADATA}"' in challenge
+    assert response.json()["error"] == "invalid_token"
 
 
 @pytest.mark.asyncio
-async def test_unknown_or_suspended_user_is_forbidden(pg_session):
+async def test_a_service_account_token_is_forbidden_not_invalid(pg_session, user):
+    harness = FrontDoorHarness(_service(), pg_session)
+    async with harness.client() as http:
+        response, _ = await _rpc(http, "tools/list", token=_token(preferred_username="service-account-x"))
+    assert response.status_code == 403
+    challenge = response.headers["www-authenticate"]
+    assert challenge.startswith("Bearer ")
+    assert 'error="insufficient_scope"' in challenge
+    assert f'resource_metadata="{METADATA}"' in challenge
+    assert response.json()["error"] == "insufficient_scope"
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_origin_is_forbidden_and_no_origin_or_its_own_passes(pg_session, user):
+    harness = FrontDoorHarness(_service(), pg_session)
+    async with harness.client() as http:
+        foreign, _ = await _rpc(http, "tools/list", token=_token(sub=user.sub), headers={"Origin": "https://evil.test"})
+        own, _ = await _rpc(http, "tools/list", token=_token(sub=user.sub), headers={"Origin": MCP_ORIGIN})
+        none, _ = await _rpc(http, "tools/list", token=_token(sub=user.sub))
+    assert foreign.status_code == 403
+    assert own.status_code == 200 and none.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_unknown_or_suspended_user_lists_nothing_and_a_call_says_why(pg_session):
     await _add_user(pg_session, "s", status="suspended")
     harness = FrontDoorHarness(_service(), pg_session)
     async with harness.client() as http:
-        unknown, _ = await _rpc(http, "tools/list", token=_token(sub="nobody"))
-        suspended, _ = await _rpc(http, "tools/list", token=_token(sub="fd-sub-s"))
-    assert unknown.status_code == 403
-    assert "sign in to its console once" in unknown.json()["error_description"]
-    assert suspended.status_code == 403
+        _, unknown = await _rpc(http, "tools/list", token=_token(sub="nobody"))
+        _, suspended = await _rpc(http, "tools/list", token=_token(sub="fd-sub-s"))
+        _, unknown_call = await _rpc(http, "tools/call", {"name": "crm_x", "arguments": {}}, token=_token(sub="nobody"))
+        _, suspended_call = await _rpc(
+            http, "tools/call", {"name": "crm_x", "arguments": {}}, token=_token(sub="fd-sub-s")
+        )
+    assert unknown["result"]["tools"] == [] and suspended["result"]["tools"] == []
+    assert unknown_call["result"]["isError"] is True
+    assert "sign in to its console once" in unknown_call["result"]["content"][0]["text"]
+    assert suspended_call["result"]["isError"] is True
+    assert "suspended" in suspended_call["result"]["content"][0]["text"]
 
 
 # ------------------------------------------------------------------------ tools/list
@@ -481,13 +576,70 @@ async def test_listing_is_the_users_tools_narrowed_by_profile_and_risk(pg_sessio
         async with harness.client() as http:
             _, listed = await _rpc(http, "tools/list", token=_token(sub=user.sub))
     tools = {t["name"]: t for t in listed["result"]["tools"]}
-    # Reads below the default ceiling (0.4); the write (0.6) and the delete (0.9) are not
-    # served; "held" is not in the profile.
+    # Reads below the default ceiling (0.4); the write (0.6, whatever its readOnlyHint says)
+    # and the delete (0.9) are not served; "held" is not in the profile.
     assert set(tools) == {"crm_list_accounts", "crm_getReport"}
-    assert tools["crm_list_accounts"]["annotations"]["readOnlyHint"] is True
+    # One order for every listing: by name.
+    assert [t["name"] for t in listed["result"]["tools"]] == ["crm_getReport", "crm_list_accounts"]
+    # The annotations are Nannos's (risk below the read-only cut), not the upstream's.
+    assert tools["crm_list_accounts"]["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
+    assert tools["crm_getReport"]["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
     assert tools["crm_list_accounts"]["inputSchema"]["properties"]["q"]["type"] == "string"
     # The gateway identified the user with a token minted from their vaulted sign-in.
     assert tokens.minted == [(user.id, "tool-gateway")]
+
+
+@pytest.mark.asyncio
+async def test_a_modern_listing_carries_private_caching_hints(pg_session, user, test_admin_user_db):
+    service = _service()
+    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
+    harness = FrontDoorHarness(service, pg_session)
+    with respx.mock(assert_all_called=False) as router:
+        _mock_tools(router, [])
+        async with harness.client() as http:
+            response, listed = await _rpc(http, "tools/list", token=_token(sub=user.sub), protocol=MODERN)
+    assert response.status_code == 200, response.text
+    result = listed["result"]
+    # Per-user listings: cacheable by this client for as long as Nannos reuses them, never shared.
+    assert result["ttlMs"] == config.front_door.listing_ttl_seconds * 1000
+    assert result["cacheScope"] == "private"
+    assert [t["name"] for t in result["tools"]] == ["crm_getReport", "crm_list_accounts"]
+
+
+@pytest.mark.asyncio
+async def test_a_modern_call_does_not_list_the_users_tools_again(pg_session, user, test_admin_user_db):
+    """mcp 2.3 checks a 2026-07-28 call's Mcp-Param headers against the tool's input schema.
+    FastMCP serves that schema from its cache of the last listing, so the call's only
+    listing is its own (cached) lookup, never a second full listing per call."""
+    service = _service()
+    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
+    listings = 0
+    original = service.list_tools
+
+    async def counting(db, caller):
+        nonlocal listings
+        listings += 1
+        return await original(db, caller)
+
+    service.list_tools = counting  # type: ignore[method-assign]
+    harness = FrontDoorHarness(service, pg_session)
+    calls: list[dict] = []
+    with respx.mock(assert_all_called=False) as router:
+        _mock_tools(router, calls)
+        async with harness.client() as http:
+            await _rpc(http, "tools/list", token=_token(sub=user.sub), protocol=MODERN)
+            listings = 0
+            response, called = await _rpc(
+                http,
+                "tools/call",
+                {"name": "crm_list_accounts", "arguments": {"q": "x"}},
+                token=_token(sub=user.sub),
+                protocol=MODERN,
+            )
+    assert response.status_code == 200, response.text
+    assert called["result"]["isError"] is False
+    assert listings == 1
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio
@@ -500,12 +652,15 @@ async def test_a_higher_ceiling_serves_writes_but_never_destructive_tools(pg_ses
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, [])
         listed = await service.list_tools(pg_session, caller)
-    assert {t.name for t in listed} == {
+    assert [t.name for t in listed] == [
+        "crm_getReport",
         "crm_list_accounts",
         "crm_update_account",
-        "crm_getReport",
         "held_search_issues",
-    }
+    ]
+    # A write is never announced read-only, whatever the upstream claims.
+    update = next(t for t in listed if t.name == "crm_update_account").as_mcp().annotations
+    assert (update.read_only_hint, update.destructive_hint) == (False, True)
 
 
 @pytest.mark.asyncio
@@ -533,7 +688,9 @@ async def test_a_recorded_risk_score_and_its_argument_patterns_decide(pg_session
 
 
 @pytest.mark.asyncio
-async def test_without_a_vaulted_sign_in_the_listing_says_how_to_fix_it(pg_session, user, test_admin_user_db):
+async def test_without_a_vaulted_sign_in_nothing_is_listed_and_a_call_says_how_to_fix_it(
+    pg_session, user, test_admin_user_db
+):
     service = _service(tokens=FakeTokens(missing=True))
     await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
     harness = FrontDoorHarness(service, pg_session)
@@ -541,8 +698,14 @@ async def test_without_a_vaulted_sign_in_the_listing_says_how_to_fix_it(pg_sessi
         _mock_tools(router, [])
         async with harness.client() as http:
             _, listed = await _rpc(http, "tools/list", token=_token(sub=user.sub))
-    assert "error" in listed
-    assert f"{CONSOLE}/api/v1/auth/login" in listed["error"]["message"]
+            _, called = await _rpc(
+                http, "tools/call", {"name": "crm_list_accounts", "arguments": {}}, token=_token(sub=user.sub)
+            )
+    assert listed["result"]["tools"] == []
+    assert called["result"]["isError"] is True
+    assert f"{CONSOLE}/api/v1/auth/login" in called["result"]["content"][0]["text"]
+    [row] = await _audit_rows(pg_session)
+    assert row["changes"]["outcome"] == "refused_identity"
 
 
 # ------------------------------------------------------------------------ tools/call
@@ -606,11 +769,32 @@ async def test_a_tool_outside_the_listing_is_refused(pg_session, user, test_admi
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
-        deleted = await service.call_tool(pg_session, caller, "crm_delete_account", {"id": "1"})
-        held = await service.call_tool(pg_session, caller, "held_search_issues", {})
-    assert deleted.is_error and held.is_error
+        with pytest.raises(FrontDoorUnknownTool):
+            await service.call_tool(pg_session, caller, "crm_delete_account", {"id": "1"})
+        with pytest.raises(FrontDoorUnknownTool):
+            await service.call_tool(pg_session, caller, "held_search_issues", {})
     assert calls == []
     assert [r["changes"]["outcome"] for r in await _audit_rows(pg_session)] == ["refused_unknown", "refused_unknown"]
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_tool_is_a_protocol_error_and_a_policy_refusal_a_tool_error(
+    pg_session, user, test_admin_user_db
+):
+    service = _service()
+    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
+    harness = FrontDoorHarness(service, pg_session)
+    with respx.mock(assert_all_called=False) as router:
+        _mock_tools(router, [])
+        async with harness.client() as http:
+            response, unknown = await _rpc(
+                http, "tools/call", {"name": "crm_delete_account", "arguments": {}}, token=_token(sub=user.sub)
+            )
+    assert response.status_code == 200
+    assert unknown["error"]["code"] == -32602
+    assert "result" not in unknown
+    [row] = await _audit_rows(pg_session)
+    assert row["changes"]["outcome"] == "refused_unknown"
 
 
 @pytest.mark.asyncio
@@ -707,7 +891,8 @@ async def test_a_proxy_401_on_a_tool_that_may_write_asks_to_reconnect_without_a_
         _held_server(router, "Error: upstream authentication required (HTTP 401)", calls)
         result = await service.call_tool(pg_session, caller, "held_search_issues", {})
     assert result.is_error
-    assert result.structured_content["need_credentials"]["reason"] == "rejected"
+    assert result.meta[NEED_CREDENTIALS_META_KEY]["reason"] == "rejected"
+    assert result.structured_content is None
     assert f"{CONSOLE}/api/v1/connections/held/authorize" in result.content[0].text
     assert calls == ["Bearer upstream-token"] and connections.forced == [False]
     [row] = await _audit_rows(pg_session)
@@ -729,7 +914,10 @@ async def test_a_missing_connection_is_a_tool_error_with_the_connect_link(pg_ses
     message = result.content[0].text
     assert f"{CONSOLE}/api/v1/connections/held/authorize" in message
     assert f"{CONSOLE}/app/connections" in message
-    assert result.structured_content["need_credentials"]["reason"] == "not_connected"
+    # The contract travels in _meta, never as structuredContent (which a tool's output
+    # schema governs).
+    assert result.meta[NEED_CREDENTIALS_META_KEY]["reason"] == "not_connected"
+    assert result.structured_content is None
     assert calls == []
     [row] = await _audit_rows(pg_session)
     assert row["changes"]["outcome"] == "need_credentials"
@@ -765,7 +953,7 @@ async def test_a_gateway_need_credentials_answer_is_translated(pg_session, user,
         result = await service.call_tool(pg_session, caller, "crm_list_accounts", {})
     assert result.is_error
     assert "https://gw.example.test/authorize/crm" in result.content[0].text
-    assert result.structured_content["need_credentials"]["holder"] == "gateway"
+    assert result.meta[NEED_CREDENTIALS_META_KEY]["holder"] == "gateway"
 
 
 # ------------------------------------------------------------------ client resolution
@@ -910,7 +1098,8 @@ def test_selectors_compare_tools_in_exposed_form():
     [
         ("list_items", {}, None, 0.3),
         ("getItem", {}, None, 0.3),
-        ("lookup", {"annotations": {"readOnlyHint": True}}, None, 0.3),
+        # The upstream's readOnlyHint never lowers the estimate.
+        ("lookup", {"annotations": {"readOnlyHint": True}}, None, 0.7),
         ("campaign_sync", {"description": "GET /campaign/{id}/sync"}, None, 0.3),
         ("update_item", {}, None, 0.6),
         ("frobnicate", {}, None, 0.7),
@@ -925,6 +1114,14 @@ def test_estimate_risk(tool, raw, recorded, expected):
     score, known = estimate_risk(ToolRef("s", tool), raw, recorded)
     assert score == pytest.approx(expected)
     assert known is (recorded is not None)
+
+
+def test_what_nannos_knows_reads_lowers_an_unscored_estimate():
+    assert estimate_risk(ToolRef("console", "lookup"), {}, None, read_only=True) == (pytest.approx(0.3), False)
+    # A destructive name or upstream destructiveHint still floors it.
+    assert estimate_risk(
+        ToolRef("console", "lookup"), {"annotations": {"destructiveHint": True}}, None, read_only=True
+    )[0] == pytest.approx(0.9)
 
 
 def test_tool_names_are_server_prefixed_and_exposed():
@@ -960,12 +1157,53 @@ async def test_validate_console_bearer_refuses_a_front_door_token_in_either_mode
     assert claims["sub"] == "fd-sub"
 
 
-def test_front_door_routes_come_before_the_console_mcp_mount():
+@pytest_asyncio.fixture
+async def real_app(client, monkeypatch):
+    """The real app (lifespan running) with the front door switched on."""
     import app as app_module
 
-    paths = [getattr(r, "path", "") for r in app_module.app.router.routes]
-    assert paths.index("/mcp/front-door") < paths.index("/mcp")
-    assert "/.well-known/oauth-protected-resource/mcp/front-door" in paths
+    monkeypatch.setattr(config.front_door, "enabled", True)
+    yield client, app_module.front_door_mcp
+
+
+@pytest.mark.asyncio
+async def test_the_front_door_answers_only_its_host_and_the_console_only_the_others(real_app):
+    client, door = real_app
+    front = f"http://{door.host}"
+    headers = {"Accept": "application/json, text/event-stream"}
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    # The front door's host: its endpoint (challenging), its metadata, nothing else of the app.
+    challenged = await client.post(f"{front}{door.path}", json=listing, headers=headers)
+    assert challenged.status_code == 401
+    assert "resource_metadata=" in challenged.headers["www-authenticate"]
+    assert (await client.get(f"{front}/.well-known/oauth-protected-resource{door.path}")).status_code == 200
+    assert (await client.get(f"{front}/.well-known/oauth-protected-resource")).status_code == 200
+    for path in ("/mcp/", "/mcp/front-door", "/api/v1/auth/me", "/api/v1/docs"):
+        assert (await client.post(f"{front}{path}", json=listing, headers=headers)).status_code == 404, path
+    # The console's host: its own /mcp (no token needed to list), and no front door.
+    console = await client.post("http://test/mcp/", json=listing, headers=headers)
+    assert console.status_code == 200 and "www-authenticate" not in console.headers
+    for path in ("/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"):
+        assert (await client.get(f"http://test{path}")).status_code == 404, path
+    old = await client.post("http://test/mcp/front-door", json=listing, headers=headers)
+    assert old.status_code != 401 and "www-authenticate" not in old.headers
+
+
+def test_the_front_door_host_route_comes_first():
+    import app as app_module
+
+    first = app_module.app.router.routes[0]
+    assert isinstance(first, Host) and first.app is app_module.front_door_mcp
+    assert first.host == app_module.front_door_mcp.host
+    assert app_module.front_door_mcp.path == "/mcp"
+
+
+def test_the_default_resource_url_is_the_mcp_host_of_the_console(monkeypatch):
+    monkeypatch.setattr(config.front_door, "resource_url_override", "")
+    monkeypatch.setattr(config, "frontend_url", "https://d.nannos.example.test")
+    assert config.front_door_resource_url == "https://mcp.d.nannos.example.test/mcp"
+    monkeypatch.setattr(config, "frontend_url", "http://localhost:5173")
+    assert config.front_door_resource_url == "http://mcp.localhost:5173/mcp"
 
 
 def test_resolved_client_is_hashable_for_the_listing_cache():
@@ -990,7 +1228,9 @@ async def test_a_server_to_connect_first_is_one_stand_in_pointing_at_the_connect
     service = _service()
     service._raw_lister = lister
     await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
-    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT))
+    caller = FrontDoorCaller(
+        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
+    )
     listed = await service.list_tools(pg_session, caller)
     assert [t.name for t in listed] == ["connect_held"]
     assert listed[0].risk == 0.0 and listed[0].as_mcp().annotations.read_only_hint is True
@@ -1033,7 +1273,9 @@ async def test_a_name_both_gateways_serve_is_listed_and_called_on_the_users_copy
     service = _service()
     service._registry = _takeover_registry(granted)
     await _assign(service, pg_session, test_admin_user_db, tools=["crm/list_accounts"])
-    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT))
+    caller = FrontDoorCaller(
+        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
+    )
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)

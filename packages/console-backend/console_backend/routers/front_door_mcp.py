@@ -1,248 +1,344 @@
-"""The MCP front door's wire: OAuth protected-resource metadata and the MCP endpoint
-(ADR-0018 point 9). What a caller sees and may call is ``services/front_door_service.py``.
+"""The MCP front door's wire (ADR-0018 point 9, Contract 6): an MCP server on FastMCP, on a
+host of its own. What a caller sees and may call is ``services/front_door_service.py``.
 
-Why a path of its own (``/mcp/front-door``) rather than the existing ``/mcp``:
+**Where.** ``FRONT_DOOR_RESOURCE_URL`` (``https://mcp.<env domain>/mcp``) names the front
+door's host and path. :class:`FrontDoorMcp` answers ONLY requests for that host, and on it
+only three exact paths; app.py puts it in front of every other route with a Starlette
+``Host`` route, so the console's own ``/mcp`` (``routers.console_mcp``) and API are never
+reachable through the front door's host, and the front door never through the console's.
 
-* ``/mcp`` serves console tools to Nannos's own services (the orchestrator, agent-runner),
-  which call it with the user's token exchanged for this backend's audience (the one Bearer
-  rule, ``utils/jwt_validators.validate_console_bearer``) and expect a handshake that needs
-  no token. The front door must answer every unauthenticated request
-  with a 401 that points at its metadata (that is how an MCP client discovers where to sign
-  in), and must accept only tokens minted for it. One endpoint cannot do both without
-  breaking today's callers.
-* It sits under ``/mcp``, which every deployment already routes to this backend.
+* ``POST <path>`` (``/mcp``): MCP over streamable HTTP, stateless. No redirect to
+  ``<path>/`` (a client posts to the exact URL); ``GET`` is 405 (no server-initiated stream
+  without sessions).
+* ``GET /.well-known/oauth-protected-resource<path>``: RFC 9728 metadata, the location the
+  401 challenge points at. Also at ``/.well-known/oauth-protected-resource`` for clients that
+  probe the host's root. Fetchable cross-origin (CORS), unlike the endpoint.
+* Anything else on the host: 404.
 
-Endpoints:
+**Auth** is FastMCP's resource-server auth (``RemoteAuthProvider``): the metadata, the 401
+challenge (``WWW-Authenticate`` with ``resource_metadata`` and ``scope``; no body when no
+token was sent, ``error="invalid_token"`` when one was refused) and bearer verification
+through :class:`FrontDoorTokenVerifier`, which applies the backend's one JWT validator with
+the front door's audience and the same issuer the metadata announces, and refuses ID tokens
+and tokens without ``sub``/``azp``. A client's service-account token is valid but not a
+person's: 403 ``insufficient_scope`` (:class:`_RefuseServiceAccounts`). The token is never
+forwarded anywhere.
 
-* ``GET /mcp/front-door/.well-known/oauth-protected-resource`` — RFC 9728 metadata; the
-  401 challenge points here. Also served at the RFC's own location,
-  ``/.well-known/oauth-protected-resource/mcp/front-door``, for clients that probe it
-  (a deployment must route that path to this backend for it to be reachable).
-* ``POST /mcp/front-door`` — MCP over streamable HTTP, stateless. Every request needs a
-  bearer token issued by the identity provider with the front door's audience; the token
-  is never forwarded anywhere.
+**Who the person is to Nannos** (onboarded, active, which client profile) is decided in the
+MCP layer, not with an HTTP status: a caller Nannos cannot serve lists no tools, and a call
+answers a tool error saying why (sign in to the console once, account suspended, client not
+enabled). An HTTP 403 would read as "step up your scopes" to an MCP client, and signing in
+to the chat client again cannot fix any of these.
+
+**Origin.** A request to the endpoint carrying an ``Origin`` other than the front door's own
+is refused (403, FastMCP's host/origin guard); a request without one (a chat product's
+servers) passes.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from typing import Any
+from urllib.parse import urlsplit
 
 import mcp.types as mcp_types
-from mcp.server.context import ServerRequestContext
-from mcp.server.lowlevel import Server
-from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from fastmcp import FastMCP
+from fastmcp.server.auth import AccessToken, RemoteAuthProvider, TokenVerifier
+from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import Tool, ToolResult
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.auth.routes import build_resource_metadata_url
 from mcp.shared.exceptions import MCPError
+from pydantic import AnyHttpUrl
 from ringier_a2a_sdk.auth import JWTValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.datastructures import Headers
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
-from starlette.types import Receive, Scope, Send
+from starlette.middleware import Middleware as AsgiMiddleware
+from starlette.responses import JSONResponse
+from starlette.routing import Route, Router
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ..config import config
 from ..dependencies import token_is_service_account
 from ..models.user import UserStatus
-from ..services.front_door_service import FrontDoorCaller, FrontDoorRefusal, FrontDoorService
+from ..services.front_door_service import (
+    FrontDoorCaller,
+    FrontDoorRefusal,
+    FrontDoorService,
+    FrontDoorUnknownTool,
+    ListedTool,
+)
 from ..utils.jwt_validators import get_jwt_validator, is_access_token
-from ..utils.mcp_keepalive import PROGRESS_MESSAGE, log_message, with_progress_keepalive
+from ..utils.mcp_keepalive import fastmcp_ping, with_progress_keepalive
 
 logger = logging.getLogger(__name__)
 
-#: The front door's path on this backend.
-PATH = "/mcp/front-door"
-#: Where its metadata is served, next to it (the 401 challenge points here).
-METADATA_PATH = f"{PATH}/.well-known/oauth-protected-resource"
-#: The RFC 9728 location of the same metadata (path inserted after the well-known prefix).
-WELL_KNOWN_METADATA_PATH = f"/.well-known/oauth-protected-resource{PATH}"
+#: RFC 9728's well-known prefix; the resource's path is appended to it.
+WELL_KNOWN_PROTECTED_RESOURCE = "/.well-known/oauth-protected-resource"
 
 _SERVER_NAME = "nannos-front-door"
-_STATE_KEY = "front_door_caller"
+
+SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
-def metadata_url() -> str:
-    return f"{config.front_door_resource_url}/.well-known/oauth-protected-resource"
-
-
-def protected_resource_metadata() -> dict[str, Any]:
-    """RFC 9728 metadata. ``resource`` is exactly what a user enters into the client."""
-    return {
-        "resource": config.front_door_resource_url,
-        "authorization_servers": [config.front_door_authorization_server],
-        "scopes_supported": list(config.front_door.scopes),
-        "bearer_methods_supported": ["header"],
-        "resource_name": "Nannos",
-    }
-
-
-def _challenge(error: str | None, description: str | None = None) -> Response:
-    """A 401 that tells an MCP client where to sign in (RFC 9728 §5.1, RFC 6750 §3)."""
-    params = [f'resource_metadata="{metadata_url()}"']
-    if config.front_door.scopes:
-        params.append(f'scope="{" ".join(config.front_door.scopes)}"')
-    body: dict[str, str] = {"error": error or "unauthorized"}
-    if error:
-        params.append(f'error="{error}"')
-    if description:
-        params.append(f'error_description="{description}"')
-        body["error_description"] = description
-    return JSONResponse(body, status_code=401, headers={"WWW-Authenticate": "Bearer " + ", ".join(params)})
-
-
-def _forbidden(description: str) -> Response:
-    return JSONResponse({"error": "access_denied", "error_description": description}, status_code=403)
-
-
-SessionFactory = Callable[[], contextlib.AbstractAsyncContextManager[AsyncSession]]
-
-
-def _default_session_factory() -> contextlib.AbstractAsyncContextManager[AsyncSession]:
+def _default_session_factory() -> AbstractAsyncContextManager[AsyncSession]:
     from ..db import get_async_session_factory
 
     return get_async_session_factory()()
 
 
-class _Asgi:
-    """An ASGI callable Starlette's ``Route`` mounts as is (a bound method would be wrapped
-    as a request handler)."""
+def announced_scopes() -> list[str]:
+    """``FRONT_DOOR_SCOPES`` as the metadata and the challenge name them: never
+    ``offline_access``, which a client adds itself when the identity provider offers it."""
+    return [s for s in config.front_door.scopes if s != "offline_access"]
 
-    def __init__(self, app: Callable[[Scope, Receive, Send], Any]) -> None:
-        self._app = app
+
+class FrontDoorTokenVerifier(TokenVerifier):
+    """A front-door bearer: an access token from the identity provider (``issuer``, the same
+    the metadata announces) with the front door's audience, naming a subject and a client.
+
+    Anything else is ``None`` (FastMCP answers 401 ``invalid_token``). A service account's
+    token passes here and is refused with 403 after authentication (:class:`_RefuseServiceAccounts`).
+    """
+
+    def __init__(self, *, issuer: str, audience: str) -> None:
+        super().__init__()
+        self._issuer = issuer
+        self._audience = audience
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        validator = get_jwt_validator(issuer=self._issuer, expected_aud=self._audience)
+        try:
+            claims = await validator.validate(token.strip())
+        except JWTValidationError as e:
+            # The reason class only: the message can quote claims.
+            logger.info("Front door: token refused (%s)", type(e).__name__)
+            return None
+        # As on every console Bearer path: an ID or refresh token never authenticates a call.
+        if not is_access_token(claims):
+            logger.info("Front door: token refused (not an access token)")
+            return None
+        sub, azp = claims.get("sub"), claims.get("azp")
+        if not sub or not azp:
+            logger.info("Front door: token refused (no sub or azp)")
+            return None
+        scope = claims.get("scope")
+        exp = claims.get("exp")
+        return AccessToken(
+            token=token,
+            client_id=str(azp),
+            scopes=scope.split() if isinstance(scope, str) else [],
+            expires_at=int(exp) if isinstance(exp, (int, float)) else None,
+            subject=str(sub),
+            claims=claims,
+        )
+
+
+class _RefuseServiceAccounts:
+    """403 for a valid token that belongs to a client's service account, not a person (RFC
+    6750 ``insufficient_scope``: the token lacks a person's privilege). Runs after FastMCP's
+    authentication, as an HTTP middleware of the endpoint's app."""
+
+    def __init__(self, app: ASGIApp, resource_metadata_url: str) -> None:
+        self.app = app
+        self._metadata_url = resource_metadata_url
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        await self._app(scope, receive, send)
+        user = scope.get("user") if scope["type"] == "http" else None
+        if isinstance(user, AuthenticatedUser) and token_is_service_account(user.access_token.claims or {}):
+            description = "The access token must belong to a person."
+            logger.info("Front door: service-account token of client %s refused", user.access_token.client_id)
+            challenge = (
+                f'Bearer error="insufficient_scope", error_description="{description}", '
+                f'resource_metadata="{self._metadata_url}"'
+            )
+            response = JSONResponse(
+                {"error": "insufficient_scope", "error_description": description},
+                status_code=403,
+                headers={"WWW-Authenticate": challenge},
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 class FrontDoorMcp:
-    """The front door's MCP server, its routes, and its per-request authentication."""
+    """The front door's FastMCP server, its host and paths, and its per-request caller.
 
-    def __init__(self, session_factory: SessionFactory | None = None) -> None:
+    ``state`` holds the services (``front_door_service``, ``user_service``): the
+    application's ``app.state``. Config is read once, here.
+    """
+
+    def __init__(self, state: Any, session_factory: SessionFactory | None = None) -> None:
+        self._state = state
         self._session_factory = session_factory or _default_session_factory
-        # Plain handlers, no tool cache: every user sees different tools, so nothing may be
-        # shared between requests.
-        self.server: Server = Server(_SERVER_NAME, on_list_tools=self._list_tools, on_call_tool=self._call_tool)
+        resource = urlsplit(config.front_door_resource_url)
+        #: The front door's host (no port): the only host it answers, and nothing else does.
+        self.host: str = (resource.hostname or "").lower()
+        #: The origin a browser-borne request to the endpoint must carry, if it carries one.
+        self.origin = f"{resource.scheme}://{resource.netloc}"
+        #: The endpoint's exact path.
+        self.path: str = resource.path or "/"
+        issuer = config.front_door_authorization_server
+        #: Without an issuer nothing could be verified: the host then answers 404 only.
+        self.configured = bool(issuer and self.host)
+        if not self.configured:
+            logger.error("MCP front door not served: OIDC_ISSUER or FRONT_DOOR_RESOURCE_URL is missing")
+            return
+        self.auth = RemoteAuthProvider(
+            token_verifier=FrontDoorTokenVerifier(issuer=issuer, audience=config.front_door_audience),
+            authorization_servers=[AnyHttpUrl(issuer)],
+            base_url=self.origin,
+            scopes_supported=announced_scopes(),
+            # Asked for in the challenge, not required in the token: the audience is the gate.
+            challenge_scopes=announced_scopes(),
+            required_scopes=[],
+            resource_name="Nannos",
+        )
+        ttl = config.front_door.listing_ttl_seconds
+        self.server: FastMCP = FastMCP(
+            _SERVER_NAME,
+            auth=self.auth,
+            middleware=[_FrontDoorMiddleware(self)],
+            # tools/list differs per user: a client may cache it for as long as the service
+            # reuses it, never share it (2026-07-28 caching: ttlMs, cacheScope "private").
+            cache_ttl=ttl if ttl > 0 else None,
+            cache_scope="private" if ttl > 0 else None,
+        )
+        metadata_url = str(build_resource_metadata_url(AnyHttpUrl(config.front_door_resource_url)))
+        self._endpoint = self.server.http_app(
+            path=self.path,
+            transport="streamable-http",
+            stateless_http=True,
+            json_response=False,
+            middleware=[AsgiMiddleware(_RefuseServiceAccounts, resource_metadata_url=metadata_url)],
+            host_origin_protection=True,
+            allowed_hosts=[self.host],
+            allowed_origins=[self.origin],
+        )
+        self._router = Router(routes=self._routes(), redirect_slashes=False)
 
     # ------------------------------------------------------------------------ wiring
 
-    def routes(self) -> list[Route]:
-        """Every route of the front door. Register them before the ``/mcp`` mount."""
-        endpoint = _Asgi(self.handle)
-        return [
-            Route(PATH, endpoint=endpoint, methods=["GET", "POST", "DELETE"]),
-            Route(f"{PATH}/", endpoint=endpoint, methods=["GET", "POST", "DELETE"]),
-            Route(METADATA_PATH, endpoint=_metadata, methods=["GET"]),
-            Route(WELL_KNOWN_METADATA_PATH, endpoint=_metadata, methods=["GET"]),
-        ]
+    def _routes(self) -> list[Route]:
+        """The endpoint and the metadata, each at its exact path."""
+        routes = [Route(self.path, endpoint=self._endpoint)]
+        well_known = self.auth.get_well_known_routes(mcp_path=self.path)
+        routes.extend(well_known)
+        if well_known and well_known[0].path != WELL_KNOWN_PROTECTED_RESOURCE:
+            routes.append(
+                Route(WELL_KNOWN_PROTECTED_RESOURCE, endpoint=well_known[0].endpoint, methods=["GET", "OPTIONS"])
+            )
+        return routes
 
-    def session_manager(self) -> StreamableHTTPSessionManager:
-        """A new transport manager; one per application lifespan (its ``run()`` is single-use)."""
-        return StreamableHTTPSessionManager(app=self.server, json_response=False, stateless=True)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """The front door's host: its paths, else 404 (also every path while it is off)."""
+        if not config.front_door.enabled or not self.configured:
+            if scope["type"] == "http":
+                await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
+            return
+        await self._router(scope, receive, send)
+
+    def lifespan(self) -> AbstractAsyncContextManager[None]:
+        """The transport's lifespan, for the application's own lifespan to enter (it builds a
+        fresh session manager each time, so it is re-entrant across lifespans)."""
+        if not self.configured:
+            return contextlib.nullcontext()
+        return self._endpoint.lifespan(self._endpoint)
 
     @contextlib.asynccontextmanager
     async def _db(self) -> AsyncIterator[AsyncSession]:
         async with self._session_factory() as session:
             yield session
 
-    # -------------------------------------------------------------------- the endpoint
+    # --------------------------------------------------------------- who is calling
 
-    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Authenticate the request, resolve the caller, and hand it to the MCP transport."""
-        app = scope["app"]
-        if not config.front_door.enabled:
-            await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
-            return
-        response, caller = await self._authenticate(app, Headers(scope=scope))
-        if response is not None:
-            await response(scope, receive, send)
-            return
-        scope.setdefault("state", {})[_STATE_KEY] = caller
-        manager: StreamableHTTPSessionManager = app.state.front_door_session_manager
-        await manager.handle_request(scope, receive, send)
+    @property
+    def service(self) -> FrontDoorService:
+        return self._state.front_door_service
 
-    async def _authenticate(self, app: Any, headers: Headers) -> tuple[Response | None, FrontDoorCaller | None]:
-        authorization = headers.get("authorization") or ""
-        scheme, _, token = authorization.partition(" ")
-        if scheme.lower() != "bearer" or not token.strip():
-            return _challenge(None), None
-        validator = get_jwt_validator(issuer=config.oidc.issuer, expected_aud=config.front_door_audience)
-        try:
-            claims = await validator.validate(token.strip())
-        except JWTValidationError as e:
-            # The reason class only: the message can quote claims.
-            logger.info("Front door: token refused (%s)", type(e).__name__)
-            return _challenge("invalid_token", "The access token is not valid for this resource."), None
-        # As on every console Bearer path: an ID or refresh token never authenticates a call.
-        if not is_access_token(claims):
-            logger.info("Front door: token refused (not an access token)")
-            return _challenge("invalid_token", "The access token is not valid for this resource."), None
+    async def caller(self) -> FrontDoorCaller | str:
+        """The authenticated request's caller, or why Nannos cannot serve this person."""
+        token = get_access_token()
+        claims = (token.claims if token is not None else None) or {}
         sub, azp = claims.get("sub"), claims.get("azp")
-        if not sub or not azp or token_is_service_account(claims):
-            return _challenge("invalid_token", "The access token must belong to a person."), None
-
-        service: FrontDoorService = app.state.front_door_service
+        if not sub or not azp:  # not reached: the verifier requires both
+            return "The access token must name a person and a client."
         async with self._db() as db:
-            user = await app.state.user_service.get_user_by_sub(db, sub)
+            user = await self._state.user_service.get_user_by_sub(db, sub)
             if user is None:
                 # Never onboarded here: the user has no vaulted sign-in either, so nothing
-                # could run for them. Not a 401: signing in to the client again cannot help.
-                return _forbidden(FrontDoorService._sign_in_message()), None
+                # could run for them.
+                logger.info("Front door: token of an unknown user via client %s", azp)
+                return FrontDoorService._sign_in_message()
             if user.status != UserStatus.ACTIVE:
-                return _forbidden(f"Your Nannos account is {user.status.value}."), None
-            client = await service.resolve_client(db, str(azp))
+                logger.info("Front door: user %s is %s", user.id, user.status.value)
+                return f"Your Nannos account is {user.status.value}."
+            client = await self.service.resolve_client(db, str(azp))
         if client is None:
             logger.info("Front door: user %s via unassigned client %s", user.id, azp)
-        return None, FrontDoorCaller(user=user, oauth_client_id=str(azp), client=client)
-
-    # ------------------------------------------------------------------- MCP handlers
-
-    @staticmethod
-    def _context(ctx: ServerRequestContext[Any, Any]) -> tuple[FrontDoorService, FrontDoorCaller]:
-        request: Request = ctx.request  # type: ignore[assignment]
-        return request.app.state.front_door_service, request.state.front_door_caller
-
-    async def _list_tools(
-        self, ctx: ServerRequestContext[Any, Any], params: mcp_types.PaginatedRequestParams | None
-    ) -> mcp_types.ListToolsResult:
-        service, caller = self._context(ctx)
-        async with self._db() as db:
-            try:
-                tools = await service.list_tools(db, caller)
-            except FrontDoorRefusal as e:
-                raise MCPError(mcp_types.INVALID_REQUEST, e.message) from None
-        return mcp_types.ListToolsResult(tools=[t.as_mcp() for t in tools])
-
-    async def _call_tool(
-        self, ctx: ServerRequestContext[Any, Any], params: mcp_types.CallToolRequestParams
-    ) -> mcp_types.CallToolResult:
-        service, caller = self._context(ctx)
-        arguments = params.arguments or {}
-        async with self._db() as db:
-            return await with_progress_keepalive(service.call_tool(db, caller, params.name, arguments), _ping(ctx))
+        return FrontDoorCaller(user=user, oauth_client_id=str(azp), client=client)
 
 
-def _ping(ctx: ServerRequestContext[Any, Any]) -> Any:
-    """The keepalive of a front-door call: a progress notification (when the client gave a
-    token) and a log notification, each allowed to fail on its own (``utils.mcp_keepalive``)."""
-
-    async def ping(fraction: float) -> None:
-        try:
-            await ctx.session.report_progress(fraction, 1.0, PROGRESS_MESSAGE)
-        except Exception:
-            logger.debug("MCP keepalive: progress notification failed", exc_info=True)
-        await ctx.session.send_log_message("debug", log_message(fraction), related_request_id=ctx.request_id)
-
-    return ping
-
-
-async def _metadata(request: Request) -> Response:
-    if not config.front_door.enabled:
-        return JSONResponse({"detail": "Not Found"}, status_code=404)
-    return Response(
-        json.dumps(protected_resource_metadata()),
-        media_type="application/json",
-        headers={"Cache-Control": "public, max-age=300", "Access-Control-Allow-Origin": "*"},
+def _as_tool(listed: ListedTool) -> Tool:
+    """A listed tool as FastMCP lists it (it is answered by :class:`_FrontDoorMiddleware`,
+    never run by FastMCP)."""
+    wire = listed.as_mcp()
+    return Tool(
+        name=wire.name,
+        title=wire.title,
+        description=wire.description,
+        parameters=dict(wire.input_schema),
+        output_schema=dict(wire.output_schema) if wire.output_schema else None,
+        annotations=wire.annotations,
     )
+
+
+class _FrontDoorMiddleware(Middleware):
+    """``tools/list`` and ``tools/call`` for the request's caller; FastMCP holds no tools of
+    its own. The listing is the service's (per user and client profile, cached for
+    ``FRONT_DOOR_LISTING_TTL_SECONDS``); FastMCP's input-schema cache, refreshed from every
+    listing, serves ``Mcp-Param`` header validation, so a call never re-lists."""
+
+    def __init__(self, door: FrontDoorMcp) -> None:
+        self._door = door
+
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[mcp_types.ListToolsRequest],
+        call_next: CallNext[mcp_types.ListToolsRequest, Sequence[Tool]],
+    ) -> Sequence[Tool]:
+        caller = await self._door.caller()
+        if isinstance(caller, str):
+            return []
+        async with self._door._db() as db:
+            try:
+                listed = await self._door.service.list_tools(db, caller)
+            except FrontDoorRefusal:
+                # Nothing can run for this user (e.g. no vaulted sign-in): no tools; a call
+                # says why.
+                logger.info("Front door: user %s cannot be served; empty listing", caller.user.id)
+                return []
+        return [_as_tool(t) for t in listed]
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mcp_types.CallToolRequestParams],
+        call_next: CallNext[mcp_types.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        name = context.message.name
+        arguments = dict(context.message.arguments or {})
+        caller = await self._door.caller()
+        if isinstance(caller, str):
+            return ToolResult(content=[mcp_types.TextContent(type="text", text=caller)], is_error=True)
+        async with self._door._db() as db:
+            try:
+                result = await with_progress_keepalive(
+                    self._door.service.call_tool(db, caller, name, arguments), fastmcp_ping(context)
+                )
+            except FrontDoorUnknownTool:
+                raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {name}") from None
+        return ToolResult.from_mcp_result(result)

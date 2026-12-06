@@ -37,7 +37,8 @@ set -euo pipefail
 #                holds its own).
 #   --search=off|litellm-searxng          web search through the slot's Model Gateway, backed by
 #                a shared SearXNG (development only).
-#   --front-door=off|on                   the MCP front door for outside chat clients.
+#   --front-door=off|on                   the MCP front door for outside chat clients
+#                                         (at FRONT_DOOR_RESOURCE_URL, default http://mcp.localhost:<backend>/mcp).
 #   --sandbox=off|gatana                  the sub-agent code sandbox.
 #
 # The base URL should point to the root of your LLM server — /v1 is appended
@@ -990,6 +991,10 @@ case "$_P_FRONT_DOOR" in
   off) export FRONT_DOOR_ENABLED=false ;;
   on) export FRONT_DOOR_ENABLED=true ;;
 esac
+# The front door answers only its own host (docs/mcp-front-door.md §2). Locally that is
+# mcp.localhost (resolves to loopback) on the BACKEND's port: the console's dev server proxies
+# with changeOrigin, which rewrites the Host header. A tunnel sets its own URL in .env.
+export FRONT_DOOR_RESOURCE_URL="${FRONT_DOOR_RESOURCE_URL:-http://mcp.localhost:${CONSOLE_BACKEND_PORT}/mcp}"
 _INFRA_PROFILES=""
 [[ -z "$_TEST_SERVERS" ]] || _INFRA_PROFILES="fake-oauth"
 [[ "$_P_SEARCH" != litellm-searxng ]] || _INFRA_PROFILES="${_INFRA_PROFILES:+$_INFRA_PROFILES,}search"
@@ -1071,7 +1076,7 @@ if servers:
 if "$_EFF_SEARCH" == "litellm-searxng":
     summary["searxng"] = "http://localhost:$SEARXNG_PORT"
 if "$_EFF_FRONT_DOOR" == "on":
-    summary["front_door"] = "$_FRONTEND_URL/mcp/front-door"
+    summary["front_door"] = "$FRONT_DOOR_RESOURCE_URL"
 if "$_DEBUG_MODE":
     summary["debugpy"] = {"backend": $_P_DBG_BACKEND, "orchestrator": $_P_DBG_ORCHESTRATOR, "runner": $_P_DBG_RUNNER, "voice-agent": $_P_DBG_VOICE}
 with open(sys.argv[1], "w") as f:

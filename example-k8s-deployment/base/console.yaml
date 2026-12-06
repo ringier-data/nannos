@@ -65,6 +65,10 @@ spec:
           value: "console.${BASE_DOMAIN}"
         - name: ORCHESTRATOR_BASE_DOMAIN
           value: "orchestrator.${BASE_DOMAIN}"
+        # The MCP front door's own host (gateway.yaml, front-door-route); FRONT_DOOR_ENABLED
+        # switches it on.
+        - name: FRONT_DOOR_RESOURCE_URL
+          value: "https://mcp.${BASE_DOMAIN}/mcp"
         - name: ORCHESTRATOR_CLIENT_ID
           value: "orchestrator"
         - name: POSTGRES_HOST

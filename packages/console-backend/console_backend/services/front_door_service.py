@@ -1,7 +1,7 @@
 """The MCP front door for outside chat clients (ADR-0018 point 9).
 
 ChatGPT, claude.ai and other MCP clients sign the user in at the identity provider and call
-``/mcp/front-door`` with that token. This service decides what they see and runs their
+the front door (``https://mcp.<env domain>/mcp``) with that token. This service decides what they see and runs their
 calls; ``routers/front_door_mcp.py`` speaks MCP and OAuth.
 
 * **Who.** The token names the user (``sub``) and the OAuth client (``azp``). The client is
@@ -19,7 +19,12 @@ calls; ``routers/front_door_mcp.py`` speaks MCP and OAuth.
 * **Risk.** An outside client has no Nannos approval card, so the risk gate cannot ask:
   a tool at or above the profile's ceiling (at most the agents' approval threshold) is
   neither listed nor callable. A tool nobody has scored yet is estimated conservatively
-  from its name and annotations, as the agents' scorer does when its model is unavailable.
+  from its name, as the agents' scorer does when its model is unavailable; an upstream
+  annotation can raise that estimate but never lower it.
+* **Annotations.** What a client is told about a tool (``readOnlyHint``,
+  ``destructiveHint``) is Nannos's own knowledge, never the upstream's hints passed on:
+  read-only when its risk is below :data:`READ_ONLY_CUT` (a console tool: when its route
+  only reads), otherwise neither read-only nor known to be safe.
 * **Record.** Every call, refused or not, is an audit record (``tool_call``, argument names
   only) and every forwarded call a usage row (service ``front_door``).
 """
@@ -55,6 +60,7 @@ from ..config import config
 from ..models.audit import AuditAction, AuditEntityType
 from ..models.connection import AccessTokenRequest
 from ..models.front_door import (
+    DEFAULT_RISK_CEILING,
     FrontDoorClient,
     FrontDoorClientCreate,
     FrontDoorClientUpdate,
@@ -75,8 +81,14 @@ logger = logging.getLogger(__name__)
 USAGE_SERVICE = "front_door"
 #: Its billing unit: one forwarded tool call. Priced by no rate card (cost 0).
 USAGE_UNIT = "tool_calls"
-#: Longest tool name served (the MCP specification's limit).
+#: Longest tool name served (the MCP specification's limit; the shortest is one character).
 _MAX_TOOL_NAME = 128
+#: Below this risk a tool is announced ``readOnlyHint``: the read-only cut the default
+#: profile ceiling and the console's one-off invoke use.
+READ_ONLY_CUT = DEFAULT_RISK_CEILING
+#: The ``_meta`` key of a tool error carrying Contract 2's ``NeedCredentials``. Not
+#: ``structuredContent``, which must match the tool's own output schema when it has one.
+NEED_CREDENTIALS_META_KEY = "nannos/need_credentials"
 #: Characters of an upstream error message passed on to the client.
 _MAX_ERROR_TEXT = 500
 
@@ -99,6 +111,11 @@ class FrontDoorRefusal(Exception):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
+
+
+class FrontDoorUnknownTool(Exception):
+    """``tools/call`` named a tool the caller is not listed (already recorded): a protocol
+    error for the client (``-32602``), not a tool result."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,18 +154,26 @@ class ListedTool:
     connect_first: NeedCredentials | None = None
     #: A console tool (``services.front_door_console``), run in process as the user.
     console: bool = False
+    #: Nannos knows the tool only reads (see :meth:`annotations`).
+    read_only: bool = False
+
+    def annotations(self) -> mcp_types.ToolAnnotations:
+        """The hints the client gets, from Nannos's own knowledge: read-only (and so not
+        destructive) when Nannos knows it reads, else not read-only and possibly
+        destructive (the specification's defaults, stated). The upstream's own hints are
+        never passed on: a client may skip asking the user for a tool marked read-only."""
+        if self.read_only:
+            return mcp_types.ToolAnnotations(read_only_hint=True, destructive_hint=False)
+        return mcp_types.ToolAnnotations(read_only_hint=False, destructive_hint=True)
 
     def as_mcp(self) -> mcp_types.Tool:
-        annotations = self.raw.get("annotations")
         return mcp_types.Tool(
             name=self.name,
             title=self.raw.get("title") or None,
             description=self.raw.get("description"),
-            inputSchema=self.raw.get("inputSchema") or {"type": "object"},
-            outputSchema=self.raw.get("outputSchema") or None,
-            annotations=mcp_types.ToolAnnotations.model_validate(annotations)
-            if isinstance(annotations, dict)
-            else None,
+            input_schema=self.raw.get("inputSchema") or {"type": "object"},
+            output_schema=self.raw.get("outputSchema") or None,
+            annotations=self.annotations(),
         )
 
 
@@ -215,15 +240,19 @@ def _pattern_ceiling(risk_factors: Any) -> float:
     return highest
 
 
-def estimate_risk(ref: ToolRef, raw: dict[str, Any], recorded: dict[str, Any] | None) -> tuple[float, bool]:
+def estimate_risk(
+    ref: ToolRef, raw: dict[str, Any], recorded: dict[str, Any] | None, *, read_only: bool = False
+) -> tuple[float, bool]:
     """The risk the front door assumes for ``ref``, and whether it was recorded.
 
     Recorded: the worst the agents' risk record allows for ANY arguments — its base score or
     any argument pattern's — because the front door decides once for every call, with no
     card to fall back on. Unrecorded: an estimate that errs towards "write", as agent-common's
-    scorer does when its model is unavailable; a read is believed only from the tool's own
-    ``readOnlyHint``, a read-only HTTP method in its description, or a read verb in its name.
-    A destructive name or ``destructiveHint`` floors either at 0.9.
+    scorer does when its model is unavailable; a read is believed only from what Nannos
+    knows (``read_only``: a console route that only reads), a read-only HTTP method in its
+    description, or a read verb in its name — never from the upstream's ``readOnlyHint``.
+    A destructive name or the upstream's ``destructiveHint`` floors either at 0.9: an
+    upstream hint may make the estimate stricter, never laxer.
     """
     annotations = raw.get("annotations") if isinstance(raw.get("annotations"), dict) else {}
     lowered = ref.tool.lower()
@@ -235,7 +264,7 @@ def estimate_risk(ref: ToolRef, raw: dict[str, Any], recorded: dict[str, Any] | 
         description = str(raw.get("description") or "").lstrip().upper()
         if any(word in lowered for word in _DANGEROUS_WORDS + _DESTRUCTIVE_WORDS):
             score = _DANGEROUS_SCORE
-        elif annotations.get("readOnlyHint") is True or description.startswith(_READ_HTTP_METHODS):
+        elif read_only or description.startswith(_READ_HTTP_METHODS):
             score = _READ_SCORE
         elif _READ_NAME_RE.match(ref.tool):
             score = _READ_SCORE
@@ -249,15 +278,21 @@ def estimate_risk(ref: ToolRef, raw: dict[str, Any], recorded: dict[str, Any] | 
 
 
 def tool_error(message: str, *, need_credentials: NeedCredentials | None = None) -> mcp_types.CallToolResult:
-    """A tool error the outside client's model reads: prose first, the contract as data."""
-    structured = None
+    """A tool error the outside client's model reads: prose first (with the connect link),
+    the contract as data in ``_meta`` (:data:`NEED_CREDENTIALS_META_KEY`)."""
+    meta = None
     if need_credentials is not None:
-        structured = {"need_credentials": need_credentials.model_dump(mode="json")}
+        meta = {NEED_CREDENTIALS_META_KEY: need_credentials.model_dump(mode="json")}
     return mcp_types.CallToolResult(
         content=[mcp_types.TextContent(type="text", text=message)],
-        structuredContent=structured,
-        isError=True,
+        meta=meta,
+        is_error=True,
     )
+
+
+def _servable_name(name: str) -> bool:
+    """Whether ``name`` fits the MCP specification's tool-name length (1 to 128)."""
+    return 1 <= len(name) <= _MAX_TOOL_NAME
 
 
 def need_credentials_message(need: NeedCredentials) -> str:
@@ -518,7 +553,7 @@ class FrontDoorService:
     # ---------------------------------------------------------------------- tools/list
 
     async def list_tools(self, db: AsyncSession, caller: FrontDoorCaller) -> list[ListedTool]:
-        """The tools ``caller`` may see. Nothing without a profile.
+        """The tools ``caller`` may see, ordered by name. Nothing without a profile.
 
         Raises ``FrontDoorRefusal`` when the user's gateway identity cannot be minted.
         """
@@ -571,24 +606,46 @@ class FrontDoorService:
         seen: set[str] = set()
         for gateway, raw, ref in candidates:
             name = front_door_tool_name(ref)
-            if len(name) > _MAX_TOOL_NAME or name in seen:
+            if not _servable_name(name) or name in seen:
                 logger.warning("Front door: tool %s skipped (name too long or not unique)", ref.key)
                 continue
             risk, known = estimate_risk(ref, raw, recorded.get((ref.server, sanitize_tool_name(ref.tool))))
             if risk >= client.risk_ceiling:
                 continue
             seen.add(name)
-            listed.append(ListedTool(name=name, ref=ref, gateway=gateway, raw=raw, risk=risk, risk_known=known))
-        for raw, ref in console_candidates:
+            listed.append(
+                ListedTool(
+                    name=name,
+                    ref=ref,
+                    gateway=gateway,
+                    raw=raw,
+                    risk=risk,
+                    risk_known=known,
+                    read_only=risk < READ_ONLY_CUT,
+                )
+            )
+        for raw, ref, read_only in console_candidates:
             name = front_door_console_name(ref.tool)
-            if name in seen:
+            if not _servable_name(name) or name in seen:
+                logger.warning("Front door: tool %s skipped (name too long or not unique)", ref.key)
                 continue
-            risk, known = estimate_risk(ref, raw, recorded.get((ref.server, sanitize_tool_name(ref.tool))))
+            risk, known = estimate_risk(
+                ref, raw, recorded.get((ref.server, sanitize_tool_name(ref.tool))), read_only=read_only
+            )
             if risk >= client.risk_ceiling:
                 continue
             seen.add(name)
             listed.append(
-                ListedTool(name=name, ref=ref, gateway=None, raw=raw, risk=risk, risk_known=known, console=True)
+                ListedTool(
+                    name=name,
+                    ref=ref,
+                    gateway=None,
+                    raw=raw,
+                    risk=risk,
+                    risk_known=known,
+                    console=True,
+                    read_only=read_only,
+                )
             )
         # A server the profile offers that the user must connect first: one stand-in, so the
         # outside client can tell the user to connect (it never reaches the server).
@@ -600,7 +657,7 @@ class FrontDoorService:
             if gateway is None:
                 continue
             name = sanitize_tool_name(f"connect_{server}")
-            if name in seen:
+            if not _servable_name(name) or name in seen:
                 continue
             seen.add(name)
             listed.append(
@@ -612,32 +669,33 @@ class FrontDoorService:
                     risk=0.0,
                     risk_known=True,
                     connect_first=need,
+                    read_only=True,
                 )
             )
-        return listed
+        # One order for every listing of the same tools (clients cache and diff listings).
+        return sorted(listed, key=lambda t: t.name)
 
-    def _console_candidates(self, user: User, client: ResolvedClient) -> list[tuple[dict[str, Any], ToolRef]]:
-        """The console tools the client's profile selects for this user: under ``console/*``
-        the read-only ones; any other only when the profile names it (see
-        ``services.front_door_console``)."""
+    def _console_candidates(self, user: User, client: ResolvedClient) -> list[tuple[dict[str, Any], ToolRef, bool]]:
+        """The console tools the client's profile selects for this user, each with whether it
+        only reads: under ``console/*`` the read-only ones; any other only when the profile
+        names it (see ``services.front_door_console``)."""
         if self._console_tools is None:
             return []
         selectors = list(client.tools)
         if not any(sel.partition("/")[0] == CONSOLE_SERVER for sel in selectors):
             return []
         named = {sel.partition("/")[2] for sel in selectors if sel.partition("/")[0] == CONSOLE_SERVER}
-        picked: list[tuple[dict[str, Any], ToolRef]] = []
+        picked: list[tuple[dict[str, Any], ToolRef, bool]] = []
         for tool in self._console_tools.tools(user):
             if not selector_matches(selectors, CONSOLE_SERVER, tool.name):
                 continue
-            if not self._console_tools.read_only(tool.name) and tool.name not in named:
+            # A GET route (or a search) changes nothing: Nannos knows, so the risk estimate
+            # and the client's readOnlyHint say so.
+            read_only = self._console_tools.read_only(tool.name)
+            if not read_only and tool.name not in named:
                 continue  # writes are offered only when the profile names them
             raw = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
-            if self._console_tools.read_only(tool.name):
-                # A GET route (or a search) changes nothing: say so to the client and to the
-                # risk estimate, as a gateway tool's own readOnlyHint would.
-                raw["annotations"] = {**(raw.get("annotations") or {}), "readOnlyHint": True}
-            picked.append((raw, ToolRef(server=CONSOLE_SERVER, tool=tool.name)))
+            picked.append((raw, ToolRef(server=CONSOLE_SERVER, tool=tool.name), read_only))
         return picked
 
     @staticmethod
@@ -668,8 +726,9 @@ class FrontDoorService:
     async def call_tool(
         self, db: AsyncSession, caller: FrontDoorCaller, name: str, arguments: dict[str, Any]
     ) -> mcp_types.CallToolResult:
-        """Run one call for ``caller`` and record it. Never raises for a refused call: the
-        outside client's model reads a tool error, as it would from any MCP server."""
+        """Run one call for ``caller`` and record it. A refused call is a tool error the
+        outside client's model reads, as from any MCP server; only a name the caller is not
+        listed raises (:class:`FrontDoorUnknownTool`, after the record)."""
         started = time.perf_counter()
         record: dict[str, Any] = {
             "oauth_client": caller.oauth_client_id,
@@ -699,10 +758,8 @@ class FrontDoorService:
             return await finish("refused_identity", tool_error(e.message))
         tool = next((t for t in listed if t.name == name), None)
         if tool is None:
-            return await finish(
-                "refused_unknown",
-                tool_error(f"Unknown tool '{name}', or this client may not use it. List the tools again."),
-            )
+            await finish("refused_unknown", tool_error(f"Unknown tool: {name}"))
+            raise FrontDoorUnknownTool(name)
         record.update(server=tool.ref.server, tool=tool.ref.tool)
         if tool.connect_first is not None:
             # The stand-in: nothing is called; the user is sent to connect in Nannos.
@@ -716,7 +773,10 @@ class FrontDoorService:
         # The record may have changed since the listing was cached: decide on the current one.
         current = await self._recorded_risks(db, {tool.ref.server})
         risk, known = estimate_risk(
-            tool.ref, tool.raw, current.get((tool.ref.server, sanitize_tool_name(tool.ref.tool)))
+            tool.ref,
+            tool.raw,
+            current.get((tool.ref.server, sanitize_tool_name(tool.ref.tool))),
+            read_only=tool.console and tool.read_only,
         )
         record.update(risk=round(risk, 3), risk_known=known)
         if risk >= caller.client.risk_ceiling:

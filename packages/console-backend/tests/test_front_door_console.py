@@ -22,7 +22,7 @@ from console_backend.middleware.session_middleware import SessionMiddleware as C
 from console_backend.models.user import User
 from console_backend.routers.console_mcp import ConsoleMcp
 from console_backend.services.front_door_console import ConsoleTools, front_door_console_name
-from console_backend.services.front_door_service import FrontDoorCaller
+from console_backend.services.front_door_service import FrontDoorCaller, FrontDoorUnknownTool
 from tests.test_front_door import CHATGPT, _add_user, _assign, _audit_rows, _mock_tools, _service
 
 
@@ -161,6 +161,15 @@ async def test_a_write_is_offered_only_when_named_and_under_the_ceiling(pg_sessi
     )
     # Named and under 0.8: the pause (an unscored write, 0.7); the delete (0.95) never is.
     assert await _names(service, pg_session, caller) == ["console_list_models", "console_scheduler_pause_job"]
+    # Annotations from what the console route does (ConsoleMcp.method()), not from any hint.
+    with respx.mock(assert_all_called=False) as router:
+        _mock_tools(router, [])
+        listed = {t.name: t.as_mcp().annotations for t in await service.list_tools(pg_session, caller)}
+    assert (listed["console_list_models"].read_only_hint, listed["console_list_models"].destructive_hint) == (
+        True,
+        False,
+    )
+    assert listed["console_scheduler_pause_job"].read_only_hint is False
     service2, caller2, _ = await _caller(
         pg_session, test_admin_user_db, user, ["console/scheduler_pause_job"], ceiling=0.4, name="other"
     )
@@ -181,7 +190,8 @@ async def test_a_call_runs_as_the_user_and_is_audited_by_argument_names(pg_sessi
 @pytest.mark.asyncio
 async def test_an_excluded_console_tool_is_refused(pg_session, user, test_admin_user_db):
     service, caller, console = await _caller(pg_session, test_admin_user_db, user, ["console/*"], ceiling=0.8)
-    result = await service.call_tool(pg_session, caller, "console_scheduler_delete_job", {})
-    assert result.is_error and console.calls == []
+    with pytest.raises(FrontDoorUnknownTool):
+        await service.call_tool(pg_session, caller, "console_scheduler_delete_job", {})
+    assert console.calls == []
     [row] = await _audit_rows(pg_session)
     assert row["changes"]["outcome"] == "refused_unknown"

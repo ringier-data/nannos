@@ -46,7 +46,7 @@ from fastmcp.utilities.openapi import HTTPRoute
 from sqlalchemy import text as sa_text
 
 from ..utils.in_process import as_caller, in_process_user, running_as
-from ..utils.mcp_keepalive import KEEPALIVE_INTERVAL, PROGRESS_MESSAGE, log_message, with_progress_keepalive
+from ..utils.mcp_keepalive import KEEPALIVE_INTERVAL, fastmcp_ping, with_progress_keepalive
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +176,7 @@ class _ConsoleToolsMiddleware(Middleware):
     ) -> ToolResult:
         name = context.message.name
         try:
-            result = await with_progress_keepalive(call_next(context), _ping(context), interval=self._interval)
+            result = await with_progress_keepalive(call_next(context), fastmcp_ping(context), interval=self._interval)
         except NotFoundError:
             return _error(f"Unknown tool: {name}")
         except ToolError as e:
@@ -185,23 +185,6 @@ class _ConsoleToolsMiddleware(Middleware):
                 return _error(f"Error calling {name}. Status code: {response.status_code}. Response: {response.text}")
             raise
         return _as_text(result)
-
-
-def _ping(context: MiddlewareContext[Any]) -> Any:
-    """The keepalive of a call made over ``/mcp``; None for an in-process call."""
-    ctx = context.fastmcp_context
-    if ctx is None or ctx.request_context is None:
-        return None
-
-    async def ping(fraction: float) -> None:
-        # Two notifications, each allowed to fail on its own (see utils.mcp_keepalive).
-        try:
-            await ctx.report_progress(fraction, 1.0, PROGRESS_MESSAGE)
-        except Exception:
-            logger.debug("MCP keepalive: progress notification failed", exc_info=True)
-        await ctx.log(log_message(fraction), level="debug")
-
-    return ping
 
 
 def _as_text(result: ToolResult) -> ToolResult:

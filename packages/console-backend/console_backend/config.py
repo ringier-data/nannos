@@ -3,7 +3,7 @@
 import json
 import logging
 import os
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from pydantic import BaseModel, Field, SecretStr
 
@@ -484,25 +484,25 @@ def _split_words(raw: str) -> list[str]:
 class FrontDoorConfig(BaseModel):
     """The MCP front door for outside chat clients (ChatGPT, claude.ai; ADR-0018 point 9).
 
-    Served at ``/mcp/front-door``. The identity provider is its authorization server,
-    announced through OAuth protected-resource metadata (RFC 9728). Which client gets
-    which tools is admin data (``/api/v1/admin/front-door``), not config.
+    Served on a host of its own (``https://mcp.<env domain>/mcp``), never on the console's
+    host. The identity provider is its authorization server, announced through OAuth
+    protected-resource metadata (RFC 9728). Which client gets which tools is admin data
+    (``/api/v1/admin/front-door``), not config.
     """
 
     enabled: bool = Field(default_factory=lambda: os.getenv("FRONT_DOOR_ENABLED", "false").lower() == "true")
     #: The canonical URL of the front door, as a user enters it into a chat client and as
-    #: the protected-resource metadata names it. Unset: ``FRONTEND_URL`` + ``/mcp/front-door``.
+    #: the protected-resource metadata names it. Its host is the front door's own host: only
+    #: requests for that host reach the front door, and none of them reach anything else.
+    #: Unset: ``FRONTEND_URL``'s scheme and port with ``mcp.`` before its host, path ``/mcp``.
     resource_url_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_RESOURCE_URL", "").rstrip("/"))
     #: The audience a front-door token must carry (``aud``). Unset: the resource URL, which
     #: is what the identity provider puts there when it honours resource indicators.
     audience_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_AUDIENCE", ""))
-    #: The authorization server announced to clients. Unset: ``OIDC_ISSUER``.
-    authorization_server_override: str = Field(
-        default_factory=lambda: os.getenv("FRONT_DOOR_AUTHORIZATION_SERVER", "").rstrip("/")
-    )
     #: ``scopes_supported`` of the metadata, and the ``scope`` of a 401's challenge: what a
     #: client should request. The identity provider's client scope that adds the
-    #: front-door audience to the token is named here.
+    #: front-door audience to the token is named here. ``offline_access`` is never
+    #: announced (it is the identity provider's business, Amendment 5).
     scopes: list[str] = Field(default_factory=lambda: _split_words(os.getenv("FRONT_DOOR_SCOPES", "nannos-front-door")))
     #: How long a user's filtered tool listing is reused (per user and client profile).
     listing_ttl_seconds: int = Field(default_factory=lambda: int(os.getenv("FRONT_DOOR_LISTING_TTL_SECONDS", "60")))
@@ -653,7 +653,10 @@ class Config(BaseModel):
     @property
     def front_door_resource_url(self) -> str:
         """The front door's canonical URL (``FrontDoorConfig.resource_url_override``)."""
-        return self.front_door.resource_url_override or f"{self.frontend_url}/mcp/front-door"
+        if self.front_door.resource_url_override:
+            return self.front_door.resource_url_override
+        console = urlsplit(self.frontend_url)
+        return f"{console.scheme}://mcp.{console.netloc}/mcp"
 
     @property
     def front_door_audience(self) -> str:
@@ -662,7 +665,10 @@ class Config(BaseModel):
 
     @property
     def front_door_authorization_server(self) -> str:
-        return self.front_door.authorization_server_override or self.oidc.issuer.rstrip("/")
+        """The front door's authorization server: the identity provider's issuer, exactly as
+        ``OIDC_ISSUER`` names it. The metadata announces it and tokens are validated against
+        it, so the two can never disagree."""
+        return self.oidc.issuer
 
     @property
     def console_sign_in_url(self) -> str:
