@@ -8,13 +8,46 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
   2026-12-06 (Amendment 5: outside chat clients use pre-registered clients, one per product and
   deployment; dynamic client registration stays closed). Amended 2026-12-06 (Amendment 6: local
   MCP tools use public clients named by their metadata-document URL, found through Keycloak's CIMD
-  discovery flag; Keycloak never creates clients from documents). Nothing ships until the whole package has run
+  discovery flag; Keycloak never creates clients from documents). Amended 2026-12-06 (Amendment 7: one
+  rule for every outside client — a client that publishes a metadata document gets a client named by
+  its URL, remote or local; Amendment 5's per-deployment clients are the fallback). Nothing ships until the whole package has run
   end to end on a staging deployment, in both the Gatana mode and the LiteLLM-only mode.
 ---
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
 
+> **Amendment 7 (2026-12-06) — one rule: does the client publish a metadata document?**
+> Amendments 5 and 6 split outside clients into server products (pre-registered confidential
+> clients per deployment, set up by an administrator) and local tools (clients named by their
+> metadata-document URL). The split followed where a client runs; what matters is whether it
+> publishes a Client ID Metadata Document. claude.ai and ChatGPT both do, so Amendment 6's
+> mechanism covers them as well, without per-workspace setup and without a shared secret held by
+> the vendor. The rule now:
+>
+> - **A client that publishes a metadata document** gets a client named by its URL (Amendment 6's
+>   mechanism: the provisioning creates it, the CIMD flag only advertises discovery, no CIMD
+>   policy, the document is never fetched by Keycloak). How it authenticates follows its document:
+>   - **public** (`token_endpoint_auth_method: none`): claude.ai, Claude Code, Codex, OpenCode,
+>     VS Code;
+>   - **`private_key_jwt`**: ChatGPT. Its client is confidential with Keycloak's signed-JWT client
+>     authenticator, checked against the JWKS URL its document names. No secret exists; the vendor
+>     signs with its own key.
+> - **A client without a metadata document** (for example Cursor, or an internal client) gets
+>   Amendment 5's confidential client per deployment, whose id and secret an administrator enters
+>   once. This is now the fallback, configured only when such a client is wanted.
+> - **What it changes for claude.ai:** a public client instead of a confidential one, so its
+>   refresh token works without a secret and rotation is not strict (Amendment 6's deviation).
+>   In exchange, no secret is shared with the vendor, and claude.ai's reported failures refreshing
+>   with a client secret are avoided. ChatGPT keeps a confidential client, through its own key.
+> - **Recognition** is unchanged: the front door matches `azp` against exact `client_id` rules,
+>   now mostly metadata-document URLs. Every client's token must carry exactly one audience, the
+>   front door's (one client serves every deployment sharing a realm).
+> - **Drift.** Because Keycloak never reads the documents, a vendor changing its redirect URIs or
+>   keys URL breaks sign-in until the provisioning's copy is updated. The provisioning compares the
+>   live documents on every run and reports differences in its run summary, without failing.
+
 > **Amendment 6 (2026-12-06) — local MCP tools: URL-named clients behind the CIMD discovery flag.**
+> _Generalised by Amendment 7: the same mechanism serves every client with a metadata document._
 > Amendment 5 covers server-side products (ChatGPT, claude.ai) with one confidential client per
 > product and deployment, entered once by an administrator. Local tools (Claude Code, OpenAI Codex,
 > OpenCode, VS Code) are different: they run on each user's machine, cannot keep a secret, and
@@ -57,9 +90,9 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   - VS Code's document lists the device grant, which the realm refuses, so its sign-in fails;
 >   - created clients keep re-reading the document (cache at least 300 s), so the tool's publisher,
 >     not the deployment, controls their redirect URIs and name.
-> - **Server products are unchanged** (Amendment 5). With the flag on, a ChatGPT or claude.ai
->   connector that is *not* configured with its pre-registered client id and secret sends its own
->   metadata URL and gets "Client not found": the administrator setup in Amendment 5 is required.
+> - **Server products** were left on Amendment 5 here; Amendment 7 moves claude.ai and ChatGPT to
+>   URL-named clients too. With the flag on, any client that publishes a metadata document but has
+>   no URL-named client sends its URL and gets "Client not found".
 > - **Known deviations, accepted:**
 >   - The discovery document promises CIMD in general, though only the provisioned tools work.
 >   - Refresh-token rotation is not strict for these public clients: Keycloak returns a new refresh
@@ -98,7 +131,9 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   rotate strictly per client or the console's offline tokens tolerate strict rotation. Until then
 >   adding a tool means adding its URL-named client to the provisioning.
 
-> **Amendment 5 (2026-12-06) — outside chat clients use pre-registered clients.** Point 9 had
+> **Amendment 5 (2026-12-06) — outside chat clients use pre-registered clients.**
+> _Narrowed by Amendment 7: these per-deployment clients are now the fallback for clients without a
+> metadata document; claude.ai and ChatGPT use clients named by their metadata-document URL._ Point 9 had
 > outside chat clients register themselves at the identity provider through anonymous dynamic
 > client registration (RFC 7591). They now use clients the deployment creates in advance; dynamic
 > registration stays closed.
