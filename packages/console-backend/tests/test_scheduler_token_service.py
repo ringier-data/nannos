@@ -2,7 +2,9 @@
 cache by ``expires_in``), without changing what the scheduler's string API returns, and
 the bulk "who has a vaulted token" lookup group defaults use."""
 
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs
 
@@ -139,10 +141,15 @@ async def _stored_at(pg_session, user_id: str):
 
 
 class _Kms:
-    """A KMS client whose data key is fixed, so the real AES-GCM envelope round-trips."""
+    """A KMS client whose data key is fixed, so the real AES-GCM envelope round-trips.
+
+    *on_data_key* runs on every GenerateDataKey: a test hooks it to observe what is held open
+    at that moment, or to stall.
+    """
 
     def __init__(self) -> None:
         self.data_keys = 0
+        self.on_data_key = None
 
     async def __aenter__(self):
         return self
@@ -152,6 +159,8 @@ class _Kms:
 
     async def generate_data_key(self, **_):
         self.data_keys += 1
+        if self.on_data_key is not None:
+            await self.on_data_key()
         return {"Plaintext": b"k" * 32, "CiphertextBlob": b"wrapped-dek"}
 
     async def decrypt(self, **_):
@@ -161,8 +170,35 @@ class _Kms:
 @pytest.fixture
 def kms(monkeypatch) -> _Kms:
     kms = _Kms()
-    monkeypatch.setattr(token_module, "_get_kms_client", lambda: kms)
+    monkeypatch.setattr(token_module, "_get_kms_client", lambda config=None: kms)
     return kms
+
+
+class _SessionLedger:
+    """Stands in for the session factory: hands out the test's session and counts how many of
+    its own sessions are open, so a test can see none is held across a KMS call."""
+
+    def __init__(self, pg_session) -> None:
+        self.pg_session = pg_session
+        self.open = 0
+
+    def __call__(self):
+        @asynccontextmanager
+        async def session():
+            self.open += 1
+            try:
+                yield self.pg_session
+            finally:
+                self.open -= 1
+
+        return session()
+
+
+@pytest.fixture
+def own_sessions(pg_session, monkeypatch) -> _SessionLedger:
+    ledger = _SessionLedger(pg_session)
+    monkeypatch.setattr(token_module, "get_async_session_factory", lambda: ledger)
+    return ledger
 
 
 class TestADeadTokenCountsAsAbsent:
@@ -260,6 +296,16 @@ class _RealVault:
         await pg_session.execute(
             text("UPDATE user_offline_tokens SET updated_at = NOW() - make_interval(secs => :secs) WHERE user_id = :u"),
             {"u": user_id, "secs": age_hours * 3600},
+        )
+        await pg_session.commit()
+
+    async def _set_status(self, pg_session, user_id: str, status: str, *, deleted: bool = False) -> None:
+        await pg_session.execute(
+            text(
+                "UPDATE users SET status = CAST(:status AS user_status), "
+                "deleted_at = CASE WHEN :deleted THEN NOW() END WHERE id = :u"
+            ),
+            {"u": user_id, "status": status, "deleted": deleted},
         )
         await pg_session.commit()
 
@@ -366,7 +412,7 @@ class TestRefreshStoresTheRotatedToken(_RealVault):
         stored_at = await _stored_at(pg_session, "u1")
         await service.mark_expired(pg_session, "u1", stored_at)
 
-        await service._store_rotated_token(pg_session, "u1", self.ROTATED, stored_at)
+        await service._store_rotated_token("u1", self.ROTATED, stored_at, db=pg_session)
 
         assert not await service.has_consent(pg_session, "u1")
         assert await self._vaulted_token(service, pg_session, "u1") == self.OLD
@@ -408,6 +454,37 @@ class TestRefreshStoresTheRotatedToken(_RealVault):
             self._keycloak(router, self.ROTATED, refresh_expires_in=0)
             await service.mint_user_access_token(pg_session, "u1")
 
+        assert await self._vaulted_token(service, pg_session, "u1") == self.OLD
+
+    @pytest.mark.asyncio
+    async def test_no_connection_is_held_across_the_kms_call(self, service, pg_session, kms):
+        await self._vault_real(service, pg_session, "u1", age_hours=25)
+        held = []
+
+        async def note_transaction():
+            held.append(pg_session.in_transaction())
+
+        kms.on_data_key = note_transaction
+
+        with respx.mock() as router:
+            self._keycloak(router, self.ROTATED)
+            await service.mint_user_access_token(pg_session, "u1")
+
+        assert held == [False]
+        assert await self._vaulted_token(service, pg_session, "u1") == self.ROTATED
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status,deleted", [("suspended", False), ("deleted", False), ("active", True)])
+    async def test_an_inactive_users_vault_is_not_renewed(self, service, pg_session, kms, status, deleted):
+        await self._vault_real(service, pg_session, "u1", age_hours=25)
+        await self._set_status(pg_session, "u1", status, deleted=deleted)
+        before = await _stored_at(pg_session, "u1")
+
+        with respx.mock() as router:
+            self._keycloak(router, self.ROTATED)
+            assert await service.mint_user_access_token(pg_session, "u1") == "fresh-access-token"
+
+        assert await _stored_at(pg_session, "u1") == before
         assert await self._vaulted_token(service, pg_session, "u1") == self.OLD
 
 
@@ -478,3 +555,62 @@ class TestTheSessionRefreshFeedsTheVault(_RealVault):
 
         assert "u1" in caplog.text and "RuntimeError" in caplog.text
         assert self.ROTATED not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_its_own_sessions_are_closed_before_the_kms_call(self, service, pg_session, kms, own_sessions):
+        await self._vault_real(service, pg_session, "u1", age_hours=25)
+        open_at_kms = []
+
+        async def note_open_sessions():
+            open_at_kms.append(own_sessions.open)
+
+        kms.on_data_key = note_open_sessions
+
+        await service.store_session_rotation("u1", self.ROTATED)
+
+        assert open_at_kms == [0]
+        assert await self._vaulted_token(service, pg_session, "u1") == self.ROTATED
+
+    @pytest.mark.asyncio
+    async def test_a_kms_timeout_is_a_logged_best_effort_failure(
+        self, service, pg_session, kms, own_sessions, monkeypatch, caplog
+    ):
+        await self._vault_real(service, pg_session, "u1", age_hours=25)
+        before = await _stored_at(pg_session, "u1")
+        monkeypatch.setattr(token_module, "_ROTATION_KMS_TIMEOUT_SECONDS", 0.05)
+
+        async def stall():
+            await asyncio.sleep(5)
+
+        kms.on_data_key = stall
+
+        with caplog.at_level(logging.WARNING, logger=token_module.__name__):
+            await service.store_session_rotation("u1", self.ROTATED)
+
+        assert own_sessions.open == 0
+        assert await _stored_at(pg_session, "u1") == before
+        assert "u1" in caplog.text and "TimeoutError" in caplog.text
+        assert self.ROTATED not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_concurrent_feeds_for_one_user_make_one_kms_call(self, service, pg_session, kms, own_sessions):
+        await self._vault_real(service, pg_session, "u1", age_hours=25)
+        kms.data_keys = 0
+
+        await asyncio.gather(*(service.store_session_rotation("u1", f"{self.ROTATED}-{i}") for i in range(5)))
+
+        assert kms.data_keys == 1
+        assert (await self._vaulted_token(service, pg_session, "u1")).startswith(self.ROTATED)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status,deleted", [("suspended", False), ("deleted", False), ("active", True)])
+    async def test_an_inactive_users_vault_is_not_fed(self, service, pg_session, kms, status, deleted):
+        await self._vault_real(service, pg_session, "u1", age_hours=25)
+        await self._set_status(pg_session, "u1", status, deleted=deleted)
+        before = await _stored_at(pg_session, "u1")
+        kms.data_keys = 0
+
+        await service.store_session_rotation("u1", self.ROTATED, db=pg_session)
+
+        assert await _stored_at(pg_session, "u1") == before
+        assert kms.data_keys == 0

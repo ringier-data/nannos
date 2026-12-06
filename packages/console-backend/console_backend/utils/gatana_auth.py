@@ -93,7 +93,7 @@ async def get_user_subject_token(request: Request, user: User) -> str:
     # Session-based path: need to get user token and exchange it for Gatana token
     access_token = getattr(request.state, "access_token", None)
     if not access_token:
-        logger.error(f"No access token available for user {user.email}")
+        logger.error(f"No access token available for user {user.id}")
         raise HTTPException(
             status_code=401,
             detail="No access token available. Please log in again.",
@@ -119,7 +119,7 @@ async def get_user_subject_token(request: Request, user: User) -> str:
             refresh_token = getattr(request.state, "refresh_token", None)
             session = getattr(request.state, "session", None)
             if not refresh_token or session is None:
-                logger.error(f"No refresh token available for user {user.email}")
+                logger.error(f"No refresh token available for user {user.id}")
                 raise HTTPException(
                     status_code=401,
                     detail="Session expired. Please log in again.",
@@ -172,7 +172,7 @@ async def get_gatana_token(request: Request, user: User) -> str:
     subject_token = await get_user_subject_token(request, user)
     try:
         token = await exchange_for_gatana(subject_token)
-        logger.info(f"Exchanged token for {config.mcp_gateway.client_id} audience (user {user.email})")
+        logger.info(f"Exchanged token for {config.mcp_gateway.client_id} audience (user {user.id})")
         return token
     except ValueError as e:
         logger.error(f"Token exchange failed: {e}")

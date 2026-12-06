@@ -7,6 +7,7 @@ the admin's offline token into the impersonated user's vault, and that user's sc
 and broker mints then ran as the admin.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -155,7 +156,7 @@ class TestImpersonationNeverFeedsTheImpersonatedVault:
 
     @pytest_asyncio.fixture
     async def vault(self, pg_session, monkeypatch) -> SchedulerTokenService:
-        monkeypatch.setattr(token_module, "_get_kms_client", lambda: _Kms())
+        monkeypatch.setattr(token_module, "_get_kms_client", lambda config=None: _Kms())
 
         @asynccontextmanager
         async def the_test_session():
@@ -248,3 +249,54 @@ async def test_gatana_without_a_stored_session_refreshes_nothing():
 
     assert exc.value.status_code == 401
     client_cls.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_kms_still_returns_the_refreshed_tokens(pg_session, monkeypatch):
+    """KMS degraded: the session refresh gets its tokens after the bounded wait, and the
+    feed's own sessions are all closed while it waits."""
+    kms = _Kms()
+
+    async def stall():
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(token_module, "_get_kms_client", lambda config=None: kms)
+    monkeypatch.setattr(token_module, "_ROTATION_KMS_TIMEOUT_SECONDS", 0.05)
+    open_sessions = []
+
+    @asynccontextmanager
+    async def the_test_session():
+        open_sessions.append(1)
+        try:
+            yield pg_session
+        finally:
+            open_sessions.pop()
+
+    monkeypatch.setattr(token_module, "get_async_session_factory", lambda: the_test_session)
+    service = SchedulerTokenService(oidc_issuer=ISSUER, oidc_client_id="agent-console", oidc_client_secret="s")
+    await _insert_user(pg_session, ADMIN)
+    await pg_session.execute(
+        text(
+            "INSERT INTO user_offline_tokens (user_id, encrypted_token, updated_at) VALUES (:u, :b, NOW() - INTERVAL '25 hours')"
+        ),
+        {"u": ADMIN, "b": b"\x00\x01"},
+    )
+    await pg_session.commit()
+    held_at_kms = []
+
+    async def stall_and_note():
+        held_at_kms.append(len(open_sessions))
+        await stall()
+
+    kms.on_data_key = stall_and_note
+
+    refreshed = await refresh_session_tokens(
+        session_id="s1",
+        session=_session(),
+        session_service=MagicMock(update_session=AsyncMock()),
+        oauth_client=_oauth(),
+        token_service=service,
+    )
+
+    assert refreshed.access_token == "fresh-access-token"
+    assert held_at_kms == [0]
