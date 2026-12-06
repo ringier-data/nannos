@@ -12,6 +12,7 @@ import httpx
 from ..config import config
 from ..utils.orchestrator_url import is_orchestrator_url
 from ..services.oauth_service import OAuthService
+from ..services.session_refresh import refresh_session_tokens
 from ..utils.cookie_utils import (
     extract_cookie_attributes,
     find_cookie_in_headers,
@@ -19,6 +20,7 @@ from ..utils.cookie_utils import (
 )
 
 if TYPE_CHECKING:
+    from services.scheduler_token_service import SchedulerTokenService
     from services.session_service import SessionService
     from utils.orchestrator_cookie_cache import OrchestratorCookieCache
 
@@ -44,6 +46,7 @@ class OrchestratorAuth(httpx.Auth):
         oauth_service: OAuthService,
         cookie_cache: "OrchestratorCookieCache",
         custom_headers: dict[str, str] | None = None,
+        scheduler_token_service: "SchedulerTokenService | None" = None,
     ) -> None:
         """Initialize the auth handler.
 
@@ -54,6 +57,8 @@ class OrchestratorAuth(httpx.Auth):
             oauth_service: The OAuth service for token operations
             cookie_cache: The orchestrator cookie cache for DynamoDB-backed storage
             custom_headers: Optional custom headers to forward to the orchestrator
+            scheduler_token_service: When given, a refresh token Keycloak rotates here also
+                feeds the session owner's vaulted offline token (``refresh_session_tokens``)
         """
         self.user_access_token = user_token
         self.session_id = session_id
@@ -61,6 +66,7 @@ class OrchestratorAuth(httpx.Auth):
         self.oauth_service = oauth_service
         self.cookie_cache = cookie_cache
         self.custom_headers = custom_headers or {}
+        self.scheduler_token_service = scheduler_token_service
         self.orchestrator_client_id = config.orchestrator.client_id
 
         # Determine schema based on orchestrator environment and base domain
@@ -110,40 +116,24 @@ class OrchestratorAuth(httpx.Auth):
                 f"User access token is expired or expiring soon (expires in {time_until_expiry:.1f}s), refreshing..."
             )
             try:
-                # Refresh the access token
-                refreshed_tokens = await self.oauth_service.refresh_token(session.refresh_token)
-
-                # Update the user_access_token for future use
-                self.user_access_token = refreshed_tokens["access_token"]
-
-                # Calculate new expiration time
-                expires_in = int(refreshed_tokens["expires_in"])
-                new_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-                logger.info(
-                    f"User access token refreshed, new expiry at {new_expires_at.isoformat()} "
-                    f"({expires_in} seconds from now)"
-                )
-
-                # Update the session with new tokens
-                await self.session_service.update_session(
+                # Refresh, write back to the session, and feed the session owner's vault
+                # (one helper, shared with gatana_auth).
+                refreshed = await refresh_session_tokens(
                     session_id=self.session_id,
-                    user_id=session.user_id,
-                    access_token=refreshed_tokens["access_token"],
-                    access_token_expires_at=new_expires_at,
-                    refresh_token=refreshed_tokens.get("refresh_token", session.refresh_token),
-                    id_token=refreshed_tokens.get("id_token", session.id_token),
-                    issued_at=datetime.now(timezone.utc),
+                    session=session,
+                    session_service=self.session_service,
+                    oauth_client=self.oauth_service,
+                    token_service=self.scheduler_token_service,
                 )
 
-                # Clear the cached exchanged token since we have a new access token
-                self._exchanged_token = None
-                self._exchanged_token_expires_at = None
+                subject_token = refreshed.access_token
+                logger.info(
+                    f"User access token refreshed, new expiry at {refreshed.access_token_expires_at.isoformat()}"
+                )
 
                 # Clear orchestrator session cookie since it's tied to the old user token
                 # The orchestrator will issue a new cookie when we send the new exchanged token
                 await self.cookie_cache.clear_cookie(self.session_id)
-
-                logger.info("Successfully refreshed user access token and cleared orchestrator cookie")
 
             except Exception as e:
                 logger.error(f"Failed to refresh access token: {e}")
@@ -156,6 +146,18 @@ class OrchestratorAuth(httpx.Auth):
 
                 # Raise a clear error so the caller can handle session expiration
                 raise Exception("Session expired: Unable to refresh access token. Please re-authenticate.") from e
+
+        else:
+            subject_token = session.access_token
+
+        # The session row is authoritative, not the token this instance last saw: another socket
+        # or an MCP request (gatana_auth) may have refreshed the session meanwhile, and the token
+        # this instance holds may already have expired.
+        if subject_token != self.user_access_token:
+            self.user_access_token = subject_token
+            # The cached exchanged token was made from the old subject token.
+            self._exchanged_token = None
+            self._exchanged_token_expires_at = None
 
         # Check if cached exchanged token is expired (30s buffer). Mind is != access token expiry
         # orchestrator tokens may have different lifetimes.

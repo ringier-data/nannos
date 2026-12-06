@@ -1,13 +1,14 @@
 """Shared Gatana MCP gateway authentication utilities."""
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import HTTPException, Request
 from ringier_a2a_sdk.oauth import OidcOAuth2Client
 
 from ..config import config
 from ..models.user import User
+from ..services.session_refresh import refresh_session_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ async def get_user_subject_token(request: Request, user: User) -> str:
     # Session-based path: need to get user token and exchange it for Gatana token
     access_token = getattr(request.state, "access_token", None)
     if not access_token:
-        logger.error(f"No access token available for user {user.email}")
+        logger.error(f"No access token available for user {user.id}")
         raise HTTPException(
             status_code=401,
             detail="No access token available. Please log in again.",
@@ -113,10 +114,12 @@ async def get_user_subject_token(request: Request, user: User) -> str:
             f"User access token is expired or expiring soon (expires in {time_until_expiry:.1f}s), refreshing..."
         )
         try:
-            # Get refresh token from session
+            # Get refresh token from session. SessionMiddleware sets the session and its
+            # refresh token together, so one without the other is no session at all.
             refresh_token = getattr(request.state, "refresh_token", None)
-            if not refresh_token:
-                logger.error(f"No refresh token available for user {user.email}")
+            session = getattr(request.state, "session", None)
+            if not refresh_token or session is None:
+                logger.error(f"No refresh token available for user {user.id}")
                 raise HTTPException(
                     status_code=401,
                     detail="Session expired. Please log in again.",
@@ -129,21 +132,21 @@ async def get_user_subject_token(request: Request, user: User) -> str:
                 issuer=config.oidc.issuer,
             )
 
-            # Refresh the access token
-            refreshed_tokens = await oauth2_client.refresh_token(refresh_token)
-
-            # Update access token for current request
-            access_token = refreshed_tokens["access_token"]
-
-            # Calculate new expiration time
-            expires_in = int(refreshed_tokens["expires_in"])
-            new_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-            logger.info(
-                f"User access token refreshed, new expiry at {new_expires_at.isoformat()} "
-                f"({expires_in} seconds from now)"
+            # Refresh, write back to the session (so the next request does not refresh again),
+            # and feed the vault of the session's OWNER: while an admin impersonates, `user` is
+            # the impersonated user but this token is the admin's.
+            refreshed = await refresh_session_tokens(
+                session_id=request.state.session_id,
+                session=session,
+                session_service=request.app.state.session_service,
+                oauth_client=oauth2_client,
+                token_service=getattr(request.app.state, "scheduler_token_service", None),
             )
-
-            logger.info(f"Successfully refreshed access token for user {user.email}")
+            access_token = refreshed.access_token
+            request.state.access_token = refreshed.access_token
+            request.state.access_token_expires_at = refreshed.access_token_expires_at
+            request.state.refresh_token = refreshed.refresh_token
+            logger.info(f"User access token refreshed, new expiry at {refreshed.access_token_expires_at.isoformat()}")
 
         except HTTPException:
             raise
@@ -169,7 +172,7 @@ async def get_gatana_token(request: Request, user: User) -> str:
     subject_token = await get_user_subject_token(request, user)
     try:
         token = await exchange_for_gatana(subject_token)
-        logger.info(f"Exchanged token for {config.mcp_gateway.client_id} audience (user {user.email})")
+        logger.info(f"Exchanged token for {config.mcp_gateway.client_id} audience (user {user.id})")
         return token
     except ValueError as e:
         logger.error(f"Token exchange failed: {e}")
