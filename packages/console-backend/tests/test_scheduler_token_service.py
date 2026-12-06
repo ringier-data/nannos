@@ -379,10 +379,10 @@ class TestRefreshStoresTheRotatedToken(_RealVault):
         assert await self._vaulted_token(service, pg_session, "u1") == self.OLD
 
     @pytest.mark.asyncio
-    async def test_a_token_stored_within_the_day_is_not_rewritten(self, service, pg_session, kms):
+    async def test_a_token_stored_within_the_gate_is_not_rewritten(self, service, pg_session, kms):
         """Every store costs a KMS data key and a row write; a frequent minter must not pay
         them on every refresh."""
-        await self._vault_real(service, pg_session, "u1", age_hours=23)
+        await self._vault_real(service, pg_session, "u1", age_hours=19)
         before = await _stored_at(pg_session, "u1")
         kms.data_keys = 0
 
@@ -442,8 +442,8 @@ class TestRefreshStoresTheRotatedToken(_RealVault):
 
     @pytest.mark.asyncio
     async def test_a_short_token_lifetime_brings_the_store_forward(self, service, pg_session, kms):
-        """A realm whose idle timeout is a day or less would let the vaulted token expire
-        before a once-a-day store; half the rotated token's lifetime bounds the wait."""
+        """A realm with a short idle timeout would let the vaulted token expire before a
+        once-a-day store; a third of the rotated token's lifetime bounds the wait."""
         await self._vault_real(service, pg_session, "u1", age_hours=2)
 
         with respx.mock() as router:
@@ -453,7 +453,7 @@ class TestRefreshStoresTheRotatedToken(_RealVault):
         assert await self._vaulted_token(service, pg_session, "u1") == self.ROTATED
 
     @pytest.mark.asyncio
-    async def test_a_token_that_does_not_expire_keeps_the_daily_gate(self, service, pg_session, kms):
+    async def test_a_token_that_does_not_expire_keeps_the_20_hour_gate(self, service, pg_session, kms):
         """``refresh_expires_in`` 0 is Keycloak's "no expiry" (a 26.7 offline token)."""
         await self._vault_real(service, pg_session, "u1", age_hours=2)
 
@@ -497,6 +497,29 @@ class TestRefreshStoresTheRotatedToken(_RealVault):
         # Checked before KMS, so an inactive user does not cost a data key on every mint.
         assert kms.data_keys == 0
 
+    @pytest.mark.asyncio
+    async def test_a_daily_job_stores_on_every_run(self, service, pg_session, kms):
+        """Daily runs land about 24 h apart give or take jitter: one just under 24 h after the
+        last store must still store, or daily jobs would store only every other day."""
+        await self._vault_real(service, pg_session, "u1", age_hours=23 + 59 / 60)
+
+        with respx.mock() as router:
+            self._keycloak(router, self.ROTATED, refresh_expires_in=30 * 24 * 3600)
+            await service.mint_user_access_token(pg_session, "u1")
+
+        assert await self._vaulted_token(service, pg_session, "u1") == self.ROTATED
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("age_hours,stored", [(11.5, False), (12.5, True)])
+    async def test_a_36_hour_lifetime_gates_at_12_hours(self, service, pg_session, kms, age_hours, stored):
+        await self._vault_real(service, pg_session, "u1", age_hours=age_hours)
+
+        with respx.mock() as router:
+            self._keycloak(router, self.ROTATED, refresh_expires_in=36 * 3600)
+            await service.mint_user_access_token(pg_session, "u1")
+
+        assert await self._vaulted_token(service, pg_session, "u1") == (self.ROTATED if stored else self.OLD)
+
 
 class TestTheSessionRefreshFeedsTheVault(_RealVault):
     """The console session holds the same offline token as the vault and refreshes it while
@@ -512,8 +535,8 @@ class TestTheSessionRefreshFeedsTheVault(_RealVault):
         assert await self._vaulted_token(service, pg_session, "u1") == self.ROTATED
 
     @pytest.mark.asyncio
-    async def test_within_the_day_nothing_is_written(self, service, pg_session, kms):
-        await self._vault_real(service, pg_session, "u1", age_hours=23)
+    async def test_within_the_gate_nothing_is_written(self, service, pg_session, kms):
+        await self._vault_real(service, pg_session, "u1", age_hours=19)
         before = await _stored_at(pg_session, "u1")
         kms.data_keys = 0
 
@@ -634,8 +657,8 @@ class TestTheSessionRefreshFeedsTheVault(_RealVault):
     async def test_a_feed_that_is_not_due_does_not_block_a_due_vault_store(
         self, service, pg_session, kms, own_sessions
     ):
-        """A short realm idle makes the vault path due (half the token's lifetime) while the feed,
-        which has no lifetime and uses the day, is not: the feed's read must not hold the
+        """A short realm idle makes the vault path due (a third of the token's lifetime) while the feed,
+        which has no lifetime and uses 20 h, is not: the feed's read must not hold the
         per-user store guard the vault path then needs."""
         await self._vault_real(service, pg_session, "u1", age_hours=2)
 

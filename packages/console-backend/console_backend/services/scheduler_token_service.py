@@ -33,19 +33,23 @@ _KMS_KEY_ID = os.environ.get("KMS_VAULT_KEY_ID", "alias/dev-nannos-sensitive-dat
 _TOKEN_ENDPOINT_SUFFIX = "/protocol/openid-connect/token"
 
 # How old the vaulted token must be before a refresh stores the rotated one in its place:
-# this, or half the rotated token's lifetime (``refresh_expires_in``) when that is shorter.
+# this, or a third of the rotated token's lifetime (``refresh_expires_in``) when that is
+# shorter; 0 or none means the token does not expire, so this applies.
 # Keycloak (26.8+) gives an offline refresh token a fixed expiry at the realm's offline
 # session idle timeout, counted from when that token was issued, and every refresh returns
-# a new one with a new expiry. A token is good for the idle timeout (days, 30 by default),
-# so rewriting it once a day keeps the vault fresh, while each store costs a KMS
-# GenerateDataKey and a row write that a frequent minter must not pay on every refresh. The
-# half-lifetime bound keeps a realm with an idle timeout of a day or less covered too; a
-# ``refresh_expires_in`` of 0 or none means the token does not expire, so the day applies.
+# a new one with a new expiry. Each store costs a KMS GenerateDataKey and a row write that a
+# frequent minter must not pay on every refresh, so it happens at most about once a day.
+# Not exactly 24 h: a daily job's runs land about 24 h apart, give or take scheduler jitter,
+# so a run just under 24 h after the last store would skip it, and daily jobs would store
+# only every other day (at an idle timeout near 48 h, refreshing a token with seconds left).
+# A store stays safe while gate + job interval < idle timeout: 20 h makes every daily run
+# store, and a third of the lifetime keeps that margin down to an idle of about 36 h. Below
+# that a daily job is fragile whatever the gate, as it was on 26.7.
 # Skipping a store is safe because a refresh does not revoke the token it was made with.
 # A realm set to revoke refresh tokens on use is unsupported: the console session and the vault
 # start from the same sign-in token and refresh it independently, so storing every rotation
 # would not save it.
-_ROTATED_TOKEN_STORE_AFTER = timedelta(hours=24)
+_ROTATED_TOKEN_STORE_AFTER = timedelta(hours=20)
 
 # A rotation store is best effort and runs on interactive paths (a chat or MCP request's
 # session refresh, a broker mint), so its KMS call is bounded: its own client with short
@@ -58,7 +62,7 @@ def _rotation_due(stored_at: datetime, refresh_expires_in: object) -> bool:
     one that lives *refresh_expires_in* seconds (see ``_ROTATED_TOKEN_STORE_AFTER``)."""
     threshold = _ROTATED_TOKEN_STORE_AFTER
     if isinstance(refresh_expires_in, (int, float)) and refresh_expires_in > 0:
-        threshold = min(threshold, timedelta(seconds=refresh_expires_in / 2))
+        threshold = min(threshold, timedelta(seconds=refresh_expires_in / 3))
     return datetime.now(timezone.utc) - stored_at >= threshold
 
 
