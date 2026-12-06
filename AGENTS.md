@@ -191,7 +191,7 @@ the slot on its databases, `--<flag>=default` drops it.
 | `--tools=` | `gatana`, `litellm`, `mixed` (= `gatana,litellm`) | `TOOL_GATEWAYS`; `litellm` also starts the local test servers (registered at the slot's LiteLLM) and the fake OAuth server. Without `gatana`, `MCP_GATEWAY_URL` is emptied |
 | `--connections=` | `gateway`, `nannos` | who holds users' upstream logins on the `litellm` entry (default `nannos`: exactly the servers with a connection server; Gatana always holds its own) |
 | `--search=` | `off`, `litellm-searxng` | a shared SearXNG (compose profile `search`, `:5410`) as the slot gateway's `web-search` search tool, and `WEB_GROUNDING_ENABLED` with `WEB_SEARCH_PROVIDER=litellm`. Development only (docs/web-grounding.md) |
-| `--front-door=` | `off`, `on` | `FRONT_DOOR_ENABLED` (served at `<console>/mcp/front-door`) |
+| `--front-door=` | `off`, `on` | `FRONT_DOOR_ENABLED`; served on its own host, `FRONT_DOOR_RESOURCE_URL` (default `http://mcp.localhost:<backend port>/mcp`, the backend directly, not through the console's dev server) |
 | `--sandbox=` | `off`, `gatana` | `SANDBOX_PROVIDER` (gatana needs `GATANA_*` in `.env`) |
 
 - **Test servers** (with `--tools` naming `litellm`): `hello`, the function runtime
@@ -218,11 +218,13 @@ the slot on its databases, `--<flag>=default` drops it.
   database instead of creating `local-sN-*` groups at the shared IdP — set it before `just seed`
   when you must not write to the IdP.
 - **Outside chat clients** need the front door on public HTTPS. To try ChatGPT or claude.ai against
-  a slot, put a tunnel in front of the console (e.g. `cloudflared tunnel --url http://localhost:4N173`
-  or `ngrok http 4N173`), set `FRONT_DOOR_RESOURCE_URL=https://<tunnel>/mcp/front-door` in the
+  a slot, put a tunnel in front of the BACKEND's port (e.g. `cloudflared tunnel --url
+  http://localhost:<backend port>`), make sure it forwards its own host name as `Host` (the front
+  door answers only that host), set `FRONT_DOOR_RESOURCE_URL=https://<tunnel host>/mcp` in the
   worktree's `.env`, `just restart`, add a client rule for the product's redirect URI in the console
   (docs/mcp-front-door.md, table "Client rules") and register the tunnel URL in the IdP as that doc
-  describes. Without a tunnel the front door is reachable only by local MCP clients.
+  describes. Without a tunnel the front door is reachable only by local MCP clients, at
+  `http://mcp.localhost:<backend port>/mcp` (in tests: any request whose `Host` is the front door's).
 
 **Testing the staging sequence locally.** The rollout order (ADR-0018) in one slot, each step on
 the same databases:

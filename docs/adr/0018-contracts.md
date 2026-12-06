@@ -390,18 +390,29 @@ Admin routes (audited; entity `tool_server_grant` / `gateway_key`):
 
 ## Contract 6: the MCP front door
 
-console-backend serves outside chat clients (ChatGPT, claude.ai) at `/mcp/front-door`
-(ADR point 9). Research, design and the realm configuration are in
-[../mcp-front-door.md](../mcp-front-door.md).
+console-backend serves outside chat clients (ChatGPT, claude.ai) at
+`FRONT_DOOR_RESOURCE_URL` = `https://mcp.<env domain>/mcp`, a host of its own (ADR point 9).
+Research, design and the realm configuration are in [../mcp-front-door.md](../mcp-front-door.md).
 
-- **Discovery.** RFC 9728 metadata at `/mcp/front-door/.well-known/oauth-protected-resource`
-  (the 401 challenge's `resource_metadata`) and at
-  `/.well-known/oauth-protected-resource/mcp/front-door`: `resource` = `FRONT_DOOR_RESOURCE_URL`,
-  `authorization_servers` = the identity provider's issuer, `scopes_supported` =
-  `FRONT_DOOR_SCOPES`.
+- **Host and routing.** The deployment routes exactly `/mcp`,
+  `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-protected-resource` of the
+  mcp host (Exact matches, `Host` kept) to console-backend's API port. console-backend serves the
+  front door only for that host (any other path there is 404) and never on another host; the
+  console's own `/mcp` is never reachable through the mcp host. `POST /mcp` exactly (no
+  redirect), `GET` 405.
+- **Discovery.** RFC 9728 metadata at `/.well-known/oauth-protected-resource/mcp` (the 401
+  challenge's `resource_metadata`) and `/.well-known/oauth-protected-resource`: `resource` =
+  `FRONT_DOOR_RESOURCE_URL` exactly, `authorization_servers` = `[OIDC_ISSUER]` (the same issuer
+  tokens are validated against), `scopes_supported` = `FRONT_DOOR_SCOPES` without
+  `offline_access`.
 - **Token.** Issued by the identity provider with `aud` ∋ `FRONT_DOOR_AUDIENCE`, a person's
-  `sub` and the client's `azp`. Never forwarded. console-backend's own bearer paths refuse a
-  token that carries the front-door audience without also naming console-backend's client.
+  `sub` and the client's `azp`. No token: 401 with an empty body; a refused token: 401
+  `invalid_token`; a service account's token: 403 `insufficient_scope` (each with
+  `resource_metadata`). A present `Origin` other than the mcp host's own: 403. Never forwarded.
+  console-backend's own bearer paths refuse a token that carries the front-door audience without
+  also naming console-backend's client.
+- **Person not servable** (not onboarded, not active, no vaulted sign-in, client without a
+  profile): an empty `tools/list` and tool errors saying why, never an HTTP status.
 - **Client → profile.** `front_door_clients` (migration 123) matches `azp` exactly
   (`client_id`: a pre-registered client, the default since Amendment 5, or later a CIMD URL) or
   by a prefix every registered redirect URI must start with (`redirect_uri_prefix`, read from
@@ -410,15 +421,18 @@ console-backend serves outside chat clients (ChatGPT, claude.ai) at `/mcp/front-
   Admin API under `/api/v1/admin/front-door`.
 - **`tools/list`.** The user's gateway tools (the console's per-user listing through the
   gateway seam) ∩ the profile's selectors (`<server>/<tool>`, `<server>/*`) ∩ risk below
-  the profile's `risk_ceiling` (default 0.4, at most 0.8). Names are `<server>_<tool>` in
-  exposed form; schemas and annotations pass through. A name two gateways serve is listed once,
+  the profile's `risk_ceiling` (default 0.4, at most 0.8), ordered by name, 1–128-character
+  names only, with `ttlMs` = `FRONT_DOOR_LISTING_TTL_SECONDS` and `cacheScope: "private"` on
+  2026-07-28. Names are `<server>_<tool>` in exposed form; input and output schemas pass through.
+  Annotations are Nannos's, never the upstream's: `readOnlyHint: true, destructiveHint: false`
+  below risk 0.4 (a console tool: its route only reads), else `false`/`true`. A name two gateways serve is listed once,
   from the takeover rule's copy, and `tools/call` goes to the gateway it was listed from.
-- **`tools/call`.** Only a listed name. The gateway identifies the user with a token minted
+- **`tools/call`.** Only a listed name; any other is JSON-RPC `-32602`. The gateway identifies the user with a token minted
   from their vaulted offline token (as scheduled runs do); a Nannos-held server gets the
   user's access token through the gateway's credential header (Contract 4), with the single
   refresh-and-retry when the server rejects it (Contract 4, "Retry"). Contract 2's
   `NeedCredentials` becomes a tool error whose text carries `connect_url` and the
-  Connections page, with the model as `structuredContent.need_credentials`.
+  Connections page, with the model in the result's `_meta["nannos/need_credentials"]`.
 - **Records.** Every call is an audit record (`front_door_client` / `tool_call`, argument
   names only); every forwarded call a usage row (service `front_door`, unit `tool_calls`).
 

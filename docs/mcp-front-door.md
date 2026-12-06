@@ -1,7 +1,7 @@
 # The MCP front door for outside chat clients
 
 ADR-0018 point 9, as built. ChatGPT, claude.ai and other remote-MCP clients connect to
-console-backend at `https://<console>/mcp/front-door`. The identity provider (Keycloak) is
+console-backend at `https://mcp.<env domain>/mcp`, a host of its own. The identity provider (Keycloak) is
 the authorization server. Nannos decides what each client may see and call. The interface
 is pinned in [Contract 6](adr/0018-contracts.md#contract-6-the-mcp-front-door).
 
@@ -75,26 +75,83 @@ revision deprecates DCR (kept for at least twelve months).
 
 ### Where it lives
 
-`/mcp/front-door`, not the existing `/mcp`. `/mcp` serves console tools to Nannos's own
-services, which call it with their own tokens and expect a handshake without one. The front
-door must challenge every unauthenticated request with a 401 pointing at its metadata, and
-must accept only tokens minted for it. The new path sits under `/mcp`, which deployments
-already route to console-backend, and is registered ahead of the `/mcp` mount.
+On a host of its own, `https://mcp.<env domain>/mcp` (for example
+`https://mcp.d.nannos.ringier.ch/mcp` on dev, `https://mcp.nannos.ringier.ch/mcp` on prod), not
+on the console's host. The console's `/mcp` serves console tools to Nannos's own services, which
+call it with their own tokens and expect a handshake without one; the front door must challenge
+every unauthenticated request with a 401 pointing at its metadata and accept only tokens minted
+for it. Separate hosts keep the two apart completely and give the front door the URL the RFC 9728
+metadata locations are derived from.
 
-| Path | Purpose |
+`FRONT_DOOR_RESOURCE_URL` is that URL. console-backend serves the front door **only** for requests
+whose `Host` is the host of that URL (a Starlette `Host` route ahead of every other route), and
+on that host only these exact paths:
+
+| Path (on the front door's host) | Purpose |
 |---|---|
-| `POST /mcp/front-door` | MCP over streamable HTTP, stateless |
-| `GET /mcp/front-door/.well-known/oauth-protected-resource` | RFC 9728 metadata; the 401 challenge points here |
-| `GET /.well-known/oauth-protected-resource/mcp/front-door` | The same, at the RFC's location. Reachable only if the deployment routes this path to console-backend (the example manifests do) |
+| `POST /mcp` | MCP over streamable HTTP, stateless. No redirect to `/mcp/`; `GET` is 405 (`Allow` names `POST`) |
+| `GET /.well-known/oauth-protected-resource/mcp` | RFC 9728 metadata; the 401 challenge points here |
+| `GET /.well-known/oauth-protected-resource` | The same, for clients that probe the host's root |
+
+Every other path on that host is 404, so the console's API and its `/mcp` are unreachable there;
+the console's host serves no front door and no metadata. The old `/mcp/front-door` path and its
+metadata next to the endpoint are gone. With the front door off, its host answers 404 throughout.
+
+**Routing the deployment must provide.** A DNS name `mcp.<env domain>` and a TLS certificate for
+it on the load balancer, which forwards to console-backend's API port, keeping the `Host` header,
+exactly these three paths of that host:
+
+| Match | Path |
+|---|---|
+| Exact | `/mcp` |
+| Exact | `/.well-known/oauth-protected-resource/mcp` |
+| Exact | `/.well-known/oauth-protected-resource` |
+
+console-backend gets `FRONT_DOOR_ENABLED=true`, `FRONT_DOOR_RESOURCE_URL=https://mcp.<env
+domain>/mcp` and `FRONT_DOOR_SCOPES=nannos-front-door-<env>` (the client scope of §3.1);
+`FRONT_DOOR_AUDIENCE` defaults to the resource URL. `example-k8s-deployment/base/gateway.yaml`
+(`front-door-route`) shows the route.
+
+**Locally**, a slot's front door is `http://mcp.localhost:<backend port>/mcp` (`mcp.localhost`
+resolves to loopback): the backend directly, because the console's dev server proxies with
+`changeOrigin` and so rewrites `Host`. Tests reach it with that `Host` header. A tunnel for an
+outside client must forward its own host name as `Host` and goes in `FRONT_DOOR_RESOURCE_URL`.
+
+### The wire, and which spec rule it follows
+
+The server is FastMCP 4 (`routers/front_door_mcp.py`) on the MCP Python SDK 2.3: FastMCP's
+`RemoteAuthProvider` serves the metadata and the challenge, `FrontDoorTokenVerifier` (a FastMCP
+`TokenVerifier`) checks the bearer, FastMCP's host/origin guard checks `Origin`, and a FastMCP
+middleware answers `tools/list` and `tools/call` for the request's caller.
+
+| Situation | Answer |
+|---|---|
+| No bearer token | 401, empty body, `WWW-Authenticate: Bearer scope="…", resource_metadata="…"` (RFC 6750 §3.1: no `error`) |
+| A token that is not a front-door access token (signature, issuer, audience, expiry, an ID token, no `sub`/`azp`) | 401, `error="invalid_token"` plus `resource_metadata` |
+| A client's service-account token | 403, `error="insufficient_scope"` plus `resource_metadata`: valid, but not a person's |
+| An `Origin` header other than the front door's own origin | 403 (MCP transport rule against DNS rebinding); no `Origin` (a product's servers) passes |
+| A person Nannos cannot serve: never signed in, not active, no vaulted sign-in, or a client without a profile | `tools/list` is empty; a call is a tool error (`isError`) saying why and what to do. Not an HTTP status: a 403 reads as "step up your scopes" to an MCP client, and no new sign-in at the client fixes these |
+| `tools/call` of a name the caller is not listed | JSON-RPC error `-32602` (audited as `refused_unknown`) |
+| A listed tool refused by policy (risk raised since listing) or failing upstream | a tool error (`isError`) |
+
+- **Issuer.** The metadata's `authorization_servers` is `OIDC_ISSUER`, exactly, and tokens are
+  validated against that same value; there is no separate override.
+- **Scopes.** `scopes_supported` and the challenge's `scope` are `FRONT_DOOR_SCOPES`, never
+  `offline_access` (the identity provider's business; claude.ai adds it itself when offered).
+  They are requested, not required in the token: the audience is the gate.
+- **Listing.** Ordered by name. On protocol 2026-07-28 it carries `ttlMs` =
+  `FRONT_DOOR_LISTING_TTL_SECONDS` and `cacheScope: "private"` (a per-user list). Names are
+  1–128 characters; a longer gateway, console or `connect_*` name is not served.
+- **No re-listing per call.** mcp 2.3 checks a 2026-07-28 call's `Mcp-Param-*` headers against
+  the tool's input schema; FastMCP serves it from the schema cache its last listing filled, so a
+  call never triggers a per-user listing (a miss skips the check).
 
 ### A request
 
-1. **Token.** Signature and issuer against the identity provider's JWKS. `aud` must contain
-   `FRONT_DOOR_AUDIENCE` (default: the resource URL). `sub` and `azp` are required. A
-   client's own service-account token is refused. Anything else is a 401 with
-   `WWW-Authenticate: Bearer resource_metadata="…", scope="…", error="invalid_token"`.
-2. **User.** `sub` must be a known, active Nannos user, else 403. Such a user has signed in
-   to the console at least once.
+1. **Token.** As in the table above. `aud` must contain `FRONT_DOOR_AUDIENCE` (default: the
+   resource URL).
+2. **User.** `sub` must be a known, active Nannos user (one who has signed in to the console at
+   least once); otherwise nothing is listed and calls say why.
 3. **Client.** `azp` is matched to a profile:
    - an exact `client_id` rule (a pre-registered client, or a CIMD URL); otherwise
    - a `redirect_uri_prefix` rule: the client's redirect URIs are read from the identity
@@ -107,10 +164,10 @@ already route to console-backend, and is registered ahead of the `/mcp` mount.
    policy, applies), narrowed to the profile's selectors and to the tools whose risk is
    below the profile's ceiling. A server name both Gatana and the Nannos-administered gateway
    serve is listed once, from the copy the takeover rule picks for the user (ADR-0018
-   Amendment 4), and its calls go to that gateway. A tool is named `<server>_<tool>` in exposed form; its
-   schema and annotations pass through. Listings are cached per user and profile for
-   `FRONT_DOOR_LISTING_TTL_SECONDS` (60).
-5. **`tools/call`.** Only a currently listed name is callable. The call goes to the gateway
+   Amendment 4), and its calls go to that gateway. A tool is named `<server>_<tool>` in exposed
+   form; its schema passes through, its annotations do not (below). Listings are cached per
+   user and profile for `FRONT_DOOR_LISTING_TTL_SECONDS` (60).
+5. **`tools/call`.** Only a currently listed name. The call goes to the gateway
    that serves the tool, as the user:
    - **Identity.** The gateway sees the user through a token minted from their vaulted
      offline token, the path scheduled runs and the voice agent use (ADR-0011). The outside
@@ -119,9 +176,27 @@ already route to console-backend, and is registered ahead of the `/mcp` mount.
    - **Upstream credential.** When Nannos holds the server's connections, the user's
      upstream access token travels in the gateway's credential header (Contract 4).
    - **Missing connection.** A missing connection is a tool error whose text carries the
-     connect link and the Connections page, with the `need_credentials` model as
-     `structuredContent`. A gateway's own `need-credentials` answer is translated the same
-     way.
+     connect link and the Connections page, with the `need_credentials` model in the
+     result's `_meta` under `nannos/need_credentials` (not `structuredContent`, which a
+     tool's output schema governs). A gateway's own `need-credentials` answer is translated
+     the same way.
+
+### Annotations are Nannos's
+
+Upstream tool annotations are not trusted: a client may skip asking the user before a tool
+marked read-only. The exposed tool's annotations come from Nannos's own knowledge:
+
+| Tool | `readOnlyHint` | `destructiveHint` |
+|---|---|---|
+| Risk below 0.4 (the read-only cut, the default ceiling) | `true` | `false` |
+| Any other listed tool | `false` | `true` |
+| A console tool | `true` when its route only reads (GET, or the read-only searches below), else `false` | the opposite |
+| A `connect_<server>` stand-in | `true` | `false` |
+
+The upstream's `readOnlyHint` no longer lowers an unscored tool's risk estimate; the upstream's
+`destructiveHint` can still raise it (a hint may make the gate stricter, never laxer). The
+single refresh-and-retry after a rejected Nannos-held token (Contract 4) still reads the
+upstream's `readOnlyHint`/`idempotentHint`, as the agents do.
 
 ### The console's own tools
 
@@ -130,7 +205,8 @@ routes the console serves on `/mcp` to Nannos's agents), under the server name `
 They are off unless a profile selects them.
 
 - **`console/*` gives the read-only ones:** GET routes, plus web search, web query, web fetch
-  and skill search, which read through a POST. They are listed with `readOnlyHint`.
+  and skill search, which read through a POST. They are listed with `readOnlyHint` and
+  estimated as reads.
 - **Writes only when named.** A console tool that creates, changes or deletes something
   (sub-agents, skills, playbooks, scheduled jobs, group default jobs, bug reports) is listed
   only when the profile names it, for example `console/scheduler_create_job`. It is still
@@ -158,7 +234,8 @@ therefore to refuse what it would have asked about:
 - **The score used.** A tool's recorded score (`tool_risk_scores`) counts at its worst case
   for any arguments: its base score or any argument pattern's score.
 - **An unscored tool.** Its score is estimated the way agent-common's scorer falls back:
-  - 0.3 for a read: `readOnlyHint`, a GET/HEAD/OPTIONS description, or a read verb in the name;
+  - 0.3 for a read: a console route that only reads, a GET/HEAD/OPTIONS description, or a read
+    verb in the name (never the upstream's `readOnlyHint`);
   - 0.6 for a write verb;
   - 0.7 for anything else;
   - 0.95 for a name like `exec`, `run` or `delete`.
@@ -181,12 +258,11 @@ therefore to refuse what it would have asked about:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FRONT_DOOR_ENABLED` | `false` | Serve the front door and its metadata (404 otherwise) |
-| `FRONT_DOOR_RESOURCE_URL` | `FRONTEND_URL` + `/mcp/front-door` | The canonical URL users enter |
+| `FRONT_DOOR_ENABLED` | `false` | Serve the front door and its metadata (its host answers 404 otherwise) |
+| `FRONT_DOOR_RESOURCE_URL` | `FRONTEND_URL`'s scheme and port, `mcp.` + its host, path `/mcp` | The canonical URL users enter; its host is the only one the front door answers (it must differ from the console's) and its path the endpoint's. Deployed: `https://mcp.<env domain>/mcp` |
 | `FRONT_DOOR_AUDIENCE` | the resource URL | The `aud` a token must carry |
-| `FRONT_DOOR_AUTHORIZATION_SERVER` | `OIDC_ISSUER` | Announced in the metadata |
-| `FRONT_DOOR_SCOPES` | `nannos-front-door` | `scopes_supported`, and the 401's `scope` |
-| `FRONT_DOOR_LISTING_TTL_SECONDS` | `60` | Listing cache per user and profile |
+| `FRONT_DOOR_SCOPES` | `nannos-front-door` | `scopes_supported`, and the 401's `scope` (`offline_access` dropped). Deployed: `nannos-front-door-<env>` |
+| `FRONT_DOOR_LISTING_TTL_SECONDS` | `60` | Listing cache per user and profile, and the listing's `ttlMs` |
 | `FRONT_DOOR_CALL_TIMEOUT_SECONDS` | `120` | One forwarded call |
 | `FRONT_DOOR_CLIENT_LOOKUP_TTL_SECONDS` | `600` | Cache of a client's redirect URIs |
 
@@ -228,7 +304,7 @@ Typical rules once the realm is configured as below:
 
 Nannos does not change the realm. Apply the following in the Keycloak admin console (26.4 or
 later; 26.8 was current when this was written). `<resource>` below is the front door's URL,
-for example `https://console.example.com/mcp/front-door`.
+for example `https://mcp.example.com/mcp`.
 
 Apply §3.1, §3.4 and §3.6. §3.2 and §3.3 are only for a deployment that opens dynamic client
 registration instead of pre-registered clients (ADR-0018 Amendment 5).
@@ -321,10 +397,10 @@ claude.ai switch from DCR to CIMD. Enable it only together with Keycloak's claud
 
 ### 3.6 Routing
 
-The front door and its metadata pointer are under `/mcp`, which console deployments route to
-console-backend. To serve the RFC 9728 well-known location as well, route
-`/.well-known/oauth-protected-resource` to console-backend
-(`example-k8s-deployment/base/gateway.yaml` does).
+The front door has a host of its own (§2, "Where it lives"): the load balancer forwards
+`mcp.<env domain>`'s three exact paths, and nothing else of that host, to console-backend's API
+port with the `Host` header kept (`example-k8s-deployment/base/gateway.yaml`,
+`front-door-route`). The console's host needs no front-door route.
 
 ## Open points
 
