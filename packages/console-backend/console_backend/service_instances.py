@@ -197,7 +197,7 @@ async def initialize_services(app: "FastAPI") -> None:
             oidc_client_id=config.oidc.client_id,
             group_name_prefix=config.keycloak_admin.group_name_prefix,
         )
-        await app.state.keycloak_admin_service.ensure_group_mapper_configured()
+        await app.state.keycloak_admin_service.check_group_mapper_configured()
         app.state.user_group_service.set_keycloak_service(app.state.keycloak_admin_service)
         # First login of a SCIM-provisioned user replaces their placeholder subject with the
         # real one; UserService then pushes the memberships granted before they had an account.

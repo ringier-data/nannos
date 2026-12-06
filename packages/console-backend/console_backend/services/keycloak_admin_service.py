@@ -8,16 +8,13 @@ Required Keycloak Configuration:
     1. Service account with realm management roles:
        - manage-users (to add/remove users from groups)
        - manage-groups (to create/update/delete groups)
-       - manage-clients (to configure group mapper on OIDC client)
+       - view-clients or manage-clients (to read the groups mapper of the OIDC clients)
 
     2. Client credentials grant enabled on admin client
 
-    3. OIDC client must have Group Membership mapper configured:
-       - Token Claim Name: groups
-       - Full group path: OFF (flat structure)
-       - Add to ID token: ON
-       - Add to access token: ON
-       - Add to userinfo: ON
+    3. The OIDC clients carry the Group Membership mapper ``EXPECTED_GROUPS_MAPPER``. The
+       Keycloak provisioning creates it; this service only checks it (see
+       ``check_group_mapper_configured``) and never writes protocol mappers.
 
 Usage:
     service = KeycloakAdminService(
@@ -27,8 +24,8 @@ Usage:
         oidc_client_id="agent-console"
     )
 
-    # Automatically configure group mapper on first call
-    await service.ensure_group_mapper_configured()
+    # Read-only: warns once if the provisioned groups mapper is missing or differs
+    await service.check_group_mapper_configured()
 
     # Sync group operations
     group_id = await service.create_group("Engineering", "Engineering team")
@@ -36,12 +33,55 @@ Usage:
 """
 
 import logging
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlparse
 
 from keycloak import KeycloakAdmin, KeycloakError
 
 logger = logging.getLogger(__name__)
+
+# The Group Membership mapper the OIDC clients must carry so their tokens hold a flat `groups`
+# claim. The Keycloak provisioning owns it: keep this in step with the provisioner's definition.
+# The console used to create it through the admin API; Keycloak 26.8.2 makes protocol-mapper
+# writes require `manage-realm` (which `nannos-admin` deliberately lacks), so the console now
+# only reads and compares it. `config` lists the keys that must match; other keys Keycloak adds
+# on its own (e.g. `introspection.token.claim`) are ignored.
+EXPECTED_GROUPS_MAPPER: Mapping[str, Any] = MappingProxyType(
+    {
+        "name": "groups",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-group-membership-mapper",
+        "config": MappingProxyType(
+            {
+                "full.path": "false",  # Flat structure (group names only)
+                "id.token.claim": "true",
+                "access.token.claim": "true",
+                "lightweight.claim": "true",  # CRITICAL: Include in lightweight tokens (token exchange)
+                "userinfo.token.claim": "true",
+                "claim.name": "groups",
+            }
+        ),
+    }
+)
+
+# Token-exchange targets that need the mapper besides the console's own OIDC client: token
+# exchange copies claims from the *target* client's mappers, not the source client's.
+GROUPS_MAPPER_EXCHANGE_CLIENTS: tuple[str, ...] = ("gatana", "orchestrator")
+
+# Problem reports already logged in this process: the mapper warning appears once per process,
+# however often the check runs.
+_logged_mapper_warnings: set[str] = set()
+
+
+def _config_value(value: Any) -> str | None:
+    """Normalise a mapper config value the way Keycloak stores it (strings, "true"/"false")."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
 
 
 class KeycloakSyncError(Exception):
@@ -129,88 +169,87 @@ class KeycloakAdminService:
         """
         return f"{self.group_name_prefix}{name}" if self.group_name_prefix else name
 
-    async def _configure_group_mapper_for_client(self, client_id_str: str) -> None:
-        """Configure group mapper for a specific client.
+    async def _group_mapper_problem(self, client_id_str: str) -> str | None:
+        """Compare one client's groups mapper with ``EXPECTED_GROUPS_MAPPER`` (read-only).
+
+        Reading needs `view-clients` or `manage-clients` on the admin client. On Keycloak 26.8.2+
+        the admin client also needs the `kc-admin-api` client scope, which the Keycloak
+        provisioning assigns to `nannos-admin`.
 
         Args:
             client_id_str: The clientId string (e.g., "agent-console", "gatana")
 
-        Raises:
-            KeycloakSyncError: If mapper configuration fails
+        Returns:
+            None when the mapper is present and matches, otherwise a short description of the
+            problem (client ids, mapper names and config keys only).
         """
         try:
-            # Find the client
-            clients = await self.admin.a_get_clients()
-            client = next((c for c in clients if c.get("clientId") == client_id_str), None)
+            client_uuid = await self.admin.a_get_client_id(client_id_str)
+            if not client_uuid:
+                return f"client '{client_id_str}' not found"
 
-            if not client:
-                logger.warning(f"Client '{client_id_str}' not found in realm '{self.realm}'")
-                return
-
-            client_id = client["id"]
-
-            # Check if group mapper already exists
-            mappers = await self.admin.a_get_mappers_from_client(client_id)
-            group_mapper = next(
-                (m for m in mappers if m.get("protocol") == "openid-connect" and m.get("name") == "groups"), None
-            )
-
-            if group_mapper:
-                logger.info(f"Group mapper already configured on client '{client_id_str}'")
-                return
-
-            # Create group membership mapper
-            mapper_config = {
-                "name": "groups",
-                "protocol": "openid-connect",
-                "protocolMapper": "oidc-group-membership-mapper",
-                "config": {
-                    "full.path": "false",  # Flat structure (group names only)
-                    "id.token.claim": "true",
-                    "access.token.claim": "true",
-                    "lightweight.claim": "true",  # CRITICAL: Include in lightweight tokens (token exchange)
-                    "userinfo.token.claim": "true",
-                    "claim.name": "groups",
-                },
-            }
-
-            await self.admin.a_add_mapper_to_client(client_id, mapper_config)
-            logger.info(f"Successfully configured group mapper on client '{client_id_str}'")
-
+            mappers = await self.admin.a_get_mappers_from_client(client_uuid)
         except KeycloakError as e:
-            logger.error(f"Failed to configure group mapper on '{client_id_str}': {e}")
-            raise KeycloakSyncError(f"Failed to configure group mapper on '{client_id_str}': {e}") from e
+            # Status code only: the response body is not ours to log.
+            return f"client '{client_id_str}': admin API error (HTTP {e.response_code})"
         except Exception as e:
-            logger.error(f"Unexpected error configuring group mapper on '{client_id_str}': {e}")
-            raise KeycloakSyncError(f"Unexpected error configuring group mapper on '{client_id_str}': {e}") from e
+            return f"client '{client_id_str}': unexpected error ({type(e).__name__})"
 
-    async def ensure_group_mapper_configured(self) -> None:
-        """Ensure group mapper is configured on all relevant clients.
+        expected_name = EXPECTED_GROUPS_MAPPER["name"]
+        mapper = next(
+            (
+                m
+                for m in mappers or []
+                if m.get("protocol") == EXPECTED_GROUPS_MAPPER["protocol"] and m.get("name") == expected_name
+            ),
+            None,
+        )
+        if mapper is None:
+            return f"client '{client_id_str}': mapper '{expected_name}' missing"
 
-        Configures the Group Membership mapper on:
+        differing: list[str] = []
+        if mapper.get("protocolMapper") != EXPECTED_GROUPS_MAPPER["protocolMapper"]:
+            differing.append("protocolMapper")
+        actual_config = mapper.get("config") or {}
+        for key, expected_value in EXPECTED_GROUPS_MAPPER["config"].items():
+            if _config_value(actual_config.get(key)) != expected_value:
+                differing.append(f"config.{key}")
+        if differing:
+            return f"client '{client_id_str}': mapper '{expected_name}' differs in {', '.join(differing)}"
+        return None
+
+    async def check_group_mapper_configured(self) -> list[str]:
+        """Check, read-only, that every relevant client carries ``EXPECTED_GROUPS_MAPPER``.
+
+        Checks the Group Membership mapper on:
         1. The OIDC client (agent-console) - for user login tokens
         2. The gatana client - for token exchange (critical!)
         3. The orchestrator client - for token exchange
 
-        Token exchange copies claims from target client mappers, not source client.
-        So all clients that receive tokens (via login or exchange) need the mapper.
+        Never writes and never raises: a missing or differing mapper, or an admin API error, is
+        logged as one WARNING per process saying the Keycloak provisioning must create it.
 
-        Raises:
-            KeycloakSyncError: If mapper configuration fails
+        Returns:
+            The problems found (empty when everything matches).
         """
-        # List of clients that need group mapper
-        clients_to_configure = [
-            self.oidc_client_id,  # Web client (user login)
-            "gatana",  # MCP gateway (token exchange target)
-            "orchestrator",  # Orchestrator (token exchange target)
-        ]
+        clients_to_check = [self.oidc_client_id, *GROUPS_MAPPER_EXCHANGE_CLIENTS]
+        problems: list[str] = []
+        for client_id in dict.fromkeys(clients_to_check):
+            problem = await self._group_mapper_problem(client_id)
+            if problem:
+                problems.append(problem)
 
-        for client_id in clients_to_configure:
-            try:
-                await self._configure_group_mapper_for_client(client_id)
-            except Exception as e:
-                # Log but don't fail if a client doesn't exist
-                logger.warning(f"Failed to configure group mapper for '{client_id}': {e}")
+        if not problems:
+            logger.info(f"Groups mapper present on clients {', '.join(dict.fromkeys(clients_to_check))}")
+        elif "groups-mapper" not in _logged_mapper_warnings:
+            _logged_mapper_warnings.add("groups-mapper")
+            logger.warning(
+                f"Keycloak groups mapper not as expected in realm '{self.realm}': {'; '.join(problems)}. "
+                "The console no longer writes protocol mappers: the Keycloak provisioning must create the "
+                "'groups' mapper (see EXPECTED_GROUPS_MAPPER in keycloak_admin_service.py). "
+                "Until then tokens from the affected clients may lack the 'groups' claim."
+            )
+        return problems
 
     async def create_group(self, name: str, description: str | None = None) -> str:
         """Create a group in Keycloak.
