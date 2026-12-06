@@ -207,11 +207,17 @@ class SchedulerTokenService:
         )
         return {row[0] for row in result.all()}
 
-    async def _load_encrypted_blob(self, db: AsyncSession, user_id: str) -> tuple[bytes, datetime]:
-        """The user's live vaulted token and when it was stored. Raises ``NoOfflineTokenError``
+    async def _load_encrypted_blob(self, db: AsyncSession, user_id: str) -> tuple[bytes, datetime, bool]:
+        """The user's live vaulted token, when it was stored, and whether the user is active
+        (only an active user's vault takes a rotated token). Raises ``NoOfflineTokenError``
         when none is stored, ``OfflineTokenExpiredError`` when the stored one was already refused."""
         result = await db.execute(
-            text("SELECT encrypted_token, expired_at, updated_at FROM user_offline_tokens WHERE user_id = :user_id"),
+            text("""
+                SELECT t.encrypted_token, t.expired_at, t.updated_at,
+                       COALESCE(u.status = 'active' AND u.deleted_at IS NULL, FALSE) AS user_active
+                FROM user_offline_tokens t LEFT JOIN users u ON u.id = t.user_id
+                WHERE t.user_id = :user_id
+            """),
             {"user_id": user_id},
         )
         row = result.mappings().first()
@@ -221,7 +227,7 @@ class SchedulerTokenService:
             raise OfflineTokenExpiredError(
                 f"The offline token of user {user_id} has expired; they must sign in again.", row["updated_at"]
             )
-        return bytes(row["encrypted_token"]), row["updated_at"]
+        return bytes(row["encrypted_token"]), row["updated_at"], bool(row["user_active"])
 
     async def _encrypt_blob(self, refresh_token: str, kms_config=None) -> bytes:  # type: ignore[no-untyped-def]
         """Encrypt *refresh_token* into the KMS-envelope blob layout the vault stores."""
@@ -239,9 +245,10 @@ class SchedulerTokenService:
     @contextmanager
     def _one_store_at_a_time(self, user_id: str) -> Iterator[bool]:
         """Whether this caller may store *user_id*'s rotated token: refreshes that arrive together
-        at the due moment would each pay a KMS data key for one winning write. Per process and
-        best effort; several replicas may still each store once, which the compare-and-set
-        settles."""
+        at the due moment would each pay a KMS data key for one winning write. Held around the
+        encryption and the compare-and-set only, never a read, so a caller that turns out not to
+        store cannot make one that would skip. Per process and best effort; several replicas may
+        still each store once, which the compare-and-set settles."""
         if user_id in self._storing:
             yield False
             return
@@ -276,8 +283,16 @@ class SchedulerTokenService:
         user stored by signing in meanwhile is newer than this rotation and stays, one marked
         expired stays marked, and a suspended or deleted user's vault is never renewed.
         Of two concurrent refreshes the first to commit stores its token and the other matches no
-        row; both rotated tokens are valid, so either outcome is fine.
+        row; both rotated tokens are valid, so either outcome is fine. Within a process the second
+        does not even encrypt (``_one_store_at_a_time``).
         """
+        with self._one_store_at_a_time(user_id) as mine:
+            if mine:
+                await self._encrypt_and_store(user_id, rotated_token, stored_at, db)
+
+    async def _encrypt_and_store(
+        self, user_id: str, rotated_token: str, stored_at: datetime, db: AsyncSession | None
+    ) -> None:
         try:
             blob = await asyncio.wait_for(
                 self._encrypt_blob(rotated_token, _rotation_kms_config()), timeout=_ROTATION_KMS_TIMEOUT_SECONDS
@@ -352,41 +367,38 @@ class SchedulerTokenService:
         of its own unless given *db*. Best effort: never raises, logs the user id and exception
         type only.
         """
-        with self._one_store_at_a_time(user_id) as mine:
-            if not mine:
-                return
-            try:
-                async with self._short_session(db) as session:
-                    row = (
-                        (
-                            await session.execute(
-                                text("""
-                                    SELECT t.updated_at, t.expired_at FROM user_offline_tokens t
-                                    JOIN users u ON u.id = t.user_id
-                                    WHERE t.user_id = :user_id AND u.status = 'active' AND u.deleted_at IS NULL
-                                """),
-                                {"user_id": user_id},
-                            )
+        try:
+            async with self._short_session(db) as session:
+                row = (
+                    (
+                        await session.execute(
+                            text("""
+                                SELECT t.updated_at, t.expired_at FROM user_offline_tokens t
+                                JOIN users u ON u.id = t.user_id
+                                WHERE t.user_id = :user_id AND u.status = 'active' AND u.deleted_at IS NULL
+                            """),
+                            {"user_id": user_id},
                         )
-                        .mappings()
-                        .first()
                     )
-                    # End the read: no connection is held across the KMS call that may follow.
-                    await session.commit()
-            except Exception as exc:  # noqa: BLE001 — the session refresh itself has succeeded
-                logger.warning(
-                    "Could not read the vaulted token of user %s for the session feed (%s)",
-                    user_id,
-                    type(exc).__name__,
+                    .mappings()
+                    .first()
                 )
-                return
-            # No row: the user never vaulted a token (only a sign-in may create one, and it also
-            # releases held subscriptions), or is not active. Marked expired: only a sign-in
-            # clears the mark.
-            if row is None or row["expired_at"] is not None:
-                return
-            if _rotation_due(row["updated_at"], refresh_expires_in):
-                await self._store_rotated_token(user_id, refresh_token, row["updated_at"], db=db)
+                # End the read: no connection is held across the KMS call that may follow.
+                await session.commit()
+        except Exception as exc:  # noqa: BLE001 — the session refresh itself has succeeded
+            logger.warning(
+                "Could not read the vaulted token of user %s for the session feed (%s)",
+                user_id,
+                type(exc).__name__,
+            )
+            return
+        # No row: the user never vaulted a token (only a sign-in may create one, and it also
+        # releases held subscriptions), or is not active. Marked expired: only a sign-in
+        # clears the mark.
+        if row is None or row["expired_at"] is not None:
+            return
+        if _rotation_due(row["updated_at"], refresh_expires_in):
+            await self._store_rotated_token(user_id, refresh_token, row["updated_at"], db=db)
 
     async def _decrypt_blob(self, blob: bytes) -> str:
         """Decrypt the stored KMS-envelope blob and return the plaintext refresh token."""
@@ -412,7 +424,7 @@ class SchedulerTokenService:
         caller persists with ``mark_expired``. Raises httpx.HTTPStatusError on any other
         Keycloak error: that says nothing about the token.
         """
-        blob, stored_at = await self._load_encrypted_blob(db, user_id)
+        blob, stored_at, user_active = await self._load_encrypted_blob(db, user_id)
         # End the read so the caller's session holds no connection across KMS and Keycloak.
         # Every caller has only read so far; a commit would keep anything else it had done.
         await db.commit()
@@ -444,10 +456,15 @@ class SchedulerTokenService:
 
         logger.debug("Refreshed access token for user %s", user_id)
         rotated = data.get("refresh_token")
-        if rotated and rotated != refresh_token and _rotation_due(stored_at, data.get("refresh_expires_in")):
-            with self._one_store_at_a_time(user_id) as mine:
-                if mine:
-                    await self._store_rotated_token(user_id, rotated, stored_at, db=db)
+        # Only an active user's vault takes a rotated token: checked here before any KMS call,
+        # and again by the store's compare-and-set against a status change meanwhile.
+        if (
+            user_active
+            and rotated
+            and rotated != refresh_token
+            and _rotation_due(stored_at, data.get("refresh_expires_in"))
+        ):
+            await self._store_rotated_token(user_id, rotated, stored_at, db=db)
         return data["access_token"]
 
     async def mint_user_access_token(self, db: AsyncSession, user_id: str) -> str:

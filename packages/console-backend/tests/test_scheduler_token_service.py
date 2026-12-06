@@ -12,6 +12,7 @@ import httpx
 import pytest
 import respx
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from console_backend.services import scheduler_token_service as token_module
 from console_backend.services.scheduler_token_service import (
@@ -175,19 +176,25 @@ def kms(monkeypatch) -> _Kms:
 
 
 class _SessionLedger:
-    """Stands in for the session factory: hands out the test's session and counts how many of
-    its own sessions are open, so a test can see none is held across a KMS call."""
+    """Stands in for the session factory: hands out fresh sessions on the test's database and
+    counts how many are open, so a test can see none is held across a KMS call. *on_open*, if
+    set, runs once while the first session is open."""
 
     def __init__(self, pg_session) -> None:
-        self.pg_session = pg_session
+        self.engine = pg_session.bind
         self.open = 0
+        self.on_open = None
 
     def __call__(self):
         @asynccontextmanager
         async def session():
             self.open += 1
             try:
-                yield self.pg_session
+                async with AsyncSession(self.engine, expire_on_commit=False) as own:
+                    if self.on_open is not None:
+                        hook, self.on_open = self.on_open, None
+                        await hook()
+                    yield own
             finally:
                 self.open -= 1
 
@@ -479,6 +486,7 @@ class TestRefreshStoresTheRotatedToken(_RealVault):
         await self._vault_real(service, pg_session, "u1", age_hours=25)
         await self._set_status(pg_session, "u1", status, deleted=deleted)
         before = await _stored_at(pg_session, "u1")
+        kms.data_keys = 0
 
         with respx.mock() as router:
             self._keycloak(router, self.ROTATED)
@@ -486,6 +494,8 @@ class TestRefreshStoresTheRotatedToken(_RealVault):
 
         assert await _stored_at(pg_session, "u1") == before
         assert await self._vaulted_token(service, pg_session, "u1") == self.OLD
+        # Checked before KMS, so an inactive user does not cost a data key on every mint.
+        assert kms.data_keys == 0
 
 
 class TestTheSessionRefreshFeedsTheVault(_RealVault):
@@ -597,6 +607,11 @@ class TestTheSessionRefreshFeedsTheVault(_RealVault):
         await self._vault_real(service, pg_session, "u1", age_hours=25)
         kms.data_keys = 0
 
+        async def slow_kms():
+            await asyncio.sleep(0.2)  # long enough for every feed to reach the store meanwhile
+
+        kms.on_data_key = slow_kms
+
         await asyncio.gather(*(service.store_session_rotation("u1", f"{self.ROTATED}-{i}") for i in range(5)))
 
         assert kms.data_keys == 1
@@ -614,3 +629,23 @@ class TestTheSessionRefreshFeedsTheVault(_RealVault):
 
         assert await _stored_at(pg_session, "u1") == before
         assert kms.data_keys == 0
+
+    @pytest.mark.asyncio
+    async def test_a_feed_that_is_not_due_does_not_block_a_due_vault_store(
+        self, service, pg_session, kms, own_sessions
+    ):
+        """A short realm idle makes the vault path due (half the token's lifetime) while the feed,
+        which has no lifetime and uses the day, is not: the feed's read must not hold the
+        per-user store guard the vault path then needs."""
+        await self._vault_real(service, pg_session, "u1", age_hours=2)
+
+        async def mint_while_the_feed_reads():
+            with respx.mock() as router:
+                self._keycloak(router, "vault-rotated-token", refresh_expires_in=3 * 3600)
+                await service.mint_user_access_token(pg_session, "u1")
+
+        own_sessions.on_open = mint_while_the_feed_reads
+
+        await service.store_session_rotation("u1", self.ROTATED)
+
+        assert await self._vaulted_token(service, pg_session, "u1") == "vault-rotated-token"
