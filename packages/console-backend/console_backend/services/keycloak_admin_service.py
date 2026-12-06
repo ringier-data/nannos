@@ -6,8 +6,7 @@ enabling the MCP Gateway and other systems to trust the 'groups' claim in JWT to
 
 Required Keycloak Configuration:
     1. Service account with realm management roles:
-       - manage-users (to add/remove users from groups)
-       - manage-groups (to create/update/delete groups)
+       - manage-users (to manage groups and add/remove users from them)
        - view-clients or manage-clients (to read the groups mapper of the OIDC clients)
        On Keycloak 26.8.2 or later the admin client also needs the `kc-admin-api` client scope.
 
@@ -199,7 +198,10 @@ class KeycloakAdminService:
 
             mappers = await self.admin.a_get_mappers_from_client(client_uuid)
         except KeycloakError as e:
-            # Status code only: the response body is not ours to log.
+            # Status code only: the response body is not ours to log. A transport failure
+            # (KeycloakConnectionError) carries no status code.
+            if e.response_code is None:
+                return "unreadable", f"'{client_id_str}' (cannot reach Keycloak: {type(e).__name__})"
             return "unreadable", f"'{client_id_str}' (HTTP {e.response_code})"
         except Exception as e:
             return "unreadable", f"'{client_id_str}' ({type(e).__name__})"
@@ -271,7 +273,8 @@ class KeycloakAdminService:
                 f"Could not read the Keycloak groups mapper in realm '{self.realm}' for client(s) "
                 f"{', '.join(result.unreadable)}, so its state is unknown. Check that the console's admin client "
                 "has the realm-management role view-clients or manage-clients and, on Keycloak 26.8.2 or later, "
-                "the kc-admin-api client scope, and that Keycloak is reachable."
+                "the kc-admin-api client scope, and that Keycloak is reachable. HTTP 401 usually means the admin "
+                "client's id or secret is wrong (or, on 26.8.2 or later, that it lacks the kc-admin-api scope)."
             )
         if result.clients_not_found:
             logger.info(

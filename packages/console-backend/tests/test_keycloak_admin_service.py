@@ -272,6 +272,28 @@ class TestCheckGroupMapperConfigured:
         assert "Could not read" in warning
 
     @pytest.mark.asyncio
+    async def test_unreachable_keycloak_is_named_not_http_none(self, mock_keycloak_admin, caplog):
+        from keycloak.exceptions import KeycloakConnectionError
+
+        mock_keycloak_admin.a_get_client_id = AsyncMock(side_effect=KeycloakConnectionError("down"))
+
+        with caplog.at_level("WARNING"):
+            result = await _service().check_group_mapper_configured()
+
+        assert result.unreadable[0] == "'agent-console' (cannot reach Keycloak: KeycloakConnectionError)"
+        assert all("HTTP None" not in u for u in result.unreadable)
+
+    @pytest.mark.asyncio
+    async def test_read_failure_hint_names_credentials(self, mock_keycloak_admin, caplog):
+        mock_keycloak_admin.a_get_client_id = AsyncMock(side_effect=KeycloakError("x", response_code=401))
+
+        with caplog.at_level("WARNING"):
+            await _service().check_group_mapper_configured()
+
+        (warning,) = _warnings(caplog)
+        assert "id or secret is wrong" in warning
+
+    @pytest.mark.asyncio
     async def test_mismatch_and_read_error_are_separate_warnings(self, clients_present, caplog):
         clients_present.a_get_mappers_from_client = AsyncMock(
             side_effect=lambda uuid: (

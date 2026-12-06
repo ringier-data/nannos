@@ -486,8 +486,8 @@ internal id, which the usage ingest does resolve.
 
 The flat `groups` claim comes from an `oidc-group-membership-mapper` named `groups` on the
 console's OIDC client and on the token-exchange targets: the orchestrator's client
-(`ORCHESTRATOR_CLIENT_ID`) and, when an MCP gateway is configured (`MCP_GATEWAY_URL` non-empty),
-the gateway's client (`MCP_GATEWAY_CLIENT_ID`). Exchange copies claims from the *target* client's
+(`ORCHESTRATOR_CLIENT_ID`) and the MCP gateway's client (`MCP_GATEWAY_CLIENT_ID`, when set; a realm
+without it, e.g. no gateway, is reported at INFO). Exchange copies claims from the *target* client's
 mappers. The console used to create the mapper at startup through the admin API. Keycloak 26.8.2
 makes protocol-mapper writes require `manage-realm`, which the console's admin client
 deliberately lacks, so whoever provisions the realm now owns the mapper and

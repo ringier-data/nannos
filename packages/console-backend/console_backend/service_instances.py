@@ -196,11 +196,11 @@ async def initialize_services(app: "FastAPI") -> None:
             admin_client_secret=keycloak_secret,
             oidc_client_id=config.oidc.client_id,
             group_name_prefix=config.keycloak_admin.group_name_prefix,
-            # Token-exchange targets whose groups mapper is checked too. The MCP gateway's client
-            # only when a gateway is configured: a realm without one has no such client.
+            # Token-exchange targets whose groups mapper is checked too, keyed on the client ids the
+            # exchanges use. A realm without one of them (e.g. no MCP gateway) is reported at INFO.
             exchange_client_ids=[
                 config.orchestrator.client_id or "orchestrator",
-                *([config.mcp_gateway.client_id] if config.mcp_gateway.url else []),
+                *([config.mcp_gateway.client_id] if config.mcp_gateway.client_id else []),
             ],
         )
         await app.state.keycloak_admin_service.check_group_mapper_configured()

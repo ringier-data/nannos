@@ -164,7 +164,7 @@ The console does not create it. Earlier versions did, through the admin API, but
 26.8.2 writing protocol mappers needs `manage-realm`, which the console's admin client should not
 hold. At startup the console reads the mappers and logs a warning if one is missing or differs, or
 if it cannot read them. The admin client (`KEYCLOAK_ADMIN_CLIENT_ID`) needs the realm-management
-roles `manage-users`, `manage-groups`, and `view-clients` or `manage-clients`; on Keycloak 26.8.2
+roles `manage-users` (which covers groups), and `view-clients` or `manage-clients`; on Keycloak 26.8.2
 or later it also needs the `kc-admin-api` client scope.
 
 ### PostgreSQL
