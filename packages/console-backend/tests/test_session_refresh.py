@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from sqlalchemy import text
 
 from console_backend.middleware.orchestrator_auth import OrchestratorAuth
@@ -110,6 +111,23 @@ class TestRefreshSessionTokens:
         token_service.store_session_rotation.assert_awaited_once_with(ADMIN, ROTATED)
         assert ADMIN in caplog.text and "RuntimeError" in caplog.text
         assert ROTATED not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_missing_id_token_keeps_the_stored_one(self):
+        """The OIDC client returns "" when the IdP sends no id_token; logout needs the stored one."""
+        oauth = _oauth()
+        oauth.refresh_token.return_value = {**oauth.refresh_token.return_value, "id_token": ""}
+        session_service = MagicMock(update_session=AsyncMock())
+
+        await refresh_session_tokens(
+            session_id="s1",
+            session=_session(),
+            session_service=session_service,
+            oauth_client=oauth,
+            token_service=None,
+        )
+
+        assert session_service.update_session.await_args.kwargs["id_token"] == "id-token"
 
     @pytest.mark.asyncio
     async def test_a_failed_refresh_writes_nothing(self):
@@ -211,3 +229,22 @@ class TestImpersonationNeverFeedsTheImpersonatedVault:
 
         await self._assert_only_the_admin_was_fed(vault, pg_session, target_stored_at)
         assert session_service.update_session.await_args.kwargs["user_id"] == ADMIN
+
+
+@pytest.mark.asyncio
+async def test_gatana_without_a_stored_session_refreshes_nothing():
+    """SessionMiddleware sets the session and its refresh token together; a refresh token
+    without a session is no session, so there is no owner to write back to or feed."""
+    request = MagicMock()
+    request.headers = {}
+    request.state.session = None
+    request.state.access_token = "stale-access-token"
+    request.state.access_token_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    request.state.refresh_token = SESSION_TOKEN
+    client_cls = MagicMock(return_value=_oauth())
+
+    with patch.object(gatana_auth, "OidcOAuth2Client", client_cls), pytest.raises(HTTPException) as exc:
+        await gatana_auth.get_user_subject_token(request, MagicMock(id=TARGET))
+
+    assert exc.value.status_code == 401
+    client_cls.assert_not_called()

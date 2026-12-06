@@ -126,21 +126,14 @@ class OrchestratorAuth(httpx.Auth):
                     token_service=self.scheduler_token_service,
                 )
 
-                # Update the user_access_token for future use
-                self.user_access_token = refreshed.access_token
+                subject_token = refreshed.access_token
                 logger.info(
                     f"User access token refreshed, new expiry at {refreshed.access_token_expires_at.isoformat()}"
                 )
 
-                # Clear the cached exchanged token since we have a new access token
-                self._exchanged_token = None
-                self._exchanged_token_expires_at = None
-
                 # Clear orchestrator session cookie since it's tied to the old user token
                 # The orchestrator will issue a new cookie when we send the new exchanged token
                 await self.cookie_cache.clear_cookie(self.session_id)
-
-                logger.info("Successfully refreshed user access token and cleared orchestrator cookie")
 
             except Exception as e:
                 logger.error(f"Failed to refresh access token: {e}")
@@ -153,6 +146,18 @@ class OrchestratorAuth(httpx.Auth):
 
                 # Raise a clear error so the caller can handle session expiration
                 raise Exception("Session expired: Unable to refresh access token. Please re-authenticate.") from e
+
+        else:
+            subject_token = session.access_token
+
+        # The session row is authoritative, not the token this instance last saw: another socket
+        # or an MCP request (gatana_auth) may have refreshed the session meanwhile, and the token
+        # this instance holds may already have expired.
+        if subject_token != self.user_access_token:
+            self.user_access_token = subject_token
+            # The cached exchanged token was made from the old subject token.
+            self._exchanged_token = None
+            self._exchanged_token_expires_at = None
 
         # Check if cached exchanged token is expired (30s buffer). Mind is != access token expiry
         # orchestrator tokens may have different lifetimes.

@@ -46,6 +46,7 @@ def mock_session_service():
     # Mock session object with expiry time
     mock_session = MagicMock()
     mock_session.access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    mock_session.access_token = "user_token_123"
     mock_session.refresh_token = "refresh_token_123"
     mock_session.user_id = "user_123"
     mock_session.id_token = "id_token_123"
@@ -139,6 +140,40 @@ class TestOrchestratorAuthTokenExchange:
         mock_session_service.update_session.assert_called_once()
         # Assert orchestrator cookie was cleared
         mock_cookie_cache.clear_cookie.assert_called_once_with("session_123")
+
+
+class TestTheSessionRowIsTheSubject:
+    """Another writer (a second socket, or an MCP request through gatana_auth) refreshes the
+    session; this instance must exchange the session's token, not the expired one it was
+    created with."""
+
+    @pytest.mark.asyncio
+    async def test_a_session_refreshed_elsewhere_is_exchanged_from_its_new_token(
+        self, mock_oauth_service, mock_session_service, mock_cookie_cache
+    ):
+        auth = OrchestratorAuth(
+            user_token="user_token_123",
+            session_id="session_123",
+            session_service=mock_session_service,
+            oauth_service=mock_oauth_service,
+            cookie_cache=mock_cookie_cache,
+        )
+        await auth._get_orchestrator_token()
+
+        # Refreshed by someone else: a new, unexpired access token in the row.
+        refreshed_elsewhere = MagicMock()
+        refreshed_elsewhere.access_token = "refreshed_elsewhere_token"
+        refreshed_elsewhere.access_token_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+        mock_session_service.get_session = AsyncMock(return_value=refreshed_elsewhere)
+        mock_oauth_service.exchange_token.reset_mock()
+
+        await auth._get_orchestrator_token()
+
+        # No refresh of its own, but a fresh exchange from the session's token, even though the
+        # exchanged token cached from the old subject had not expired yet.
+        mock_oauth_service.refresh_token.assert_not_called()
+        mock_oauth_service.exchange_token.assert_called_once()
+        assert mock_oauth_service.exchange_token.call_args.kwargs["subject_token"] == "refreshed_elsewhere_token"
 
 
 class TestSessionRefreshFeedsTheVault:

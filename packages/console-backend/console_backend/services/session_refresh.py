@@ -67,7 +67,9 @@ async def refresh_session_tokens(
             access_token=access_token,
             access_token_expires_at=expires_at,
             refresh_token=refresh_token,
-            id_token=refreshed.get("id_token", session.id_token),
+            # The OIDC client returns "" when the IdP sends no id_token; keep the stored one,
+            # which logout needs as its id_token_hint.
+            id_token=refreshed.get("id_token") or session.id_token,
             issued_at=now,
         )
     except Exception as exc:  # noqa: BLE001 — the refresh itself has succeeded
