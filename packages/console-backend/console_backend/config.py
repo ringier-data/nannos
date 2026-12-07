@@ -164,12 +164,13 @@ class KeycloakAdminConfig(BaseModel):
         default_factory=lambda: SecretStr(os.getenv("KEYCLOAK_ADMIN_CLIENT_SECRET", ""))
     )
     group_name_prefix: str = Field(default_factory=lambda: os.getenv("KEYCLOAK_GROUP_NAME_PREFIX", ""))
-    #: The realm role console-backend keeps equal to its platform administrators (ADR-0019);
-    #: Keycloak issues the `nannos-admin` scope only to its holders. Provisioned by the Keycloak
-    #: provisioner, never created here.
-    platform_admin_role: str = Field(
-        default_factory=lambda: os.getenv("KEYCLOAK_PLATFORM_ADMIN_ROLE", "nannos-platform-admin")
-    )
+    #: This environment's realm role, kept equal to its platform administrators (ADR-0019);
+    #: Keycloak issues the `nannos-admin` scope only to holders of such a role. One per
+    #: environment (`<env>-nannos-platform-admin`), because the realm is shared and the role is
+    #: reconciled both ways. Provisioned by the Keycloak provisioner, never created here. Empty
+    #: (the default): no role sync, so a stack that shares a realm (a local slot on the remote
+    #: identity provider) never touches another environment's role.
+    platform_admin_role: str = Field(default_factory=lambda: os.getenv("KEYCLOAK_PLATFORM_ADMIN_ROLE", ""))
     #: How often the role's members are reconciled with the administrators, both ways.
     platform_admin_reconcile_seconds: int = Field(
         default_factory=lambda: int(os.getenv("KEYCLOAK_PLATFORM_ADMIN_RECONCILE_SECONDS", "600"))

@@ -1,9 +1,11 @@
 """Mirror the platform-admin flag into a Keycloak realm role (ADR-0019).
 
-Keycloak issues the ``nannos-admin`` client scope only to holders of a realm role (default
-``nannos-platform-admin``, ``KEYCLOAK_PLATFORM_ADMIN_ROLE``). Who is a platform administrator is
-decided here, in ``users``, so console-backend keeps the role's direct members equal to the people
-it admits on admin routes:
+Keycloak issues the ``nannos-admin`` client scope only to holders of a realm role, one per
+environment (``<env>-nannos-platform-admin``; this environment's in
+``KEYCLOAK_PLATFORM_ADMIN_ROLE``, unset = nothing is synced). The realm is shared, so each
+environment reconciles only its own role. Who is a platform administrator is decided here, in
+``users``, so console-backend keeps the role's direct members equal to the people it admits on
+admin routes:
 
     an active person (not a service account) with ``users.is_administrator``, who has an account
     at the identity provider (not a SCIM placeholder subject).

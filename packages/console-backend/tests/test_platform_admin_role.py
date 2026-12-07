@@ -20,7 +20,7 @@ from console_backend.models.user import BulkUserOperation, UserStatus
 from console_backend.services.keycloak_admin_service import KeycloakAdminService, KeycloakSyncError
 from console_backend.services.platform_admin_role_service import PlatformAdminRoleService
 
-ROLE = {"id": "role-uuid", "name": "nannos-platform-admin"}
+ROLE = {"id": "role-uuid", "name": "dev-nannos-platform-admin"}
 
 
 class FakeKeycloak:
@@ -251,7 +251,7 @@ class TestKeycloakAdminServiceRealmRole:
         svc, admin = self._service()
         admin.a_get_realm_role = AsyncMock(side_effect=KeycloakGetError("nope", response_code=404))
         admin.a_create_realm_role = AsyncMock()
-        assert await svc.get_realm_role("nannos-platform-admin") is None
+        assert await svc.get_realm_role("dev-nannos-platform-admin") is None
         admin.a_create_realm_role.assert_not_called()
 
     @pytest.mark.asyncio
@@ -259,7 +259,7 @@ class TestKeycloakAdminServiceRealmRole:
         svc, admin = self._service()
         admin.a_get_realm_role = AsyncMock(side_effect=KeycloakGetError("forbidden", response_code=403))
         with pytest.raises(KeycloakSyncError):
-            await svc.get_realm_role("nannos-platform-admin")
+            await svc.get_realm_role("dev-nannos-platform-admin")
 
     @pytest.mark.asyncio
     async def test_assign_remove_and_members(self):
@@ -270,4 +270,21 @@ class TestKeycloakAdminServiceRealmRole:
         await svc.assign_realm_role("kc-1", ROLE)
         admin.a_assign_realm_roles.assert_awaited_once_with("kc-1", [ROLE])
         await svc.remove_realm_role("kc-9", ROLE)  # a user Keycloak no longer knows: done
-        assert await svc.realm_role_member_ids("nannos-platform-admin") == {"kc-1", "kc-2"}
+        assert await svc.realm_role_member_ids("dev-nannos-platform-admin") == {"kc-1", "kc-2"}
+
+
+class TestRoleConfig:
+    """One realm serves every environment, and each reconciles its role both ways: a stack must
+    name its own role, or sync nothing (a local slot on the shared realm)."""
+
+    def test_no_role_by_default(self, monkeypatch):
+        from console_backend.config import KeycloakAdminConfig
+
+        monkeypatch.delenv("KEYCLOAK_PLATFORM_ADMIN_ROLE", raising=False)
+        assert KeycloakAdminConfig().platform_admin_role == ""
+
+    def test_environment_names_its_role(self, monkeypatch):
+        from console_backend.config import KeycloakAdminConfig
+
+        monkeypatch.setenv("KEYCLOAK_PLATFORM_ADMIN_ROLE", "stg-nannos-platform-admin")
+        assert KeycloakAdminConfig().platform_admin_role == "stg-nannos-platform-admin"

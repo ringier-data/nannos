@@ -227,14 +227,17 @@ async def initialize_services(app: "FastAPI") -> None:
         logger.warning("Keycloak Admin credentials not set — group sync disabled")
         app.state.keycloak_admin_service = None
 
-    # The platform-admin realm role follows users.is_administrator (ADR-0019).
-    if app.state.keycloak_admin_service is not None:
+    # The platform-admin realm role follows users.is_administrator (ADR-0019), when this
+    # environment names its role.
+    if app.state.keycloak_admin_service is not None and config.keycloak_admin.platform_admin_role:
         app.state.platform_admin_role_service = PlatformAdminRoleService(
             keycloak=app.state.keycloak_admin_service,
             role_name=config.keycloak_admin.platform_admin_role,
             session_factory=get_async_session_factory(),
         )
     else:
+        if app.state.keycloak_admin_service is not None:
+            logger.info("KEYCLOAK_PLATFORM_ADMIN_ROLE not set — platform-admin role sync disabled")
         app.state.platform_admin_role_service = None
     register_platform_admin_role_service(app.state.platform_admin_role_service)
 
