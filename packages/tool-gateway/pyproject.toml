@@ -49,3 +49,10 @@ ringier-a2a-sdk = { path = "../ringier-a2a-sdk", editable = true }
 [build-system]
 requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
+
+[tool.uv]
+# The cluster's OpenTelemetry Python injection (ADOT autoinstrumentation) puts its own
+# typing_extensions 4.15 ahead of ours on PYTHONPATH. anyio 4.15 imports
+# typing_extensions.sentinel (4.16+), so the service would crash at import in the cluster
+# only. Lift this once the injected ADOT image ships typing_extensions >= 4.16.
+constraint-dependencies = ["anyio<4.15"]
