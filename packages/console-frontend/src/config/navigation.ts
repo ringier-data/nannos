@@ -23,6 +23,7 @@ import {
   LogIn,
   Plug,
   Server,
+  Wrench,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -118,6 +119,11 @@ export const adminNavItems: NavItem[] = [
     title: 'Audit Logs',
     url: '/app/admin/audit',
     icon: FileText,
+  },
+  {
+    title: 'Tool activity',
+    url: '/app/admin/tool-activity',
+    icon: Wrench,
   },
   {
     title: 'Rate Cards',
