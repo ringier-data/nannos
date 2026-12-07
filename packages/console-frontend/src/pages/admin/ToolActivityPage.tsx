@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CloudOff,
   CornerDownRight,
+  ExternalLink,
   Loader2,
   MessagesSquare,
   RefreshCw,
@@ -35,6 +36,7 @@ import { SearchableSelect } from '@/components/SearchableSelect';
 import { CopyButton } from '@/components/admin/mcp/CopyButton';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { cn, getErrorMessage } from '@/lib/utils';
+import { config } from '@/config';
 import {
   KNOWN_CLIENTS,
   KNOWN_OUTCOMES,
@@ -49,6 +51,7 @@ import {
   outcomeLabel,
   outcomeTone,
   scriptFirst,
+  serverLinks,
   shortId,
   withFilter,
   withoutFilters,
@@ -164,6 +167,32 @@ function UserFilter({ value, onChange }: { value: string; onChange: (id: string)
   );
 }
 
+/** The call's server in the console and, when Gatana served it, in Gatana's UI. */
+function ServerLinks({ call }: { call: ToolCall }) {
+  const links = serverLinks(call, config.gatanaUiUrl);
+  if (!links.console && !links.gatana) return null;
+  return (
+    <span className="flex items-center gap-3 text-xs">
+      {links.console && (
+        <Link to={links.console} className="text-primary underline-offset-4 hover:underline">
+          Server in Nannos
+        </Link>
+      )}
+      {links.gatana && (
+        <a
+          href={links.gatana}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
+        >
+          Open in Gatana
+          <ExternalLink className="h-3 w-3" aria-hidden />
+        </a>
+      )}
+    </span>
+  );
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0 space-y-1">
@@ -240,6 +269,7 @@ function CallDetails({ call, onFilter }: { call: ToolCall; onFilter: (key: Filte
         <span className="font-mono text-xs">
           {call.server ?? '—'} / {call.tool ?? '—'}
         </span>
+        <ServerLinks call={call} />
       </Field>
       <Field label="Outcome">
         <OutcomeBadge outcome={call.outcome} />
@@ -731,9 +761,22 @@ export function ToolActivityPage() {
                         </TableCell>
                         <TableCell className="max-w-[160px] font-mono text-sm">
                           {call.server ? (
-                            <FilterLink onClick={() => setFilter('server', call.server)} title={`Only server ${call.server}`}>
-                              {call.server}
-                            </FilterLink>
+                            <span className="flex min-w-0 items-center gap-1">
+                              <FilterLink onClick={() => setFilter('server', call.server)} title={`Only server ${call.server}`}>
+                                {call.server}
+                              </FilterLink>
+                              {serverLinks(call, config.gatanaUiUrl).console && (
+                                <Link
+                                  to={serverLinks(call, config.gatanaUiUrl).console as string}
+                                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                                  title={`Open ${call.server} in Nannos`}
+                                  aria-label={`Open ${call.server} in Nannos`}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                </Link>
+                              )}
+                            </span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}

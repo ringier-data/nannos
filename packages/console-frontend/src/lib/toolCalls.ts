@@ -183,3 +183,23 @@ export function localInputToIso(value: string): string {
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? '' : d.toISOString();
 }
+
+
+/**
+ * Where a call's server can be looked at: its page in the console (a server behind a tool
+ * gateway; not the console's own tools or a code-mode script) and, for a Gatana-served call,
+ * its page in Gatana's UI. LiteLLM's UI is not reachable from outside the cluster, so none.
+ */
+export function serverLinks(
+  call: { server?: string | null; gateway?: string | null },
+  gatanaUiUrl: string,
+): { console?: string; gatana?: string } {
+  const server = call.server ?? '';
+  if (!server || !call.gateway || server === 'console' || server === 'code') return {};
+  const name = encodeURIComponent(server);
+  const links: { console?: string; gatana?: string } = { console: `/app/admin/mcp-servers/${name}` };
+  if (call.gateway === 'gatana' && gatanaUiUrl) {
+    links.gatana = `${gatanaUiUrl.replace(/\/+$/, '')}/dashboard/servers/${name}`;
+  }
+  return links;
+}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ToolCall } from '@/api/generated';
 import {
+  serverLinks,
   channelLabel,
   clientLabel,
   filtersFromParams,
@@ -119,5 +120,27 @@ describe('formatting', () => {
   it('channel labels', () => {
     expect(channelLabel('front_door')).toBe('Front door');
     expect(channelLabel('agent')).toBe('Agent');
+  });
+});
+
+
+describe('serverLinks', () => {
+  it('links a gateway server to its console page, and a Gatana one to Gatana', () => {
+    expect(serverLinks({ server: 'github', gateway: 'gatana' }, 'https://g.example.test/')).toEqual({
+      console: '/app/admin/mcp-servers/github',
+      gatana: 'https://g.example.test/dashboard/servers/github',
+    });
+    expect(serverLinks({ server: 'deepwiki', gateway: 'litellm' }, 'https://g.example.test')).toEqual({
+      console: '/app/admin/mcp-servers/deepwiki',
+    });
+    expect(serverLinks({ server: 'github', gateway: 'gatana' }, '')).toEqual({
+      console: '/app/admin/mcp-servers/github',
+    });
+  });
+
+  it('has nothing for console tools, scripts or unknown servers', () => {
+    expect(serverLinks({ server: 'console', gateway: 'console' }, 'x')).toEqual({});
+    expect(serverLinks({ server: 'code', gateway: null }, 'x')).toEqual({});
+    expect(serverLinks({ server: null, gateway: 'gatana' }, 'x')).toEqual({});
   });
 });

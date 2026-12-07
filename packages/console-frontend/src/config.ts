@@ -14,6 +14,8 @@ export interface AppConfig {
   features: {
     externalSkillSearch: boolean;
   };
+  /** Gatana's web UI, for links to a server; empty without Gatana. */
+  gatanaUiUrl: string;
 }
 
 // Defaults used until loadConfig() completes (and as fallbacks on error).
@@ -25,6 +27,7 @@ export let config: AppConfig = {
   langsmith: { organizationId: '', projectId: '' },
   autoApprove: { maxSystemPromptLength: 500, maxMcpToolsCount: 3 },
   features: { externalSkillSearch: false },
+  gatanaUiUrl: '',
 };
 
 /**

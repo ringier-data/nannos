@@ -170,6 +170,21 @@ class MCPGatewayConfig(BaseModel):
     )
     client_id: str = Field(default_factory=lambda: os.getenv("MCP_GATEWAY_CLIENT_ID", "gatana"))
     gateways: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAYS", ""))
+    #: Gatana's web UI, for links from the console (``GATANA_UI_URL``); unset: the origin of
+    #: ``url`` when this deployment uses Gatana.
+    ui_url_override: str = Field(default_factory=lambda: os.getenv("GATANA_UI_URL", "").rstrip("/"))
+
+    @property
+    def gatana_ui_url(self) -> str:
+        """Gatana's web UI, or "" when this deployment routes no tools through Gatana."""
+        uses_gatana = "gatana" in self.gateways if self.gateways.strip() else bool(self.url)
+        if not uses_gatana:
+            return ""
+        if self.ui_url_override:
+            return self.ui_url_override
+        parts = urlsplit(self.url)
+        return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
+
     # The LiteLLM tool gateway (ADR-0018 Amendment 1): one LiteLLM instance serves models (the
     # app key) and tools (a virtual key per user, minted with the master key the model gateway
     # config already holds). Its MCP base URL defaults to the model gateway's.
@@ -315,7 +330,12 @@ class FrontendConfig(BaseModel):
     auto_approve: AutoApproveConfig = Field(default_factory=AutoApproveConfig)
 
     def build_response(
-        self, *, oidc_issuer: str, orchestrator_base_domain: str, external_skill_search: bool = False
+        self,
+        *,
+        oidc_issuer: str,
+        orchestrator_base_domain: str,
+        external_skill_search: bool = False,
+        gatana_ui_url: str = "",
     ) -> dict:
         """Build the JSON response for GET /api/v1/config.
 
@@ -353,6 +373,9 @@ class FrontendConfig(BaseModel):
             "features": {
                 "externalSkillSearch": external_skill_search,
             },
+            # Where the console links a Gatana-served tool call to (the Tool activity page);
+            # empty when this deployment uses no Gatana.
+            "gatanaUiUrl": gatana_ui_url,
         }
 
 
