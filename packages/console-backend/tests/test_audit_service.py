@@ -366,3 +366,35 @@ class TestAuditService:
 
         assert log.action == AuditAction.REJECT
         assert "rejection_reason" in log.changes
+
+
+@pytest.mark.asyncio
+async def test_list_logs_names_the_actor(audit_service: AuditService, pg_session: AsyncSession, test_user_db):
+    """The page shows who acted, not a bare subject: name and e-mail from the users table, and
+    nothing for a subject without a user row (a platform service)."""
+    from types import SimpleNamespace
+
+    await audit_service.log_action(
+        db=pg_session,
+        actor=test_user_db,
+        entity_type=AuditEntityType.USER,
+        entity_id="a",
+        action=AuditAction.UPDATE,
+        changes={},
+    )
+    await audit_service.log_action(
+        db=pg_session,
+        actor=SimpleNamespace(sub="no-user-row-sub", id="x"),
+        entity_type=AuditEntityType.USER,
+        entity_id="b",
+        action=AuditAction.UPDATE,
+        changes={},
+    )
+    logs, _total = await audit_service.list_logs(pg_session)
+    by_entity = {log.entity_id: log for log in logs}
+    named = by_entity["a"]
+    assert named.actor_name == f"{test_user_db.first_name} {test_user_db.last_name}"
+    assert named.actor_email == test_user_db.email
+    assert named.actor_is_service_account is False
+    unnamed = by_entity["b"]
+    assert unnamed.actor_name is None and unnamed.actor_email is None

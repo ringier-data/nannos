@@ -252,6 +252,18 @@ export type AuditLog = {
      * Created At
      */
     created_at?: string;
+    /**
+     * Actor Name
+     */
+    actor_name?: string | null;
+    /**
+     * Actor Email
+     */
+    actor_email?: string | null;
+    /**
+     * Actor Is Service Account
+     */
+    actor_is_service_account?: boolean | null;
 };
 
 /**

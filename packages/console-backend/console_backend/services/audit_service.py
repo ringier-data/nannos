@@ -163,12 +163,22 @@ class AuditService:
         """)
 
         # Data query
+        # The actor's name is joined onto the page only (users.sub is unique), so the filters
+        # and the count stay on audit_logs alone.
         data_query = text(f"""
-            SELECT id, actor_sub, entity_type, entity_id, action, changes, created_at
-            FROM audit_logs
-            {where_clause}
-            ORDER BY created_at DESC, id DESC
-            LIMIT :limit OFFSET :offset
+            SELECT a.id, a.actor_sub, a.entity_type, a.entity_id, a.action, a.changes, a.created_at,
+                   NULLIF(concat_ws(' ', u.first_name, u.last_name), '') AS actor_name,
+                   NULLIF(u.email, '') AS actor_email,
+                   u.is_service_account AS actor_is_service_account
+            FROM (
+                SELECT id, actor_sub, entity_type, entity_id, action, changes, created_at
+                FROM audit_logs
+                {where_clause}
+                ORDER BY created_at DESC, id DESC
+                LIMIT :limit OFFSET :offset
+            ) a
+            LEFT JOIN users u ON u.sub = a.actor_sub
+            ORDER BY a.created_at DESC, a.id DESC
         """)
 
         try:
@@ -189,6 +199,9 @@ class AuditService:
                     action=AuditAction(row["action"]),
                     changes=row["changes"],
                     created_at=row["created_at"],
+                    actor_name=row["actor_name"],
+                    actor_email=row["actor_email"],
+                    actor_is_service_account=row["actor_is_service_account"],
                 )
                 for row in rows
             ]

@@ -97,6 +97,11 @@ class AuditLog(BaseModel):
     action: AuditAction
     changes: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    # The actor as the users table knows them now (set by the list query; empty when the
+    # subject has no user row, e.g. a platform service).
+    actor_name: str | None = None
+    actor_email: str | None = None
+    actor_is_service_account: bool | None = None
 
     class Config:
         from_attributes = True
