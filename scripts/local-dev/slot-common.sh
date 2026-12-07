@@ -10,10 +10,10 @@ PG_DOCSTORE_CONTAINER="nannos-local-postgres-docstore"
 # stack has always had (adding N×100 to those would collide: slot 4's backend would be :5401).
 # functions / demo_oauth: the local test tool servers (the function runtime serving a module, and
 # one whose tools need a token from the fake authorization server), run when --tools names a
-# gateway that reaches them (litellm, direct).
-SLOT_PORT_OFFSETS="backend=1 voice=2 runner=5 orchestrator=10 soffice=90 frontend=173 gateway=400
+# gateway that reaches them (litellm, direct). tool_gateway: the MCP front door (--front-door=on).
+SLOT_PORT_OFFSETS="backend=1 voice=2 runner=5 tool_gateway=6 orchestrator=10 soffice=90 frontend=173 gateway=400
 functions=450 demo_oauth=451 dbg_backend=678 dbg_orchestrator=679 dbg_runner=682 dbg_voice=683"
-SLOT0_PORTS="backend=5001 voice=8002 runner=5005 orchestrator=10001 soffice=8090 frontend=5173 gateway=4000
+SLOT0_PORTS="backend=5001 voice=8002 runner=5005 tool_gateway=5006 orchestrator=10001 soffice=8090 frontend=5173 gateway=4000
 functions=8095 demo_oauth=8096 dbg_backend=5678 dbg_orchestrator=5679 dbg_runner=5682 dbg_voice=5683"
 
 # Shared, optional infrastructure (docker-compose profiles, started only by a stack that asks

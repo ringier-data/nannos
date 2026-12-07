@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Setup steps `migrate-console` / `migrate-docstore` of process-compose.yaml: build the database's
-# migration image and apply its migrations (Rambler) to this stack's database.
+# Setup steps `migrate-console` / `migrate-docstore` / `migrate-tool-gateway` of process-compose.yaml:
+# build the database's migration image and apply its migrations (Rambler) to this stack's database.
+# The tool gateway's migrations go into their own schema (tool_gateway) of the console database, as
+# deployed (one shared PostgreSQL); they run after the console's, which create that database.
 #
-#   migrate.sh console|docstore
+#   migrate.sh console|docstore|tool-gateway
 #
 # Reads the stack env start-local.sh exports: NANNOS_ROOT, NANNOS_SLOT, NANNOS_STACK_DIR.
 # A slot (1-8) creates its database on first use and refuses to start when a migration it already
@@ -23,9 +25,16 @@ case "${1:-}" in
   docstore)
     CONTAINER="$PG_DOCSTORE_CONTAINER"; PORT=5402; PKG=orchestrator-agent
     IMAGE="nannos-docstore-migrations" ;;
-  *) echo "usage: migrate.sh console|docstore" >&2; exit 2 ;;
+  tool-gateway)
+    CONTAINER="$PG_CONSOLE_CONTAINER"; PORT=5401; PKG=tool-gateway
+    IMAGE="nannos-tool-gateway-migrations" ;;
+  *) echo "usage: migrate.sh console|docstore|tool-gateway" >&2; exit 2 ;;
 esac
-DB="$(slot_db_name "$SLOT" "$1")"
+if [[ "$1" == tool-gateway ]]; then
+  DB="$(slot_db_name "$SLOT" console)"
+else
+  DB="$(slot_db_name "$SLOT" "$1")"
+fi
 DDL="packages/$PKG/sqlmigrations/ddl"
 HASHES="$NANNOS_STACK_DIR/migrations-$1.sha256"
 
@@ -61,6 +70,14 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 
 if [[ "$SLOT" != 0 ]]; then
+  if [[ "$1" == tool-gateway ]]; then
+    # Its database is the console's, created (and dropped by db-reset) with it.
+    [[ -n "$(psql_in postgres "SELECT 1 FROM pg_database WHERE datname = '$DB'")" ]] \
+      || { echo "✗ $DB does not exist: the console's migrations run first"; exit 1; }
+    if [[ -z "$(psql_in "$DB" "SELECT 1 FROM pg_namespace WHERE nspname = 'tool_gateway'")" ]]; then
+      rm -f "$HASHES"
+    fi
+  fi
   if [[ -z "$(psql_in postgres "SELECT 1 FROM pg_database WHERE datname = '$DB'")" ]]; then
     psql_in postgres "CREATE DATABASE \"$DB\""
     rm -f "$HASHES"
@@ -85,6 +102,7 @@ echo "▸ Applying $PKG migrations (db: $DB, port: $PORT)..."
 docker run --rm --network host --user 0 \
   -e PGHOST=127.0.0.1 -e PGPORT="$PORT" -e PGUSER=postgres -e PGPASSWORD=password \
   -e PGDATABASE="$DB" -e PGSCHEMA=public -e RAMBLER_SSLMODE=disable \
+  -e TOOL_GATEWAY_DB_SCHEMA=tool_gateway \
   "$IMAGE" </dev/null
 
 if [[ "$SLOT" != 0 ]]; then
