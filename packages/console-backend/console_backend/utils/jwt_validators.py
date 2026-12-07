@@ -32,10 +32,12 @@ _validators: dict[tuple[str, tuple[str, ...] | str | None, str | None], JWTValid
 
 
 def is_front_door_token(payload: dict[str, Any]) -> bool:
-    """Whether *payload* is a token minted for the MCP front door (ADR-0018 point 9).
+    """Whether *payload* is a token minted for the MCP front door (ADR-0018 point 9; served by
+    the tool-gateway service, Amendment 10), by its audience ``FRONT_DOOR_AUDIENCE``.
 
     Such a token is held by an outside chat client (ChatGPT, claude.ai). It is good for the
-    front door only, never for this backend's REST API or socket. The audience rule
+    front door only (and for the trade at ``/api/v1/tool-gateway/front-door/token``, which
+    validates it itself), never for this backend's REST API or socket. The audience rule
     (``bearer_accepted``) already refuses it in enforce mode; this check refuses it in report
     mode too, where tokens for other audiences are otherwise accepted and only logged.
     Recognised by the front door's audience, unless the token is ALSO addressed to this

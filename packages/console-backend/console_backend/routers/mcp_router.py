@@ -476,8 +476,7 @@ async def list_gateway_raw_tools(
     need no split but costs a request per server. A gateway without an aggregate endpoint
     is listed per server.
 
-    The raw entry keeps what the console's own model drops (``annotations``), for the MCP
-    front door, which serves these tools on to outside clients.
+    The raw entry keeps what the console's own model drops (``annotations``).
 
     ``user_ctx`` (the user the listing is for) adds the user's upstream credential for the
     servers whose logins Nannos holds (:func:`_listing_upstream_headers`); a server the user
@@ -527,10 +526,7 @@ async def list_gateway_raw_tools(
 
     servers = await gateway.list_servers(token_source)
     listings = await asyncio.gather(
-        *(
-            list_gateway_raw_tools(gateway, token_source, s.slug, user_ctx=user_ctx, needs=needs)
-            for s in servers
-        )
+        *(list_gateway_raw_tools(gateway, token_source, s.slug, user_ctx=user_ctx, needs=needs) for s in servers)
     )
     return [tool for listing in listings for tool in listing]
 

@@ -3,13 +3,12 @@
 What its callers (the orchestrator, agent-runner, stored sub-agent and watch references)
 depend on: the tool names, input schemas that accept an explicit null and carry no $ref,
 the route's own auth rule surfacing as a tool error, the forwarded headers, text results,
-and the in-process call as a user (the MCP front door).
+and the in-process call.
 """
 
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -103,7 +102,7 @@ def test_no_input_schema_carries_a_ref():
 
 @pytest.mark.asyncio
 async def test_the_wire_listing_is_the_catalogue():
-    """mcp_router and the front door read ConsoleMcp.tools; /mcp must serve the same schemas."""
+    """mcp_router reads ConsoleMcp.tools; /mcp must serve the same schemas."""
     async with Client(_console().server) as client:
         listed = {t.name: t for t in await client.list_tools()}
     served = {t.name: t for t in _console().tools}
@@ -152,7 +151,6 @@ def _small_console() -> tuple[FastAPI, ConsoleMcp, dict[str, Any]]:
     @app.post("/things/{thing_id}", tags=["MCP"], operation_id="console_make_thing")
     async def make(thing_id: str, body: _Body, request: Request, created_after: str | None = None) -> dict:
         seen.update(query=request.url.query, body=json.loads(await request.body()), headers=dict(request.headers))
-        seen["user"] = request.scope.get("nannos.in_process_user")
         return {"thing": thing_id, "naïve": True}
 
     @app.get("/list", tags=["MCP"], operation_id="console_list_things")
@@ -246,17 +244,6 @@ async def test_only_the_allow_listed_headers_reach_the_route():
     assert forwarded["authorization"] == "Bearer the-users-token"
     assert forwarded["x-nannos-context"] == '{"conversation_id": "c1"}'
     assert "x-other" not in forwarded and "cookie" not in forwarded
-    assert seen["user"] is None
-
-
-@pytest.mark.asyncio
-async def test_an_in_process_call_runs_as_the_user_and_forwards_no_header():
-    _, console, seen = _small_console()
-    user = SimpleNamespace(id="u-1")
-    result = await console.call("console_make_thing", {"thing_id": "t1", "title": "x"}, user=user)
-    assert not result.is_error
-    assert seen["user"] is user
-    assert "authorization" not in seen["headers"]
 
 
 # ------------------------------------------------------------------- /mcp on the real app

@@ -522,24 +522,6 @@ async def initialize_services(app: "FastAPI") -> None:
         content_logging=McpContentLogging(app.state.audit_service),
     )
 
-    # The MCP front door for outside chat clients (ADR-0018 point 9): what a caller sees and
-    # the calls (routers/front_door_mcp.py speaks MCP).
-    from .routers.mcp_router import list_gateway_raw_tools
-    from .services.front_door_console import ConsoleTools
-    from .services.front_door_service import FrontDoorService
-    from .services.tool_gateways import registry as tool_gateway_registry
-
-    app.state.front_door_service = FrontDoorService(
-        audit_service=app.state.audit_service,
-        usage_repository=app.state.usage_repository,
-        token_service=app.state.scheduler_token_service,
-        connection_service=app.state.connection_service,
-        registry=tool_gateway_registry,
-        raw_lister=list_gateway_raw_tools,
-        # The console's own MCP tools too, run in process as the user (front_door_console).
-        console_tools=ConsoleTools(lambda: getattr(app.state, "console_mcp", None)),
-    )
-
     app.state.scheduler_engine = SchedulerEngine(
         repo=app.state.scheduled_job_repository,
         delivery_channel_repo=app.state.delivery_channel_repository,

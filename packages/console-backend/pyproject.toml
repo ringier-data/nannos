@@ -28,12 +28,9 @@ dependencies = [
     "ringier-a2a-sdk>=0.1.0",
     "object-storage>=0.1.0",
     "uuid6>=2024.7.10",
-    # The console's own /mcp endpoint (FastMCP over its MCP-tagged routes) and the MCP front door.
+    # The console's own /mcp endpoint (FastMCP over its MCP-tagged routes).
     "mcp>=2.3.0,<3",
     "fastmcp>=4.2,<5",
-    # Code mode of the MCP front door: model-written JavaScript in QuickJS compiled to
-    # WebAssembly (no network, files or packages), the engine the agents' PTC runs on.
-    "quickjs-rs>=0.3.0,<0.4",
     "python-keycloak>=7.0.2",
     "python-multipart>=0.0.9",
     "croniter>=2.0.0",

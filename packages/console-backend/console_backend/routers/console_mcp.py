@@ -13,8 +13,6 @@ its route's ``operation_id`` (agents and stored references name tools by it).
   (cost attribution, ``services.forwarded_attribution``) on to the route, and nothing
   else. A route that refuses (401/403/422/...) answers the call as a tool error naming
   the status.
-* **In process as a user** (the MCP front door): :meth:`ConsoleMcp.call` with a ``user``
-  runs the route as that user (``utils.in_process``) and forwards no header.
 * **Results** are the route's JSON as indented text, as the console's tools have always
   answered (a watch's CEL reads it as ``result``); no structured content or output schema.
 * **Long calls** send a progress and a log notification every
@@ -45,7 +43,6 @@ from fastmcp.utilities.json_schema import dereference_refs
 from fastmcp.utilities.openapi import HTTPRoute
 from sqlalchemy import text as sa_text
 
-from ..utils.in_process import as_caller, in_process_user, running_as
 from ..utils.mcp_keepalive import KEEPALIVE_INTERVAL, fastmcp_ping, with_progress_keepalive
 
 logger = logging.getLogger(__name__)
@@ -64,12 +61,11 @@ class ConsoleMcp:
     """The console's MCP server (FastMCP), its ``/mcp`` ASGI app, and an in-process call."""
 
     def __init__(self, app: FastAPI, *, keepalive_interval: float = KEEPALIVE_INTERVAL) -> None:
-        self._routes: dict[str, HTTPRoute] = {}
         self._tools: dict[str, OpenAPITool] = {}
         client = httpx2.AsyncClient(
             # raise_app_exceptions=False: a route that crashes answers 500 (this app's own
             # handler), which the call reports like any other refusal.
-            transport=httpx2.ASGITransport(app=as_caller(app), raise_app_exceptions=False),
+            transport=httpx2.ASGITransport(app=app, raise_app_exceptions=False),
             base_url=_BASE_URL,
             event_hooks={"request": [_carry_caller_headers]},
         )
@@ -95,7 +91,6 @@ class ConsoleMcp:
         component.parameters = dereference_refs(component.parameters)
         if route.summary and route.description:
             component.description = f"{route.summary}\n\n{route.description}"
-        self._routes[component.name] = route
         self._tools[component.name] = component
 
     @property
@@ -104,11 +99,6 @@ class ConsoleMcp:
         hiding, which is :class:`_ConsoleToolsMiddleware`'s and each consumer's)."""
         return [tool.to_mcp_tool() for tool in self._tools.values()]
 
-    def method(self, name: str) -> str | None:
-        """The HTTP method of the tool's route (lower case), or None for an unknown tool."""
-        route = self._routes.get(name)
-        return route.method.lower() if route is not None else None
-
     # ------------------------------------------------------------------- serving
 
     def http_app(self) -> Any:
@@ -116,14 +106,10 @@ class ConsoleMcp:
         enter it in the application's lifespan (it is re-entrant across lifespans)."""
         return self.server.http_app(path="/", transport="streamable-http", stateless_http=True, json_response=False)
 
-    async def call(self, name: str, arguments: dict[str, Any], *, user: Any = None) -> mcp_types.CallToolResult:
-        """Run the console tool ``name`` in process; with ``user``, as that user (and with no
-        header of any outer request). A refusal is an ``isError`` result, as on ``/mcp``."""
-        if user is None:
-            result = await self.server.call_tool(name, arguments)
-        else:
-            with running_as(user):
-                result = await self.server.call_tool(name, arguments)
+    async def call(self, name: str, arguments: dict[str, Any]) -> mcp_types.CallToolResult:
+        """Run the console tool ``name`` in process. A refusal is an ``isError`` result, as on
+        ``/mcp``."""
+        result = await self.server.call_tool(name, arguments)
         return mcp_types.CallToolResult(
             content=result.content, structured_content=result.structured_content, is_error=result.is_error
         )
@@ -135,11 +121,7 @@ def lifespan(http_app: Any) -> AbstractAsyncContextManager[None]:
 
 
 async def _carry_caller_headers(request: httpx2.Request) -> None:
-    """Carry the allow-listed headers of the ``/mcp`` request on to the route. Never on an
-    in-process call made as a user: that user is the caller, and an outer request's token
-    is not theirs to forward."""
-    if in_process_user() is not None:
-        return
+    """Carry the allow-listed headers of the ``/mcp`` request on to the route."""
     # authorization is a credential FastMCP strips by default; it is the point here.
     headers = get_http_headers(include={"authorization"})
     for name in FORWARDED_HEADERS:
