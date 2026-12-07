@@ -192,7 +192,7 @@ tool not marked read-only; Claude Code, VS Code and the others through their too
 | Tool | Annotations |
 |---|---|
 | A gateway tool | Its server's own, passed on unchanged, as a gateway does (none declared, none sent: the specification's defaults, not read-only and possibly destructive). Servers are registered by Nannos administrators, so the hints come from servers Nannos chose |
-| A console tool | Nannos's, from its route: `readOnlyHint: true, destructiveHint: false` when it only reads (GET, or the read-only searches below), else `readOnlyHint: false`, with `destructiveHint: true` only for a DELETE route |
+| A console tool | Nannos's, from its route: `readOnlyHint: true, destructiveHint: false` when it only reads (GET, or the read-only searches below), else `readOnlyHint: false`, with `destructiveHint: true` only for a route that deletes (DELETE, and the skill-file removal) |
 | A `connect_<server>` stand-in | `readOnlyHint: true, destructiveHint: false` |
 
 Nannos's risk scores are not used: they are recorded the first time an agent meets a tool,

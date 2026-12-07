@@ -9,7 +9,8 @@ console's ``/mcp`` serves, ``routers.console_mcp``), server ``console``.
   door, and they need the user's own gateway identity).
 * **Annotations** are Nannos's: the console is our own API, so we know which routes only read
   (GET routes, plus web search/query/fetch and skill search, which read through a POST) and
-  which delete. The client decides its confirmations by them.
+  which delete (DELETE routes, and the skill-file removal, a POST). The client decides its
+  confirmations by them.
 * **How a call runs.** In process, as the user the front door resolved from the client's
   token — never with that token (it is for the front door alone). The route is called
   through the console's MCP server over its in-process ASGI transport, carrying the user
@@ -34,6 +35,9 @@ CONSOLE_SERVER = "console"
 
 #: Read-only although their route is a POST (they search or fetch; nothing is stored).
 _READ_ONLY_POSTS = frozenset({"console_web_search", "console_web_query", "console_web_fetch", "console_search_skills"})
+
+#: Destructive although their route is a POST (it deletes what it names).
+_DESTRUCTIVE_POSTS = frozenset({"console_delete_skill_file"})
 
 #: Never served: they list the user's gateway tools, which the outside client already has
 #: through the front door, and need the user's own gateway identity.
@@ -68,7 +72,9 @@ class ConsoleTools:
             method = server.method(name)
         if name in _READ_ONLY_POSTS or method == "get":
             return mcp_types.ToolAnnotations(read_only_hint=True, destructive_hint=False)
-        return mcp_types.ToolAnnotations(read_only_hint=False, destructive_hint=method == "delete")
+        return mcp_types.ToolAnnotations(
+            read_only_hint=False, destructive_hint=method == "delete" or name in _DESTRUCTIVE_POSTS
+        )
 
     def tools(self, user: User) -> list[mcp_types.Tool]:
         """The console tools this user could call (hidden and triage-only ones left out)."""

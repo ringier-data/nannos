@@ -422,8 +422,8 @@ Research, design and the realm configuration are in [../mcp-front-door.md](../mc
   `<server>_<tool>` in exposed form (`console_<tool>` without doubling); input and output schemas
   pass through. A gateway tool's annotations are its server's, passed on unchanged (none declared,
   none sent); a console tool's are Nannos's: `readOnlyHint: true, destructiveHint: false` when its
-  route only reads, else `readOnlyHint: false` with `destructiveHint` true only for a DELETE
-  route. A server the user must connect first is one `connect_<server>` stand-in. A name two
+  route only reads, else `readOnlyHint: false` with `destructiveHint` true only for a route that
+  deletes (DELETE, and the skill-file removal). A server the user must connect first is one `connect_<server>` stand-in. A name two
   gateways serve is listed once, from the takeover rule's copy, and `tools/call` goes to the
   gateway it was listed from.
 - **`tools/call`.** Only a listed name; any other is JSON-RPC `-32602`. The gateway identifies the user with a token minted

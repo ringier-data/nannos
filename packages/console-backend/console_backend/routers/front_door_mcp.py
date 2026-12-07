@@ -330,6 +330,14 @@ class _FrontDoorMiddleware(Middleware):
                 # says why.
                 logger.info("Front door: user %s cannot be served; empty listing", caller.user.id)
                 return []
+        console = sum(1 for t in listed if t.console)
+        logger.info(
+            "Front door listing for user %s via client %s: %d tools (%d console)",
+            caller.user.id,
+            caller.oauth_client_id,
+            len(listed),
+            console,
+        )
         return [_as_tool(t) for t in listed]
 
     async def on_call_tool(

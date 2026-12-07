@@ -101,6 +101,7 @@ def test_annotations_say_what_the_route_does(user):
     assert hints("console_web_search") == (True, False), "a search reads through a POST"
     assert hints("scheduler_create_job") == (False, False)
     assert hints("scheduler_delete_job") == (False, True)
+    assert tools.annotations("console_delete_skill_file").destructive_hint is True, "a delete through a POST"
     served = {t.name for t in tools.tools(user)}
     assert {"console_whoami", "scheduler_create_job", "scheduler_delete_job", "console_web_search"} <= served
     assert "console_grep_mcp_tools" not in served, "the gateway lister is never served"
