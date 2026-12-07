@@ -15,7 +15,7 @@
 #
 
 # Mind that the order is critical for correct dependency bumping: if package A depends on package B, then A must come after B in the list so that B's version is bumped before A's.
-ALL_PACKAGES="ringier-a2a-sdk soffice-worker console-backend voice-agent agent-runner orchestrator-agent embed-sdk console-frontend client-slack client-slack-frontend client-email client-google-chat litellm-proxy mcp-function-runtime"
+ALL_PACKAGES="ringier-a2a-sdk soffice-worker console-backend voice-agent agent-runner orchestrator-agent embed-sdk console-frontend client-slack client-slack-frontend client-email client-google-chat litellm-proxy mcp-function-runtime tool-gateway"
 
 # Packages that only build Docker images but share another package's version (not independently released)
 VIRTUAL_PACKAGES="catalog-worker"
@@ -48,6 +48,7 @@ pkg_dir() {
     soffice-worker)          echo "packages/soffice-worker" ;;
     litellm-proxy)           echo "packages/litellm-proxy" ;;
     mcp-function-runtime)    echo "packages/mcp-function-runtime" ;;
+    tool-gateway)            echo "packages/tool-gateway" ;;
     *) echo "ERROR: Unknown package '$1'" >&2; return 1 ;;
   esac
 }
@@ -55,7 +56,7 @@ pkg_dir() {
 pkg_type() {
   case "$1" in
     console-frontend|client-slack-frontend|client-slack|client-email|client-google-chat|embed-sdk|mcp-function-runtime) echo "node" ;;
-    agent-runner|orchestrator-agent|console-backend|catalog-worker|ringier-a2a-sdk|voice-agent|soffice-worker|litellm-proxy) echo "python" ;;
+    agent-runner|orchestrator-agent|console-backend|catalog-worker|ringier-a2a-sdk|voice-agent|soffice-worker|litellm-proxy|tool-gateway) echo "python" ;;
     *) echo "ERROR: Unknown package '$1'" >&2; return 1 ;;
   esac
 }
@@ -73,6 +74,7 @@ pkg_deps() {
     console-backend)     echo "ringier-a2a-sdk object-storage" ;;
     catalog-worker)      echo "ringier-a2a-sdk object-storage" ;;
     voice-agent)         echo "ringier-a2a-sdk" ;;
+    tool-gateway)        echo "ringier-a2a-sdk" ;;
     agent-runner)        echo "ringier-a2a-sdk agent-common object-storage" ;;
     orchestrator-agent)  echo "ringier-a2a-sdk agent-common object-storage" ;;
     *) echo "" ;;
