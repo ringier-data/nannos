@@ -39,7 +39,7 @@ def is_server_slug(value: str) -> bool:
     return bool(_SERVER_SLUG_RE.match(value or ""))
 
 
-#: The immutable id a server's OAuth redirect URI is keyed on (migration 125):
+#: The immutable id a server's OAuth redirect URI is keyed on (migration 124):
 #: ``<console>/api/v1/connections/callback/<callback_id>``. Opaque and random, never the
 #: name, so a rename would not invalidate the URLs registered at providers. Mirrors the
 #: database CHECK on ``connection_servers.callback_id``.

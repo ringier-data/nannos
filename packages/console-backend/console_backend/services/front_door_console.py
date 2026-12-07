@@ -1,18 +1,15 @@
-"""The console's own MCP tools on the MCP front door (ADR-0018 point 9).
+"""The console's own MCP tools on the MCP front door (ADR-0018 point 9, Amendment 8).
 
-The front door serves an outside chat client (ChatGPT, claude.ai) the user's gateway tools;
-it also serves the console's own tools (``console_*``, ``scheduler_*``: the routes tagged
-``MCP`` that the console's ``/mcp`` serves, ``routers.console_mcp``) when the client's profile
-selects them, server ``console``.
+The front door serves an outside chat client (ChatGPT, claude.ai) the user's gateway tools and
+the console's own tools (``console_*``, ``scheduler_*``: the routes tagged ``MCP`` that the
+console's ``/mcp`` serves, ``routers.console_mcp``), server ``console``.
 
-* **What a profile gets.** ``console/*`` covers the READ-ONLY console tools only (GET routes,
-  plus web search/query/fetch and skill search, which read through a POST). A console tool
-  that creates, changes or deletes something — sub-agents, skills, scheduled jobs, playbooks,
-  bug reports, group defaults — and the two that list the user's gateway tools (the outside
-  client already has those through the front door, and they need the user's own gateway
-  identity) are listed only when the profile names them one by one
-  (``console/scheduler_create_job``), and then only under the profile's risk ceiling like
-  every other tool.
+* **Which.** Every console tool the user could call on the console's ``/mcp``, except the two
+  that list the user's gateway tools (the outside client already has those through the front
+  door, and they need the user's own gateway identity).
+* **Annotations** are Nannos's: the console is our own API, so we know which routes only read
+  (GET routes, plus web search/query/fetch and skill search, which read through a POST) and
+  which delete. The client decides its confirmations by them.
 * **How a call runs.** In process, as the user the front door resolved from the client's
   token — never with that token (it is for the front door alone). The route is called
   through the console's MCP server over its in-process ASGI transport, carrying the user
@@ -32,15 +29,15 @@ from ..models.user import User
 
 logger = logging.getLogger(__name__)
 
-#: The server name console tools are selected and scored under.
+#: The server name console tools are listed and audited under.
 CONSOLE_SERVER = "console"
 
 #: Read-only although their route is a POST (they search or fetch; nothing is stored).
 _READ_ONLY_POSTS = frozenset({"console_web_search", "console_web_query", "console_web_fetch", "console_search_skills"})
 
-#: Never in ``console/*``: they list the user's gateway tools, which the outside client
-#: already has through the front door, and need the user's own gateway identity.
-_NEVER_BY_DEFAULT = frozenset({"console_grep_mcp_tools", "console_list_mcp_servers"})
+#: Never served: they list the user's gateway tools, which the outside client already has
+#: through the front door, and need the user's own gateway identity.
+_NOT_SERVED = frozenset({"console_grep_mcp_tools", "console_list_mcp_servers"})
 
 #: Shown only to a user who may triage bug reports (as on the console's own /mcp).
 _TRIAGE_ONLY = frozenset({"console_set_bug_report_external_link"})
@@ -62,14 +59,16 @@ class ConsoleTools:
     def _server(self) -> Any:
         return self._mcp()
 
-    def read_only(self, name: str) -> bool:
-        """Whether ``console/*`` covers the tool (see the module docstring)."""
-        if name in _NEVER_BY_DEFAULT:
-            return False
-        if name in _READ_ONLY_POSTS:
-            return True
+    def annotations(self, name: str) -> mcp_types.ToolAnnotations:
+        """What Nannos knows of the tool from its route: read-only, or a write that deletes
+        (destructive) or does not."""
+        method = None
         server = self._server()
-        return server is not None and server.method(name) == "get"
+        if server is not None:
+            method = server.method(name)
+        if name in _READ_ONLY_POSTS or method == "get":
+            return mcp_types.ToolAnnotations(read_only_hint=True, destructive_hint=False)
+        return mcp_types.ToolAnnotations(read_only_hint=False, destructive_hint=method == "delete")
 
     def tools(self, user: User) -> list[mcp_types.Tool]:
         """The console tools this user could call (hidden and triage-only ones left out)."""
@@ -80,7 +79,7 @@ class ConsoleTools:
         server = self._server()
         if server is None:
             return []
-        hidden = set(hidden_console_tools(config.web_grounding))
+        hidden = set(hidden_console_tools(config.web_grounding)) | _NOT_SERVED
         triage = user.is_administrator or any(
             check_capability(user.role, "bug_reports", c) for c in ("triage", "triage.admin")
         )

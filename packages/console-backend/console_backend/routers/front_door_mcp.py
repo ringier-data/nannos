@@ -24,10 +24,13 @@ and tokens without ``sub``/``azp``. A client's service-account token is valid bu
 person's: 403 ``insufficient_scope`` (:class:`_RefuseServiceAccounts`). The token is never
 forwarded anywhere.
 
-**Who the person is to Nannos** (onboarded, active, which client profile) is decided in the
-MCP layer, not with an HTTP status: a caller Nannos cannot serve lists no tools, and a call
-answers a tool error saying why (sign in to the console once, account suspended, client not
-enabled). An HTTP 403 would read as "step up your scopes" to an MCP client, and signing in
+**Which clients** get in is the identity provider's decision: a client that holds a token
+with the front door's audience (its clients, their scopes, the user's consent) is served. The
+front door keeps no list of its own.
+
+**Who the person is to Nannos** (onboarded, active) is decided in the MCP layer, not with an
+HTTP status: a caller Nannos cannot serve lists no tools, and a call answers a tool error
+saying why (sign in to the console once, account suspended). An HTTP 403 would read as "step up your scopes" to an MCP client, and signing in
 to the chat client again cannot fix any of these.
 
 **Origin.** A request to the endpoint carrying an ``Origin`` other than the front door's own
@@ -285,10 +288,7 @@ class FrontDoorMcp:
             if user.status != UserStatus.ACTIVE:
                 logger.info("Front door: user %s is %s", user.id, user.status.value)
                 return f"Your Nannos account is {user.status.value}."
-            client = await self.service.resolve_client(db, str(azp))
-        if client is None:
-            logger.info("Front door: user %s via unassigned client %s", user.id, azp)
-        return FrontDoorCaller(user=user, oauth_client_id=str(azp), client=client)
+        return FrontDoorCaller(user=user, oauth_client_id=str(azp))
 
 
 def _as_tool(listed: ListedTool) -> Tool:
@@ -307,7 +307,7 @@ def _as_tool(listed: ListedTool) -> Tool:
 
 class _FrontDoorMiddleware(Middleware):
     """``tools/list`` and ``tools/call`` for the request's caller; FastMCP holds no tools of
-    its own. The listing is the service's (per user and client profile, cached for
+    its own. The listing is the service's (per user, cached for
     ``FRONT_DOOR_LISTING_TTL_SECONDS``); FastMCP's input-schema cache, refreshed from every
     listing, serves ``Mcp-Param`` header validation, so a call never re-lists."""
 

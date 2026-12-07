@@ -102,7 +102,7 @@ Routes under `/api/v1/connections` (public base = the console's URL):
 
 **The redirect URI** of a Nannos-held server is `<console>/api/v1/connections/callback/<callback_id>`:
 `callback_id` (`cs_` + 32 hex) is generated once when the connection server is created
-(migration 125; a database trigger refuses any change), never derived from the name, so a
+(migration 124; a database trigger refuses any change), never derived from the name, so a
 rename would not invalidate URLs registered at providers. One URI per server keeps the RFC 9700
 mix-up defense: the callback consumes the login by its `state` and refuses it (400) unless its
 server's `callback_id` is the path's. The admin API returns `redirect_uri` (and `callback_id`)
@@ -411,30 +411,30 @@ Research, design and the realm configuration are in [../mcp-front-door.md](../mc
   `resource_metadata`). A present `Origin` other than the mcp host's own: 403. Never forwarded.
   console-backend's own bearer paths refuse a token that carries the front-door audience without
   also naming console-backend's client.
-- **Person not servable** (not onboarded, not active, no vaulted sign-in, client without a
-  profile): an empty `tools/list` and tool errors saying why, never an HTTP status.
-- **Client → profile.** `front_door_clients` (migration 123) matches `azp` exactly
-  (`client_id`: a pre-registered client, the default since Amendment 5, or a local tool's metadata-document URL, Amendment 6) or
-  by a prefix every registered redirect URI must start with (`redirect_uri_prefix`, read from
-  the identity provider's admin API, only for deployments that open dynamic registration). No
-  match = no tools.
-  Admin API under `/api/v1/admin/front-door`.
+- **Person not servable** (not onboarded, not active, no vaulted sign-in): an empty
+  `tools/list` and tool errors saying why, never an HTTP status.
+- **Client.** Any client holding such a token is served (Amendment 8): which clients can get
+  one is the identity provider's configuration. `azp` is recorded, never matched.
 - **`tools/list`.** The user's gateway tools (the console's per-user listing through the
-  gateway seam) ∩ the profile's selectors (`<server>/<tool>`, `<server>/*`) ∩ risk below
-  the profile's `risk_ceiling` (default 0.4, at most 0.8), ordered by name, 1–128-character
-  names only, with `ttlMs` = `FRONT_DOOR_LISTING_TTL_SECONDS` and `cacheScope: "private"` on
-  2026-07-28. Names are `<server>_<tool>` in exposed form; input and output schemas pass through.
-  Annotations are Nannos's, never the upstream's: `readOnlyHint: true, destructiveHint: false`
-  below risk 0.4 (a console tool: its route only reads), else `false`/`true`. A name two gateways serve is listed once,
-  from the takeover rule's copy, and `tools/call` goes to the gateway it was listed from.
+  gateway seam) and the console's own tools (every one the user could call on the console's
+  `/mcp`, except the two gateway listers), ordered by name, 1–128-character names only, with
+  `ttlMs` = `FRONT_DOOR_LISTING_TTL_SECONDS` and `cacheScope: "private"` on 2026-07-28. Names are
+  `<server>_<tool>` in exposed form (`console_<tool>` without doubling); input and output schemas
+  pass through. A gateway tool's annotations are its server's, passed on unchanged (none declared,
+  none sent); a console tool's are Nannos's: `readOnlyHint: true, destructiveHint: false` when its
+  route only reads, else `readOnlyHint: false` with `destructiveHint` true only for a DELETE
+  route. A server the user must connect first is one `connect_<server>` stand-in. A name two
+  gateways serve is listed once, from the takeover rule's copy, and `tools/call` goes to the
+  gateway it was listed from.
 - **`tools/call`.** Only a listed name; any other is JSON-RPC `-32602`. The gateway identifies the user with a token minted
   from their vaulted offline token (as scheduled runs do); a Nannos-held server gets the
   user's access token through the gateway's credential header (Contract 4), with the single
   refresh-and-retry when the server rejects it (Contract 4, "Retry"). Contract 2's
   `NeedCredentials` becomes a tool error whose text carries `connect_url` and the
   Connections page, with the model in the result's `_meta["nannos/need_credentials"]`.
-- **Records.** Every call is an audit record (`front_door_client` / `tool_call`, argument
-  names only); every forwarded call a usage row (service `front_door`, unit `tool_calls`).
+- **Records.** Every call is an audit record (`front_door_client` / `tool_call`, entity id the
+  client's `azp`, argument names only); every forwarded call a usage row (service `front_door`,
+  unit `tool_calls`).
 
 ## Function runtime (ADR point 6)
 

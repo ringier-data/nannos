@@ -1,8 +1,8 @@
-"""The console's own MCP tools on the front door (ADR-0018 point 9).
+"""The console's own MCP tools on the front door (ADR-0018 point 9, Amendment 8).
 
-Selectable in a profile under ``console``: ``console/*`` gives the read-only ones; a tool
-that writes is offered only when the profile names it, and only under the risk ceiling.
-Calls run in process as the user the front door resolved, never with the client's token.
+Every console tool the user could call, except the gateway listers, with annotations from
+what its route does. Calls run in process as the user the front door resolved, never with
+the client's token.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from console_backend.models.user import User
 from console_backend.routers.console_mcp import ConsoleMcp
 from console_backend.services.front_door_console import ConsoleTools, front_door_console_name
 from console_backend.services.front_door_service import FrontDoorCaller, FrontDoorUnknownTool
-from tests.test_front_door import CHATGPT, _add_user, _assign, _audit_rows, _mock_tools, _service
+from tests.test_front_door import CHATGPT, _add_user, _audit_rows, _mock_tools, _service
 
 
 @pytest_asyncio.fixture
@@ -40,7 +40,7 @@ class _Search(BaseModel):
 
 
 def _console_app() -> tuple[FastAPI, ConsoleMcp]:
-    """A small console: one read, one write, one read-through-POST, the gateway lister."""
+    """A small console: one read, one write, one delete, one read-through-POST, the gateway lister."""
     app = FastAPI()
     app.add_middleware(CustomSessionMiddleware)
     app.state.session_service = SimpleNamespace()
@@ -53,6 +53,10 @@ def _console_app() -> tuple[FastAPI, ConsoleMcp]:
     @app.post("/things", tags=["MCP"], operation_id="scheduler_create_job")
     async def create(body: _Job, user: User = Depends(require_auth)) -> dict:
         return {"created_by": user.id, "keys": sorted(body.model_dump())}
+
+    @app.delete("/things/{name}", tags=["MCP"], operation_id="scheduler_delete_job")
+    async def delete(name: str, user: User = Depends(require_auth)) -> dict:
+        return {"deleted": name}
 
     @app.post("/search", tags=["MCP"], operation_id="console_web_search")
     async def search(body: _Search, user: User = Depends(require_auth)) -> dict:
@@ -85,12 +89,21 @@ async def test_without_the_in_process_user_the_route_refuses(user):
         assert (await client.get("/me")).status_code == 401
 
 
-def test_only_reads_are_covered_by_the_server_selector():
+def test_annotations_say_what_the_route_does(user):
     app, server = _console_app()
     tools = ConsoleTools(lambda: server)
-    assert tools.read_only("console_whoami") and tools.read_only("console_web_search")
-    assert not tools.read_only("scheduler_create_job")
-    assert not tools.read_only("console_grep_mcp_tools"), "the gateway lister is never in console/*"
+
+    def hints(name: str) -> tuple[bool | None, bool | None]:
+        annotations = tools.annotations(name)
+        return annotations.read_only_hint, annotations.destructive_hint
+
+    assert hints("console_whoami") == (True, False)
+    assert hints("console_web_search") == (True, False), "a search reads through a POST"
+    assert hints("scheduler_create_job") == (False, False)
+    assert hints("scheduler_delete_job") == (False, True)
+    served = {t.name for t in tools.tools(user)}
+    assert {"console_whoami", "scheduler_create_job", "scheduler_delete_job", "console_web_search"} <= served
+    assert "console_grep_mcp_tools" not in served, "the gateway lister is never served"
     assert front_door_console_name("console_whoami") == "console_whoami"
     assert front_door_console_name("scheduler_create_job") == "console_scheduler_create_job"
 
@@ -110,75 +123,44 @@ class FakeConsole:
             mcp_types.Tool(name="scheduler_pause_job", description="Pause a job", inputSchema={"type": "object"}),
         ]
 
-    def read_only(self, name: str) -> bool:
-        return name == "console_list_models"
+    def annotations(self, name: str) -> mcp_types.ToolAnnotations:
+        read = name == "console_list_models"
+        return mcp_types.ToolAnnotations(read_only_hint=read, destructive_hint=name == "scheduler_delete_job")
 
     async def call(self, user: User, name: str, arguments: dict[str, Any]) -> mcp_types.CallToolResult:
         self.calls.append((user.id, name, arguments))
         return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text="ok")])
 
 
-async def _caller(
-    pg_session, admin, user, tools: list[str], ceiling: float = 0.4, name: str = "chatgpt"
-) -> tuple[Any, FrontDoorCaller, FakeConsole]:
+async def _caller(user) -> tuple[Any, FrontDoorCaller, FakeConsole]:
     service = _service()
     console = FakeConsole()
     service._console_tools = console
-    client_id = CHATGPT if name == "chatgpt" else f"https://{name}.example/client.json"
-    await _assign(service, pg_session, admin, tools=tools, ceiling=ceiling, value=client_id, name=name)
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=client_id, client=await service.resolve_client(pg_session, client_id)
-    )
-    return service, caller, console
+    return service, FrontDoorCaller(user=user, oauth_client_id=CHATGPT), console
 
 
-async def _names(service, pg_session, caller) -> list[str]:
+async def _listed(service, pg_session, caller) -> dict[str, mcp_types.ToolAnnotations]:
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, [])
-        return sorted(t.name for t in await service.list_tools(pg_session, caller) if t.console)
+        return {t.name: t.as_mcp().annotations for t in await service.list_tools(pg_session, caller) if t.console}
 
 
 @pytest.mark.asyncio
-async def test_console_tools_are_off_unless_the_profile_selects_them(pg_session, user, test_admin_user_db):
-    service, caller, _ = await _caller(pg_session, test_admin_user_db, user, ["crm/*"])
-    assert await _names(service, pg_session, caller) == []
+async def test_every_console_tool_is_served_with_the_routes_annotations(pg_session, user):
+    service, caller, _ = await _caller(user)
+    listed = await _listed(service, pg_session, caller)
+    assert sorted(listed) == ["console_list_models", "console_scheduler_delete_job", "console_scheduler_pause_job"]
+    hints = {name: (a.read_only_hint, a.destructive_hint) for name, a in listed.items()}
+    assert hints == {
+        "console_list_models": (True, False),
+        "console_scheduler_delete_job": (False, True),
+        "console_scheduler_pause_job": (False, False),
+    }
 
 
 @pytest.mark.asyncio
-async def test_the_server_selector_gives_the_read_only_ones(pg_session, user, test_admin_user_db):
-    service, caller, _ = await _caller(pg_session, test_admin_user_db, user, ["console/*"], ceiling=0.4)
-    assert await _names(service, pg_session, caller) == ["console_list_models"]
-
-
-@pytest.mark.asyncio
-async def test_a_write_is_offered_only_when_named_and_under_the_ceiling(pg_session, user, test_admin_user_db):
-    service, caller, _ = await _caller(
-        pg_session,
-        test_admin_user_db,
-        user,
-        ["console/*", "console/scheduler_pause_job", "console/scheduler_delete_job"],
-        ceiling=0.8,
-    )
-    # Named and under 0.8: the pause (an unscored write, 0.7); the delete (0.95) never is.
-    assert await _names(service, pg_session, caller) == ["console_list_models", "console_scheduler_pause_job"]
-    # Annotations from what the console route does (ConsoleMcp.method()), not from any hint.
-    with respx.mock(assert_all_called=False) as router:
-        _mock_tools(router, [])
-        listed = {t.name: t.as_mcp().annotations for t in await service.list_tools(pg_session, caller)}
-    assert (listed["console_list_models"].read_only_hint, listed["console_list_models"].destructive_hint) == (
-        True,
-        False,
-    )
-    assert listed["console_scheduler_pause_job"].read_only_hint is False
-    service2, caller2, _ = await _caller(
-        pg_session, test_admin_user_db, user, ["console/scheduler_pause_job"], ceiling=0.4, name="other"
-    )
-    assert await _names(service2, pg_session, caller2) == [], "over the 0.4 ceiling"
-
-
-@pytest.mark.asyncio
-async def test_a_call_runs_as_the_user_and_is_audited_by_argument_names(pg_session, user, test_admin_user_db):
-    service, caller, console = await _caller(pg_session, test_admin_user_db, user, ["console/*"], ceiling=0.8)
+async def test_a_call_runs_as_the_user_and_is_audited_by_argument_names(pg_session, user):
+    service, caller, console = await _caller(user)
     result = await service.call_tool(pg_session, caller, "console_list_models", {"secret_filter": "s3cret"})
     assert not result.is_error
     assert console.calls == [(user.id, "console_list_models", {"secret_filter": "s3cret"})]
@@ -188,10 +170,10 @@ async def test_a_call_runs_as_the_user_and_is_audited_by_argument_names(pg_sessi
 
 
 @pytest.mark.asyncio
-async def test_an_excluded_console_tool_is_refused(pg_session, user, test_admin_user_db):
-    service, caller, console = await _caller(pg_session, test_admin_user_db, user, ["console/*"], ceiling=0.8)
+async def test_a_console_tool_not_served_is_refused(pg_session, user):
+    service, caller, console = await _caller(user)
     with pytest.raises(FrontDoorUnknownTool):
-        await service.call_tool(pg_session, caller, "console_scheduler_delete_job", {})
+        await service.call_tool(pg_session, caller, "console_grep_mcp_tools", {})
     assert console.calls == []
     [row] = await _audit_rows(pg_session)
     assert row["changes"]["outcome"] == "refused_unknown"

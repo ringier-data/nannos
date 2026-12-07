@@ -1260,7 +1260,7 @@ db-reset *ARGS:
   ./scripts/local-dev/slot.sh db-reset {{ARGS}}
 
 # Sign in to the stack's console once first; idempotent; --slot N. What it seeds: the connection
-# server, tool grants and front-door profile the stack's providers need.
+# server and tool grants the stack's providers need.
 # Seed the stack for its providers through the console API
 [positional-arguments]
 seed *ARGS:

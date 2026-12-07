@@ -486,8 +486,7 @@ class FrontDoorConfig(BaseModel):
 
     Served on a host of its own (``https://mcp.<env domain>/mcp``), never on the console's
     host. The identity provider is its authorization server, announced through OAuth
-    protected-resource metadata (RFC 9728). Which client gets which tools is admin data
-    (``/api/v1/admin/front-door``), not config.
+    protected-resource metadata (RFC 9728), and decides which clients get in (Amendment 8).
     """
 
     enabled: bool = Field(default_factory=lambda: os.getenv("FRONT_DOOR_ENABLED", "false").lower() == "true")
@@ -504,16 +503,11 @@ class FrontDoorConfig(BaseModel):
     #: front-door audience to the token is named here. ``offline_access`` is never
     #: announced (it is the identity provider's business, Amendment 5).
     scopes: list[str] = Field(default_factory=lambda: _split_words(os.getenv("FRONT_DOOR_SCOPES", "nannos-front-door")))
-    #: How long a user's filtered tool listing is reused (per user and client profile).
+    #: How long a user's tool listing is reused (per user).
     listing_ttl_seconds: int = Field(default_factory=lambda: int(os.getenv("FRONT_DOOR_LISTING_TTL_SECONDS", "60")))
     #: How long one forwarded tool call may take.
     call_timeout_seconds: float = Field(
         default_factory=lambda: float(os.getenv("FRONT_DOOR_CALL_TIMEOUT_SECONDS", "120"))
-    )
-    #: How long a dynamically registered client's redirect URIs, read from the identity
-    #: provider, are reused before they are read again.
-    client_lookup_ttl_seconds: int = Field(
-        default_factory=lambda: int(os.getenv("FRONT_DOOR_CLIENT_LOOKUP_TTL_SECONDS", "600"))
     )
 
 

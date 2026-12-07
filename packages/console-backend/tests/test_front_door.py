@@ -23,7 +23,7 @@ import respx
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt import PyJWKSet
 from jwt.algorithms import RSAAlgorithm
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 from ringier_a2a_sdk.auth import InvalidAudienceError
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsReason
 from ringier_a2a_sdk.tools import GatewayRegistry, GatewayServer, McpEndpoint, ToolGateway, ToolRef
@@ -34,18 +34,7 @@ from starlette.routing import Host
 
 import console_backend.utils.jwt_validators as jwt_validators
 from console_backend.config import FrontDoorConfig, OidcConfig, config
-from console_backend.models.front_door import (
-    FrontDoorClientCreate,
-    FrontDoorClientUpdate,
-    FrontDoorProfileCreate,
-    FrontDoorProfileUpdate,
-    selector_matches,
-)
 from console_backend.models.user import User, UserRole, UserStatus
-from console_backend.repositories.front_door_repository import (
-    FrontDoorClientRepository,
-    FrontDoorProfileRepository,
-)
 from console_backend.repositories.usage_repository import UsageRepository
 from console_backend.routers.front_door_mcp import FrontDoorMcp, FrontDoorTokenVerifier
 from console_backend.routers.mcp_router import list_gateway_raw_tools
@@ -56,8 +45,6 @@ from console_backend.services.front_door_service import (
     FrontDoorCaller,
     FrontDoorService,
     FrontDoorUnknownTool,
-    ResolvedClient,
-    estimate_risk,
     front_door_tool_name,
 )
 from console_backend.services.scheduler_token_service import NoOfflineTokenError
@@ -166,16 +153,6 @@ class FakeConnections:
             access_token = "fresh-token" if body.force_refresh else "upstream-token"
 
         return _Token()
-
-
-class FakeKeycloak:
-    def __init__(self, clients: dict[str, list[str]]) -> None:
-        self.clients = clients
-        self.reads = 0
-
-    async def get_client_redirect_uris(self, client_id: str) -> list[str] | None:
-        self.reads += 1
-        return self.clients.get(client_id)
 
 
 class IdentityGateway(ToolGateway):
@@ -296,20 +273,12 @@ class FakeUsers:
         )
 
 
-def _service(*, tokens=None, connections=None, keycloak=None) -> FrontDoorService:
-    audit = AuditService()
-    profiles = FrontDoorProfileRepository()
-    profiles.set_audit_service(audit)
-    clients = FrontDoorClientRepository()
-    clients.set_audit_service(audit)
+def _service(*, tokens=None, connections=None) -> FrontDoorService:
     return FrontDoorService(
-        profile_repo=profiles,
-        client_repo=clients,
-        audit_service=audit,
+        audit_service=AuditService(),
         usage_repository=UsageRepository(),
         token_service=tokens or FakeTokens(),
         connection_service=connections or FakeConnections(connected=True),
-        keycloak_admin_service=keycloak,
         registry=_registry,
         raw_lister=list_gateway_raw_tools,
     )
@@ -318,29 +287,6 @@ def _service(*, tokens=None, connections=None, keycloak=None) -> FrontDoorServic
 @pytest_asyncio.fixture
 async def user(pg_session) -> User:
     return await _add_user(pg_session, "a")
-
-
-async def _assign(
-    service: FrontDoorService,
-    db: AsyncSession,
-    admin: User,
-    *,
-    tools: list[str],
-    ceiling: float = 0.4,
-    kind: str = "client_id",
-    value: str = CHATGPT,
-    name: str = "chatgpt",
-) -> int:
-    profile = await service.create_profile(
-        db, admin, FrontDoorProfileCreate(name=f"{name}-profile", tools=tools, risk_ceiling=ceiling)
-    )
-    client = await service.create_client(
-        db,
-        admin,
-        FrontDoorClientCreate(display_name=name, match_kind=kind, match_value=value, profile_id=profile.id),
-    )
-    await db.commit()
-    return client.id
 
 
 class FrontDoorHarness:
@@ -559,44 +505,28 @@ async def test_unknown_or_suspended_user_lists_nothing_and_a_call_says_why(pg_se
 
 
 @pytest.mark.asyncio
-async def test_unassigned_client_sees_nothing_and_its_calls_are_refused_and_audited(pg_session, user):
-    harness = FrontDoorHarness(_service(), pg_session)
-    with respx.mock(assert_all_called=False) as router:
-        calls: list[dict] = []
-        _mock_tools(router, calls)
-        async with harness.client() as http:
-            _, listed = await _rpc(http, "tools/list", token=_token(sub=user.sub))
-            _, called = await _rpc(
-                http, "tools/call", {"name": "crm_list_accounts", "arguments": {"q": "x"}}, token=_token(sub=user.sub)
-            )
-    assert listed["result"]["tools"] == []
-    assert called["result"]["isError"] is True
-    assert "not been enabled" in called["result"]["content"][0]["text"]
-    assert calls == []
-    [row] = await _audit_rows(pg_session)
-    assert row["changes"]["outcome"] == "refused_no_profile"
-    assert row["entity_id"] == CHATGPT
-
-
-@pytest.mark.asyncio
-async def test_listing_is_the_users_tools_narrowed_by_profile_and_risk(pg_session, user, test_admin_user_db):
+async def test_listing_is_all_the_users_tools_with_their_servers_annotations(pg_session, user, test_admin_user_db):
     tokens = FakeTokens()
     service = _service(tokens=tokens)
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
     harness = FrontDoorHarness(service, pg_session)
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, [])
         async with harness.client() as http:
             _, listed = await _rpc(http, "tools/list", token=_token(sub=user.sub))
     tools = {t["name"]: t for t in listed["result"]["tools"]}
-    # Reads below the default ceiling (0.4); the write (0.6, whatever its readOnlyHint says)
-    # and the delete (0.9) are not served; "held" is not in the profile.
-    assert set(tools) == {"crm_list_accounts", "crm_getReport"}
-    # One order for every listing: by name.
-    assert [t["name"] for t in listed["result"]["tools"]] == ["crm_getReport", "crm_list_accounts"]
-    # The annotations are Nannos's (risk below the read-only cut), not the upstream's.
-    assert tools["crm_list_accounts"]["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
-    assert tools["crm_getReport"]["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
+    # Every tool the user's gateways list for them, reads, writes and deletes alike: what the
+    # client may use is what the user granted it at sign-in.
+    assert [t["name"] for t in listed["result"]["tools"]] == [
+        "crm_delete_account",
+        "crm_getReport",
+        "crm_list_accounts",
+        "crm_update_account",
+        "held_search_issues",
+    ]
+    # The annotations are the server's own, passed on as a gateway does; none declared, none sent.
+    assert tools["crm_list_accounts"]["annotations"] == {"readOnlyHint": True}
+    assert tools["crm_update_account"]["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
+    assert "annotations" not in tools["crm_delete_account"]
     assert tools["crm_list_accounts"]["inputSchema"]["properties"]["q"]["type"] == "string"
     # The gateway identified the user with a token minted from their vaulted sign-in.
     assert tokens.minted == [(user.id, "tool-gateway")]
@@ -605,7 +535,6 @@ async def test_listing_is_the_users_tools_narrowed_by_profile_and_risk(pg_sessio
 @pytest.mark.asyncio
 async def test_a_modern_listing_carries_private_caching_hints(pg_session, user, test_admin_user_db):
     service = _service()
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
     harness = FrontDoorHarness(service, pg_session)
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, [])
@@ -616,7 +545,7 @@ async def test_a_modern_listing_carries_private_caching_hints(pg_session, user, 
     # Per-user listings: cacheable by this client for as long as Nannos reuses them, never shared.
     assert result["ttlMs"] == config.front_door.listing_ttl_seconds * 1000
     assert result["cacheScope"] == "private"
-    assert [t["name"] for t in result["tools"]] == ["crm_getReport", "crm_list_accounts"]
+    assert [t["name"] for t in result["tools"]][:3] == ["crm_delete_account", "crm_getReport", "crm_list_accounts"]
 
 
 @pytest.mark.asyncio
@@ -625,7 +554,6 @@ async def test_a_modern_call_does_not_list_the_users_tools_again(pg_session, use
     FastMCP serves that schema from its cache of the last listing, so the call's only
     listing is its own (cached) lookup, never a second full listing per call."""
     service = _service()
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
     listings = 0
     original = service.list_tools
 
@@ -656,56 +584,10 @@ async def test_a_modern_call_does_not_list_the_users_tools_again(pg_session, use
 
 
 @pytest.mark.asyncio
-async def test_a_higher_ceiling_serves_writes_but_never_destructive_tools(pg_session, user, test_admin_user_db):
-    service = _service()
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*", "held/search_issues"], ceiling=0.8)
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
-    with respx.mock(assert_all_called=False) as router:
-        _mock_tools(router, [])
-        listed = await service.list_tools(pg_session, caller)
-    assert [t.name for t in listed] == [
-        "crm_getReport",
-        "crm_list_accounts",
-        "crm_update_account",
-        "held_search_issues",
-    ]
-    # A write is never announced read-only, whatever the upstream claims.
-    update = next(t for t in listed if t.name == "crm_update_account").as_mcp().annotations
-    assert (update.read_only_hint, update.destructive_hint) == (False, True)
-
-
-@pytest.mark.asyncio
-async def test_a_recorded_risk_score_and_its_argument_patterns_decide(pg_session, user, test_admin_user_db):
-    await pg_session.execute(
-        text(
-            "INSERT INTO tool_risk_scores (tool_name, server_slug, base_score, risk_factors) VALUES "
-            '(\'list_accounts\', \'crm\', 0.1, \'{"scope": {"risky_values": {"all": 0.85}, "default_contribution": 0}}\'),'
-            "('update_account', 'crm', 0.2, '{}')"
-        )
-    )
-    await pg_session.commit()
-    service = _service()
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"], ceiling=0.8)
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
-    with respx.mock(assert_all_called=False) as router:
-        _mock_tools(router, [])
-        listed = {t.name: t for t in await service.list_tools(pg_session, caller)}
-    # list_accounts can reach 0.85 with some arguments: above the ceiling for every call.
-    assert "crm_list_accounts" not in listed
-    assert listed["crm_update_account"].risk == pytest.approx(0.2)
-    assert listed["crm_update_account"].risk_known is True
-
-
-@pytest.mark.asyncio
 async def test_without_a_vaulted_sign_in_nothing_is_listed_and_a_call_says_how_to_fix_it(
     pg_session, user, test_admin_user_db
 ):
     service = _service(tokens=FakeTokens(missing=True))
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
     harness = FrontDoorHarness(service, pg_session)
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, [])
@@ -727,7 +609,6 @@ async def test_without_a_vaulted_sign_in_nothing_is_listed_and_a_call_says_how_t
 @pytest.mark.asyncio
 async def test_a_call_is_forwarded_as_the_user_and_recorded_without_values(pg_session, user, test_admin_user_db):
     service = _service()
-    rule = await _assign(service, pg_session, test_admin_user_db, tools=["crm/list_accounts"])
     harness = FrontDoorHarness(service, pg_session)
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
@@ -749,7 +630,8 @@ async def test_a_call_is_forwarded_as_the_user_and_recorded_without_values(pg_se
 
     [row] = await _audit_rows(pg_session)
     assert row["actor_sub"] == user.sub
-    assert row["entity_id"] == str(rule)
+    # Recorded under the OAuth client that called.
+    assert row["entity_id"] == CHATGPT
     changes = row["changes"]
     assert changes["outcome"] == "ok"
     assert (changes["server"], changes["tool"], changes["arg_keys"]) == ("crm", "list_accounts", ["q"])
@@ -775,33 +657,27 @@ async def test_a_call_is_forwarded_as_the_user_and_recorded_without_values(pg_se
 @pytest.mark.asyncio
 async def test_a_tool_outside_the_listing_is_refused(pg_session, user, test_admin_user_db):
     service = _service()
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
         with pytest.raises(FrontDoorUnknownTool):
-            await service.call_tool(pg_session, caller, "crm_delete_account", {"id": "1"})
+            await service.call_tool(pg_session, caller, "crm_drop_everything", {"id": "1"})
         with pytest.raises(FrontDoorUnknownTool):
-            await service.call_tool(pg_session, caller, "held_search_issues", {})
+            await service.call_tool(pg_session, caller, "other_search_issues", {})
     assert calls == []
     assert [r["changes"]["outcome"] for r in await _audit_rows(pg_session)] == ["refused_unknown", "refused_unknown"]
 
 
 @pytest.mark.asyncio
-async def test_an_unknown_tool_is_a_protocol_error_and_a_policy_refusal_a_tool_error(
-    pg_session, user, test_admin_user_db
-):
+async def test_an_unknown_tool_is_a_protocol_error(pg_session, user, test_admin_user_db):
     service = _service()
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
     harness = FrontDoorHarness(service, pg_session)
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, [])
         async with harness.client() as http:
             response, unknown = await _rpc(
-                http, "tools/call", {"name": "crm_delete_account", "arguments": {}}, token=_token(sub=user.sub)
+                http, "tools/call", {"name": "crm_drop_everything", "arguments": {}}, token=_token(sub=user.sub)
             )
     assert response.status_code == 200
     assert unknown["error"]["code"] == -32602
@@ -811,38 +687,10 @@ async def test_an_unknown_tool_is_a_protocol_error_and_a_policy_refusal_a_tool_e
 
 
 @pytest.mark.asyncio
-async def test_a_score_raised_after_listing_refuses_the_call(pg_session, user, test_admin_user_db):
-    service = _service()
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
-    calls: list[dict] = []
-    with respx.mock(assert_all_called=False) as router:
-        _mock_tools(router, calls)
-        await service.list_tools(pg_session, caller)  # cached now
-        await pg_session.execute(
-            text(
-                "INSERT INTO tool_risk_scores (tool_name, server_slug, base_score) VALUES ('list_accounts', 'crm', 0.7)"
-            )
-        )
-        await pg_session.commit()
-        result = await service.call_tool(pg_session, caller, "crm_list_accounts", {})
-    assert result.is_error
-    assert "cannot ask you to approve" in result.content[0].text
-    assert calls == []
-    [row] = await _audit_rows(pg_session)
-    assert row["changes"]["outcome"] == "refused_risk"
-
-
-@pytest.mark.asyncio
 async def test_a_nannos_held_server_gets_the_users_connection(pg_session, user, test_admin_user_db):
     connections = FakeConnections(connected=True)
     service = _service(connections=connections)
-    await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
@@ -873,10 +721,7 @@ def _held_server(router: respx.MockRouter, rejection: str, calls: list[str]) -> 
 async def test_a_rejected_nannos_held_token_is_refreshed_and_the_call_re_run_once(pg_session, user, test_admin_user_db):
     connections = FakeConnections(connected=True)
     service = _service(connections=connections)
-    await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
     calls: list[str] = []
     marker = json.dumps({"errorCode": "credentials-rejected", "message": "token revoked"})
     with respx.mock(assert_all_called=False) as router:
@@ -895,10 +740,7 @@ async def test_a_proxy_401_on_a_tool_that_may_write_asks_to_reconnect_without_a_
 ):
     connections = FakeConnections(connected=True)
     service = _service(connections=connections)
-    await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
     calls: list[str] = []
     with respx.mock(assert_all_called=False) as router:
         _held_server(router, "Error: upstream authentication required (HTTP 401)", calls)
@@ -915,10 +757,7 @@ async def test_a_proxy_401_on_a_tool_that_may_write_asks_to_reconnect_without_a_
 @pytest.mark.asyncio
 async def test_a_missing_connection_is_a_tool_error_with_the_connect_link(pg_session, user, test_admin_user_db):
     service = _service(connections=FakeConnections(connected=False))
-    await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
@@ -939,10 +778,7 @@ async def test_a_missing_connection_is_a_tool_error_with_the_connect_link(pg_ses
 @pytest.mark.asyncio
 async def test_a_gateway_need_credentials_answer_is_translated(pg_session, user, test_admin_user_db):
     service = _service()
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
     gatana_answer = {
         "isError": True,
         "content": [
@@ -969,172 +805,7 @@ async def test_a_gateway_need_credentials_answer_is_translated(pg_session, user,
     assert result.meta[NEED_CREDENTIALS_META_KEY]["holder"] == "gateway"
 
 
-# ------------------------------------------------------------------ client resolution
-
-
-@pytest.mark.asyncio
-async def test_a_dynamically_registered_client_is_recognised_by_its_redirect_uris(pg_session, test_admin_user_db):
-    keycloak = FakeKeycloak(
-        {
-            "dcr-claude": ["https://claude.ai/api/mcp/auth_callback"],
-            "dcr-mixed": ["https://claude.ai/api/mcp/auth_callback", "https://evil.example.test/cb"],
-            "dcr-chatgpt": ["https://chatgpt.com/connector_platform_oauth_redirect"],
-        }
-    )
-    service = _service(keycloak=keycloak)
-    await _assign(
-        service,
-        pg_session,
-        test_admin_user_db,
-        tools=["crm/*"],
-        kind="redirect_uri_prefix",
-        value="https://claude.ai/",
-        name="claude-broad",
-    )
-    await _assign(
-        service,
-        pg_session,
-        test_admin_user_db,
-        tools=["crm/list_accounts"],
-        kind="redirect_uri_prefix",
-        value="https://claude.ai/api/mcp/auth_callback",
-        name="claude",
-    )
-    claude = await service.resolve_client(pg_session, "dcr-claude")
-    assert claude is not None and claude.display_name == "claude"  # the longest prefix
-    assert await service.resolve_client(pg_session, "dcr-mixed") is None  # every URI must match
-    assert await service.resolve_client(pg_session, "dcr-chatgpt") is None
-    assert await service.resolve_client(pg_session, "unknown") is None
-    await service.resolve_client(pg_session, "dcr-claude")
-    assert keycloak.reads == 4  # cached per client
-
-
-@pytest.mark.asyncio
-async def test_a_switched_off_client_rule_matches_nothing(pg_session, test_admin_user_db):
-    service = _service()
-    rule = await _assign(service, pg_session, test_admin_user_db, tools=["crm/*"])
-    await service.update_client(pg_session, test_admin_user_db, rule, FrontDoorClientUpdate(enabled=False))
-    await pg_session.commit()
-    assert await service.resolve_client(pg_session, CHATGPT) is None
-
-
-# ------------------------------------------------------------------------- admin data
-
-
-@pytest.mark.asyncio
-async def test_profile_and_client_writes_are_audited(pg_session, test_admin_user_db):
-    service = _service()
-    profile = await service.create_profile(
-        pg_session, test_admin_user_db, FrontDoorProfileCreate(name="p", tools=["crm/*", " crm/* "])
-    )
-    assert profile.tools == ["crm/*"]
-    await service.update_profile(pg_session, test_admin_user_db, profile.id, FrontDoorProfileUpdate(risk_ceiling=0.8))
-    client = await service.create_client(
-        pg_session,
-        test_admin_user_db,
-        FrontDoorClientCreate(display_name="c", match_kind="client_id", match_value=CHATGPT, profile_id=profile.id),
-    )
-    with pytest.raises(ValueError, match="assigned to a client"):
-        await service.delete_profile(pg_session, test_admin_user_db, profile.id)
-    with pytest.raises(ValueError, match="already exists"):
-        await service.create_client(
-            pg_session,
-            test_admin_user_db,
-            FrontDoorClientCreate(display_name="d", match_kind="client_id", match_value=CHATGPT, profile_id=profile.id),
-        )
-    assert await service.delete_client(pg_session, test_admin_user_db, client.id)
-    assert await service.delete_profile(pg_session, test_admin_user_db, profile.id)
-    await pg_session.commit()
-    rows = (
-        (
-            await pg_session.execute(
-                text(
-                    "SELECT entity_type::text AS t, action::text AS a FROM audit_logs "
-                    "WHERE entity_type IN ('front_door_profile', 'front_door_client') ORDER BY created_at"
-                )
-            )
-        )
-        .mappings()
-        .all()
-    )
-    assert [(r["t"], r["a"]) for r in rows] == [
-        ("front_door_profile", "create"),
-        ("front_door_profile", "update"),
-        ("front_door_client", "create"),
-        ("front_door_client", "delete"),
-        ("front_door_profile", "delete"),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_client_rule_must_name_a_profile_and_a_real_prefix(pg_session, test_admin_user_db):
-    service = _service()
-    with pytest.raises(ValueError, match="names no profile"):
-        await service.create_client(
-            pg_session,
-            test_admin_user_db,
-            FrontDoorClientCreate(display_name="x", match_kind="client_id", match_value="x", profile_id=999),
-        )
-    with pytest.raises(ValueError, match="redirect_uri_prefix"):
-        FrontDoorClientCreate(
-            display_name="x", match_kind="redirect_uri_prefix", match_value="claude.ai", profile_id=1
-        ).checked()
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"name": "p", "tools": ["crm"]},
-        {"name": "p", "tools": ["Bad Server/x"]},
-        {"name": "p", "tools": ["crm/a/b"]},
-        {"name": "p", "risk_ceiling": 0.9},
-        {"name": "p", "risk_ceiling": 0},
-    ],
-)
-def test_profile_validation(body):
-    with pytest.raises(ValidationError):
-        FrontDoorProfileCreate(**body)
-
-
 # ----------------------------------------------------------------------------- units
-
-
-def test_selectors_compare_tools_in_exposed_form():
-    assert selector_matches(["okrs/*"], "okrs", "v1.search")
-    assert selector_matches(["okrs/v1_search"], "okrs", "v1.search")
-    assert not selector_matches(["okrs/v1_search"], "other", "v1.search")
-    assert not selector_matches([], "okrs", "v1.search")
-
-
-@pytest.mark.parametrize(
-    ("tool", "raw", "recorded", "expected"),
-    [
-        ("list_items", {}, None, 0.3),
-        ("getItem", {}, None, 0.3),
-        # The upstream's readOnlyHint never lowers the estimate.
-        ("lookup", {"annotations": {"readOnlyHint": True}}, None, 0.7),
-        ("campaign_sync", {"description": "GET /campaign/{id}/sync"}, None, 0.3),
-        ("update_item", {}, None, 0.6),
-        ("frobnicate", {}, None, 0.7),
-        ("run_query", {}, None, 0.95),
-        ("delete_item", {}, None, 0.95),
-        ("list_items", {"annotations": {"readOnlyHint": True, "destructiveHint": True}}, None, 0.9),
-        ("delete_item", {}, {"base_score": 0.2, "risk_factors": {}}, 0.9),
-        ("list_items", {}, {"base_score": 0.2, "risk_factors": {"x": {"risky_values": {"*": 0.5}}}}, 0.5),
-    ],
-)
-def test_estimate_risk(tool, raw, recorded, expected):
-    score, known = estimate_risk(ToolRef("s", tool), raw, recorded)
-    assert score == pytest.approx(expected)
-    assert known is (recorded is not None)
-
-
-def test_what_nannos_knows_reads_lowers_an_unscored_estimate():
-    assert estimate_risk(ToolRef("console", "lookup"), {}, None, read_only=True) == (pytest.approx(0.3), False)
-    # A destructive name or upstream destructiveHint still floors it.
-    assert estimate_risk(
-        ToolRef("console", "lookup"), {"annotations": {"destructiveHint": True}}, None, read_only=True
-    )[0] == pytest.approx(0.9)
 
 
 def test_tool_names_are_server_prefixed_and_exposed():
@@ -1219,16 +890,11 @@ def test_the_default_resource_url_is_the_mcp_host_of_the_console(monkeypatch):
     assert config.front_door_resource_url == "http://mcp.localhost:5173/mcp"
 
 
-def test_resolved_client_is_hashable_for_the_listing_cache():
-    client = ResolvedClient(1, "c", 2, "p", ("crm/*",), 0.4)
-    assert hash((client.profile_id, client.tools, client.risk_ceiling))
-
-
 @pytest.mark.asyncio
 async def test_a_server_to_connect_first_is_one_stand_in_pointing_at_the_connections_page(
     pg_session, user, test_admin_user_db
 ):
-    """Granted, Nannos-held, not connected: the outside client sees ``connect_held`` (risk 0)
+    """Granted, Nannos-held, not connected: the outside client sees ``connect_held``
     instead of the server's tools, and calling it says where to connect — nothing is sent."""
     from ringier_a2a_sdk.auth.need_credentials import NeedCredentials
 
@@ -1240,13 +906,10 @@ async def test_a_server_to_connect_first_is_one_stand_in_pointing_at_the_connect
 
     service = _service()
     service._raw_lister = lister
-    await _assign(service, pg_session, test_admin_user_db, tools=["held/*"])
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
     listed = await service.list_tools(pg_session, caller)
     assert [t.name for t in listed] == ["connect_held"]
-    assert listed[0].risk == 0.0 and listed[0].as_mcp().annotations.read_only_hint is True
+    assert listed[0].as_mcp().annotations.read_only_hint is True
 
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
@@ -1285,16 +948,14 @@ async def test_a_name_both_gateways_serve_is_listed_and_called_on_the_users_copy
     gateway's copy, as before the takeover. Never a failed listing."""
     service = _service()
     service._registry = _takeover_registry(granted)
-    await _assign(service, pg_session, test_admin_user_db, tools=["crm/list_accounts"])
-    caller = FrontDoorCaller(
-        user=user, oauth_client_id=CHATGPT, client=await service.resolve_client(pg_session, CHATGPT)
-    )
+    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
         router.post(NANNOS_CRM_URL).mock(side_effect=router.routes[0].side_effect)
         listed = await service.list_tools(pg_session, caller)
-        assert [(t.name, t.gateway.name) for t in listed] == [("crm_list_accounts", "litellm" if granted else "gatana")]
+        assert {t.gateway.name for t in listed} == {"litellm" if granted else "gatana"}
+        assert [t.name for t in listed] == sorted(f"crm_{t['name']}" for t in CRM_TOOLS)
         result = await service.call_tool(pg_session, caller, "crm_list_accounts", {})
     assert result.is_error is False
     assert [c["url"] for c in calls] == [url]

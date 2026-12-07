@@ -22,7 +22,6 @@ The scenario, from the stack's providers (``stack.json``):
   server (pre-registered client; the fake server accepts any client).
 * LiteLLM serving test servers: a group ``local-tools`` with the administrator as manager,
   granting each of them (Contract 5: a user's LiteLLM access is the union of their groups').
-* The front door on: a profile ``local`` naming the test servers' tools.
 
 Never printed: a token, a cookie, a client secret.
 """
@@ -46,7 +45,6 @@ PG_CONSOLE = "nannos-local-postgres-console"
 DEMO_CLIENT_ID = "nannos-local"
 DEMO_CLIENT_SECRET = "local-only"
 GROUP = "local-tools"
-PROFILE = "local"
 
 
 class SeedError(RuntimeError):
@@ -84,7 +82,16 @@ def _cookie(slot: int, stack: dict) -> tuple[str, str]:
     # until the next restart. Apply the same local rule here first.
     subprocess.run(
         [
-            "docker", "exec", "-i", PG_CONSOLE, "psql", "-U", "postgres", "-d", database, "-Atc",
+            "docker",
+            "exec",
+            "-i",
+            PG_CONSOLE,
+            "psql",
+            "-U",
+            "postgres",
+            "-d",
+            database,
+            "-Atc",
             "UPDATE users SET is_administrator = true WHERE is_administrator = false AND deleted_at IS NULL",
         ],
         capture_output=True,
@@ -153,9 +160,6 @@ def seed(console: Console) -> list[str]:
     litellm_served = sorted(slug for slug, s in servers.items() if s.get("gateway") == "litellm")
     if litellm_served:
         done.append(_grants(console, me["id"], litellm_served))
-
-    if (stack.get("providers") or {}).get("front_door") == "on":
-        done.append(_front_door_profile(console, sorted(servers)))
     return done
 
 
@@ -202,22 +206,6 @@ def _grants(console: Console, user_id: str, servers: list[str]) -> str:
     for server in servers:
         console.ok("PUT", f"/api/v1/admin/groups/{group['id']}/tool-grants/{server}", {"tools": None}, admin=True)
     return f"group {GROUP} (id {group['id']}) grants {', '.join(servers)}"
-
-
-def _front_door_profile(console: Console, servers: list[str]) -> str:
-    listed = console.ok("GET", "/api/v1/admin/front-door/profiles", admin=True)
-    tools = [f"{s}/*" for s in servers]
-    profile = next((p for p in listed["profiles"] if p["name"] == PROFILE), None)
-    if profile is None:
-        profile = console.ok(
-            "POST",
-            "/api/v1/admin/front-door/profiles",
-            {"name": PROFILE, "description": "Local test servers (just seed)", "tools": tools},
-            admin=True,
-        )
-        return f"front-door profile {PROFILE} (id {profile['id']}): created"
-    console.ok("PATCH", f"/api/v1/admin/front-door/profiles/{profile['id']}", {"tools": tools}, admin=True)
-    return f"front-door profile {PROFILE} (id {profile['id']}): present"
 
 
 # ---------------------------------------------------------------------- connect, browser-free

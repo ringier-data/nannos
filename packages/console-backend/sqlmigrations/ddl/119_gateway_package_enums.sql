@@ -30,17 +30,15 @@ ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'gateway_key';
 ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'rotate';
 
 -- --- The MCP front door (ADR-0018 point 9): outside chat clients (ChatGPT, claude.ai) reach a
--- user's tools through console-backend (tables in 123).
+-- user's tools through console-backend.
 
--- A profile: which servers and tools an outside client gets, and how much risk it may run.
-ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'front_door_profile';
--- An outside client (an OAuth client of the identity provider) assigned to a profile.
+-- An outside client (an OAuth client of the identity provider, by its client id) calling it.
 ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'front_door_client';
 
 -- One tool call made through the front door (allowed, refused, or failed).
 ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'tool_call';
 
--- --- Debug sessions of MCP tool-call content logging (ADR-0018 Amendment 3; table in 124).
+-- --- Debug sessions of MCP tool-call content logging (ADR-0018 Amendment 3; table in 123).
 
 -- An admin switched a server's tool-call content logging on (activate) or off (deactivate).
 ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'mcp_content_logging';

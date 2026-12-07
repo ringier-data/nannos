@@ -36,8 +36,7 @@ class AuditEntityType(str, Enum):
     TOOL_SERVER_GRANT = "tool_server_grant"  # A group's grant of a tool server (ADR-0018 point 5)
     GATEWAY_KEY = "gateway_key"  # A user's LiteLLM tool-gateway key (ADR-0018 Amendment 1)
     MCP_CONTENT_LOGGING = "mcp_content_logging"  # A server's tool-call content-logging session (ADR-0018 Amendment 3)
-    FRONT_DOOR_PROFILE = "front_door_profile"  # What an outside chat client may see and call (ADR-0018 point 9)
-    FRONT_DOOR_CLIENT = "front_door_client"  # An outside chat client assigned to a profile
+    FRONT_DOOR_CLIENT = "front_door_client"  # An outside chat client (its OAuth client id) calling the front door
 
 
 class AuditAction(str, Enum):

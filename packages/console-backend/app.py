@@ -79,7 +79,6 @@ from console_backend.routers.delivery_channel_router import router as delivery_c
 from console_backend.routers.feedback_router import router as feedback_router
 from console_backend.routers.file_router import router as file_router
 from console_backend.routers.group_router import router as group_router
-from console_backend.routers.admin_front_door_router import router as admin_front_door_router
 from console_backend.routers.console_mcp import ConsoleMcp
 from console_backend.routers.console_mcp import lifespan as console_mcp_lifespan
 from console_backend.routers.front_door_mcp import FrontDoorMcp
@@ -461,7 +460,6 @@ app.include_router(admin_connection_server_router)
 app.include_router(tool_gateway_router)
 app.include_router(admin_tool_access_router)
 app.include_router(admin_mcp_server_router)
-app.include_router(admin_front_door_router)
 app.include_router(conversation_router)
 app.include_router(message_router)
 app.include_router(file_router)

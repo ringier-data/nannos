@@ -136,9 +136,9 @@ middleware answers `tools/list` and `tools/call` for the request's caller.
 | A token that is not a front-door access token (signature, issuer, audience, expiry, an ID token, no `sub`/`azp`) | 401, `error="invalid_token"` plus `resource_metadata` |
 | A client's service-account token | 403, `error="insufficient_scope"` plus `resource_metadata`: valid, but not a person's |
 | An `Origin` header other than the front door's own origin | 403 (MCP transport rule against DNS rebinding); no `Origin` (a product's servers) passes |
-| A person Nannos cannot serve: never signed in, not active, no vaulted sign-in, or a client without a profile | `tools/list` is empty; a call is a tool error (`isError`) saying why and what to do. Not an HTTP status: a 403 reads as "step up your scopes" to an MCP client, and no new sign-in at the client fixes these |
+| A person Nannos cannot serve: never signed in, not active, or no vaulted sign-in | `tools/list` is empty; a call is a tool error (`isError`) saying why and what to do. Not an HTTP status: a 403 reads as "step up your scopes" to an MCP client, and no new sign-in at the client fixes these |
 | `tools/call` of a name the caller is not listed | JSON-RPC error `-32602` (audited as `refused_unknown`) |
-| A listed tool refused by policy (risk raised since listing) or failing upstream | a tool error (`isError`) |
+| A listed tool failing upstream, or a server the user must connect first | a tool error (`isError`) |
 
 - **Issuer.** The metadata's `authorization_servers` is `OIDC_ISSUER`, exactly, and tokens are
   validated against that same value; there is no separate override.
@@ -158,21 +158,17 @@ middleware answers `tools/list` and `tools/call` for the request's caller.
    resource URL).
 2. **User.** `sub` must be a known, active Nannos user (one who has signed in to the console at
    least once); otherwise nothing is listed and calls say why.
-3. **Client.** `azp` is matched to a profile:
-   - an exact `client_id` rule (a pre-registered client, or a CIMD URL); otherwise
-   - a `redirect_uri_prefix` rule: the client's redirect URIs are read from the identity
-     provider's admin API (cached for 10 minutes), and every one of them must start with
-     the prefix; the longest matching prefix wins.
-
-   No match means no tools.
-4. **`tools/list`.** The user's own tools (and, when the profile selects them, the console's
-   own tools, below), listed through the tool-gateway seam as the console lists them (so the gateway's per-user view, and with it the user's access
-   policy, applies), narrowed to the profile's selectors and to the tools whose risk is
-   below the profile's ceiling. A server name both Gatana and the Nannos-administered gateway
-   serve is listed once, from the copy the takeover rule picks for the user (ADR-0018
-   Amendment 4), and its calls go to that gateway. A tool is named `<server>_<tool>` in exposed
-   form; its schema passes through, its annotations do not (below). Listings are cached per
-   user and profile for `FRONT_DOOR_LISTING_TTL_SECONDS` (60).
+3. **Client.** Any client holding such a token is served (ADR-0018 Amendment 8). Which
+   clients can get one is the realm's configuration (§3): the clients the provisioning creates,
+   and anonymous registration only if a deployment opens it. `azp` is recorded, never matched.
+4. **`tools/list`.** The user's own tools: their gateway tools, listed through the tool-gateway
+   seam as the console lists them (so the gateway's per-user view, and with it the user's
+   access policy, applies), and the console's own tools (below). Nothing narrows them further:
+   what the user granted the client at sign-in is what it gets. A server name both Gatana and
+   the Nannos-administered gateway serve is listed once, from the copy the takeover rule picks
+   for the user (ADR-0018 Amendment 4), and its calls go to that gateway. A tool is named
+   `<server>_<tool>` in exposed form; its schema and annotations pass through (below). Listings
+   are cached per user for `FRONT_DOOR_LISTING_TTL_SECONDS` (60).
 5. **`tools/call`.** Only a currently listed name. The call goes to the gateway
    that serves the tool, as the user:
    - **Identity.** The gateway sees the user through a token minted from their vaulted
@@ -187,40 +183,38 @@ middleware answers `tools/list` and `tools/call` for the request's caller.
      tool's output schema governs). A gateway's own `need-credentials` answer is translated
      the same way.
 
-### Annotations are Nannos's
+### Confirmation is the client's
 
-Upstream tool annotations are not trusted: a client may skip asking the user before a tool
-marked read-only. The exposed tool's annotations come from Nannos's own knowledge:
+The front door adds no approval of its own (ADR-0018 Amendment 8). The client asks the user
+before a call as its own rules say, from the tool's annotations: ChatGPT asks before every
+tool not marked read-only; Claude Code, VS Code and the others through their tool approvals.
 
-| Tool | `readOnlyHint` | `destructiveHint` |
-|---|---|---|
-| Risk below 0.4 (the read-only cut, the default ceiling) | `true` | `false` |
-| Any other listed tool | `false` | `true` |
-| A console tool | `true` when its route only reads (GET, or the read-only searches below), else `false` | the opposite |
-| A `connect_<server>` stand-in | `true` | `false` |
+| Tool | Annotations |
+|---|---|
+| A gateway tool | Its server's own, passed on unchanged, as a gateway does (none declared, none sent: the specification's defaults, not read-only and possibly destructive). Servers are registered by Nannos administrators, so the hints come from servers Nannos chose |
+| A console tool | Nannos's, from its route: `readOnlyHint: true, destructiveHint: false` when it only reads (GET, or the read-only searches below), else `readOnlyHint: false`, with `destructiveHint: true` only for a DELETE route |
+| A `connect_<server>` stand-in | `readOnlyHint: true, destructiveHint: false` |
 
-The upstream's `readOnlyHint` no longer lowers an unscored tool's risk estimate; the upstream's
-`destructiveHint` can still raise it (a hint may make the gate stricter, never laxer). The
-single refresh-and-retry after a rejected Nannos-held token (Contract 4) still reads the
-upstream's `readOnlyHint`/`idempotentHint`, as the agents do.
+Nannos's risk scores are not used: they are recorded the first time an agent meets a tool,
+so they describe what agents have used, not what a server offers. The single
+refresh-and-retry after a rejected Nannos-held token (Contract 4) reads the upstream's
+`readOnlyHint`/`idempotentHint`, as the agents do.
+
+Server-side confirmation (MCP elicitation) is not used yet. Of the clients that matter,
+ChatGPT supports it only in the 2026-07-28 protocol, where a stateless server answers with an
+input-required result instead of a request over a session.
 
 ### The console's own tools
 
-A profile can also offer the console's own MCP tools (`console_*`, `scheduler_*`: the
-routes the console serves on `/mcp` to Nannos's agents), under the server name `console`.
-They are off unless a profile selects them.
+The front door also serves the console's own MCP tools (`console_*`, `scheduler_*`: the
+routes the console serves on `/mcp` to Nannos's agents), under the server name `console`:
+every one the user could call there, with these exceptions.
 
-- **`console/*` gives the read-only ones:** GET routes, plus web search, web query, web fetch
-  and skill search, which read through a POST. They are listed with `readOnlyHint` and
-  estimated as reads.
-- **Writes only when named.** A console tool that creates, changes or deletes something
-  (sub-agents, skills, playbooks, scheduled jobs, group default jobs, bug reports) is listed
-  only when the profile names it, for example `console/scheduler_create_job`. It is still
-  subject to the risk ceiling: unscored writes estimate at 0.6 or more, so they need a
-  ceiling above that and a reason.
-- **Never under `console/*`:** `console_grep_mcp_tools` and `console_list_mcp_servers`. They
-  list the user's gateway tools, which the client already has through the front door, and
-  they need the user's own gateway identity.
+- **Never served:** `console_grep_mcp_tools` and `console_list_mcp_servers`. They list the
+  user's gateway tools, which the client already has through the front door, and they need
+  the user's own gateway identity.
+- **Hidden as on `/mcp`:** web-grounding tools a deployment hides, and the bug-report triage
+  tool for a user who may not triage.
 - **Names.** Server-prefixed like gateway tools, without doubling a prefix:
   `console_list_models`, `console_scheduler_list_jobs`.
 - **How a call runs.** In process, as the user the front door resolved. The client's token
@@ -228,35 +222,11 @@ They are off unless a profile selects them.
   `/mcp`, so its own permission checks apply to exactly that user. Calls are audited and
   logged as `front_door` usage like gateway calls, with argument names only.
 
-### Safe default for risk
-
-An outside client has no Nannos approval card, so the risk gate cannot ask. The rule is
-therefore to refuse what it would have asked about:
-
-- **What is refused.** A tool at or above its profile's `risk_ceiling` is neither listed nor
-  callable. The ceiling defaults to 0.4, the read-only cut the console's one-off invoke uses.
-- **The hard cap.** The ceiling is at most 0.8, the agents' default approval threshold. A
-  call an agent would have asked the user to approve is never run from an outside client.
-- **The score used.** A tool's recorded score (`tool_risk_scores`) counts at its worst case
-  for any arguments: its base score or any argument pattern's score.
-- **An unscored tool.** Its score is estimated the way agent-common's scorer falls back:
-  - 0.3 for a read: a console route that only reads, a GET/HEAD/OPTIONS description, or a read
-    verb in the name (never the upstream's `readOnlyHint`);
-  - 0.6 for a write verb;
-  - 0.7 for anything else;
-  - 0.95 for a name like `exec`, `run` or `delete`.
-
-  A destructive name or `destructiveHint` floors the score at 0.9.
-- **Fresh scores.** The score is checked again at call time, so a score recorded after the
-  listing was cached still refuses the call.
-- **Standing approvals do not apply.** The user's bypass rules are for agent turns, which
-  have a card to fall back on.
-
 ### Records
 
 - **Audit.** Every call, refused or not, is an audit record: entity `front_door_client`,
-  action `tool_call`. It carries the OAuth client, profile, server, tool, outcome, risk,
-  argument **names** and elapsed time, never argument values.
+  action `tool_call`, entity id the OAuth client (`azp`). It carries the server, tool,
+  outcome, argument **names** and elapsed time, never argument values.
 - **Usage.** Every forwarded call is also a usage row: service `front_door`, one
   `tool_calls` unit, cost 0.
 
@@ -268,13 +238,8 @@ therefore to refuse what it would have asked about:
 | `FRONT_DOOR_RESOURCE_URL` | `FRONTEND_URL`'s scheme and port, `mcp.` + its host, path `/mcp` | The canonical URL users enter; its host is the only one the front door answers (it must differ from the console's) and its path the endpoint's. Deployed: `https://mcp.<env domain>/mcp` |
 | `FRONT_DOOR_AUDIENCE` | the resource URL | The `aud` a token must carry |
 | `FRONT_DOOR_SCOPES` | `nannos-front-door` | `scopes_supported`, and the 401's `scope` (`offline_access` dropped). Deployed: `nannos-front-door-<env>` |
-| `FRONT_DOOR_LISTING_TTL_SECONDS` | `60` | Listing cache per user and profile, and the listing's `ttlMs` |
+| `FRONT_DOOR_LISTING_TTL_SECONDS` | `60` | Listing cache per user, and the listing's `ttlMs` |
 | `FRONT_DOOR_CALL_TIMEOUT_SECONDS` | `120` | One forwarded call |
-| `FRONT_DOOR_CLIENT_LOOKUP_TTL_SECONDS` | `600` | Cache of a client's redirect URIs |
-
-Recognising dynamically registered clients needs the identity provider's admin API
-(`KEYCLOAK_ADMIN_CLIENT_ID` / `_SECRET`, which group sync already uses; reading clients
-needs `view-clients`, included in `manage-clients`).
 
 **The front-door audience must never be console-backend's own client id.** The backend's
 REST and socket bearer paths accept only access tokens whose `aud` names this backend's
@@ -283,28 +248,6 @@ token that carries the front-door audience without also naming this backend's cl
 refused in either mode. A token given to an outside client therefore cannot call the console
 API. The front door, in turn, accepts only access tokens carrying its own audience (an ID
 token is refused, as on every console Bearer path).
-
-### Admin API
-
-Admin only; every write is audited.
-
-- `GET|POST /api/v1/admin/front-door/profiles`, `GET|PATCH|DELETE …/profiles/{id}`. A
-  profile has `name`, `tools` (selectors `<server>/<tool>` or `<server>/*`) and
-  `risk_ceiling` (above 0, at most 0.8). A profile still assigned to a client cannot be
-  deleted (409).
-- `GET|POST /api/v1/admin/front-door/clients`, `PATCH|DELETE …/clients/{id}`. A client has
-  `display_name`, `match_kind` (`client_id` | `redirect_uri_prefix`), `match_value`,
-  `profile_id` and `enabled`. The listing also returns the resource URL and the
-  authorization server to give users.
-
-Typical rules once the realm is configured as below:
-
-| Client | `match_kind` | `match_value` |
-|---|---|---|
-| claude.ai (DCR) | `redirect_uri_prefix` | `https://claude.ai/api/mcp/auth_callback` |
-| ChatGPT (DCR) | `redirect_uri_prefix` | `https://chatgpt.com/connector_platform_oauth_redirect` (or `https://chatgpt.com/connector/oauth/` if ChatGPT uses per-app callbacks) |
-| A client with a metadata document (Amendments 6, 7) | `client_id` | its metadata-document URL, e.g. `https://claude.ai/oauth/mcp-oauth-client-metadata`, `https://chatgpt.com/oauth/client.json`, `https://claude.ai/oauth/claude-code-client-metadata` |
-| A client without one (Amendment 7) | `client_id` | its plain client id, e.g. `front-door-cursor` |
 
 ## 3. Realm configuration (for an administrator to apply)
 
@@ -319,7 +262,7 @@ registration instead of pre-registered clients (ADR-0018 Amendment 5).
 
 1. **Create the scope.** Client scopes → Create client scope:
    - Name: `nannos-front-door` (it must match `FRONT_DOOR_SCOPES`)
-   - Type: **Optional**
+   - Type: **None** (it is linked to the front-door clients one by one, never to every client)
    - Protocol: OpenID Connect
    - Include in token scope: ON
 2. **Add the audience mapper.** In that scope: Mappers → Configure a new mapper → **Audience**:
@@ -328,15 +271,14 @@ registration instead of pre-registered clients (ADR-0018 Amendment 5).
    - Add to access token: ON
    - Add to lightweight access token: ON
    - Add to ID token: OFF
-3. **Make it available to new clients.** Client scopes → `nannos-front-door` stays in the
-   realm's default **optional** scopes, so every client created afterwards, including a
-   dynamically registered one, can request it. Clients request it because the
-   protected-resource metadata and the 401 challenge name it.
-
-   *If a client does not request it* (its tokens then fail with `invalid_token`), make the
-   scope a realm **default** scope instead. Every client registered afterwards then carries
-   the audience. The front door still serves nothing to a client without a profile, and the
-   console API still refuses such tokens.
+3. **Link it only to the front-door clients**, as an optional scope of each (§3.4, §3.5). This
+   scope is what admits a client: the front door serves every client whose token carries its
+   audience (ADR-0018 Amendment 8). So it must be **neither a realm default nor a realm optional
+   scope**: a realm default would put the audience in the tokens of every client created
+   afterwards, and a realm optional one reaches every client registered without a `scope`
+   member. Clients request it because the protected-resource metadata and the 401 challenge
+   name it. Consent text, shown at sign-in: say that the client may use the user's tools,
+   including tools that change data.
 4. **Alternative, not recommended while experimental:** start Keycloak with
    `--features=resource-indicators` and leave `FRONT_DOOR_AUDIENCE` at the resource URL.
    Both clients send `resource`, and `aud` then holds only the resource.
@@ -352,8 +294,9 @@ Realm settings → Client registration → **Anonymous access policies**:
    - Host Sending Client Registration Request Must Match: **OFF**. Keycloak checks the
      sender by reverse DNS of its IP address, which the vendors' egress addresses do not
      resolve to.
-2. **Allowed Client Scopes:** allow `nannos-front-door` (and keep "Allow Default Scopes"
-   ON), so a registration that asks for it is not refused.
+2. **Allowed Client Scopes:** allow `nannos-front-door`, so a registration that asks for it is
+   not refused, and turn "Allow Default Scopes" OFF. Every client registered here is admitted to
+   the front door, so the trusted hosts above are the whole list of who can be.
 3. **Max Clients:** raise it above the default 200. claude.ai registers a new client per
    connection. Plan a periodic clean-up of unused dynamically registered clients.
 4. **Consent Required:** keep **ON**. The user sees which client asks for access.
@@ -377,7 +320,7 @@ Realm settings → **Client policies**:
 Create the client as in §3.5 step 3, with a plain client id (for example `front-door-cursor`)
 instead of a URL: public unless it can authenticate with its own key (Signed JWT with its JWKS
 URL), the redirect URIs its vendor documents, the same scopes, consent and offline idle. Its users
-enter that client id in the product. Add a `client_id` rule for it in Nannos. Do not give a desktop
+enter that client id in the product. Do not give a desktop
 client a client secret: every installation would hold the same one.
 
 ### 3.5 Clients with a metadata document: CIMD discovery on, no CIMD policy (ADR-0018 Amendments 6, 7)
@@ -403,7 +346,6 @@ client a client secret: every installation would hold the same one.
      and `offline_access` as optional (the front door names its own scope, so the token carries
      only that audience)
    - Advanced → Client Offline Session Idle shorter than the realm's (for example 7 days)
-4. **Add a `client_id` rule** for each tool's URL in Nannos (Admin API above), with its profile.
 
 How a connection is made: the tool reads discovery, sees CIMD advertised, and sends its URL as
 `client_id`; Keycloak finds the client created in step 3 and signs the user in with it. A tool

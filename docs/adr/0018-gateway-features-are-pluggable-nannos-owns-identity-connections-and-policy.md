@@ -16,6 +16,41 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
 
+> **Amendment 8 (2026-12-07) — the front door is a gateway: the user's grant is the policy.**
+> Point 9 narrowed an outside client's tools by a per-client profile owned by Nannos (tool
+> selectors and a risk ceiling, at most the agents' approval threshold, 0.8) and recognised each
+> client by a client rule. Both are removed:
+>
+> - **What a client gets** is the user's own tools: their gateway tools through their access
+>   policy (point 5), and the console's own tools. The user decides per client at sign-in
+>   (consent); nothing narrows it further in Nannos. A user who grants ChatGPT access expects it
+>   to be able to do what they can.
+> - **Which clients get in** is the realm's decision alone: the clients the provisioning creates
+>   (Amendment 7's registry), and anonymous registration, which is closed unless a deployment
+>   opens it for the vendors' redirect URIs. A token with exactly the front door's audience is
+>   served whatever its `azp`; `azp` is recorded, never matched. Taking a client away is taking it
+>   out of the registry.
+> - **No risk gate on the front door.** Nannos's risk scores are recorded the first time an agent
+>   meets a tool, so they describe what agents have used, not what a server offers; an unscored
+>   tool was estimated from its name. That is the Nannos agent's feature, not the gateway's, and
+>   nothing here is built on it. Tools above the agents' approval threshold are served too.
+> - **Confirmation is the client's.** It asks the user before a call as its own rules say, from
+>   the tool's annotations. A gateway tool carries the annotations its server declares, passed on
+>   as a gateway does (servers are registered by Nannos administrators, so the hints come from
+>   servers Nannos chose); a console tool carries Nannos's, from what its route does (read-only,
+>   or a write that deletes). Server-side confirmation (MCP elicitation) is left for later: of the
+>   clients that matter, ChatGPT supports it only in the 2026-07-28 protocol, and a stateless
+>   front door needs that protocol's input-required result rather than sessions.
+> - **No read/write scope split.** One was considered (write granted at sign-in for clients
+>   without step-up, on request with a 403 `insufficient_scope` for the others). Without risk
+>   scores there is no reliable way to tell which gateway tools write, so the split would have no
+>   basis; ChatGPT and Codex do not handle the standard step-up challenge; and Keycloak's consent
+>   is all or nothing, so the user could not choose read-only at sign-in anyway.
+> - **Removed:** `front_door_profiles`, `front_door_clients`, their admin API
+>   (`/api/v1/admin/front-door`), the `front_door_profile` audit entity, the redirect-URI lookup
+>   at the identity provider, and the front door's reads of `tool_risk_scores`. Contract 6 changes
+>   accordingly. The realm's consent text says the client may use tools that change data.
+
 > **Amendment 7 (2026-12-06) — one registry of outside clients, one rule.**
 > Amendments 5 and 6 split outside clients into server products (pre-registered confidential
 > clients per deployment, set up by an administrator) and local tools (clients named by their
@@ -48,7 +83,7 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   In exchange, no secret is shared with the vendor, and claude.ai's reported failures refreshing
 >   with a client secret are avoided. ChatGPT keeps a confidential client, through its own key.
 > - **Recognition** is unchanged: the front door matches `azp` against exact `client_id` rules,
->   now mostly metadata-document URLs. Every client's token must carry exactly one audience, the
+>   now mostly metadata-document URLs (_removed by Amendment 8: `azp` is recorded, not matched_). Every client's token must carry exactly one audience, the
 >   front door's (one client serves every deployment sharing a realm).
 > - **Drift.** Because Keycloak never reads the documents, a vendor changing its redirect URIs or
 >   keys URL breaks sign-in until the provisioning's copy is updated. The provisioning compares the
@@ -234,7 +269,7 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   Gatana (prod) sets it; the others show Gatana access read-only. Reads are unchanged.
 > - **Redirect URIs are keyed on an immutable id, not the name.** A Nannos-held server's OAuth
 >   redirect URI is `<console>/api/v1/connections/callback/<callback_id>` (`cs_` + 32 hex, random,
->   migration 125), one per server as before, so the callback still refuses a login that comes
+>   migration 124), one per server as before, so the callback still refuses a login that comes
 >   back on another server's URI (RFC 9700 mix-up defense). The id exists from the connection
 >   server's creation (the Add wizard reserves it first, so an OAuth app can be registered at the
 >   provider before saving) and never changes. The name-based route is removed.
@@ -542,7 +577,9 @@ already exists for console tools.
   dynamic registration stays closed._
 - **Tools:** filtered by the user's access policy, narrowed further by a per-client profile
   owned by Nannos.
+  _Amended by Amendment 8 (2026-12-07): the user's own tools, no per-client profile._
 - **Calls:** pass the risk gate and carry the user's Nannos-held connection.
+  _Amended by Amendment 8: no risk gate; the client confirms, from the tools' annotations._
 - **Not yet connected:** a missing connection is a tool error with a link to the connections
   page, because these clients cannot render Nannos's sign-in cards.
 

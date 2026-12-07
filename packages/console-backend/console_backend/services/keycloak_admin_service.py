@@ -285,26 +285,6 @@ class KeycloakAdminService:
             logger.info(f"Groups mapper present on clients {', '.join(clients_to_check)}")
         return result
 
-    async def get_client_redirect_uris(self, client_id: str) -> list[str] | None:
-        """The redirect URIs registered on the OAuth client ``client_id`` (its clientId, not
-        the internal id), or ``None`` when the realm has no such client. Read only.
-
-        The MCP front door recognises a dynamically registered outside client (whose id is
-        random per registration) by where its authorization codes go.
-
-        Raises:
-            KeycloakSyncError: the admin API failed.
-        """
-        try:
-            internal_id = await self.admin.a_get_client_id(client_id)
-            if internal_id is None:
-                return None
-            client = await self.admin.a_get_client(internal_id)
-        except KeycloakError as e:
-            raise KeycloakSyncError(f"Failed to read a client's redirect URIs: {type(e).__name__}") from e
-        uris = client.get("redirectUris") if isinstance(client, dict) else None
-        return [str(u) for u in uris] if isinstance(uris, list) else []
-
     async def create_group(self, name: str, description: str | None = None) -> str:
         """Create a group in Keycloak.
 

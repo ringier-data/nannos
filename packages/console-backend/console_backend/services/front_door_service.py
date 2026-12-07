@@ -1,30 +1,26 @@
-"""The MCP front door for outside chat clients (ADR-0018 point 9).
+"""The MCP front door for outside chat clients (ADR-0018 point 9, Amendment 8).
 
 ChatGPT, claude.ai and other MCP clients sign the user in at the identity provider and call
-the front door (``https://mcp.<env domain>/mcp``) with that token. This service decides what they see and runs their
-calls; ``routers/front_door_mcp.py`` speaks MCP and OAuth.
+the front door (``https://mcp.<env domain>/mcp``) with that token. This service decides what they
+see and runs their calls; ``routers/front_door_mcp.py`` speaks MCP and OAuth.
 
-* **Who.** The token names the user (``sub``) and the OAuth client (``azp``). The client is
-  matched to a profile (``front_door_clients``): by exact client id, or, for a dynamically
-  registered client whose id is random, by the redirect URIs registered on it, read from
-  the identity provider. No match, no tools.
-* **What.** ``tools/list`` is the user's own gateway tools, listed through the tool-gateway
-  seam exactly as the console lists them (so the user's access policy applies), narrowed to
-  the profile's selectors and to the tools whose risk is below the profile's ceiling.
+* **Who.** The token names the user (``sub``) and the OAuth client (``azp``). Which clients can
+  get a front-door token at all is the identity provider's business (its clients, their
+  scopes, the user's consent), never data here: a client that holds one is served.
+* **What.** ``tools/list`` is the user's own tools: their gateway tools, listed through the
+  tool-gateway seam exactly as the console lists them (so the user's access policy applies),
+  and the console's own tools (``services.front_door_console``). What the user granted the
+  client at sign-in is what it gets; nothing narrows it further here.
 * **How.** A call goes to the gateway serving the tool, as the user. The user is identified
   to the gateway with a token minted from their vaulted offline token (the scheduler's
   path, ADR-0011), never with the outside client's token, which is for the front door
   alone. A server whose connections Nannos holds gets the user's upstream access token
   (Contract 4's header); a missing connection is a tool error with the connect link.
-* **Risk.** An outside client has no Nannos approval card, so the risk gate cannot ask:
-  a tool at or above the profile's ceiling (at most the agents' approval threshold) is
-  neither listed nor callable. A tool nobody has scored yet is estimated conservatively
-  from its name, as the agents' scorer does when its model is unavailable; an upstream
-  annotation can raise that estimate but never lower it.
-* **Annotations.** What a client is told about a tool (``readOnlyHint``,
-  ``destructiveHint``) is Nannos's own knowledge, never the upstream's hints passed on:
-  read-only when its risk is below :data:`READ_ONLY_CUT` (a console tool: when its route
-  only reads), otherwise neither read-only nor known to be safe.
+* **Confirmation** is the client's: it asks the user before a call as its own rules say,
+  from the tool's annotations. A gateway tool carries the annotations its server declares,
+  passed on as a gateway does; a console tool carries Nannos's (read-only when its route only
+  reads). Nannos's own risk scores are not used here: they are recorded when an agent first
+  meets a tool, so they describe what agents have used, not what a server offers.
 * **Record.** Every call, refused or not, is an audit record (``tool_call``, argument names
   only) and every forwarded call a usage row (service ``front_door``).
 """
@@ -34,7 +30,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -53,24 +48,12 @@ from ringier_a2a_sdk.auth.need_credentials import (
 )
 from ringier_a2a_sdk.tools import GatewayRegistry, ToolGateway, ToolRef, call_with_upstream_retry, sanitize_tool_name
 from ringier_a2a_sdk.utils.http_pool import LazyClient
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import config
 from ..models.audit import AuditAction, AuditEntityType
 from ..models.connection import AccessTokenRequest
-from ..models.front_door import (
-    DEFAULT_RISK_CEILING,
-    FrontDoorClient,
-    FrontDoorClientCreate,
-    FrontDoorClientUpdate,
-    FrontDoorProfile,
-    FrontDoorProfileCreate,
-    FrontDoorProfileUpdate,
-    selector_matches,
-)
 from ..models.user import User
-from ..repositories.front_door_repository import FrontDoorClientRepository, FrontDoorProfileRepository
 from .audit_service import AuditService
 from .front_door_console import CONSOLE_SERVER, front_door_console_name
 from .mcp_tool_client import GatewayError, parse_envelope
@@ -83,26 +66,11 @@ USAGE_SERVICE = "front_door"
 USAGE_UNIT = "tool_calls"
 #: Longest tool name served (the MCP specification's limit; the shortest is one character).
 _MAX_TOOL_NAME = 128
-#: Below this risk a tool is announced ``readOnlyHint``: the read-only cut the default
-#: profile ceiling and the console's one-off invoke use.
-READ_ONLY_CUT = DEFAULT_RISK_CEILING
 #: The ``_meta`` key of a tool error carrying Contract 2's ``NeedCredentials``. Not
 #: ``structuredContent``, which must match the tool's own output schema when it has one.
 NEED_CREDENTIALS_META_KEY = "nannos/need_credentials"
 #: Characters of an upstream error message passed on to the client.
 _MAX_ERROR_TEXT = 500
-
-# --- risk estimate for a tool nobody has scored (mirrors agent-common's scorer fallback) ---
-_READ_NAME_RE = re.compile(r"^(get|list|search|read|fetch|describe|find|query|count)(_|[A-Z]|$)")
-_DESTRUCTIVE_WORDS = ("delete", "remove", "drop", "destroy")
-_DANGEROUS_WORDS = ("kill", "exec", "execute", "run")
-_WRITE_WORDS = ("create", "update", "put", "post", "write", "send", "modify", "set", "patch", "publish")
-_READ_HTTP_METHODS = ("GET ", "HEAD ", "OPTIONS ")
-_READ_SCORE = 0.3
-_WRITE_SCORE = 0.6
-_UNKNOWN_SCORE = 0.7
-_DESTRUCTIVE_FLOOR = 0.9
-_DANGEROUS_SCORE = 0.95
 
 
 class FrontDoorRefusal(Exception):
@@ -119,24 +87,11 @@ class FrontDoorUnknownTool(Exception):
 
 
 @dataclass(frozen=True, slots=True)
-class ResolvedClient:
-    """An outside client's rule and the profile it gets."""
-
-    rule_id: int
-    display_name: str
-    profile_id: int
-    profile_name: str
-    tools: tuple[str, ...]
-    risk_ceiling: float
-
-
-@dataclass(frozen=True, slots=True)
 class FrontDoorCaller:
-    """Who is calling: the user, the OAuth client the token was issued to, and its profile."""
+    """Who is calling: the user, and the OAuth client the token was issued to."""
 
     user: User
     oauth_client_id: str
-    client: ResolvedClient | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,23 +103,28 @@ class ListedTool:
     #: None for a console tool (it runs in process, not through a gateway).
     gateway: ToolGateway | None
     raw: dict[str, Any]
-    risk: float
-    risk_known: bool
     #: Set for a connect stand-in: the server the user must connect first (no real tool).
     connect_first: NeedCredentials | None = None
     #: A console tool (``services.front_door_console``), run in process as the user.
     console: bool = False
-    #: Nannos knows the tool only reads (see :meth:`annotations`).
-    read_only: bool = False
+    #: Nannos's own annotations for a console tool (its route); None passes the raw ones on.
+    console_annotations: mcp_types.ToolAnnotations | None = None
 
-    def annotations(self) -> mcp_types.ToolAnnotations:
-        """The hints the client gets, from Nannos's own knowledge: read-only (and so not
-        destructive) when Nannos knows it reads, else not read-only and possibly
-        destructive (the specification's defaults, stated). The upstream's own hints are
-        never passed on: a client may skip asking the user for a tool marked read-only."""
-        if self.read_only:
-            return mcp_types.ToolAnnotations(read_only_hint=True, destructive_hint=False)
-        return mcp_types.ToolAnnotations(read_only_hint=False, destructive_hint=True)
+    def annotations(self) -> mcp_types.ToolAnnotations | None:
+        """The hints the client decides its confirmations by. A console tool: Nannos's own.
+        Anything else: what the tool's server declared, passed on as a gateway does (the
+        stand-in declares its own); none declared, none sent (the specification's defaults:
+        not read-only, possibly destructive)."""
+        if self.console_annotations is not None:
+            return self.console_annotations
+        raw = self.raw.get("annotations")
+        if not isinstance(raw, dict):
+            return None
+        try:
+            return mcp_types.ToolAnnotations.model_validate(raw)
+        except ValueError:
+            logger.warning("Front door: tool %s declares annotations Nannos cannot read; none passed on", self.ref.key)
+            return None
 
     def as_mcp(self) -> mcp_types.Tool:
         return mcp_types.Tool(
@@ -223,60 +183,6 @@ def front_door_tool_name(ref: ToolRef) -> str:
     return sanitize_tool_name(f"{ref.server}_{ref.tool}")
 
 
-def _pattern_ceiling(risk_factors: Any) -> float:
-    """The highest score any argument pattern of a recorded risk profile can reach."""
-    highest = 0.0
-    if not isinstance(risk_factors, dict):
-        return highest
-    for profile in risk_factors.values():
-        if not isinstance(profile, dict):
-            continue
-        for score in (profile.get("risky_values") or {}).values():
-            if isinstance(score, (int, float)):
-                highest = max(highest, float(score))
-        contribution = profile.get("default_contribution")
-        if isinstance(contribution, (int, float)):
-            highest = max(highest, float(contribution))
-    return highest
-
-
-def estimate_risk(
-    ref: ToolRef, raw: dict[str, Any], recorded: dict[str, Any] | None, *, read_only: bool = False
-) -> tuple[float, bool]:
-    """The risk the front door assumes for ``ref``, and whether it was recorded.
-
-    Recorded: the worst the agents' risk record allows for ANY arguments — its base score or
-    any argument pattern's — because the front door decides once for every call, with no
-    card to fall back on. Unrecorded: an estimate that errs towards "write", as agent-common's
-    scorer does when its model is unavailable; a read is believed only from what Nannos
-    knows (``read_only``: a console route that only reads), a read-only HTTP method in its
-    description, or a read verb in its name — never from the upstream's ``readOnlyHint``.
-    A destructive name or the upstream's ``destructiveHint`` floors either at 0.9: an
-    upstream hint may make the estimate stricter, never laxer.
-    """
-    annotations = raw.get("annotations") if isinstance(raw.get("annotations"), dict) else {}
-    lowered = ref.tool.lower()
-    if recorded is not None and recorded.get("base_score") is not None:
-        score = max(float(recorded["base_score"]), _pattern_ceiling(recorded.get("risk_factors")))
-        known = True
-    else:
-        known = False
-        description = str(raw.get("description") or "").lstrip().upper()
-        if any(word in lowered for word in _DANGEROUS_WORDS + _DESTRUCTIVE_WORDS):
-            score = _DANGEROUS_SCORE
-        elif read_only or description.startswith(_READ_HTTP_METHODS):
-            score = _READ_SCORE
-        elif _READ_NAME_RE.match(ref.tool):
-            score = _READ_SCORE
-        elif any(word in lowered for word in _WRITE_WORDS):
-            score = _WRITE_SCORE
-        else:
-            score = _UNKNOWN_SCORE
-    if any(word in lowered for word in _DESTRUCTIVE_WORDS) or annotations.get("destructiveHint") is True:
-        score = max(score, _DESTRUCTIVE_FLOOR)
-    return score, known
-
-
 def tool_error(message: str, *, need_credentials: NeedCredentials | None = None) -> mcp_types.CallToolResult:
     """A tool error the outside client's model reads: prose first (with the connect link),
     the contract as data in ``_meta`` (:data:`NEED_CREDENTIALS_META_KEY`)."""
@@ -325,189 +231,25 @@ class FrontDoorService:
     def __init__(
         self,
         *,
-        profile_repo: FrontDoorProfileRepository,
-        client_repo: FrontDoorClientRepository,
         audit_service: AuditService,
         usage_repository: Any,
         token_service: Any,
         connection_service: Any,
-        keycloak_admin_service: Any,
         registry: Callable[[], GatewayRegistry],
         raw_lister: RawLister,
         console_tools: Any = None,
     ) -> None:
-        self._profiles = profile_repo
-        self._clients = client_repo
         self._audit = audit_service
         self._usage = usage_repository
         self._tokens = token_service
         self._connections = connection_service
-        self._keycloak = keycloak_admin_service
         self._registry = registry
         self._raw_lister = raw_lister
         #: The console's own MCP tools (``services.front_door_console.ConsoleTools``); None
         #: serves gateway tools only.
         self._console_tools = console_tools
-        self._redirect_uris = _TtlCache()
         self._gateway_tokens = _TtlCache()
         self._listings = _TtlCache(max_entries=512)
-
-    # ------------------------------------------------------------------ admin: profiles
-
-    @staticmethod
-    def _profile_model(row: dict[str, Any]) -> FrontDoorProfile:
-        return FrontDoorProfile(
-            id=row["id"],
-            name=row["name"],
-            description=row["description"],
-            tools=list(row["tools"] or []),
-            risk_ceiling=float(row["risk_ceiling"]),
-            client_count=int(row.get("client_count") or 0),
-            created_by=row["created_by"],
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-        )
-
-    async def list_profiles(self, db: AsyncSession) -> list[FrontDoorProfile]:
-        return [self._profile_model(r) for r in await self._profiles.list_all(db)]
-
-    async def get_profile(self, db: AsyncSession, profile_id: int) -> FrontDoorProfile | None:
-        row = await self._profiles.get_by_id(db, profile_id)
-        return self._profile_model(row) if row else None
-
-    async def create_profile(self, db: AsyncSession, actor: User, body: FrontDoorProfileCreate) -> FrontDoorProfile:
-        profile_id = await self._profiles.create_profile(db, actor, body.model_dump())
-        created = await self.get_profile(db, profile_id)
-        assert created is not None
-        return created
-
-    async def update_profile(
-        self, db: AsyncSession, actor: User, profile_id: int, body: FrontDoorProfileUpdate
-    ) -> FrontDoorProfile | None:
-        if await self._profiles.get_by_id(db, profile_id) is None:
-            return None
-        fields = body.model_dump(exclude_unset=True)
-        if "name" in fields and fields["name"] is None:
-            raise ValueError("name must not be null")
-        if "tools" in fields and fields["tools"] is None:
-            fields["tools"] = []
-        if "risk_ceiling" in fields and fields["risk_ceiling"] is None:
-            raise ValueError("risk_ceiling must not be null")
-        if fields:
-            await self._profiles.update_profile(db, actor, profile_id, fields)
-        return await self.get_profile(db, profile_id)
-
-    async def delete_profile(self, db: AsyncSession, actor: User, profile_id: int) -> bool:
-        if await self._profiles.get_by_id(db, profile_id) is None:
-            return False
-        await self._profiles.delete_profile(db, actor, profile_id)
-        return True
-
-    # ------------------------------------------------------------------- admin: clients
-
-    @staticmethod
-    def _client_model(row: dict[str, Any]) -> FrontDoorClient:
-        return FrontDoorClient(
-            id=row["id"],
-            display_name=row["display_name"],
-            match_kind=row["match_kind"],
-            match_value=row["match_value"],
-            profile_id=row["profile_id"],
-            profile_name=row["profile_name"],
-            enabled=row["enabled"],
-            created_by=row["created_by"],
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-        )
-
-    async def list_clients(self, db: AsyncSession) -> list[FrontDoorClient]:
-        return [self._client_model(r) for r in await self._clients.list_all(db)]
-
-    async def get_client(self, db: AsyncSession, client_pk: int) -> FrontDoorClient | None:
-        row = await self._clients.get_by_id(db, client_pk)
-        return self._client_model(row) if row else None
-
-    async def create_client(self, db: AsyncSession, actor: User, body: FrontDoorClientCreate) -> FrontDoorClient:
-        checked = body.checked()
-        client_pk = await self._clients.create_client(db, actor, checked.model_dump())
-        created = await self.get_client(db, client_pk)
-        assert created is not None
-        return created
-
-    async def update_client(
-        self, db: AsyncSession, actor: User, client_pk: int, body: FrontDoorClientUpdate
-    ) -> FrontDoorClient | None:
-        if await self._clients.get_by_id(db, client_pk) is None:
-            return None
-        fields = body.model_dump(exclude_unset=True)
-        for name in ("display_name", "profile_id", "enabled"):
-            if name in fields and fields[name] is None:
-                raise ValueError(f"{name} must not be null")
-        if fields:
-            await self._clients.update_client(db, actor, client_pk, fields)
-        return await self.get_client(db, client_pk)
-
-    async def delete_client(self, db: AsyncSession, actor: User, client_pk: int) -> bool:
-        if await self._clients.get_by_id(db, client_pk) is None:
-            return False
-        await self._clients.delete_client(db, actor, client_pk)
-        return True
-
-    # ------------------------------------------------------------------ who is calling
-
-    async def resolve_client(self, db: AsyncSession, oauth_client_id: str) -> ResolvedClient | None:
-        """The profile the OAuth client ``oauth_client_id`` gets, or None.
-
-        An exact ``client_id`` rule wins. Otherwise the client's registered redirect URIs
-        are read from the identity provider, and a ``redirect_uri_prefix`` rule matches
-        when EVERY one of them starts with its prefix (a client that also sends codes
-        elsewhere matches nothing); of several, the longest prefix wins.
-        """
-        rules = await self._clients.enabled_rules(db)
-        for rule in rules:
-            if rule["match_kind"] == "client_id" and rule["match_value"] == oauth_client_id:
-                return self._resolved(rule)
-        prefixes = [r for r in rules if r["match_kind"] == "redirect_uri_prefix"]
-        if not prefixes:
-            return None
-        uris = await self._client_redirect_uris(oauth_client_id)
-        if not uris:
-            return None
-        matching = [r for r in prefixes if all(u.startswith(r["match_value"]) for u in uris)]
-        if not matching:
-            return None
-        return self._resolved(max(matching, key=lambda r: len(r["match_value"])))
-
-    @staticmethod
-    def _resolved(rule: dict[str, Any]) -> ResolvedClient:
-        return ResolvedClient(
-            rule_id=rule["id"],
-            display_name=rule["display_name"],
-            profile_id=rule["profile_id"],
-            profile_name=rule["profile_name"],
-            tools=tuple(rule["tools"] or ()),
-            risk_ceiling=float(rule["risk_ceiling"]),
-        )
-
-    async def _client_redirect_uris(self, oauth_client_id: str) -> list[str]:
-        cached = self._redirect_uris.get(oauth_client_id)
-        if cached is not None:
-            return cached
-        if self._keycloak is None:
-            logger.warning(
-                "Front door: a redirect_uri_prefix rule needs the identity provider's admin API "
-                "(KEYCLOAK_ADMIN_CLIENT_ID), which is not configured; client %s matches no prefix rule",
-                oauth_client_id,
-            )
-            return []
-        try:
-            uris = await self._keycloak.get_client_redirect_uris(oauth_client_id)
-        except Exception:  # noqa: BLE001 - an unreadable client matches nothing; never fail open
-            logger.warning("Front door: could not read client %s from the identity provider", oauth_client_id)
-            return []
-        uris = list(uris or [])
-        self._redirect_uris.put(oauth_client_id, uris, config.front_door.client_lookup_ttl_seconds)
-        return uris
 
     # ----------------------------------------------------------- the user to a gateway
 
@@ -567,22 +309,20 @@ class FrontDoorService:
     # ---------------------------------------------------------------------- tools/list
 
     async def list_tools(self, db: AsyncSession, caller: FrontDoorCaller) -> list[ListedTool]:
-        """The tools ``caller`` may see, ordered by name. Nothing without a profile.
+        """The tools ``caller`` may see, ordered by name: the user's own (per user, whatever
+        the client).
 
         Raises ``FrontDoorRefusal`` when the user's gateway identity cannot be minted.
         """
-        client = caller.client
-        if client is None:
-            return []
-        key = (caller.user.id, client.profile_id, client.tools, client.risk_ceiling)
+        key = caller.user.id
         cached = self._listings.get(key)
         if cached is not None:
             return cached
-        listed = await self._list_uncached(db, caller.user, client)
+        listed = await self._list_uncached(db, caller.user)
         self._listings.put(key, listed, config.front_door.listing_ttl_seconds)
         return listed
 
-    async def _list_uncached(self, db: AsyncSession, user: User, client: ResolvedClient) -> list[ListedTool]:
+    async def _list_uncached(self, db: AsyncSession, user: User) -> list[ListedTool]:
         source = self._token_source(db, user)
         registry = self._registry()
         gateways = list(registry)
@@ -604,68 +344,36 @@ class FrontDoorService:
         # A server two gateways serve is one server (the takeover rule): its tools come from
         # one gateway, and a call goes to the gateway its listing came from.
         preferred = await registry.preferred_servers(source)  # never raises
-        candidates: list[tuple[ToolGateway, dict[str, Any], ToolRef]] = []
-        for gateway, (raw, ref) in registry.keep_owned(answered, lambda t: t[1].server if t[1] else None, preferred):
-            if ref is None or not selector_matches(list(client.tools), ref.server, ref.tool):
-                continue
-            if ref.server in needs:
-                continue  # the user must connect it first: its stand-in, below
-            candidates.append((gateway, raw, ref))
-
-        console_candidates = self._console_candidates(user, client)
-        recorded = await self._recorded_risks(
-            db, {ref.server for _, _, ref in candidates} | ({CONSOLE_SERVER} if console_candidates else set())
-        )
         listed: list[ListedTool] = []
         seen: set[str] = set()
-        for gateway, raw, ref in candidates:
+        for gateway, (raw, ref) in registry.keep_owned(answered, lambda t: t[1].server if t[1] else None, preferred):
+            if ref is None or ref.server in needs:
+                continue  # unattributable, or the user must connect it first: its stand-in, below
             name = front_door_tool_name(ref)
             if not _servable_name(name) or name in seen:
                 logger.warning("Front door: tool %s skipped (name too long or not unique)", ref.key)
                 continue
-            risk, known = estimate_risk(ref, raw, recorded.get((ref.server, sanitize_tool_name(ref.tool))))
-            if risk >= client.risk_ceiling:
-                continue
             seen.add(name)
-            listed.append(
-                ListedTool(
-                    name=name,
-                    ref=ref,
-                    gateway=gateway,
-                    raw=raw,
-                    risk=risk,
-                    risk_known=known,
-                    read_only=risk < READ_ONLY_CUT,
-                )
-            )
-        for raw, ref, read_only in console_candidates:
-            name = front_door_console_name(ref.tool)
+            listed.append(ListedTool(name=name, ref=ref, gateway=gateway, raw=raw))
+        for tool in self._console_tools.tools(user) if self._console_tools is not None else []:
+            name = front_door_console_name(tool.name)
             if not _servable_name(name) or name in seen:
-                logger.warning("Front door: tool %s skipped (name too long or not unique)", ref.key)
-                continue
-            risk, known = estimate_risk(
-                ref, raw, recorded.get((ref.server, sanitize_tool_name(ref.tool))), read_only=read_only
-            )
-            if risk >= client.risk_ceiling:
+                logger.warning("Front door: console tool %s skipped (name too long or not unique)", tool.name)
                 continue
             seen.add(name)
             listed.append(
                 ListedTool(
                     name=name,
-                    ref=ref,
+                    ref=ToolRef(server=CONSOLE_SERVER, tool=tool.name),
                     gateway=None,
-                    raw=raw,
-                    risk=risk,
-                    risk_known=known,
+                    raw=tool.model_dump(mode="json", by_alias=True, exclude_none=True),
                     console=True,
-                    read_only=read_only,
+                    console_annotations=self._console_tools.annotations(tool.name),
                 )
             )
-        # A server the profile offers that the user must connect first: one stand-in, so the
-        # outside client can tell the user to connect (it never reaches the server).
+        # A server the user must connect first: one stand-in, so the outside client can tell
+        # the user to connect (it never reaches the server).
         for server, need in sorted(needs.items()):
-            if not any(sel.partition("/")[0] == server for sel in client.tools):
-                continue
             # Only a gateway that forwards a Nannos-held credential has such servers.
             gateway = next((g for g in gateways if g.forwards_upstream_credentials), None)
             if gateway is None:
@@ -680,60 +388,11 @@ class FrontDoorService:
                     ref=ToolRef(server=server, tool="connect"),
                     gateway=gateway,
                     raw=_connect_first_raw(server, need),
-                    risk=0.0,
-                    risk_known=True,
                     connect_first=need,
-                    read_only=True,
                 )
             )
         # One order for every listing of the same tools (clients cache and diff listings).
         return sorted(listed, key=lambda t: t.name)
-
-    def _console_candidates(self, user: User, client: ResolvedClient) -> list[tuple[dict[str, Any], ToolRef, bool]]:
-        """The console tools the client's profile selects for this user, each with whether it
-        only reads: under ``console/*`` the read-only ones; any other only when the profile
-        names it (see ``services.front_door_console``)."""
-        if self._console_tools is None:
-            return []
-        selectors = list(client.tools)
-        if not any(sel.partition("/")[0] == CONSOLE_SERVER for sel in selectors):
-            return []
-        named = {sel.partition("/")[2] for sel in selectors if sel.partition("/")[0] == CONSOLE_SERVER}
-        picked: list[tuple[dict[str, Any], ToolRef, bool]] = []
-        for tool in self._console_tools.tools(user):
-            if not selector_matches(selectors, CONSOLE_SERVER, tool.name):
-                continue
-            # A GET route (or a search) changes nothing: Nannos knows, so the risk estimate
-            # and the client's readOnlyHint say so.
-            read_only = self._console_tools.read_only(tool.name)
-            if not read_only and tool.name not in named:
-                continue  # writes are offered only when the profile names them
-            raw = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
-            picked.append((raw, ToolRef(server=CONSOLE_SERVER, tool=tool.name), read_only))
-        return picked
-
-    @staticmethod
-    async def _recorded_risks(db: AsyncSession, servers: set[str]) -> dict[tuple[str, str], dict[str, Any]]:
-        """The agents' risk records for these servers, keyed (server, folded tool name).
-
-        Several records for one tool (schema revisions) collapse to the worst.
-        """
-        if not servers:
-            return {}
-        result = await db.execute(
-            text(
-                "SELECT tool_name, server_slug, base_score, risk_factors FROM tool_risk_scores "
-                "WHERE server_slug = ANY(:servers)"
-            ),
-            {"servers": sorted(servers)},
-        )
-        records: dict[tuple[str, str], dict[str, Any]] = {}
-        for row in result.mappings().all():
-            key = (row["server_slug"], row["tool_name"])
-            current = records.get(key)
-            if current is None or float(row["base_score"]) > float(current["base_score"]):
-                records[key] = dict(row)
-        return records
 
     # ---------------------------------------------------------------------- tools/call
 
@@ -746,8 +405,6 @@ class FrontDoorService:
         started = time.perf_counter()
         record: dict[str, Any] = {
             "oauth_client": caller.oauth_client_id,
-            "client_rule": caller.client.rule_id if caller.client else None,
-            "profile": caller.client.profile_id if caller.client else None,
             "tool": name,
             "arg_keys": sorted(str(k) for k in arguments),
         }
@@ -758,14 +415,6 @@ class FrontDoorService:
             await self._record(db, caller, record, forwarded=forwarded)
             return result
 
-        if caller.client is None:
-            return await finish(
-                "refused_no_profile",
-                tool_error(
-                    "This client has not been enabled for Nannos tools. Ask a Nannos administrator "
-                    "to assign it a profile."
-                ),
-            )
         try:
             listed = await self.list_tools(db, caller)
         except FrontDoorRefusal as e:
@@ -780,27 +429,7 @@ class FrontDoorService:
             from .connection_service import ConnectionService
 
             need = tool.connect_first.model_copy(update={"connect_url": ConnectionService.connections_page_url()})
-            return await finish(
-                "need_credentials", tool_error(need_credentials_message(need), need_credentials=need)
-            )
-
-        # The record may have changed since the listing was cached: decide on the current one.
-        current = await self._recorded_risks(db, {tool.ref.server})
-        risk, known = estimate_risk(
-            tool.ref,
-            tool.raw,
-            current.get((tool.ref.server, sanitize_tool_name(tool.ref.tool))),
-            read_only=tool.console and tool.read_only,
-        )
-        record.update(risk=round(risk, 3), risk_known=known)
-        if risk >= caller.client.risk_ceiling:
-            return await finish(
-                "refused_risk",
-                tool_error(
-                    f"'{name}' may change data (risk {risk:.2f}), and Nannos cannot ask you to approve it "
-                    "from this client. Use it from Nannos itself, where you can approve the call."
-                ),
-            )
+            return await finish("need_credentials", tool_error(need_credentials_message(need), need_credentials=need))
 
         if tool.console:
             # In process, as the user the front door resolved — never with the client's token.
@@ -943,7 +572,7 @@ class FrontDoorService:
                 db=db,
                 actor=caller.user,
                 entity_type=AuditEntityType.FRONT_DOOR_CLIENT,
-                entity_id=str(caller.client.rule_id) if caller.client else caller.oauth_client_id,
+                entity_id=caller.oauth_client_id,
                 action=AuditAction.TOOL_CALL,
                 changes=record,
             )

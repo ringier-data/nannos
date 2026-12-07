@@ -20,7 +20,6 @@ from .db.connection import get_async_session_factory, get_sync_session_factory
 from .repositories.broker_client_repository import BrokerClientRepository
 from .repositories.broker_login_request_repository import BrokerLoginRequestRepository
 from .repositories.connection_repository import ConnectionServerRepository, UserConnectionRepository
-from .repositories.front_door_repository import FrontDoorClientRepository, FrontDoorProfileRepository
 from .repositories.bug_report_repository import BugReportRepository
 from .repositories.catalog_repository import CatalogRepository
 from .repositories.delivery_channel_repository import DeliveryChannelRepository
@@ -523,25 +522,18 @@ async def initialize_services(app: "FastAPI") -> None:
         content_logging=McpContentLogging(app.state.audit_service),
     )
 
-    # The MCP front door for outside chat clients (ADR-0018 point 9): per-client profiles
-    # (routers/admin_front_door_router.py) and the calls (routers/front_door_mcp.py).
+    # The MCP front door for outside chat clients (ADR-0018 point 9): what a caller sees and
+    # the calls (routers/front_door_mcp.py speaks MCP).
     from .routers.mcp_router import list_gateway_raw_tools
     from .services.front_door_console import ConsoleTools
     from .services.front_door_service import FrontDoorService
     from .services.tool_gateways import registry as tool_gateway_registry
 
-    front_door_profiles = FrontDoorProfileRepository()
-    front_door_profiles.set_audit_service(app.state.audit_service)
-    front_door_clients = FrontDoorClientRepository()
-    front_door_clients.set_audit_service(app.state.audit_service)
     app.state.front_door_service = FrontDoorService(
-        profile_repo=front_door_profiles,
-        client_repo=front_door_clients,
         audit_service=app.state.audit_service,
         usage_repository=app.state.usage_repository,
         token_service=app.state.scheduler_token_service,
         connection_service=app.state.connection_service,
-        keycloak_admin_service=app.state.keycloak_admin_service,
         registry=tool_gateway_registry,
         raw_lister=list_gateway_raw_tools,
         # The console's own MCP tools too, run in process as the user (front_door_console).

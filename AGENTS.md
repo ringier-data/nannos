@@ -210,8 +210,7 @@ the slot on its databases, `--<flag>=default` drops it.
 - **Seed and browser-free calls.** A slot signs in at the real IdP, so a person signs in to its
   console once (the first user is its administrator). Then, from the worktree:
   `just seed` (idempotent: `demo-oauth` as a connection server when Nannos holds it, a group
-  `local-tools` granting the LiteLLM-served test servers with you as manager, a front-door profile
-  `local` when the front door is on), `just connect demo-oauth` (the connect flow against the fake
+  `local-tools` granting the LiteLLM-served test servers with you as manager), `just connect demo-oauth` (the connect flow against the fake
   server, no browser) and `just api METHOD PATH [JSON]` (any console route as that administrator;
   `/admin/` paths get `X-Admin-Mode`). They use the stack's own session of that sign-in.
 - **`NANNOS_IDP_GROUP_SYNC=off`** (in the worktree's `.env`) keeps groups a slot creates in its own
@@ -221,9 +220,8 @@ the slot on its databases, `--<flag>=default` drops it.
   a slot, put a tunnel in front of the BACKEND's port (e.g. `cloudflared tunnel --url
   http://localhost:<backend port>`), make sure it forwards its own host name as `Host` (the front
   door answers only that host), set `FRONT_DOOR_RESOURCE_URL=https://<tunnel host>/mcp` in the
-  worktree's `.env`, `just restart`, add a client rule for the product's redirect URI in the console
-  (docs/mcp-front-door.md, table "Client rules") and register the tunnel URL in the IdP as that doc
-  describes. Without a tunnel the front door is reachable only by local MCP clients, at
+  worktree's `.env`, `just restart`, and register the tunnel URL in the IdP as
+  docs/mcp-front-door.md §3 describes (the IdP decides which clients get in; Nannos keeps no list). Without a tunnel the front door is reachable only by local MCP clients, at
   `http://mcp.localhost:<backend port>/mcp` (in tests: any request whose `Host` is the front door's).
 
 **Testing the staging sequence locally.** The rollout order (ADR-0018) in one slot, each step on

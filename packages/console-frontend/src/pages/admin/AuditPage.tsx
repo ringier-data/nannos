@@ -81,7 +81,6 @@ const entityTypeLabels: Record<AuditEntityType, string> = {
   tool_server_grant: 'Tool Server Grant',
   gateway_key: 'Tool Gateway Key',
   mcp_content_logging: 'MCP Content Logging',
-  front_door_profile: 'Front Door Profile',
   front_door_client: 'Front Door Client',
 };
 
