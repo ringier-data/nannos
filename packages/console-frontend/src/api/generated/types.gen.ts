@@ -7196,13 +7196,13 @@ export type ServiceAccount = {
 /**
  * ServiceAccountCreate
  *
- * Create a service account. ``slug`` becomes the clientId ``sa-<slug>``.
+ * Create a service account. ``slug`` becomes the clientId ``sa-<env prefix><slug>``.
  */
 export type ServiceAccountCreate = {
     /**
      * Slug
      *
-     * Lowercase letters, digits and '-'.
+     * Lowercase letters, digits and '-'. The clientId is sa-<environment prefix><slug>.
      */
     slug: string;
     /**

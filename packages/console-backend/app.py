@@ -47,6 +47,7 @@ from console_backend.db import close_db, get_async_session_factory, init_db
 from console_backend.db.docstore import close_docstore, init_docstore
 from console_backend.dependencies import require_auth
 from console_backend.exceptions import ConversationOwnershipError
+from console_backend.models.service_account import service_account_client_id
 from console_backend.middleware.bearer_principal_middleware import BearerPrincipalMiddleware
 from console_backend.middleware import OrchestratorAuth, ProxyHeadersMiddleware
 from console_backend.middleware import SessionMiddleware as CustomSessionMiddleware
@@ -1430,6 +1431,7 @@ _frontend_config_response = config.frontend.build_response(
     orchestrator_base_domain=config.orchestrator.base_domain,
     external_skill_search=config.skills_registry.registry_api_key is not None,
     gatana_ui_url=config.mcp_gateway.gatana_ui_url,
+    service_account_client_prefix=service_account_client_id("", config.keycloak_admin.group_name_prefix),
 )
 
 

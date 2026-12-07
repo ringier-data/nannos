@@ -15,6 +15,19 @@ _CLIENT_ID = re.compile(r"^[a-z][a-z0-9-]{2,62}$")
 SERVICE_ACCOUNT_CLIENT_PREFIX = "sa-"
 
 
+def service_account_client_id(slug: str, env_prefix: str) -> str:
+    """The clientId of a service account: ``sa-<env prefix><slug>``, e.g. ``sa-dev-ci-deploy``.
+
+    One realm serves every environment, so the environment's prefix (``KEYCLOAK_GROUP_NAME_PREFIX``,
+    as for groups) keeps the same slug free in each of them: without it, an account created on dev
+    would take the id prod needs (Keycloak refuses a second client with the same id)."""
+    return SERVICE_ACCOUNT_CLIENT_PREFIX + env_prefix + slug
+
+
+def client_id_valid(client_id: str) -> bool:
+    return bool(_CLIENT_ID.match(client_id))
+
+
 class PlatformRole(str, Enum):
     """What a service account may do on the admin routes (ADR-0019), after the clouds' split
     between running a platform and administering who may use it.
@@ -48,9 +61,13 @@ class ServiceAccount(BaseModel):
 
 
 class ServiceAccountCreate(BaseModel):
-    """Create a service account. ``slug`` becomes the clientId ``sa-<slug>``."""
+    """Create a service account. ``slug`` becomes the clientId ``sa-<env prefix><slug>``."""
 
-    slug: str = Field(min_length=3, max_length=60, description="Lowercase letters, digits and '-'.")
+    slug: str = Field(
+        min_length=3,
+        max_length=50,
+        description="Lowercase letters, digits and '-'. The clientId is sa-<environment prefix><slug>.",
+    )
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     owner_id: str | None = Field(default=None, description="The person answerable for it; default the caller.")

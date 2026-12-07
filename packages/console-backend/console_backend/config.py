@@ -356,6 +356,7 @@ class FrontendConfig(BaseModel):
         orchestrator_base_domain: str,
         external_skill_search: bool = False,
         gatana_ui_url: str = "",
+        service_account_client_prefix: str = "sa-",
     ) -> dict:
         """Build the JSON response for GET /api/v1/config.
 
@@ -396,6 +397,9 @@ class FrontendConfig(BaseModel):
             # Where the console links a Gatana-served tool call to (the Tool activity page);
             # empty when this deployment uses no Gatana.
             "gatanaUiUrl": gatana_ui_url,
+            # What a service account's clientId starts with here (`sa-<environment prefix>`): the
+            # create form shows it before the slug.
+            "serviceAccountClientPrefix": service_account_client_prefix,
         }
 
 

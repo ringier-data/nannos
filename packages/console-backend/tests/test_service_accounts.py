@@ -78,6 +78,30 @@ class TestLifecycle:
         assert audits and all("s3cret" not in str(a) for a in audits)
 
     @pytest.mark.asyncio
+    async def test_client_id_carries_the_environment_prefix(self, svc, pg_session, test_admin_user_db, monkeypatch):
+        # One realm serves every environment: the same slug must stay free in each of them.
+        from console_backend.config import config
+
+        monkeypatch.setattr(config.keycloak_admin, "group_name_prefix", "dev-")
+        out = await svc.create(pg_session, test_admin_user_db, ServiceAccountCreate(slug="ci-deploy", name="CI deploy"))
+        assert out.client_id == "sa-dev-ci-deploy"
+        assert svc.keycloak.create_service_client.await_args.args[0] == "sa-dev-ci-deploy"
+
+    @pytest.mark.asyncio
+    async def test_too_long_client_id_is_refused_before_the_identity_provider(
+        self, svc, pg_session, test_admin_user_db, monkeypatch
+    ):
+        from fastapi import HTTPException
+
+        from console_backend.config import config
+
+        monkeypatch.setattr(config.keycloak_admin, "group_name_prefix", "x" * 20 + "-")
+        with pytest.raises(HTTPException) as e:
+            await svc.create(pg_session, test_admin_user_db, ServiceAccountCreate(slug="a" * 50, name="Long"))
+        assert e.value.status_code == 422
+        svc.keycloak.create_service_client.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_failed_insert_removes_the_identity_provider_client(
         self, svc, pg_session, test_admin_user_db, monkeypatch
     ):

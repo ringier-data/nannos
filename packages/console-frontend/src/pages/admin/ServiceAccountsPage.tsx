@@ -23,6 +23,7 @@ import type {
 } from '@/api/generated/types.gen';
 import { getErrorMessage } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { config } from '@/config';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
@@ -488,7 +489,7 @@ export function ServiceAccountsPage() {
             <div className="space-y-1.5">
               <Label htmlFor="sa-slug">Identifier</Label>
               <div className="flex items-center gap-1">
-                <span className="text-sm text-muted-foreground">sa-</span>
+                <span className="text-sm text-muted-foreground">{config.serviceAccountClientPrefix}</span>
                 <Input
                   id="sa-slug"
                   placeholder="ci-deploy"

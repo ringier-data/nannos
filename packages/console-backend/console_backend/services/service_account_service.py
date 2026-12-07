@@ -16,12 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import config
 from ..models.service_account import (
-    SERVICE_ACCOUNT_CLIENT_PREFIX,
     PrincipalType,
     ServiceAccount,
     ServiceAccountCreate,
     ServiceAccountSecret,
     ServiceAccountUpdate,
+    client_id_valid,
+    service_account_client_id,
 )
 from ..models.user import User
 from ..repositories.service_account_repository import ResourceGrantRepository, ServiceAccountRepository
@@ -72,7 +73,12 @@ class ServiceAccountService:
         return found.first() is not None
 
     async def create(self, db: AsyncSession, actor: User, data: ServiceAccountCreate) -> ServiceAccountSecret:
-        client_id = SERVICE_ACCOUNT_CLIENT_PREFIX + data.slug
+        client_id = service_account_client_id(data.slug, config.keycloak_admin.group_name_prefix)
+        if not client_id_valid(client_id):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{client_id!r} is not a valid client id: lowercase letters, digits and '-', at most 63",
+            )
         if await self.accounts.get_by_client_id(db, client_id) is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail=f"Service account {client_id!r} already exists"

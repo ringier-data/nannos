@@ -130,6 +130,9 @@ We decided:
 - Grants are checked in console-backend. Gateways that enforce tool access themselves (for
   example per-user gateway keys) keep projecting from Nannos groups; a service account's grants
   are about managing resources, not about calling tools as a person.
+- A service account's client id is `sa-<environment prefix><slug>` (`sa-dev-ci-deploy`), the
+  prefix being the environment's group prefix (`KEYCLOAK_GROUP_NAME_PREFIX`): one realm serves
+  every environment, and without it an account created on dev would take the id prod needs.
 - A service account's client gets an audience mapper for the console's client id, so its
   tokens pass the Bearer rule; it is never a host token (no `nannos-embed-host` scope, which
   only the console's own client can request).
