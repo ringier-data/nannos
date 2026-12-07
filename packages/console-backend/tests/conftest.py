@@ -530,9 +530,9 @@ def fresh_process_wide_clients():
       distribution).
     * This backend's Contract-4 provider and LiteLLM key source are installed globally.
     """
-    from console_backend.services import front_door_service, llm_gateway, mcp_tool_client, tool_gateways
+    from console_backend.services import llm_gateway, mcp_tool_client, tool_gateways
 
-    clients = (mcp_tool_client._client, front_door_service._http, llm_gateway._client)
+    clients = (mcp_tool_client._client, llm_gateway._client)
     yield
     for client in clients:
         client.reset()
@@ -1244,5 +1244,3 @@ def wired(
     registry_service.set_content_changed_hook(activation.bump_following_referrers)
     registry_service.set_owner_edit_hook(sub_agent_service.bump_own_skill)
     return sub_agent_service, registry_service, activation
-
-

@@ -39,7 +39,9 @@ class AuditEntityType(str, Enum):
     # Retired with ADR-0018 Amendment 8 (per-client profiles); kept so records written before
     # it still read (a dev database has one; PostgreSQL cannot drop an enum value). Not written.
     FRONT_DOOR_PROFILE = "front_door_profile"
-    FRONT_DOOR_CLIENT = "front_door_client"  # An outside chat client (its OAuth client id) calling the front door
+    # An outside chat client (its OAuth client id) of the MCP front door: a user token minted
+    # for the tool-gateway on its behalf (Amendment 10); earlier dev records are its tool calls.
+    FRONT_DOOR_CLIENT = "front_door_client"
 
 
 class AuditAction(str, Enum):
@@ -76,7 +78,8 @@ class AuditAction(str, Enum):
     TOKEN_READ = "token_read"
     # A user's tool-gateway key was replaced by a new one (ADR-0018 Amendment 1).
     ROTATE = "rotate"
-    # MCP front door (ADR-0018 point 9): one tool call by an outside chat client.
+    # MCP front door (ADR-0018 point 9): one tool call by an outside chat client. No longer
+    # written (the tool-gateway keeps its own tool-call log, Amendment 10); kept for old records.
     TOOL_CALL = "tool_call"
 
 

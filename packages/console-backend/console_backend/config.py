@@ -165,7 +165,9 @@ class MCPGatewayConfig(BaseModel):
     its URL is set. See ``ringier_a2a_sdk.tools.build_gateways``.
     """
 
-    url: str = Field(default_factory=lambda: os.getenv("MCP_GATEWAY_URL", "https://nannos.gatana.nannos.ringier.ch/mcp"))
+    url: str = Field(
+        default_factory=lambda: os.getenv("MCP_GATEWAY_URL", "https://nannos.gatana.nannos.ringier.ch/mcp")
+    )
     client_id: str = Field(default_factory=lambda: os.getenv("MCP_GATEWAY_CLIENT_ID", "gatana"))
     gateways: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAYS", ""))
     # The LiteLLM tool gateway (ADR-0018 Amendment 1): one LiteLLM instance serves models (the
@@ -247,9 +249,9 @@ class ModelGatewayConfig(BaseModel):
     bedrock_availability_regions: list[str] = Field(
         default_factory=lambda: [
             r.strip()
-            for r in (
-                os.getenv("BEDROCK_AVAILABILITY_REGIONS") or "eu-central-1,eu-west-1,us-east-1,us-west-2"
-            ).split(",")
+            for r in (os.getenv("BEDROCK_AVAILABILITY_REGIONS") or "eu-central-1,eu-west-1,us-east-1,us-west-2").split(
+                ","
+            )
             if r.strip()
         ]
     )
@@ -281,6 +283,8 @@ class AutoApproveConfig(BaseModel):
         default_factory=lambda: int(os.getenv("AUTO_APPROVE_MAX_SYSTEM_PROMPT_LENGTH", "500"))
     )
     max_mcp_tools_count: int = Field(default_factory=lambda: int(os.getenv("AUTO_APPROVE_MAX_MCP_TOOLS_COUNT", "3")))
+
+
 class TwilioVerifyConfig(BaseModel):
     """Twilio Verify configuration for phone number verification."""
 
@@ -445,11 +449,17 @@ class BrokerConfig(BaseModel):
 
 def _default_connection_token_callers() -> list[str]:
     """The Nannos services whose calls carry tool credentials: the orchestrator (chat
-    turns), agent-runner (scheduled runs) and the voice agent."""
+    turns), agent-runner (scheduled runs), the voice agent and the tool-gateway (the MCP
+    front door, ADR-0018 Amendment 10)."""
     raw = os.getenv("CONNECTIONS_TOKEN_CALLERS")
     if raw is not None:
         return [c.strip() for c in raw.split(",") if c.strip()]
-    callers = [os.getenv("ORCHESTRATOR_CLIENT_ID", ""), "agent-runner", os.getenv("VOICE_AGENT_CLIENT_ID", "voice-agent")]
+    callers = [
+        os.getenv("ORCHESTRATOR_CLIENT_ID", ""),
+        "agent-runner",
+        os.getenv("VOICE_AGENT_CLIENT_ID", "voice-agent"),
+        "tool-gateway",
+    ]
     return [c for c in dict.fromkeys(callers) if c]
 
 
@@ -481,34 +491,33 @@ def _split_words(raw: str) -> list[str]:
     return [w for w in raw.replace(",", " ").split() if w]
 
 
-class FrontDoorConfig(BaseModel):
-    """The MCP front door for outside chat clients (ChatGPT, claude.ai; ADR-0018 point 9).
+class ToolGatewayConfig(BaseModel):
+    """What console-backend does for the tool-gateway service, the MCP front door for outside
+    chat clients (ADR-0018 Amendment 10): it trades an app's front-door token for the user's
+    ``tool-gateway`` token, and reads the gateway's tool-call log for the console.
 
-    Served on a host of its own (``https://mcp.<env domain>/mcp``), never on the console's
-    host. The identity provider is its authorization server, announced through OAuth
-    protected-resource metadata (RFC 9728), and decides which clients get in (Amendment 8).
+    Existing Keycloak clients keep their tokens: ``agent-console`` reaches the gateway's
+    audience only through the optional client scope ``scope`` (an audience mapper), which
+    console-backend names on exactly the two requests made for the gateway.
     """
 
-    enabled: bool = Field(default_factory=lambda: os.getenv("FRONT_DOOR_ENABLED", "false").lower() == "true")
-    #: The canonical URL of the front door, as a user enters it into a chat client and as
-    #: the protected-resource metadata names it. Its host is the front door's own host: only
-    #: requests for that host reach the front door, and none of them reach anything else.
-    #: Unset: ``FRONTEND_URL``'s scheme and port with ``mcp.`` before its host, path ``/mcp``.
-    resource_url_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_RESOURCE_URL", "").rstrip("/"))
-    #: The audience a front-door token must carry (``aud``). Unset: the resource URL, which
-    #: is what the identity provider puts there when it honours resource indicators.
-    audience_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_AUDIENCE", ""))
-    #: ``scopes_supported`` of the metadata, and the ``scope`` of a 401's challenge: what a
-    #: client should request. The identity provider's client scope that adds the
-    #: front-door audience to the token is named here. ``offline_access`` is never
-    #: announced (it is the identity provider's business, Amendment 5).
-    scopes: list[str] = Field(default_factory=lambda: _split_words(os.getenv("FRONT_DOOR_SCOPES", "nannos-front-door")))
-    #: How long a user's tool listing is reused (per user).
-    listing_ttl_seconds: int = Field(default_factory=lambda: int(os.getenv("FRONT_DOOR_LISTING_TTL_SECONDS", "60")))
-    #: How long one forwarded tool call may take.
-    call_timeout_seconds: float = Field(
-        default_factory=lambda: float(os.getenv("FRONT_DOOR_CALL_TIMEOUT_SECONDS", "120"))
+    #: The gateway's base URL (``http://tool-gateway:8080``). Unset: the tool-call log is not
+    #: served (``/api/v1/admin/tool-calls`` answers 404).
+    url: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_URL", "").rstrip("/"))
+    #: The audience a front-door token carries (``aud``, exactly). Console bearer paths refuse a
+    #: token for it. Unset: ``FRONTEND_URL``'s scheme and port with ``mcp.`` before its host,
+    #: path ``/mcp`` (the front door's resource URL).
+    front_door_audience_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_AUDIENCE", ""))
+    #: The ``azp`` of the client-credentials tokens allowed to trade a front-door token.
+    front_door_token_callers: list[str] = Field(
+        default_factory=lambda: _split_words(os.getenv("FRONT_DOOR_TOKEN_CALLERS", "tool-gateway"))
     )
+    #: The gateway's own client id: the audience of the user tokens minted for it.
+    audience: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_AUDIENCE", "tool-gateway"))
+    #: The optional client scope of ``agent-console`` that adds :attr:`audience` to a token.
+    scope: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_SCOPE", "nannos-tool-gateway"))
+    #: How long one read of the tool-call log may take.
+    timeout_seconds: float = Field(default_factory=lambda: float(os.getenv("TOOL_GATEWAY_TIMEOUT_SECONDS", "15")))
 
 
 def _env_bool(name: str, default: str) -> bool:
@@ -592,9 +601,7 @@ class Config(BaseModel):
     # Vite proxy locally), so links to the console's own login are built from it. The
     # default suits local development only; the API server refuses to start without
     # FRONTEND_URL anywhere else (app.lifespan).
-    frontend_url: str = Field(
-        default_factory=lambda: os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
-    )
+    frontend_url: str = Field(default_factory=lambda: os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/"))
 
     # The console's own embedded assistant: console-backend binds the sub-agent the console
     # publishes under FRONTEND_URL/.well-known/agent-skills/ to the console's OIDC client on
@@ -609,15 +616,17 @@ class Config(BaseModel):
     # dev server, so they read FRONTEND_URL. The binding records FRONTEND_URL either way.
     # Set CONSOLE_ASSISTANT_DEFINITION_URL for a deployment laid out differently.
     console_assistant_definition_url: str | None = Field(
-        default_factory=lambda: (os.getenv("CONSOLE_ASSISTANT_DEFINITION_URL") or "").rstrip("/")
-        or (None if os.getenv("ENVIRONMENT", "local").lower() == "local" else "http://localhost:8081")
+        default_factory=lambda: (
+            (os.getenv("CONSOLE_ASSISTANT_DEFINITION_URL") or "").rstrip("/")
+            or (None if os.getenv("ENVIRONMENT", "local").lower() == "local" else "http://localhost:8081")
+        )
     )
 
     oidc: OidcConfig = Field(default_factory=OidcConfig)
     federation: FederationConfig = Field(default_factory=lambda: FederationConfig(idps=FederationConfig._load_idps()))
     broker: BrokerConfig = Field(default_factory=BrokerConfig)
     connections: ConnectionsConfig = Field(default_factory=ConnectionsConfig)
-    front_door: FrontDoorConfig = Field(default_factory=FrontDoorConfig)
+    tool_gateway: ToolGatewayConfig = Field(default_factory=ToolGatewayConfig)
     postgres: PostgresConfig = Field(default_factory=PostgresConfig)
     voice_agent: VoiceAgentConfig = Field(default_factory=VoiceAgentConfig)
     docstore: DocstoreConfig = Field(default_factory=DocstoreConfig)
@@ -645,24 +654,13 @@ class Config(BaseModel):
         return self.environment == "prod"
 
     @property
-    def front_door_resource_url(self) -> str:
-        """The front door's canonical URL (``FrontDoorConfig.resource_url_override``)."""
-        if self.front_door.resource_url_override:
-            return self.front_door.resource_url_override
+    def front_door_audience(self) -> str:
+        """The ``aud`` of a front-door token (``ToolGatewayConfig.front_door_audience_override``,
+        else the front door's default resource URL, ``https://mcp.<console host>/mcp``)."""
+        if self.tool_gateway.front_door_audience_override:
+            return self.tool_gateway.front_door_audience_override
         console = urlsplit(self.frontend_url)
         return f"{console.scheme}://mcp.{console.netloc}/mcp"
-
-    @property
-    def front_door_audience(self) -> str:
-        """The ``aud`` a front-door token must carry."""
-        return self.front_door.audience_override or self.front_door_resource_url
-
-    @property
-    def front_door_authorization_server(self) -> str:
-        """The front door's authorization server: the identity provider's issuer, exactly as
-        ``OIDC_ISSUER`` names it. The metadata announces it and tokens are validated against
-        it, so the two can never disagree."""
-        return self.oidc.issuer
 
     @property
     def console_sign_in_url(self) -> str:

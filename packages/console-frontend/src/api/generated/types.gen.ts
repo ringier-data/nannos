@@ -2581,6 +2581,38 @@ export type FeedbackRating = 'positive' | 'negative';
 export type FoundryScope = 'api:use-ontologies-read' | 'api:use-ontologies-write' | 'api:use-aip-agents-read' | 'api:use-aip-agents-write' | 'api:use-mediasets-read' | 'api:use-mediasets-write';
 
 /**
+ * FrontDoorTokenRequest
+ *
+ * The outside app's front-door access token, as the gateway received it.
+ */
+export type FrontDoorTokenRequest = {
+    /**
+     * Token
+     */
+    token: string;
+};
+
+/**
+ * FrontDoorTokenResponse
+ *
+ * The user's token for the tool-gateway's audience, minted from their vaulted offline token.
+ */
+export type FrontDoorTokenResponse = {
+    /**
+     * Access Token
+     */
+    access_token: string;
+    /**
+     * Expires In
+     */
+    expires_in: number;
+    /**
+     * User Id
+     */
+    user_id: string;
+};
+
+/**
  * GatanaServer
  *
  * A server Gatana serves, as the calling admin's Gatana account sees it.
@@ -8965,6 +8997,111 @@ export type ToolBypassRuleResponse = {
 };
 
 /**
+ * ToolCall
+ *
+ * One tool call the tool-gateway served (its ``tool_calls`` table). Never argument values.
+ */
+export type ToolCall = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * User Id
+     */
+    user_id?: string | null;
+    /**
+     * Channel
+     */
+    channel: string;
+    /**
+     * Client
+     */
+    client?: string | null;
+    /**
+     * Conversation
+     */
+    conversation?: string | null;
+    /**
+     * Client Request
+     */
+    client_request?: string | null;
+    /**
+     * Script Id
+     */
+    script_id?: string | null;
+    /**
+     * Gateway
+     */
+    gateway?: string | null;
+    /**
+     * Server
+     */
+    server?: string | null;
+    /**
+     * Tool
+     */
+    tool?: string | null;
+    /**
+     * Outcome
+     */
+    outcome: string;
+    /**
+     * Elapsed Ms
+     */
+    elapsed_ms?: number | null;
+    /**
+     * Arg Keys
+     */
+    arg_keys?: Array<string> | null;
+    /**
+     * Calls Started
+     */
+    calls_started?: number | null;
+    /**
+     * Code Chars
+     */
+    code_chars?: number | null;
+};
+
+/**
+ * ToolCallPage
+ *
+ * A page of tool calls, newest first; ``next_cursor`` fetches the next (None: the last).
+ */
+export type ToolCallPage = {
+    /**
+     * Items
+     */
+    items: Array<ToolCall>;
+    /**
+     * Next Cursor
+     */
+    next_cursor?: string | null;
+};
+
+/**
+ * ToolGatewayError
+ *
+ * A refusal of a tool-gateway route: a machine-readable ``code`` and a ``message`` for
+ * the user (or the operator).
+ */
+export type ToolGatewayError = {
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Message
+     */
+    message: string;
+};
+
+/**
  * ToolGatewayInfo
  */
 export type ToolGatewayInfo = {
@@ -12209,6 +12346,51 @@ export type LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetRespons
 };
 
 export type LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetResponse = LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetResponses[keyof LitellmContentLoggingApiV1ToolGatewayLitellmContentLoggingGetResponses];
+
+export type FrontDoorTokenApiV1ToolGatewayFrontDoorTokenPostData = {
+    body: FrontDoorTokenRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/tool-gateway/front-door/token';
+};
+
+export type FrontDoorTokenApiV1ToolGatewayFrontDoorTokenPostErrors = {
+    /**
+     * No caller token, or the front-door token is not valid.
+     */
+    401: ToolGatewayError;
+    /**
+     * Not an allowed caller, or the user is not active.
+     */
+    403: ToolGatewayError;
+    /**
+     * No Nannos user with that subject.
+     */
+    404: ToolGatewayError;
+    /**
+     * The user must sign in to the console once.
+     */
+    409: ToolGatewayError;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+    /**
+     * The identity provider could not be reached.
+     */
+    502: ToolGatewayError;
+};
+
+export type FrontDoorTokenApiV1ToolGatewayFrontDoorTokenPostError = FrontDoorTokenApiV1ToolGatewayFrontDoorTokenPostErrors[keyof FrontDoorTokenApiV1ToolGatewayFrontDoorTokenPostErrors];
+
+export type FrontDoorTokenApiV1ToolGatewayFrontDoorTokenPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: FrontDoorTokenResponse;
+};
+
+export type FrontDoorTokenApiV1ToolGatewayFrontDoorTokenPostResponse = FrontDoorTokenApiV1ToolGatewayFrontDoorTokenPostResponses[keyof FrontDoorTokenApiV1ToolGatewayFrontDoorTokenPostResponses];
 
 export type ListToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetData = {
     body?: never;
@@ -16892,6 +17074,102 @@ export type GetSystemStatusApiV1AdminSystemStatusGetResponses = {
 };
 
 export type GetSystemStatusApiV1AdminSystemStatusGetResponse = GetSystemStatusApiV1AdminSystemStatusGetResponses[keyof GetSystemStatusApiV1AdminSystemStatusGetResponses];
+
+export type ListToolCallsApiV1AdminToolCallsGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * User Id
+         */
+        user_id?: string | null;
+        /**
+         * Channel
+         */
+        channel?: string | null;
+        /**
+         * Client
+         *
+         * The outside app's OAuth client id.
+         */
+        client?: string | null;
+        /**
+         * Server
+         */
+        server?: string | null;
+        /**
+         * Tool
+         */
+        tool?: string | null;
+        /**
+         * Outcome
+         */
+        outcome?: string | null;
+        /**
+         * Conversation
+         */
+        conversation?: string | null;
+        /**
+         * Client Request
+         */
+        client_request?: string | null;
+        /**
+         * Script Id
+         */
+        script_id?: string | null;
+        /**
+         * Since
+         */
+        since?: string | null;
+        /**
+         * Until
+         */
+        until?: string | null;
+        /**
+         * Q
+         *
+         * A substring of the server or tool name.
+         */
+        q?: string | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Cursor
+         *
+         * ``next_cursor`` of the previous page.
+         */
+        cursor?: string | null;
+    };
+    url: '/api/v1/admin/tool-calls';
+};
+
+export type ListToolCallsApiV1AdminToolCallsGetErrors = {
+    /**
+     * No tool-gateway is configured (TOOL_GATEWAY_URL).
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+    /**
+     * The tool-gateway could not be reached.
+     */
+    502: unknown;
+};
+
+export type ListToolCallsApiV1AdminToolCallsGetError = ListToolCallsApiV1AdminToolCallsGetErrors[keyof ListToolCallsApiV1AdminToolCallsGetErrors];
+
+export type ListToolCallsApiV1AdminToolCallsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ToolCallPage;
+};
+
+export type ListToolCallsApiV1AdminToolCallsGetResponse = ListToolCallsApiV1AdminToolCallsGetResponses[keyof ListToolCallsApiV1AdminToolCallsGetResponses];
 
 export type ConsoleListModelsData = {
     body?: never;

@@ -15,8 +15,6 @@ from ..models.user import User, UserStatus
 from ..services.user_service import UserService
 from ..utils.cookie_signer import verify_cookie
 
-from ..utils.in_process import IN_PROCESS_USER
-
 logger = logging.getLogger(__name__)
 
 #: `code` on the 503 for an impersonated user that cannot be looked up. The console keys its
@@ -37,17 +35,11 @@ class SessionMiddleware(BaseHTTPMiddleware):
         user_service = request.app.state.user_service
 
         signed_session_id = request.cookies.get(config.cookie_name)
-        # An in-process call made by this backend for an already-authenticated user (the MCP
-        # front door running a console tool). Only code in this process can put this ASGI
-        # scope key: no HTTP request can, so it is not a way in from outside.
-        in_process_user = request.scope.get(IN_PROCESS_USER)
-        if in_process_user is not None:
-            signed_session_id = None
 
         # Initialize state
         request.state.session_id = None
         request.state.session = None
-        request.state.user = in_process_user
+        request.state.user = None
         request.state.id_token = None
         request.state.access_token = None
         request.state.access_token_expires_at = None

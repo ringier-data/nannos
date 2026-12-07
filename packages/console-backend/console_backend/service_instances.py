@@ -522,22 +522,27 @@ async def initialize_services(app: "FastAPI") -> None:
         content_logging=McpContentLogging(app.state.audit_service),
     )
 
-    # The MCP front door for outside chat clients (ADR-0018 point 9): what a caller sees and
-    # the calls (routers/front_door_mcp.py speaks MCP).
-    from .routers.mcp_router import list_gateway_raw_tools
-    from .services.front_door_console import ConsoleTools
-    from .services.front_door_service import FrontDoorService
-    from .services.tool_gateways import registry as tool_gateway_registry
+    # The tool-gateway service (the MCP front door, ADR-0018 Amendment 10): the front-door
+    # token trade, and the gateway's tool-call log read for admins (only with TOOL_GATEWAY_URL).
+    from .services.front_door_token_service import FrontDoorTokenService
+    from .services.tool_call_log_client import ToolCallLogClient
 
-    app.state.front_door_service = FrontDoorService(
-        audit_service=app.state.audit_service,
-        usage_repository=app.state.usage_repository,
+    app.state.front_door_token_service = FrontDoorTokenService(
+        user_service=app.state.user_service,
         token_service=app.state.scheduler_token_service,
-        connection_service=app.state.connection_service,
-        registry=tool_gateway_registry,
-        raw_lister=list_gateway_raw_tools,
-        # The console's own MCP tools too, run in process as the user (front_door_console).
-        console_tools=ConsoleTools(lambda: getattr(app.state, "console_mcp", None)),
+        audit_service=app.state.audit_service,
+    )
+    app.state.tool_call_log_client = (
+        ToolCallLogClient(
+            base_url=config.tool_gateway.url,
+            issuer=config.oidc.issuer,
+            client_id=config.oidc.client_id,
+            client_secret=config.oidc.client_secret.get_secret_value(),
+            scope=config.tool_gateway.scope,
+            timeout_seconds=config.tool_gateway.timeout_seconds,
+        )
+        if config.tool_gateway.url
+        else None
     )
 
     app.state.scheduler_engine = SchedulerEngine(

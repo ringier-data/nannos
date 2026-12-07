@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from typing import Any
-from urllib.parse import urlparse, urlsplit, urlunparse
+from urllib.parse import urlparse, urlunparse
 from uuid import uuid4
 
 import bleach
@@ -41,7 +41,6 @@ from rcplus_alloy_common.logging import (
 from sqlalchemy import text as sa_text
 from sqlalchemy.exc import IntegrityError
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.routing import Host
 
 from console_backend.config import config
 from console_backend.db import close_db, get_async_session_factory, init_db
@@ -61,6 +60,7 @@ from console_backend.routers.admin_mcp_gateway_server_access_router import (
 )
 from console_backend.routers.admin_model_gateway_router import router as admin_model_gateway_router
 from console_backend.routers.admin_system_status_router import router as admin_system_status_router
+from console_backend.routers.admin_tool_calls_router import router as admin_tool_calls_router
 from console_backend.routers.admin_user_router import router as admin_user_router
 from console_backend.routers.analytics_router import router as analytics_router
 from console_backend.routers.auth_router import router as auth_router
@@ -81,7 +81,6 @@ from console_backend.routers.file_router import router as file_router
 from console_backend.routers.group_router import router as group_router
 from console_backend.routers.console_mcp import ConsoleMcp
 from console_backend.routers.console_mcp import lifespan as console_mcp_lifespan
-from console_backend.routers.front_door_mcp import FrontDoorMcp
 from console_backend.routers.mcp_router import router as mcp_router
 from console_backend.routers.message_router import router as message_router
 from console_backend.routers.models_router import router as models_router
@@ -317,8 +316,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.mcp_sm_stack = AsyncExitStack()
     await app.state.mcp_sm_stack.enter_async_context(console_mcp_lifespan(console_mcp_app))
     logger.info("MCP StreamableHTTP session manager started")
-    # The MCP front door for outside chat clients (ADR-0018 point 9), its own transport.
-    await app.state.mcp_sm_stack.enter_async_context(front_door_mcp.lifespan())
 
     logger.info("Application startup complete")
 
@@ -477,6 +474,7 @@ app.include_router(rate_card_router)
 app.include_router(admin_model_gateway_router)
 app.include_router(admin_budget_router)
 app.include_router(admin_system_status_router)
+app.include_router(admin_tool_calls_router)
 app.include_router(models_router)
 app.include_router(notification_router)
 # Scheduler router MUST be registered before ConsoleMcp is built below
@@ -517,26 +515,13 @@ app.include_router(voice_agent_router)
 # routers/console_mcp.py for the auth rule, forwarded headers, keepalive and transport). Built
 # after every router is included: it reads the app's OpenAPI document once, here.
 console_mcp = ConsoleMcp(app)
-# The console tool listing (mcp_router) and the MCP front door read the tools from here.
+# The console tool listing (mcp_router) reads the tools from here.
 app.state.console_mcp = console_mcp
 console_mcp_app = console_mcp.http_app()
 
 
 app.mount("/mcp", console_mcp_app)
 
-# The MCP front door for outside chat clients (ADR-0018 point 9) on a host of its own
-# (FRONT_DOOR_RESOURCE_URL, https://mcp.<env domain>/mcp; routers/front_door_mcp.py). Its Host
-# route goes FIRST: every request for that host is the front door's (its endpoint, its
-# metadata, else 404), so nothing else of this app, the console's /mcp included, is
-# reachable through it, and the front door is reachable through no other host.
-front_door_mcp = FrontDoorMcp(app.state)
-if front_door_mcp.host and front_door_mcp.host != (urlsplit(config.frontend_url).hostname or "").lower():
-    app.router.routes.insert(0, Host(front_door_mcp.host, app=front_door_mcp, name="front-door"))
-else:
-    logger.error(
-        "MCP front door not served: FRONT_DOOR_RESOURCE_URL must name a host of its own, not the console's (%s)",
-        config.front_door_resource_url,
-    )
 # Initialize Socket.IO server with optimized settings.
 # NOTE: no cross-node client_manager (Redis/pub-sub) — conversation rooms, active_tasks,
 # and the in-memory turn buffers are per-process. Stream resume and the one-turn-per-
@@ -695,6 +680,7 @@ def _conversation_title_notifier(conversation_id: str):
         )
 
     return notify
+
 
 # Buffer for accumulating intermediate-output chunks (sub-agent thoughts) per conversation.
 # Keyed by "{context_id}:{agent_name}". Persisted when the conversation turn ends
@@ -1261,9 +1247,7 @@ async def _process_a2a_response(
                                     task_id=task_id,
                                     state=TaskState.TASK_STATE_COMPLETED,
                                     kind="artifact-update",
-                                    raw_payload=_assembled_answer_payload(
-                                        accumulated, "artifact-update", status_state
-                                    ),
+                                    raw_payload=_assembled_answer_payload(accumulated, "artifact-update", status_state),
                                 )
                                 # Inject persisted message_id into response so frontend
                                 # can associate its msg-* placeholder with the real DB ID
@@ -1283,9 +1267,7 @@ async def _process_a2a_response(
                                     task_id=task_id,
                                     state=_parse_task_state(status_state),
                                     kind="status-update",
-                                    raw_payload=_assembled_answer_payload(
-                                        accumulated, "status-update", status_state
-                                    ),
+                                    raw_payload=_assembled_answer_payload(accumulated, "status-update", status_state),
                                 )
                                 response_data["persistedMessageId"] = saved_msg.message_id
                                 # For HITL interrupts (input-required), don't block save_agent_response:
@@ -1332,8 +1314,7 @@ async def _process_a2a_response(
                 repeats_stored_answer = _repeats_persisted_answer(response_data, effective_context_id)
                 if repeats_stored_answer:
                     logger.info(
-                        "[STREAMING] Dropping status that repeats the stored answer "
-                        "(state=%s) for context %s",
+                        "[STREAMING] Dropping status that repeats the stored answer (state=%s) for context %s",
                         status_state,
                         effective_context_id,
                     )
@@ -1937,9 +1918,7 @@ async def _embedded_agent_info(socket_session: Any) -> dict[str, Any] | None:
                 "revision": binding.revision,
             }
     except Exception:  # noqa: BLE001 — a label is not worth failing the handshake for
-        logger.exception(
-            f"Could not resolve the embedded agent label for sub-agent {sub_agent_id}"
-        )
+        logger.exception(f"Could not resolve the embedded agent label for sub-agent {sub_agent_id}")
         return None
 
 

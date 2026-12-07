@@ -54,7 +54,6 @@ const SERVICE_LABELS: Record<string, string> = {
   scheduler: 'Scheduler',
   console: 'Console',
   voice: 'Voice',
-  front_door: 'Outside clients',
 };
 
 const SERVICE_COLORS: Record<string, string> = {
@@ -63,7 +62,6 @@ const SERVICE_COLORS: Record<string, string> = {
   scheduler: '#10b981',
   console: '#3b82f6',
   voice: '#ec4899',
-  front_door: '#14b8a6',
 };
 
 // What a row says under "Agent" when no sub-agent ran it. A call the console made for
