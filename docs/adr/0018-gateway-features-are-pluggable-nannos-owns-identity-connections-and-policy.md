@@ -16,6 +16,59 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
 
+> **Amendment 10 (2026-12-07) — the front door is its own service, `tool-gateway`.**
+> The front door (point 9, Amendments 5–9) moves out of console-backend into a package of its
+> own, `packages/tool-gateway`, deployed apart, before anything of it is released. It is the
+> place every tool call of a user passes: outside apps now, Nannos's own agents next
+> (Amendment 11, to come), so it is where calls are recorded and correlated.
+>
+> - **Why its own service.** Tool calls last up to 120 s, scripts up to 60 s and use CPU
+>   (QuickJS); console-backend serves the UI, REST, Socket.IO (sticky sessions) and the
+>   scheduler on one replica. Apart, the gateway scales on its own (stateless, two or more
+>   replicas, autoscaled), a console restart does not cut tool calls, and the public mcp host
+>   reaches a pod that holds no admin API and no database rights beyond its own.
+> - **What it is.** The MCP server (`/mcp`, `/mcp/code`, the protected-resource metadata, the
+>   token verifier, code mode) and, behind it, the same gateway code the agents use
+>   (`ringier_a2a_sdk.tools`: Gatana, LiteLLM with per-user keys, the takeover rule, Contract 4
+>   credential headers, the refresh-and-retry). It reaches every gateway the way an agent does,
+>   so it needs nothing of console-backend's internals.
+> - **What stays in console-backend** (Nannos owns identity, connections and policy): users,
+>   the offline-token vault, Nannos-held connections (Contract 3), the access policy and the
+>   per-user LiteLLM keys (`/api/v1/tool-gateway/litellm/key`), the console's own tools (its
+>   `/mcp`), and the console page that shows the tool-call log.
+> - **Identity: one token shape.** The gateway always works with the user's token for its own
+>   audience (`tool-gateway`, a Keycloak client of the realm, confidential, allowed to exchange
+>   tokens). From it, it exchanges what each gateway needs, as agents do (`agent-console` for
+>   console APIs and console tools, Gatana's audience for Gatana), and console-backend accepts
+>   it as a caller (`CONNECTIONS_TOKEN_CALLERS` names `tool-gateway`).
+>   - **Outside apps** present a front-door token, which is never passed on. The gateway
+>     trades it at console-backend (`POST /api/v1/tool-gateway/front-door/token`, the one new
+>     console API): the gateway authenticates as itself (client credentials) AND hands over the
+>     app's front-door token; console-backend validates that token (issuer, audience exactly the
+>     front door, an access token of a person) and mints from that person's vaulted offline
+>     token a token with audience `tool-gateway`, audited per mint. The gateway cannot mint for
+>     anyone it holds no valid front-door token of: the voice agent's per-user mint route is the
+>     counter-example (security review of #386, H1).
+>   - **Agents** (Amendment 11) exchange the user's live token for the `tool-gateway` audience,
+>     as they do for console-backend today.
+> - **Console tools** become one more server behind the gateway: it calls console-backend's
+>   `/mcp` over HTTP with the user's `agent-console` token, like an agent; the in-process path
+>   (`front_door_console`) goes. Annotations (read-only for GET routes and the read-through
+>   searches, destructive for deletes) move into console-backend's `/mcp`, where agents profit too.
+> - **The tool-call log** is the gateway's own data: a table in its own schema of the shared
+>   PostgreSQL (its own migrations and database role), one row per call with typed columns
+>   (time, user, channel, client, conversation, client request, script id, gateway, server,
+>   tool, outcome, duration, argument names), indexed for the questions asked of it, kept for a
+>   fixed time. The gateway serves it through an admin query API; console-backend's "Tool
+>   activity" page reads it through that API. Front-door calls leave `audit_logs` (which stays
+>   for changes) and the `front_door` usage rows go (cost 0; the log counts calls).
+> - **Hosting.** Its own Deployment and Service (two replicas, autoscaled), its own image
+>   (`nannos-tool-gateway`); the mcp host's route points to it, console-backend no longer serves
+>   that host. Locally, `just up --front-door=on` starts it as a process of the slot.
+> - **Rollout.** The front door is part of the unreleased gateway package, so nothing moves on
+>   staging or prod: the package ships with the gateway service instead of console-backend's
+>   front door. Dev runs console-backend's front door until the service is deployed there.
+
 > **Amendment 9 (2026-12-07) — code mode: `search` and `execute` at `<resource>/code`.**
 > With Amendment 8 a client gets all of the user's tools, and a real user's listing was 1190
 > tools: ChatGPT refuses to load an app that large ("Couldn't update the app"), and no client
