@@ -11,8 +11,9 @@ and Nannos-held connections; Gatana's audience for Gatana.
 * **Trade** (:class:`FrontDoorTrade`): the gateway authenticates to console-backend as itself
   (client credentials) and hands over the front-door token; console-backend validates it and
   mints from the person's vaulted offline token a token with audience ``tool-gateway``. The
-  answer is cached per front-door token (by its hash) until 30 s before the minted token
-  expires. A refusal carries console-backend's message (sign in once, account suspended, …),
+  answer is reused per user and app (the verified front-door token's ``sub`` and ``azp``: ChatGPT
+  sends a new token with every request) for at most five minutes, and never past 30 s before the
+  minted token expires. A refusal carries console-backend's message (sign in once, account suspended, …),
   which the caller shows as an empty listing and as a tool error.
 * **Exchange** (:class:`UserIdentity.get`): the user's ``tool-gateway`` token exchanged per
   audience, cached per (user, audience) until 30 s before expiry. A refused exchange for a
@@ -46,6 +47,10 @@ logger = logging.getLogger(__name__)
 TRADE_ROUTE = "/api/v1/tool-gateway/front-door/token"
 #: A cached token is used only while at least this many seconds remain.
 REFRESH_MARGIN_S = 30.0
+#: Longest a trade is reused for one user and app. ChatGPT sends a new front-door token with every
+#: request (measured on dev, 2026-12-07), so the trade is keyed by the verified token's user and
+#: app; this bound keeps console-backend's checks (account active, vault entry valid) current.
+TRADE_REUSE_MAX_S = 300.0
 #: How long a refused exchange for an audience is remembered per user.
 REFUSED_EXCHANGE_TTL_S = 60.0
 #: Keycloak's prefix for a client's service-account user.
@@ -326,7 +331,12 @@ class FrontDoorTrade:
         return UserIdentity(traded.user_id, traded.access_token, self._exchanger)
 
     async def trade(self, front_door_token: str) -> TradedToken:
-        key = token_hash(front_door_token)
+        """The user's ``tool-gateway`` token for ``front_door_token``, which the front door has
+        already verified (signature, issuer, audience, expiry) on this request. Reused per user
+        and app (the token's ``sub`` and ``azp``) for at most :data:`TRADE_REUSE_MAX_S`."""
+        claims = unverified_claims(front_door_token)
+        sub, azp = claims.get("sub"), claims.get("azp")
+        key = token_hash(f"{sub}\x00{azp}") if sub and azp else token_hash(front_door_token)
         if (hit := self._cache.get(key)) is not None:
             return hit
         lock = self._locks.setdefault(key, asyncio.Lock())
@@ -335,15 +345,13 @@ class FrontDoorTrade:
                 if (hit := self._cache.get(key)) is not None:
                     return hit
                 traded = await self._fetch(front_door_token)
-                self._cache.put(key, traded, traded.expires_at - REFRESH_MARGIN_S)
-                # Which front-door token (a hash prefix, never the token) and how long its trade
-                # is reused: a trade on every request means the client changes tokens, or the
-                # minted token lives shorter than the reuse margin.
+                self._cache.put(key, traded, min(traded.expires_at - REFRESH_MARGIN_S, time.time() + TRADE_REUSE_MAX_S))
+                # Which user and app (a hash prefix, never a token) and how long the trade is reused.
                 logger.info(
-                    "Front door: traded token %s for user %s, reused for %.0f s",
+                    "Front door: traded %s for user %s, reused for %.0f s",
                     key[:12],
                     traded.user_id,
-                    max(0.0, traded.expires_at - REFRESH_MARGIN_S - time.time()),
+                    max(0.0, min(traded.expires_at - REFRESH_MARGIN_S - time.time(), TRADE_REUSE_MAX_S)),
                 )
                 return traded
         finally:

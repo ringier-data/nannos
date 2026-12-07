@@ -36,20 +36,24 @@ def _trade(oauth=None, **kwargs) -> FrontDoorTrade:
     )
 
 
-async def test_a_trade_is_cached_per_front_door_token_until_shortly_before_expiry(monkeypatch):
+async def test_a_trade_is_reused_per_user_and_app_for_at_most_five_minutes(monkeypatch):
+    """ChatGPT sends a new front-door token with every request: the trade is reused for the
+    verified token's user and app, never longer than TRADE_REUSE_MAX_S."""
     users = Users()
     trade = _trade()
     token_a, token_b = front_door_token(), front_door_token(jti="other")
+    other_app = front_door_token(azp="https://claude.ai/oauth/claude-code-client-metadata")
     with respx.mock() as router:
         route = router.post(TRADE_URL).mock(side_effect=users.answer)
         first = await trade.identity(token_a)
-        again = await trade.identity(token_a)
-        other = await trade.identity(token_b)
+        again = await trade.identity(token_b)  # a new token of the same user and app
+        assert route.call_count == 1
+        await trade.identity(other_app)  # another app of the same user trades on its own
         assert route.call_count == 2
-        assert first.user_id == again.user_id == other.user_id == "user-a"
-        # 30 s before the minted token expires, the trade is made again.
+        assert first.user_id == again.user_id == "user-a"
+        # After TRADE_REUSE_MAX_S (the minted token lives longer), the trade is made again.
         now = time.time()
-        monkeypatch.setattr(identity.time, "time", lambda: now + 300 - 29)
+        monkeypatch.setattr(identity.time, "time", lambda: now + identity.TRADE_REUSE_MAX_S + 1)
         await trade.identity(token_a)
         assert route.call_count == 3
     # The body is the front-door token, unchanged; the caller the gateway itself.
