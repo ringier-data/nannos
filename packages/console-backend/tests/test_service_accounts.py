@@ -78,6 +78,35 @@ class TestLifecycle:
         assert audits and all("s3cret" not in str(a) for a in audits)
 
     @pytest.mark.asyncio
+    async def test_delete_retires_the_accounts_user_row(self, svc, pg_session, test_admin_user_db):
+        """Found on dev: a deleted account stayed an active user on the Users page."""
+        from console_backend.repositories.user_repository import UserRepository
+        from console_backend.services.user_service import UserService
+
+        repo = UserRepository()
+        repo.set_audit_service(AuditService())
+        users = UserService(user_repository=repo, audit_service=AuditService())
+        svc.set_user_service(users)
+
+        out = await svc.create(pg_session, test_admin_user_db, ServiceAccountCreate(slug="gone", name="Gone"))
+        account_id = out.service_account.id
+        # Its first call: the middleware creates its user row and links it.
+        row = await users.upsert_user(
+            pg_session, sub="gone-sub", email="", first_name="Gone", last_name="", is_service_account=True
+        )
+        await svc.accounts.touch(pg_session, account_id, row.id)
+        await pg_session.commit()
+
+        await svc.delete(pg_session, test_admin_user_db, account_id)
+        await pg_session.commit()
+        user = (
+            (await pg_session.execute(text("SELECT status, deleted_at FROM users WHERE id = :id"), {"id": row.id}))
+            .mappings()
+            .one()
+        )
+        assert user["status"] == UserStatus.DELETED.value and user["deleted_at"] is not None
+
+    @pytest.mark.asyncio
     async def test_client_id_carries_the_environment_prefix(self, svc, pg_session, test_admin_user_db, monkeypatch):
         # One realm serves every environment: the same slug must stay free in each of them.
         from console_backend.config import config

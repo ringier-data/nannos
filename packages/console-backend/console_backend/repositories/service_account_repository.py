@@ -95,6 +95,11 @@ class ServiceAccountRepository(AuditedRepository):
         row = await self._row(db, pk)
         return row["idp_client_uuid"] if row else None
 
+    async def user_id(self, db: AsyncSession, pk: int) -> str | None:
+        """The account's user row (set on its first call), or None if it never called."""
+        row = await self._row(db, pk)
+        return row["user_id"] if row else None
+
     async def get_by_client_id(self, db: AsyncSession, client_id: str) -> ServiceAccount | None:
         result = await db.execute(
             text("SELECT * FROM service_accounts WHERE client_id = :client_id"), {"client_id": client_id}

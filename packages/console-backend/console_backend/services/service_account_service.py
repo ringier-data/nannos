@@ -8,6 +8,7 @@ never stored or logged here.
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
@@ -24,9 +25,12 @@ from ..models.service_account import (
     client_id_valid,
     service_account_client_id,
 )
-from ..models.user import User
+from ..models.user import User, UserStatus
 from ..repositories.service_account_repository import ResourceGrantRepository, ServiceAccountRepository
 from .keycloak_admin_service import KeycloakAdminService, KeycloakSyncError
+
+if TYPE_CHECKING:
+    from .user_service import UserService
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +45,10 @@ class ServiceAccountService:
         self.accounts = accounts
         self.grants = grants
         self.keycloak = keycloak
+        self.user_service: UserService | None = None
+
+    def set_user_service(self, user_service: UserService) -> None:
+        self.user_service = user_service
 
     def _idp(self) -> KeycloakAdminService:
         if self.keycloak is None:
@@ -170,8 +178,13 @@ class ServiceAccountService:
     async def delete(self, db: AsyncSession, actor: User, pk: int) -> None:
         await self._get(db, pk)
         uuid = await self.accounts.idp_client_uuid(db, pk)
+        user_id = await self.accounts.user_id(db, pk)
         await self.grants.delete_for_principal(db, actor, PrincipalType.SERVICE_ACCOUNT, str(pk))
         await self.accounts.delete_account(db, actor, pk)
+        if user_id and self.user_service is not None:
+            # Its user row goes too (soft-deleted, so audit and ownership history keep resolving):
+            # otherwise a deleted account would stay an active user on the Users page.
+            await self.user_service.update_user_status(db, user_id, actor, UserStatus.DELETED)
         if uuid:
             try:
                 await self._idp().delete_client(uuid)

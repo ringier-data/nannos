@@ -252,6 +252,7 @@ async def initialize_services(app: "FastAPI") -> None:
         grants=app.state.resource_grant_repository,
         keycloak=app.state.keycloak_admin_service,
     )
+    app.state.service_account_service.set_user_service(app.state.user_service)
 
     # Initialize outbound SCIM services (push provisioning to external IdPs)
     app.state.outbound_scim_endpoint_service = OutboundScimEndpointService()
