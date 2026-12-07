@@ -1,24 +1,29 @@
 """Code mode of the MCP front door (ADR-0018 Amendment 9): ``<resource>/code``.
 
 A user's full listing (every tool of every server they may use) is far too large for an
-outside client to load: ChatGPT refuses an app of 1190 tools. Code mode serves five tools
-instead, and the user's tools behind them:
+outside client to load: ChatGPT refuses an app of 1190 tools. Code mode serves two tools
+instead (Cloudflare's code-mode shape), and the user's tools behind them:
 
-* ``search`` finds tools for a task, ranked as ``console_grep_mcp_tools`` ranks them, with
-  their input schemas and whether they only read. An empty query lists the services.
-* ``call_read`` runs one tool its server marks read-only; ``call`` runs any one tool. The
-  client confirms ``call`` as it confirms any write, and sees which tool and arguments.
-* ``execute_read`` / ``execute`` run JavaScript that combines calls (``tools.call(name, args)``)
-  and returns only what it needs, so intermediate results never reach the model. The script
-  runs in QuickJS compiled to WebAssembly (``quickjs_rs``, the engine the agents' PTC uses): no
-  network, files, packages or state between runs. ``execute_read`` may call read-only tools
-  only. Approving ``execute`` approves the whole script, not each call in it.
+* ``search`` finds tools for a task, ranked as ``console_grep_mcp_tools`` ranks them (plural
+  words also match their singular), with their input schemas and whether they only read. An
+  empty query lists the services.
+* ``execute`` runs JavaScript that calls them (``await tools.call(name, args)``) and returns
+  only what it needs, so intermediate results never reach the model; a single call is a
+  one-line script. The script runs in QuickJS compiled to WebAssembly (``quickjs_rs``, the
+  engine the agents' PTC uses): no network, files, packages or state between runs.
 
-Every tool call, inside a script or not, goes through :meth:`FrontDoorService.call_tool`:
-as the user, audited and counted per call, a missing connection as an error with the connect
-link. A script is recorded too (its length and how many calls it started, never its code).
-Limits follow LiteLLM's MCP code mode (BerriAI/litellm#49201). A failed script may have made
-some of its calls; nothing is retried.
+There is no read/write split: ChatGPT did not ask before a call marked destructive in a
+developer-mode app (2026-12-07), so splitting tools by their hints bought no confirmation.
+What a client may do is what the user granted it at sign-in (Amendment 8).
+
+Every tool call goes through :meth:`FrontDoorService.call_tool`: as the user, audited and
+counted per call, a missing connection as an error with the connect link. A script is
+recorded too (its length and how many calls it started, never its code). Limits follow
+LiteLLM's MCP code mode (BerriAI/litellm#49201). A failed script may have made some of its
+calls; nothing is retried.
+
+Results carry their data once, in ``structuredContent``, with a one-line text summary: the
+client hands both to its model, so the JSON twice would cost its tokens twice.
 """
 
 from __future__ import annotations
@@ -66,13 +71,13 @@ class CodeLimits:
 LIMITS = CodeLimits()
 #: Most tools ``search`` returns.
 MAX_SEARCH_RESULTS = 25
-DEFAULT_SEARCH_RESULTS = 8
+DEFAULT_SEARCH_RESULTS = 5
 #: Characters of a tool description ``search`` returns.
-_MAX_DESCRIPTION = 1200
+_MAX_DESCRIPTION = 400
 #: Characters of ``console.log`` output a script keeps.
 _MAX_LOGS = 16 * 1024
 
-SEARCH, CALL_READ, CALL, EXECUTE_READ, EXECUTE = "search", "call_read", "call", "execute_read", "execute"
+SEARCH, EXECUTE = "search", "execute"
 
 _PRELUDE = (
     """
@@ -95,40 +100,24 @@ const console = Object.freeze({ log: __log, info: __log, warn: __log, error: __l
 
 INSTRUCTIONS = (
     "Nannos gives you the user's own tools from many services (for example GitHub, Salesforce, "
-    "scheduled jobs). Find tools with search first; then run one with call_read (reads) or call "
-    "(may change data), or combine several with execute_read / execute (JavaScript: "
-    "await tools.call(name, args)). Use the tool names search returns."
+    "scheduled jobs). Find tools with search, then run them with execute: JavaScript where "
+    "`await tools.call(name, args)` calls one tool. Use the names search returns."
 )
 
 
-def code_mode_tools(services: list[tuple[str, int]], total: int) -> list[mcp_types.Tool]:
-    """The five tools, with the user's services named in ``search`` so a client can tell
-    what the app covers before searching."""
-    shown = ", ".join(f"{name} ({count})" for name, count in services[:40])
-    more = f", and {len(services) - 40} more" if len(services) > 40 else ""
-    catalogue = f" The user has {total} tools in these services: {shown}{more}." if services else ""
-    name_arg = {"type": "string", "description": "A tool name exactly as search returned it."}
-    args_arg = {"type": "object", "description": "The tool's arguments, as its inputSchema describes."}
-    code_arg = {
-        "type": "string",
-        "description": (
-            "JavaScript (top-level await). Call tools with `await tools.call(name, args)`, which returns "
-            "the MCP result {content, structuredContent, isError}; check isError. Return the result with "
-            "`return value` or `text(value)`; console.log is kept. Run calls in parallel with Promise.all."
-        ),
-    }
-    script_doc = (
-        " No network, files, packages or state between runs; at most "
-        f"{LIMITS.max_calls} calls, {int(LIMITS.timeout_seconds)} s. Returns {{output, error, calls_started}}."
-    )
+def code_mode_tools(services: list[str]) -> list[mcp_types.Tool]:
+    """The two tools. ``search`` names the user's services (alphabetical, no counts: the
+    definitions stay the same while the services do, so a client's prompt cache keeps them)."""
+    shown = ", ".join(services[:60]) + (f", and {len(services) - 60} more" if len(services) > 60 else "")
+    catalogue = f" Services: {shown}." if services else ""
     return [
         mcp_types.Tool(
             name=SEARCH,
             title="Find tools",
             description=(
-                "Use this first to find the user's tools for a task: describe the task in a few words "
-                "(for example 'github pull requests'). Returns the best matches with their input schema "
-                "and whether they only read. An empty query lists the services." + catalogue
+                "Find the user's tools for a task: describe it in a few words (for example 'github pull "
+                "requests'). Returns the best matches with their input schema and whether they only read. "
+                "An empty query lists the services with their tool counts." + catalogue
             ),
             input_schema={
                 "type": "object",
@@ -140,68 +129,49 @@ def code_mode_tools(services: list[tuple[str, int]], total: int) -> list[mcp_typ
             annotations=mcp_types.ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True),
         ),
         mcp_types.Tool(
-            name=CALL_READ,
-            title="Read with a tool",
-            description=(
-                "Use this to run one tool that only reads (search shows readOnly: true). Returns the tool's own result."
-            ),
-            input_schema={
-                "type": "object",
-                "properties": {"name": name_arg, "arguments": args_arg},
-                "required": ["name"],
-            },
-            annotations=mcp_types.ToolAnnotations(read_only_hint=True, destructive_hint=False),
-        ),
-        mcp_types.Tool(
-            name=CALL,
-            title="Run a tool",
-            description=(
-                "Use this to run one tool that may change data (create, update, send, delete). "
-                "Returns the tool's own result."
-            ),
-            input_schema={
-                "type": "object",
-                "properties": {"name": name_arg, "arguments": args_arg},
-                "required": ["name"],
-            },
-            annotations=mcp_types.ToolAnnotations(read_only_hint=False, destructive_hint=True),
-        ),
-        mcp_types.Tool(
-            name=EXECUTE_READ,
-            title="Combine reads",
-            description=(
-                "Use this when a lookup needs several read-only tool calls, loops or filtering of large "
-                "results: write JavaScript that makes the calls and returns only what is needed. Only "
-                "read-only tools can be called." + script_doc
-            ),
-            input_schema={"type": "object", "properties": {"code": code_arg}, "required": ["code"]},
-            annotations=mcp_types.ToolAnnotations(read_only_hint=True, destructive_hint=False),
-        ),
-        mcp_types.Tool(
             name=EXECUTE,
-            title="Combine tool calls",
+            title="Run tools",
             description=(
-                "Use this when a task needs several tool calls, some of which may change data: write "
-                "JavaScript that makes the calls. Approving it approves every call in the script. A failed "
-                "script may have made some of its calls: check before running writes again." + script_doc
+                "Run the user's tools with JavaScript (top-level await). `await tools.call(name, args)` "
+                "calls one tool found with search and returns its MCP result {content, structuredContent, "
+                "isError}; check isError. Return what the user needs with `return value` (or text(value)); "
+                "console.log is kept. One call is one line: `return await tools.call(name, args)`. Combine "
+                "calls (Promise.all, loops, filtering) to return only what is needed. No network, files, "
+                f"packages or state between runs; at most {LIMITS.max_calls} calls, "
+                f"{int(LIMITS.timeout_seconds)} s. A failed script may have made some calls: check before "
+                "running writes again."
             ),
-            input_schema={"type": "object", "properties": {"code": code_arg}, "required": ["code"]},
-            annotations=mcp_types.ToolAnnotations(read_only_hint=False, destructive_hint=True),
+            input_schema={
+                "type": "object",
+                "properties": {"code": {"type": "string", "description": "The JavaScript to run."}},
+                "required": ["code"],
+            },
+            annotations=mcp_types.ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True),
         ),
     ]
 
 
-def _read_only(tool: ListedTool) -> bool:
-    annotations = tool.annotations()
-    return bool(annotations is not None and annotations.read_only_hint)
-
-
-def _result(data: dict[str, Any], *, is_error: bool = False) -> mcp_types.CallToolResult:
+def _result(data: dict[str, Any], summary: str, *, is_error: bool = False) -> mcp_types.CallToolResult:
+    """The data once, in ``structuredContent``, and a one-line summary as text."""
     return mcp_types.CallToolResult(
-        content=[mcp_types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False, default=str))],
+        content=[mcp_types.TextContent(type="text", text=summary)],
         structured_content=data,
         is_error=is_error,
     )
+
+
+def _singulars(query: str) -> str:
+    """``query`` plus the singular of each plural word, so 'repositories' also finds
+    'list_repository' (the ranking matches substrings)."""
+    extra: list[str] = []
+    for word in query.lower().split():
+        if len(word) > 4 and word.endswith("ies"):
+            extra.append(word[:-3] + "y")
+        elif len(word) > 4 and word.endswith(("ses", "xes", "ches", "shes")):
+            extra.append(word[:-2])
+        elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            extra.append(word[:-1])
+    return " ".join([query, *extra]) if extra else query
 
 
 class CodeModeService:
@@ -216,8 +186,7 @@ class CodeModeService:
 
     async def tools(self, db: AsyncSession, caller: FrontDoorCaller) -> list[mcp_types.Tool]:
         listed = await self._service.list_tools(db, caller)
-        counts = Counter(t.ref.server for t in listed)
-        return code_mode_tools(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])), len(listed))
+        return code_mode_tools(sorted({t.ref.server for t in listed}))
 
     # ----------------------------------------------------------------------- search
 
@@ -231,7 +200,10 @@ class CodeModeService:
         if not query:
             counts = Counter(t.ref.server for t in listed)
             services = [{"service": s, "tools": n} for s, n in sorted(counts.items())]
-            return _result({"services": services, "total": len(listed)})
+            logger.info("Front door search by user %s: services (%d)", caller.user.id, len(services))
+            return _result(
+                {"services": services, "total": len(listed)}, f"{len(services)} services, {len(listed)} tools."
+            )
         top_k = max(1, min(int(limit or DEFAULT_SEARCH_RESULTS), MAX_SEARCH_RESULTS))
         by_name = {t.name: t for t in listed}
         candidates = [
@@ -244,8 +216,20 @@ class CodeModeService:
             )
             for t in listed
         ]
-        hits = [by_name[c.name] for c in rank_mcp_tools(candidates, query, top_k)]  # type: ignore[arg-type]
-        return _result({"tools": [self._describe(t) for t in hits], "total": len(listed)})
+        # The query as written first (its phrase match ranks highest), then with singulars.
+        names: list[str] = []
+        for variant in dict.fromkeys([query, _singulars(query)]):
+            for hit in rank_mcp_tools(candidates, variant, top_k):  # type: ignore[arg-type]
+                if hit.name not in names:
+                    names.append(hit.name)
+        hits = [by_name[n] for n in names[:top_k]]
+        logger.info(
+            "Front door search by user %s: %d word(s), %d hit(s)", caller.user.id, len(query.split()), len(hits)
+        )
+        return _result(
+            {"tools": [self._describe(t) for t in hits], "total": len(listed)},
+            f"{len(hits)} matching tool(s) of {len(listed)}." if hits else "No matching tools; try other words.",
+        )
 
     @staticmethod
     def _describe(tool: ListedTool) -> dict[str, Any]:
@@ -267,18 +251,11 @@ class CodeModeService:
     # ------------------------------------------------------------------------- call
 
     async def call(
-        self, db: AsyncSession, caller: FrontDoorCaller, name: str, arguments: dict[str, Any], *, read_only: bool
+        self, db: AsyncSession, caller: FrontDoorCaller, name: str, arguments: Any
     ) -> mcp_types.CallToolResult:
-        """One tool call as :meth:`FrontDoorService.call_tool` runs it; ``read_only`` refuses a
-        tool its server does not mark read-only."""
+        """One tool call, as :meth:`FrontDoorService.call_tool` runs it."""
         if not isinstance(arguments, dict):
             return tool_error("arguments must be an object.")
-        listed = await self._service.list_tools(db, caller)
-        tool = next((t for t in listed if t.name == name), None)
-        if tool is None:
-            return tool_error(f"Unknown tool '{name}'. Find tools with search and use the name it returns.")
-        if read_only and not _read_only(tool):
-            return tool_error(f"'{name}' may change data; run it with {CALL} (or {EXECUTE}).")
         try:
             return await self._service.call_tool(db, caller, name, arguments)
         except FrontDoorUnknownTool:
@@ -286,28 +263,25 @@ class CodeModeService:
 
     # ---------------------------------------------------------------------- execute
 
-    async def execute(
-        self, db: AsyncSession, caller: FrontDoorCaller, code: str, *, read_only: bool
-    ) -> mcp_types.CallToolResult:
+    async def execute(self, db: AsyncSession, caller: FrontDoorCaller, code: Any) -> mcp_types.CallToolResult:
         """Run one script; ``{output, error, calls_started}``. Recorded with its length and the
         calls it started, never its code."""
         started = time.perf_counter()
         progress = {"calls": 0}
         outcome: dict[str, Any] = {"output": [], "error": None, "calls_started": 0}
+        refusal = None
         if not isinstance(code, str) or not code.strip():
-            return _result({**outcome, "error": "code is empty."}, is_error=True)
-        if len(code.encode()) > LIMITS.code_bytes:
-            return _result({**outcome, "error": f"code is longer than {LIMITS.code_bytes // 1024} KiB."}, is_error=True)
-        if self._scripts.locked():
-            return _result(
-                {**outcome, "error": "Nannos is running too many scripts right now; try again shortly."}, is_error=True
-            )
+            refusal = "code is empty."
+        elif len(code.encode()) > LIMITS.code_bytes:
+            refusal = f"code is longer than {LIMITS.code_bytes // 1024} KiB."
+        elif self._scripts.locked():
+            refusal = "Nannos is running too many scripts right now; try again shortly."
+        if refusal is not None:
+            return _result({**outcome, "error": refusal}, refusal, is_error=True)
 
         async with self._scripts:
             try:
-                outcome = await asyncio.wait_for(
-                    self._run(caller, code, progress, read_only=read_only), timeout=LIMITS.timeout_seconds
-                )
+                outcome = await asyncio.wait_for(self._run(caller, code, progress), timeout=LIMITS.timeout_seconds)
             except TimeoutError:
                 calls = progress["calls"]
                 outcome = {
@@ -321,7 +295,7 @@ class CodeModeService:
             caller,
             {
                 "oauth_client": caller.oauth_client_id,
-                "tool": EXECUTE_READ if read_only else EXECUTE,
+                "tool": EXECUTE,
                 "server": "code",
                 "outcome": "script_error" if outcome["error"] else "ok",
                 "code_chars": len(code),
@@ -330,11 +304,15 @@ class CodeModeService:
             },
             forwarded=False,
         )
-        return _result(outcome, is_error=bool(outcome["error"]))
+        calls = outcome["calls_started"]
+        summary = (
+            f"The script failed after starting {calls} tool call(s): {outcome['error']}"
+            if outcome["error"]
+            else f"The script finished; {calls} tool call(s)."
+        )
+        return _result(outcome, summary, is_error=bool(outcome["error"]))
 
-    async def _run(
-        self, caller: FrontDoorCaller, code: str, progress: dict[str, int], *, read_only: bool
-    ) -> dict[str, Any]:
+    async def _run(self, caller: FrontDoorCaller, code: str, progress: dict[str, int]) -> dict[str, Any]:
         import quickjs_rs as qjs
 
         in_flight = asyncio.Semaphore(LIMITS.max_concurrent_calls)
@@ -351,7 +329,7 @@ class CodeModeService:
                 # Each call has its own session: a script runs calls in parallel, and one
                 # session must never be used concurrently.
                 async with self._sessions() as session:
-                    result = await self.call(session, caller, name, arguments, read_only=read_only)
+                    result = await self.call(session, caller, name, arguments)
             payload = json.dumps(result.model_dump(mode="json", by_alias=True, exclude_none=True), default=str)
             if len(payload.encode()) > LIMITS.result_bytes:
                 payload = json.dumps(

@@ -1,8 +1,8 @@
 """Code mode of the MCP front door (ADR-0018 Amendment 9): ``/mcp/code``.
 
-Five tools instead of the user's full listing: search, one call (read-only or not), and a
-QuickJS script that combines calls. Every inner call goes through the front door's own call
-path, as the user, audited per call.
+Two tools instead of the user's full listing: search, and a QuickJS script that calls the
+user's tools. Every inner call goes through the front door's own call path, as the user,
+audited per call.
 """
 
 from __future__ import annotations
@@ -62,20 +62,23 @@ def _structured(response: dict) -> dict:
     return response["result"]["structuredContent"]
 
 
+def _caller(user) -> FrontDoorCaller:
+    return FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
+
+
 @pytest.mark.asyncio
-async def test_code_mode_lists_five_tools_naming_the_users_services(pg_session, user):
+async def test_code_mode_lists_search_and_execute_naming_the_users_services(pg_session, user):
     harness = FrontDoorHarness(_service(), pg_session)
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, [])
         async with harness.client() as http:
             _, listed = await _rpc(http, "tools/list", token=_token(sub=user.sub), path=CODE)
     tools = {t["name"]: t for t in listed["result"]["tools"]}
-    assert sorted(tools) == ["call", "call_read", "execute", "execute_read", "search"]
-    assert "crm (4), held (1)" in tools["search"]["description"]
+    assert sorted(tools) == ["execute", "search"]
+    # Names only, alphabetical: the definitions stay the same while the services do.
+    assert tools["search"]["description"].endswith("Services: crm, held.")
     assert tools["search"]["annotations"]["readOnlyHint"] is True
-    assert tools["execute_read"]["annotations"]["readOnlyHint"] is True
-    assert tools["call"]["annotations"] == {"readOnlyHint": False, "destructiveHint": True}
-    assert tools["execute"]["annotations"] == {"readOnlyHint": False, "destructiveHint": True}
+    assert tools["execute"]["annotations"]["readOnlyHint"] is False
 
 
 @pytest.mark.asyncio
@@ -98,11 +101,14 @@ async def test_search_ranks_the_users_tools_and_an_empty_query_lists_services(pg
         async with harness.client() as http:
             token = _token(sub=user.sub)
             _, found = await _rpc(
-                http, "tools/call", {"name": "search", "arguments": {"query": "account"}}, token, path=CODE
+                http, "tools/call", {"name": "search", "arguments": {"query": "accounts"}}, token, path=CODE
             )
             _, services = await _rpc(http, "tools/call", {"name": "search", "arguments": {}}, token, path=CODE)
+    # The data once, in structuredContent; the text is a one-line summary.
+    assert found["result"]["content"][0]["text"] == "3 matching tool(s) of 5."
+    # "accounts" also finds the tools named after the singular.
     hits = {t["name"]: t for t in _structured(found)["tools"]}
-    assert {"crm_list_accounts", "crm_update_account", "crm_delete_account"} <= set(hits)
+    assert set(hits) == {"crm_list_accounts", "crm_update_account", "crm_delete_account"}
     assert hits["crm_list_accounts"]["readOnly"] is True
     assert hits["crm_delete_account"]["readOnly"] is False
     assert hits["crm_list_accounts"]["inputSchema"]["properties"]["q"]["type"] == "string"
@@ -112,40 +118,47 @@ async def test_search_ranks_the_users_tools_and_an_empty_query_lists_services(pg
     }
 
 
+def test_plural_words_also_search_their_singular():
+    assert front_door_code._singulars("open pull requests") == "open pull requests request"
+    assert front_door_code._singulars("repositories") == "repositories repository"
+    assert front_door_code._singulars("list boxes") == "list boxes box"
+    assert front_door_code._singulars("access") == "access"
+
+
 @pytest.mark.asyncio
-async def test_call_read_refuses_a_tool_that_may_write_and_call_runs_it(pg_session, user):
+async def test_one_call_is_a_one_line_script_over_the_wire(pg_session, user):
     harness = FrontDoorHarness(_service(), pg_session)
     calls: list[dict] = []
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
         async with harness.client() as http:
             token = _token(sub=user.sub)
-            _, refused = await _rpc(
-                http, "tools/call", {"name": "call_read", "arguments": {"name": "crm_delete_account"}}, token, path=CODE
-            )
-            _, done = await _rpc(
-                http,
-                "tools/call",
-                {"name": "call", "arguments": {"name": "crm_delete_account", "arguments": {"id": "7"}}},
-                token,
-                path=CODE,
-            )
-            _, unknown = await _rpc(
-                http, "tools/call", {"name": "call", "arguments": {"name": "crm_nothing"}}, token, path=CODE
-            )
-    assert refused["result"]["isError"] is True and "may change data" in refused["result"]["content"][0]["text"]
-    assert done["result"]["isError"] is False and done["result"]["structuredContent"] == {"ok": True}
-    assert unknown["result"]["isError"] is True and "search" in unknown["result"]["content"][0]["text"]
+
+            async def run(code: str) -> dict:
+                _, response = await _rpc(
+                    http, "tools/call", {"name": "execute", "arguments": {"code": code}}, token, path=CODE
+                )
+                return response
+
+            done = await run('return await tools.call("crm_delete_account", {id: "7"})')
+            unknown = await run('return await tools.call("crm_nothing", {})')
+    assert done["result"]["isError"] is False
+    assert done["result"]["content"][0]["text"] == "The script finished; 1 tool call(s)."
+    [answer] = _structured(done)["output"]
+    assert answer["structuredContent"] == {"ok": True}
+    [missing] = _structured(unknown)["output"]
+    assert missing["isError"] is True and "search" in missing["content"][0]["text"]
     assert [c["params"] for c in calls] == [{"name": "delete_account", "arguments": {"id": "7"}}]
-    [row] = await _audit_rows(pg_session)
-    assert (row["changes"]["tool"], row["changes"]["outcome"], row["entity_id"]) == ("delete_account", "ok", CHATGPT)
+    rows = await _audit_rows(pg_session)
+    crm = [r for r in rows if r["changes"].get("server") == "crm"]
+    assert [(r["changes"]["tool"], r["changes"]["outcome"], r["entity_id"]) for r in crm] == [
+        ("delete_account", "ok", CHATGPT)
+    ]
 
 
 @pytest.mark.asyncio
 async def test_a_script_combines_parallel_calls_and_returns_only_what_it_needs(pg_session, user, sessions):
-    service = _service()
-    code_mode = CodeModeService(service, sessions)
-    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
+    code_mode = CodeModeService(_service(), sessions)
     calls: list[dict] = []
     script = """
 const results = await Promise.all(["a", "b", "c"].map((q) => tools.call("crm_list_accounts", {q})));
@@ -155,7 +168,7 @@ return results.map((r) => r.structuredContent.ok);
 """
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, calls)
-        result = await code_mode.execute(pg_session, caller, script, read_only=True)
+        result = await code_mode.execute(pg_session, _caller(user), script)
     out = result.structured_content
     assert result.is_error is False, out
     assert out["output"] == [{"ok": 3}, [True, True, True]]
@@ -163,30 +176,10 @@ return results.map((r) => r.structuredContent.ok);
     assert sorted(c["params"]["arguments"]["q"] for c in calls) == ["a", "b", "c"]
     rows = await _audit_rows(pg_session)
     # Each call is recorded as a call of the tool; the script once, by its length, never its code.
-    assert sorted(r["changes"]["tool"] for r in rows) == [
-        "execute_read",
-        "list_accounts",
-        "list_accounts",
-        "list_accounts",
-    ]
-    script_row = next(r for r in rows if r["changes"]["tool"] == "execute_read")
+    assert sorted(r["changes"]["tool"] for r in rows) == ["execute", "list_accounts", "list_accounts", "list_accounts"]
+    script_row = next(r for r in rows if r["changes"]["tool"] == "execute")
     assert script_row["changes"]["calls_started"] == 3 and script_row["changes"]["code_chars"] == len(script)
     assert "crm_list_accounts" not in json.dumps(script_row["changes"])
-
-
-@pytest.mark.asyncio
-async def test_a_read_only_script_cannot_call_a_tool_that_may_write(pg_session, user, sessions):
-    code_mode = CodeModeService(_service(), sessions)
-    caller = FrontDoorCaller(user=user, oauth_client_id=CHATGPT)
-    calls: list[dict] = []
-    with respx.mock(assert_all_called=False) as router:
-        _mock_tools(router, calls)
-        result = await code_mode.execute(
-            pg_session, caller, 'return await tools.call("crm_delete_account", {id: "1"});', read_only=True
-        )
-    [answer] = result.structured_content["output"]
-    assert answer["isError"] is True and "may change data" in answer["content"][0]["text"]
-    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -202,12 +195,11 @@ async def test_a_read_only_script_cannot_call_a_tool_that_may_write(pg_session, 
 async def test_a_failing_script_is_a_clear_error(pg_session, user, sessions, monkeypatch, script, fragment):
     monkeypatch.setattr(front_door_code, "LIMITS", CodeLimits(timeout_seconds=1.0))
     code_mode = CodeModeService(_service(), sessions)
-    result = await code_mode.execute(
-        pg_session, FrontDoorCaller(user=user, oauth_client_id=CHATGPT), script, read_only=False
-    )
+    result = await code_mode.execute(pg_session, _caller(user), script)
     assert result.is_error is True
     assert fragment in result.structured_content["error"]
     assert result.structured_content["calls_started"] == 0
+    assert result.content[0].text.startswith("The script failed after starting 0 tool call(s)")
 
 
 @pytest.mark.asyncio
@@ -217,9 +209,7 @@ async def test_calls_over_the_limit_fail_the_script_and_say_how_many_started(pg_
     script = 'for (const q of ["a", "b", "c"]) { await tools.call("crm_list_accounts", {q}); }'
     with respx.mock(assert_all_called=False) as router:
         _mock_tools(router, [])
-        result = await code_mode.execute(
-            pg_session, FrontDoorCaller(user=user, oauth_client_id=CHATGPT), script, read_only=True
-        )
+        result = await code_mode.execute(pg_session, _caller(user), script)
     assert result.is_error is True
     error = result.structured_content["error"]
     assert "more than 2 tool calls" in error and "2 tool call(s) had started" in error

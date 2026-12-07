@@ -15,8 +15,8 @@ reachable through the front door's host, and the front door never through the co
   probe the host's root. Fetchable cross-origin (CORS), unlike the endpoint.
 * ``POST <path>/code`` (``/mcp/code``) and its metadata at
   ``/.well-known/oauth-protected-resource<path>/code``: code mode (Amendment 9,
-  ``services/front_door_code.py``): five tools instead of the user's full listing, which is
-  too large for some clients (ChatGPT). Same token, audience and scope as ``<path>``.
+  ``services/front_door_code.py``): ``search`` and ``execute`` instead of the user's full
+  listing, which is too large for some clients (ChatGPT). Same token, audience and scope.
 * Anything else on the host: 404.
 
 **Auth** is FastMCP's resource-server auth (``RemoteAuthProvider``): the metadata, the 401
@@ -71,7 +71,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from ..config import config
 from ..dependencies import token_is_service_account
 from ..models.user import UserStatus
-from ..services.front_door_code import CALL, CALL_READ, EXECUTE, EXECUTE_READ, SEARCH, CodeModeService
+from ..services.front_door_code import EXECUTE, SEARCH, CodeModeService
 from ..services.front_door_code import INSTRUCTIONS as CODE_MODE_INSTRUCTIONS
 from ..services.front_door_service import (
     FrontDoorCaller,
@@ -401,7 +401,7 @@ class _FrontDoorMiddleware(Middleware):
 
 
 class _CodeModeMiddleware(Middleware):
-    """Code mode (Amendment 9): ``tools/list`` is the five code-mode tools, and ``tools/call``
+    """Code mode (Amendment 9): ``tools/list`` is the two code-mode tools, and ``tools/call``
     runs them for the request's caller (``services/front_door_code.py``)."""
 
     def __init__(self, door: FrontDoorMcp) -> None:
@@ -439,16 +439,8 @@ class _CodeModeMiddleware(Middleware):
             try:
                 if name == SEARCH:
                     run = code.search(db, caller, str(arguments.get("query") or ""), arguments.get("limit"))
-                elif name in (CALL, CALL_READ):
-                    run = code.call(
-                        db,
-                        caller,
-                        str(arguments.get("name") or ""),
-                        arguments.get("arguments") or {},
-                        read_only=name == CALL_READ,
-                    )
-                elif name in (EXECUTE, EXECUTE_READ):
-                    run = code.execute(db, caller, arguments.get("code"), read_only=name == EXECUTE_READ)
+                elif name == EXECUTE:
+                    run = code.execute(db, caller, arguments.get("code"))
                 else:
                     raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {name}")
                 result = await with_progress_keepalive(run, fastmcp_ping(context))
