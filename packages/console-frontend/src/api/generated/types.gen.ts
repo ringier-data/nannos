@@ -220,7 +220,7 @@ export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' 
  *
  * Audit entity type enum.
  */
-export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key' | 'mcp_content_logging' | 'front_door_client';
+export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key' | 'mcp_content_logging' | 'front_door_profile' | 'front_door_client';
 
 /**
  * AuditLog
