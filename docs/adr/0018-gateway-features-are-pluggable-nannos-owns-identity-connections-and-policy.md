@@ -37,7 +37,9 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 > - **Every call inside a script** goes through the same call path as a direct call: as the
 >   user, audited and counted per call, a missing connection as an error with the connect link.
 > - **Audit.** A script is one record (`execute`: code length, calls started, outcome, elapsed
->   time) and each call it made is its own record, linked by a `script_id`. The code is never
+>   time) and each call it made is its own record, linked by a `script_id`. Every front-door
+>   record also carries the client's conversation and request ids when it sends them
+>   (ChatGPT: `openai/session`, stable per chat; `openai/request_id`, per user message). The code is never
 >   stored: it can carry personal data in literals, and the client keeps it in its chat
 >   history. Tool-call content stays with the gateways' opt-in, time-boxed debug sessions
 >   (Amendment 3); the front door adds no second content log.

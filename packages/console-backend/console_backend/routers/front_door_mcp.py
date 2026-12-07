@@ -79,6 +79,7 @@ from ..services.front_door_service import (
     FrontDoorService,
     FrontDoorUnknownTool,
     ListedTool,
+    client_correlation,
 )
 from ..utils.jwt_validators import get_jwt_validator, is_access_token
 from ..utils.mcp_keepalive import fastmcp_ping, with_progress_keepalive
@@ -307,8 +308,9 @@ class FrontDoorMcp:
             self._code_mode = CodeModeService(self.service, self._db)
         return self._code_mode
 
-    async def caller(self) -> FrontDoorCaller | str:
-        """The authenticated request's caller, or why Nannos cannot serve this person."""
+    async def caller(self, context: Any = None) -> FrontDoorCaller | str:
+        """The authenticated request's caller, or why Nannos cannot serve this person.
+        ``context`` (the middleware's) supplies the client's conversation and request ids."""
         token = get_access_token()
         claims = (token.claims if token is not None else None) or {}
         sub, azp = claims.get("sub"), claims.get("azp")
@@ -324,7 +326,11 @@ class FrontDoorMcp:
             if user.status != UserStatus.ACTIVE:
                 logger.info("Front door: user %s is %s", user.id, user.status.value)
                 return f"Your Nannos account is {user.status.value}."
-        return FrontDoorCaller(user=user, oauth_client_id=str(azp))
+        request = getattr(getattr(context, "fastmcp_context", None), "request_context", None)
+        conversation, client_request = client_correlation(request.meta if request is not None else None)
+        return FrontDoorCaller(
+            user=user, oauth_client_id=str(azp), conversation=conversation, client_request=client_request
+        )
 
 
 def _as_tool(listed: ListedTool) -> Tool:
@@ -359,7 +365,7 @@ class _FrontDoorMiddleware(Middleware):
         context: MiddlewareContext[mcp_types.ListToolsRequest],
         call_next: CallNext[mcp_types.ListToolsRequest, Sequence[Tool]],
     ) -> Sequence[Tool]:
-        caller = await self._door.caller()
+        caller = await self._door.caller(context)
         if isinstance(caller, str):
             return []
         async with self._door._db() as db:
@@ -387,7 +393,7 @@ class _FrontDoorMiddleware(Middleware):
     ) -> ToolResult:
         name = context.message.name
         arguments = dict(context.message.arguments or {})
-        caller = await self._door.caller()
+        caller = await self._door.caller(context)
         if isinstance(caller, str):
             return ToolResult(content=[mcp_types.TextContent(type="text", text=caller)], is_error=True)
         async with self._door._db() as db:
@@ -412,7 +418,7 @@ class _CodeModeMiddleware(Middleware):
         context: MiddlewareContext[mcp_types.ListToolsRequest],
         call_next: CallNext[mcp_types.ListToolsRequest, Sequence[Tool]],
     ) -> Sequence[Tool]:
-        caller = await self._door.caller()
+        caller = await self._door.caller(context)
         if isinstance(caller, str):
             return []
         async with self._door._db() as db:
@@ -431,7 +437,7 @@ class _CodeModeMiddleware(Middleware):
     ) -> ToolResult:
         name = context.message.name
         arguments = dict(context.message.arguments or {})
-        caller = await self._door.caller()
+        caller = await self._door.caller(context)
         if isinstance(caller, str):
             return ToolResult(content=[mcp_types.TextContent(type="text", text=caller)], is_error=True)
         code = self._door.code_mode

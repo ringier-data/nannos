@@ -215,3 +215,37 @@ async def test_calls_over_the_limit_fail_the_script_and_say_how_many_started(pg_
     assert result.is_error is True
     error = result.structured_content["error"]
     assert "more than 2 tool calls" in error and "2 tool call(s) had started" in error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [CODE, "/mcp"])
+async def test_the_clients_conversation_and_request_ids_go_on_every_record(pg_session, user, path):
+    """ChatGPT names its chat (``openai/session``) and the user's message
+    (``openai/request_id``) in each call's ``_meta``; both go on the script's record and on
+    each call's, so one conversation's calls can be found together."""
+    harness = FrontDoorHarness(_service(), pg_session)
+    meta = {"openai/session": "v1/chat-abc", "openai/request_id": "req-1", "openai/userLocation": {"city": "X"}}
+    if path == CODE:
+        params = {"name": "execute", "arguments": {"code": 'return await tools.call("crm_list_accounts", {})'}}
+    else:
+        params = {"name": "crm_list_accounts", "arguments": {}}
+    with respx.mock(assert_all_called=False) as router:
+        _mock_tools(router, [])
+        async with harness.client() as http:
+            _, called = await _rpc(http, "tools/call", {**params, "_meta": meta}, _token(sub=user.sub), path=path)
+    assert called["result"]["isError"] is False
+    rows = await _audit_rows(pg_session)
+    assert len(rows) == (2 if path == CODE else 1)
+    for row in rows:
+        assert (row["changes"]["conversation"], row["changes"]["client_request"]) == ("v1/chat-abc", "req-1")
+        # Only the ids: nothing else the client sent (its user's location, here) is kept.
+        assert "city" not in json.dumps(row["changes"])
+
+
+def test_client_correlation_takes_opaque_ids_only():
+    from console_backend.services.front_door_service import client_correlation
+
+    assert client_correlation({"openai/session": " v1/x ", "openai/request_id": 7}) == ("v1/x", "7")
+    assert client_correlation({"openai/session": {"nested": 1}}) == (None, None)
+    assert client_correlation(None) == (None, None)
+    assert client_correlation({"openai/session": "y" * 500})[0] == "y" * 200

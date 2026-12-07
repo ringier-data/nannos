@@ -88,10 +88,39 @@ class FrontDoorUnknownTool(Exception):
 
 @dataclass(frozen=True, slots=True)
 class FrontDoorCaller:
-    """Who is calling: the user, and the OAuth client the token was issued to."""
+    """Who is calling: the user, and the OAuth client the token was issued to; and, when the
+    client says, which of its conversations and which of the user's requests in it the call
+    serves (:func:`client_correlation`)."""
 
     user: User
     oauth_client_id: str
+    conversation: str | None = None
+    client_request: str | None = None
+
+
+#: Request ``_meta`` keys a client names its conversation and the user's request by, best
+#: first. ChatGPT: ``openai/session`` is the same for every call of one chat (also after a
+#: reload; measured 2026-12-07), ``openai/request_id`` for every call answering one message.
+CONVERSATION_META_KEYS = ("openai/session",)
+REQUEST_META_KEYS = ("openai/request_id",)
+#: Longest correlation id kept (ChatGPT's session id is 79 characters).
+_MAX_CORRELATION_ID = 200
+
+
+def client_correlation(meta: Any) -> tuple[str | None, str | None]:
+    """The client's conversation and request ids from a request's ``_meta``, or None each.
+    Opaque ids, kept as sent (trimmed); never content."""
+
+    def first(keys: tuple[str, ...]) -> str | None:
+        if not isinstance(meta, dict):
+            return None
+        for key in keys:
+            value = meta.get(key)
+            if isinstance(value, (str, int)) and str(value).strip():
+                return str(value).strip()[:_MAX_CORRELATION_ID]
+        return None
+
+    return first(CONVERSATION_META_KEYS), first(REQUEST_META_KEYS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -575,7 +604,12 @@ class FrontDoorService:
     async def record(
         self, db: AsyncSession, caller: FrontDoorCaller, record: dict[str, Any], *, forwarded: bool
     ) -> None:
-        """One audit record per call; one usage row per forwarded call. Never values."""
+        """One audit record per call; one usage row per forwarded call. Never values. The
+        client's conversation and request ids go on every record, when it sent them."""
+        if caller.conversation:
+            record.setdefault("conversation", caller.conversation)
+        if caller.client_request:
+            record.setdefault("client_request", caller.client_request)
         try:
             await self._audit.log_action(
                 db=db,

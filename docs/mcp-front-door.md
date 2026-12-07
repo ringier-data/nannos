@@ -268,7 +268,10 @@ every one the user could call there, with these exceptions.
   action `tool_call`, entity id the OAuth client (`azp`). It carries the server, tool,
   outcome, argument **names** and elapsed time, never argument values. A code-mode script is
   one more record (`tool: execute`, `server: code`) with its length, the calls it started and
-  its outcome; it and each of its calls carry the same `script_id`. The script's code is never
+  its outcome; it and each of its calls carry the same `script_id`. When the client names its
+conversation and the user's request (ChatGPT: `_meta["openai/session"]`, the same for every call
+of one chat, and `_meta["openai/request_id"]`, the same for every call answering one message),
+every record carries them as `conversation` and `client_request`; nothing else of `_meta` is kept. The script's code is never
   stored: it can carry personal data, and the client keeps it in its chat history. Content of
   tool calls is logged only by the gateway's opt-in debug sessions (ADR-0018 Amendment 3).
 - **Usage.** Every forwarded call is also a usage row: service `front_door`, one

@@ -450,7 +450,8 @@ Research, design and the realm configuration are in [../mcp-front-door.md](../mc
   `NeedCredentials` becomes a tool error whose text carries `connect_url` and the
   Connections page, with the model in the result's `_meta["nannos/need_credentials"]`.
 - **Records.** Every call is an audit record (`front_door_client` / `tool_call`, entity id the
-  client's `azp`, argument names only); every forwarded call a usage row (service `front_door`,
+  client's `azp`, argument names only; `conversation` / `client_request` from the request's
+  `_meta["openai/session"]` / `_meta["openai/request_id"]` when sent); every forwarded call a usage row (service `front_door`,
   unit `tool_calls`).
 
 ## Function runtime (ADR point 6)
