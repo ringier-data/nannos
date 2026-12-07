@@ -3,6 +3,7 @@
 import logging
 import time
 
+import jwt
 from fastapi import HTTPException, Request, status
 from ringier_a2a_sdk.auth import JWTValidationError
 from sqlalchemy import text
@@ -482,6 +483,34 @@ def _bearer_admin(request: Request) -> tuple[User, PlatformRole] | None:
     return None
 
 
+def _refuse_plain_cli_token(request: Request) -> None:
+    """A CLI login without the admin elevation on an admin route: say how to elevate, instead of
+    the session check's "Not authenticated" (the caller is signed in, just not elevated). Only
+    picks the answer for a request that is refused either way, so the token's claims are read
+    without verification."""
+    if getattr(request.state, "user", None):
+        return
+    header = request.headers.get("Authorization") or ""
+    if not header.startswith("Bearer "):
+        return
+    try:
+        claims = jwt.decode(header.split(" ", 1)[1], options={"verify_signature": False})
+    except jwt.PyJWTError:
+        return
+    cli_client_id = config.oidc.cli_client_id
+    scopes = str(claims.get("scope") or "").split() if isinstance(claims, dict) else []
+    if (
+        isinstance(claims, dict)
+        and cli_client_id
+        and claims.get("azp") == cli_client_id
+        and CLI_ADMIN_SCOPE not in scopes
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin routes need the admin elevation: run `nannos auth login --admin` (platform administrators)",
+        )
+
+
 def _admin_principal(request: Request) -> tuple[User, PlatformRole]:
     """The caller of an admin route and the platform role it acts with: a Bearer principal
     (``_bearer_admin``), else a browser session's administrator with admin mode (``owner``)."""
@@ -493,6 +522,7 @@ def _admin_principal(request: Request) -> tuple[User, PlatformRole]:
     if hasattr(request.state, "original_user") and request.state.original_user:
         user = request.state.original_user
     else:
+        _refuse_plain_cli_token(request)
         user = require_auth(request)
     _ensure_active(user)
 

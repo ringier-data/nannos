@@ -296,8 +296,18 @@ def test_a_cli_admin_token_on_a_plain_route_is_not_an_admin_call(monkeypatch):
     app.state.audit_service.log_action.assert_not_awaited()
 
 
+def test_a_plain_cli_login_on_an_admin_route_is_told_how_to_elevate(monkeypatch):
+    """Signed in, just not elevated: 403 with the command, not the session check's 401."""
+    claims = _cli_claims(scope="openid profile email")
+    app = _cli_app(monkeypatch, claims, ADMIN)
+    with TestClient(app) as c:
+        r = c.get("/api/v1/admin/users", headers=_auth(claims))
+    assert r.status_code == 403
+    assert "nannos auth login --admin" in r.json()["detail"]
+    app.state.audit_service.log_action.assert_not_awaited()
+
+
 REFUSED_TOKENS = [
-    pytest.param(_cli_claims(scope="openid profile email"), id="no-scope"),
     pytest.param(_cli_claims(azp="agent-console"), id="broker-minted-console-azp"),
     pytest.param(_cli_claims(azp="cockpit-backend"), id="another-client"),
     pytest.param(
