@@ -156,7 +156,10 @@ export function UsersPage() {
     setConfirmDialog({
       open: true,
       title: `${actionLabels[action].charAt(0).toUpperCase() + actionLabels[action].slice(1)} User`,
-      description: `Are you sure you want to ${actionLabels[action]} ${user.email}?`,
+      // Service accounts have no e-mail: name the user by whatever identifies them.
+      description: `Are you sure you want to ${actionLabels[action]} ${
+        user.email || [user.first_name, user.last_name].filter(Boolean).join(' ') || 'this user'
+      }?`,
       action,
       userIds: [user.id],
     });
