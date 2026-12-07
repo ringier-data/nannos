@@ -449,11 +449,17 @@ class BrokerConfig(BaseModel):
 
 def _default_connection_token_callers() -> list[str]:
     """The Nannos services whose calls carry tool credentials: the orchestrator (chat
-    turns), agent-runner (scheduled runs) and the voice agent."""
+    turns), agent-runner (scheduled runs), the voice agent and the tool-gateway (the MCP
+    front door, ADR-0018 Amendment 10)."""
     raw = os.getenv("CONNECTIONS_TOKEN_CALLERS")
     if raw is not None:
         return [c.strip() for c in raw.split(",") if c.strip()]
-    callers = [os.getenv("ORCHESTRATOR_CLIENT_ID", ""), "agent-runner", os.getenv("VOICE_AGENT_CLIENT_ID", "voice-agent")]
+    callers = [
+        os.getenv("ORCHESTRATOR_CLIENT_ID", ""),
+        "agent-runner",
+        os.getenv("VOICE_AGENT_CLIENT_ID", "voice-agent"),
+        "tool-gateway",
+    ]
     return [c for c in dict.fromkeys(callers) if c]
 
 
@@ -486,13 +492,27 @@ def _split_words(raw: str) -> list[str]:
 
 
 class ToolGatewayConfig(BaseModel):
-    """What console-backend knows of the tool-gateway service, the MCP front door for outside
-    chat clients (ADR-0018 Amendment 10)."""
+    """What console-backend does for the tool-gateway service, the MCP front door for outside
+    chat clients (ADR-0018 Amendment 10): it trades an app's front-door token for the user's
+    ``tool-gateway`` token.
+
+    Existing Keycloak clients keep their tokens: ``agent-console`` reaches the gateway's
+    audience only through the optional client scope ``scope`` (an audience mapper), which
+    console-backend names on the requests made for the gateway.
+    """
 
     #: The audience a front-door token carries (``aud``, exactly). Console bearer paths refuse a
     #: token for it. Unset: ``FRONTEND_URL``'s scheme and port with ``mcp.`` before its host,
     #: path ``/mcp`` (the front door's resource URL).
     front_door_audience_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_AUDIENCE", ""))
+    #: The ``azp`` of the client-credentials tokens allowed to trade a front-door token.
+    front_door_token_callers: list[str] = Field(
+        default_factory=lambda: _split_words(os.getenv("FRONT_DOOR_TOKEN_CALLERS", "tool-gateway"))
+    )
+    #: The gateway's own client id: the audience of the user tokens minted for it.
+    audience: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_AUDIENCE", "tool-gateway"))
+    #: The optional client scope of ``agent-console`` that adds :attr:`audience` to a token.
+    scope: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_SCOPE", "nannos-tool-gateway"))
 
 
 def _env_bool(name: str, default: str) -> bool:

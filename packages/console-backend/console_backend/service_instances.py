@@ -522,6 +522,16 @@ async def initialize_services(app: "FastAPI") -> None:
         content_logging=McpContentLogging(app.state.audit_service),
     )
 
+    # The tool-gateway service (the MCP front door, ADR-0018 Amendment 10): the front-door
+    # token trade.
+    from .services.front_door_token_service import FrontDoorTokenService
+
+    app.state.front_door_token_service = FrontDoorTokenService(
+        user_service=app.state.user_service,
+        token_service=app.state.scheduler_token_service,
+        audit_service=app.state.audit_service,
+    )
+
     app.state.scheduler_engine = SchedulerEngine(
         repo=app.state.scheduled_job_repository,
         delivery_channel_repo=app.state.delivery_channel_repository,
