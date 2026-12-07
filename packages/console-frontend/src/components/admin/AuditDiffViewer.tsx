@@ -7,13 +7,16 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
+import { changeSummary } from '@/lib/auditLog';
 
 interface AuditDiffViewerProps {
   changes: Record<string, unknown>;
+  /** Start with the diff shown (e.g. inside an already expanded row). */
+  defaultOpen?: boolean;
 }
 
-export function AuditDiffViewer({ changes }: AuditDiffViewerProps) {
-  const [isOpen, setIsOpen] = useState(false);
+export function AuditDiffViewer({ changes, defaultOpen = false }: AuditDiffViewerProps) {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
 
   if (!changes || Object.keys(changes).length === 0) {
     return <span className="text-muted-foreground">-</span>;
@@ -26,11 +29,7 @@ export function AuditDiffViewer({ changes }: AuditDiffViewerProps) {
   // before/after may be plain objects (per-field diff) or scalar values (e.g. "gpt-4o").
   const scalarBeforeAfter =
     hasBeforeAfter && !isPlainObject(changes.before) && !isPlainObject(changes.after);
-  const changeCount = hasBeforeAfter
-    ? scalarBeforeAfter
-      ? 1
-      : Object.keys((changes.after as Record<string, unknown>) || {}).length
-    : Object.keys(changes).length;
+  const { count: changeCount, labels: changeLabels } = changeSummary(changes);
 
   const renderValue = (value: unknown): string => {
     if (value === null) return 'null';
@@ -159,23 +158,11 @@ export function AuditDiffViewer({ changes }: AuditDiffViewerProps) {
         </CollapsibleTrigger>
         {!isOpen && (
           <div className="flex gap-1 flex-wrap">
-            {scalarBeforeAfter ? (
-              <Badge variant="secondary" className="text-xs">
-                {renderValue(changes.after ?? changes.before)}
+            {changeLabels.slice(0, 3).map((label) => (
+              <Badge key={label} variant="secondary" className="text-xs">
+                {label}
               </Badge>
-            ) : hasBeforeAfter ? (
-              Object.keys((changes.after as Record<string, unknown>) || {}).slice(0, 3).map((key) => (
-                <Badge key={key} variant="secondary" className="text-xs">
-                  {key}
-                </Badge>
-              ))
-            ) : (
-              Object.keys(changes).slice(0, 3).map((key) => (
-                <Badge key={key} variant="secondary" className="text-xs">
-                  {key}
-                </Badge>
-              ))
-            )}
+            ))}
             {changeCount > 3 && (
               <span className="text-xs text-muted-foreground">
                 +{changeCount - 3} more

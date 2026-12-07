@@ -216,11 +216,66 @@ export type ApplyUpdateRequest = {
 export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read' | 'rotate' | 'tool_call' | 'read';
 
 /**
+ * AuditActionFacet
+ */
+export type AuditActionFacet = {
+    value: AuditAction;
+    /**
+     * Count
+     */
+    count: number;
+};
+
+/**
+ * AuditActorFacet
+ *
+ * One actor of the matching entries, named as the users table knows them now (all empty
+ * when the subject has no user row, e.g. a platform service).
+ */
+export type AuditActorFacet = {
+    /**
+     * Sub
+     */
+    sub: string;
+    /**
+     * Count
+     */
+    count: number;
+    /**
+     * User Id
+     */
+    user_id?: string | null;
+    /**
+     * Name
+     */
+    name?: string | null;
+    /**
+     * Email
+     */
+    email?: string | null;
+    /**
+     * Is Service Account
+     */
+    is_service_account?: boolean | null;
+};
+
+/**
  * AuditEntityType
  *
  * Audit entity type enum.
  */
 export type AuditEntityType = 'user' | 'group' | 'sub_agent' | 'session' | 'secret' | 'rate_card' | 'scheduled_job' | 'scheduled_job_subscription' | 'delivery_channel' | 'catalog' | 'bug_report' | 'scim_token' | 'outbound_scim_endpoint' | 'skill' | 'tool_risk_score' | 'model_default' | 'budget_setting' | 'voice_session' | 'broker_client' | 'connection_server' | 'user_connection' | 'tool_server_grant' | 'gateway_key' | 'mcp_content_logging' | 'front_door_profile' | 'front_door_client' | 'service_account' | 'resource_grant' | 'api_request';
+
+/**
+ * AuditEntityTypeFacet
+ */
+export type AuditEntityTypeFacet = {
+    value: AuditEntityType;
+    /**
+     * Count
+     */
+    count: number;
+};
 
 /**
  * AuditLog
@@ -253,6 +308,10 @@ export type AuditLog = {
      */
     created_at?: string;
     /**
+     * Actor Id
+     */
+    actor_id?: string | null;
+    /**
      * Actor Name
      */
     actor_name?: string | null;
@@ -267,16 +326,49 @@ export type AuditLog = {
 };
 
 /**
- * AuditLogListResponse
+ * AuditLogFacets
  *
- * Paginated audit log list response.
+ * What the audit log holds under a set of filters, for the page's filter lists.
+ *
+ * Each facet ignores its own filter (the entity types are counted under every filter but
+ * ``entity_type``, and so on), so a list offers the values it can switch to; ``total``
+ * counts the entries matching every filter. Sorted by count, most first; actors capped.
  */
-export type AuditLogListResponse = {
+export type AuditLogFacets = {
     /**
-     * Data
+     * Entity Types
      */
-    data: Array<AuditLog>;
-    meta: PaginationMeta;
+    entity_types: Array<AuditEntityTypeFacet>;
+    /**
+     * Actions
+     */
+    actions: Array<AuditActionFacet>;
+    /**
+     * Actors
+     */
+    actors: Array<AuditActorFacet>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * AuditLogPage
+ *
+ * One page of the audit log, newest first.
+ */
+export type AuditLogPage = {
+    /**
+     * Items
+     */
+    items: Array<AuditLog>;
+    /**
+     * Next Cursor
+     *
+     * Pass as ``cursor`` for the next (older) page; null on the last page.
+     */
+    next_cursor?: string | null;
 };
 
 /**
@@ -15780,57 +15872,57 @@ export type ListAuditLogsApiV1AdminAuditLogsGetData = {
     path?: never;
     query?: {
         /**
-         * Page
-         *
-         * Page number
-         */
-        page?: number;
-        /**
          * Limit
          *
-         * Items per page
+         * Entries per page
          */
         limit?: number;
         /**
+         * Cursor
+         *
+         * ``next_cursor`` of the previous page
+         */
+        cursor?: string | null;
+        /**
          * Entity Type
          *
-         * Filter by entity type
+         * Only entries on this entity type
          */
         entity_type?: AuditEntityType | null;
         /**
          * Entity Id
          *
-         * Filter by entity ID
+         * Only entries on this entity ID (exact)
          */
         entity_id?: string | null;
         /**
-         * User Id
+         * Actor
          *
-         * Filter by actor sub
+         * Only entries by this actor subject (exact)
          */
-        user_id?: string | null;
+        actor?: string | null;
         /**
          * Action
          *
-         * Filter by action
+         * Only entries of this action
          */
         action?: AuditAction | null;
         /**
          * From Date
          *
-         * Filter from date
+         * Entries at or after this time
          */
         from_date?: string | null;
         /**
          * To Date
          *
-         * Filter to date
+         * Entries at or before this time
          */
         to_date?: string | null;
         /**
          * Search
          *
-         * Search by entity ID, actor sub, or actor name/email
+         * A substring of the entity ID, actor subject, or actor name/email
          */
         search?: string | null;
     };
@@ -15838,6 +15930,10 @@ export type ListAuditLogsApiV1AdminAuditLogsGetData = {
 };
 
 export type ListAuditLogsApiV1AdminAuditLogsGetErrors = {
+    /**
+     * The cursor is not valid.
+     */
+    400: unknown;
     /**
      * Validation Error
      */
@@ -15850,10 +15946,78 @@ export type ListAuditLogsApiV1AdminAuditLogsGetResponses = {
     /**
      * Successful Response
      */
-    200: AuditLogListResponse;
+    200: AuditLogPage;
 };
 
 export type ListAuditLogsApiV1AdminAuditLogsGetResponse = ListAuditLogsApiV1AdminAuditLogsGetResponses[keyof ListAuditLogsApiV1AdminAuditLogsGetResponses];
+
+export type AuditLogFacetsApiV1AdminAuditLogsFacetsGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Entity Type
+         *
+         * Only entries on this entity type
+         */
+        entity_type?: AuditEntityType | null;
+        /**
+         * Entity Id
+         *
+         * Only entries on this entity ID (exact)
+         */
+        entity_id?: string | null;
+        /**
+         * Actor
+         *
+         * Only entries by this actor subject (exact)
+         */
+        actor?: string | null;
+        /**
+         * Action
+         *
+         * Only entries of this action
+         */
+        action?: AuditAction | null;
+        /**
+         * From Date
+         *
+         * Entries at or after this time
+         */
+        from_date?: string | null;
+        /**
+         * To Date
+         *
+         * Entries at or before this time
+         */
+        to_date?: string | null;
+        /**
+         * Search
+         *
+         * A substring of the entity ID, actor subject, or actor name/email
+         */
+        search?: string | null;
+    };
+    url: '/api/v1/admin/audit-logs/facets';
+};
+
+export type AuditLogFacetsApiV1AdminAuditLogsFacetsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AuditLogFacetsApiV1AdminAuditLogsFacetsGetError = AuditLogFacetsApiV1AdminAuditLogsFacetsGetErrors[keyof AuditLogFacetsApiV1AdminAuditLogsFacetsGetErrors];
+
+export type AuditLogFacetsApiV1AdminAuditLogsFacetsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: AuditLogFacets;
+};
+
+export type AuditLogFacetsApiV1AdminAuditLogsFacetsGetResponse = AuditLogFacetsApiV1AdminAuditLogsFacetsGetResponses[keyof AuditLogFacetsApiV1AdminAuditLogsFacetsGetResponses];
 
 export type ListMyGroupsApiV1GroupsGetData = {
     body?: never;

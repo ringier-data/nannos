@@ -30,7 +30,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableRowsSkeleton } from '@/components/skeletons';
 import { EmptyState, TableEmptyRow } from '@/components/EmptyState';
-import { CopyButton } from '@/components/admin/mcp/CopyButton';
+import { Field, IdField } from '@/components/admin/DetailFields';
 import { FilterLink } from '@/components/admin/FilterLink';
 import { UserFilter } from '@/components/admin/UserFilter';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
@@ -149,39 +149,6 @@ function ServerCellLink({ call }: { call: ToolCall }) {
     );
   }
   return null;
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0 space-y-1">
-      <div className="text-xs font-medium text-muted-foreground">{label}</div>
-      <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">{children}</div>
-    </div>
-  );
-}
-
-function IdField({
-  label,
-  value,
-  action,
-}: {
-  label: string;
-  value: string | null | undefined;
-  action?: ReactNode;
-}) {
-  return (
-    <Field label={label}>
-      {value ? (
-        <>
-          <span className="min-w-0 break-all font-mono text-xs">{value}</span>
-          <CopyButton text={value} className="h-6 px-2 text-xs" />
-          {action}
-        </>
-      ) : (
-        <span className="text-muted-foreground">—</span>
-      )}
-    </Field>
-  );
 }
 
 function CallDetails({ call, onFilter }: { call: ToolCall; onFilter: (key: FilterKey, value: string) => void }) {
