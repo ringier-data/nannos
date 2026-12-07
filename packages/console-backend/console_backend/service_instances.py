@@ -36,6 +36,7 @@ from .repositories.tool_risk_repository import ToolRiskRepository
 from .repositories.usage_repository import UsageRepository
 from .repositories.user_group_repository import UserGroupRepository
 from .repositories.user_repository import UserRepository
+from .repositories.voice_inbound_call_repository import VoiceInboundCallRepository
 from .repositories.voice_session_repository import VoiceSessionRepository
 from .services import SecretsService, SessionService, SocketSessionService, UserService
 from .services.analytics_service import AnalyticsService
@@ -68,6 +69,7 @@ from .services.mcp_gateway_server_access_service import McpGatewayServerAccessSe
 from .services.sub_agent_service import SubAgentService
 from .services.tool_risk_service import ToolRiskService
 from .services.usage_service import UsageService
+from .services.voice_inbound_call_service import VoiceInboundCallService
 from .services.voice_session_service import VoiceSessionService
 from .services.user_group_service import UserGroupService
 from .services.user_settings_service import UserSettingsService
@@ -363,6 +365,18 @@ async def initialize_services(app: "FastAPI") -> None:
         oidc_client_id=config.oidc.client_id,
         oidc_client_secret=config.oidc.client_secret.get_secret_value(),
     )
+
+    app.state.voice_inbound_call_repository = VoiceInboundCallRepository()
+    app.state.voice_inbound_call_repository.set_audit_service(app.state.audit_service)
+    app.state.voice_inbound_call_service = VoiceInboundCallService()
+    app.state.voice_inbound_call_service.set_repository(app.state.voice_inbound_call_repository)
+    app.state.voice_inbound_call_service.set_audit_service(app.state.audit_service)
+    app.state.voice_inbound_call_service.set_token_service(app.state.scheduler_token_service)
+    app.state.voice_inbound_call_service.set_user_service(app.state.user_service)
+    if not config.voice_agent.inbound_twilio_check:
+        logger.warning(
+            "VOICE_INBOUND_TWILIO_CHECK is off: inbound call registrations are not verified against Twilio"
+        )
 
     app.state.scheduler_service = SchedulerService()
     app.state.scheduler_service.set_repository(app.state.scheduled_job_repository)

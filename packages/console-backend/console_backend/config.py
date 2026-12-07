@@ -374,6 +374,18 @@ class VoiceAgentConfig(BaseModel):
     """Voice-agent service principal configuration."""
 
     client_id: str = Field(default_factory=lambda: os.getenv("VOICE_AGENT_CLIENT_ID", "voice-agent"))
+    #: How soon after its registration an inbound call's one gateway-token mint must happen
+    #: (the voice-agent registers right before minting).
+    inbound_call_mint_window_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("VOICE_INBOUND_CALL_MINT_WINDOW_SECONDS", "120"))
+    )
+    #: Verify each registration against Twilio: the CallSid must be a live inbound call from
+    #: the user's phone number. Needs Twilio credentials allowed to read calls
+    #: (TWILIO_ACCOUNT_SID, TWILIO_VERIFY_API_KEY/SECRET or TWILIO_API_KEY/SECRET). Off by
+    #: default: without it, the voice-agent's credentials can still register a made-up call.
+    inbound_twilio_check: bool = Field(
+        default_factory=lambda: os.getenv("VOICE_INBOUND_TWILIO_CHECK", "false").lower() == "true"
+    )
 
 
 class BrokerConfig(BaseModel):
