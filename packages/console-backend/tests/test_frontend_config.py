@@ -58,3 +58,22 @@ def test_gatana_ui_url_follows_the_gateway_in_use(monkeypatch):
         gatana_ui_url="https://nannos.gatana.example.test",
     )
     assert response["gatanaUiUrl"] == "https://nannos.gatana.example.test"
+
+
+@pytest.mark.asyncio
+async def test_config_tells_api_clients_what_this_console_offers(client, app):
+    """The CLI tells "this console doesn't offer that yet" from a real 404 by these operation ids,
+    which are exactly the routes tagged `public` (the generated client's operation ids)."""
+    from fastapi.routing import APIRoute
+
+    data = (await client.get("/api/v1/config")).json()
+    assert data["version"]  # from pyproject.toml, for people to read
+    expected = sorted(
+        {
+            r.operation_id
+            for r in app.routes
+            if isinstance(r, APIRoute) and "public" in (r.tags or []) and r.operation_id
+        }
+    )
+    assert data["publicApi"]["operations"] == expected
+    assert "list_service_accounts" in expected and "put_resource_grant" in expected
