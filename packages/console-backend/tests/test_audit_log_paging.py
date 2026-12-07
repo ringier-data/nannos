@@ -139,6 +139,21 @@ class TestActorFilter:
 
 
 @pytest.mark.asyncio
+async def test_actor_with_blank_names_is_unnamed(pg_session: AsyncSession):
+    """A user row with empty first and last names (a service account's) names nobody, so the
+    page falls back to the subject instead of showing a blank."""
+    await pg_session.execute(
+        text("INSERT INTO users (id, sub, email, first_name, last_name) VALUES ('u-blank', 'sub-blank', '', '', '')")
+    )
+    await _insert(pg_session, at=T0, actor="sub-blank")
+    await pg_session.commit()
+    logs, _ = await AuditService().list_logs(pg_session)
+    assert (logs[0].actor_id, logs[0].actor_name, logs[0].actor_email) == ("u-blank", None, None)
+    facets = await AuditService().facets(pg_session)
+    assert (facets.actors[0].user_id, facets.actors[0].name) == ("u-blank", None)
+
+
+@pytest.mark.asyncio
 class TestFacets:
     @pytest_asyncio.fixture
     async def entries(self, pg_session: AsyncSession, actors) -> None:

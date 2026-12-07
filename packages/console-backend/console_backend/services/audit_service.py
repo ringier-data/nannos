@@ -163,7 +163,7 @@ class AuditService:
         data_query = text(f"""
             SELECT a.id, a.actor_sub, a.entity_type, a.entity_id, a.action, a.changes, a.created_at,
                    u.id AS actor_id,
-                   NULLIF(concat_ws(' ', u.first_name, u.last_name), '') AS actor_name,
+                   NULLIF(btrim(concat_ws(' ', u.first_name, u.last_name)), '') AS actor_name,
                    NULLIF(u.email, '') AS actor_email,
                    u.is_service_account AS actor_is_service_account
             FROM (
@@ -262,7 +262,7 @@ class AuditService:
             users = await db.execute(
                 text("""
                     SELECT sub, id,
-                           NULLIF(concat_ws(' ', first_name, last_name), '') AS name,
+                           NULLIF(btrim(concat_ws(' ', first_name, last_name)), '') AS name,
                            NULLIF(email, '') AS email,
                            is_service_account
                     FROM users
