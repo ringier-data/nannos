@@ -77,3 +77,19 @@ async def test_config_tells_api_clients_what_this_console_offers(client, app):
     )
     assert data["publicApi"]["operations"] == expected
     assert "list_service_accounts" in expected and "put_resource_grant" in expected
+
+
+def test_every_public_route_names_its_operation_in_snake_case(app):
+    """The CLI's generated client is named after these ids, and the config publishes them: a public
+    route without an explicit id would get FastAPI's generated one in the spec but not in the
+    config, and the CLI would mislabel its 404s."""
+    import re
+
+    from fastapi.routing import APIRoute
+
+    public = [r for r in app.routes if isinstance(r, APIRoute) and "public" in (r.tags or [])]
+    assert public
+    bad = [
+        f"{r.path} {sorted(r.methods)}" for r in public if not re.fullmatch(r"[a-z][a-z0-9_]*", r.operation_id or "")
+    ]
+    assert not bad, f"public routes need an explicit snake_case operation_id: {bad}"
