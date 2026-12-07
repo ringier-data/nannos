@@ -68,7 +68,7 @@ We decided:
    right travels in the token, never in the fact that its person is an administrator: a token
    the token broker minted for a client (`azp` is then the console's own, ADR-0011) is held by
    that client, and must not carry its user's admin powers to it.
-   - The identity provider has a client scope `nannos-admin` that only the first-party CLI
+   - The identity provider has a client scope `console:admin` that only the first-party CLI
      client (`nannos-cli`, authorization code with PKCE) may request, with no offline refresh.
      The identity provider issues it only to holders of a realm role it is gated on, one per
      environment (`<env>-nannos-platform-admin`; this environment's in
@@ -91,13 +91,13 @@ We decided:
      plain `nannos login` never carries it. This is the CLI's admin mode, as GitHub's sudo mode,
      a separate AWS role or Azure PIM are elsewhere.
    - console-backend admits a person's Bearer token on an admin route only when it carries
-     `nannos-admin`, its `azp` is `nannos-cli`, its `auth_time` is within the limit above, and
+     `console:admin`, its `azp` is `nannos-cli`, its `auth_time` is within the limit above, and
      the person is a platform administrator now (checked per request, not taken from the
      token). Such a person acts as `owner`. Every call
      is audited with the person as the actor and the CLI as the channel (an `api_request`
      row per call, reads included, with `channel: cli`).
    - Any other person's Bearer token, a broker-minted one included, is refused on admin routes,
-     as is the `nannos-admin` scope from any client other than `nannos-cli`.
+     as is the `console:admin` scope from any client other than `nannos-cli`.
 
    In the browser, admin mode stays the session's own toggle, as before.
 6. **Service accounts and the platform's own services never share powers.** The platform's
@@ -140,10 +140,12 @@ We decided:
   the principal middleware); other traffic is untouched.
 - Prefer grants over a platform role. Where automation needs admin routes, give `editor`;
   `owner` is for the rare job that must manage identities itself.
-- The identity provider gains the `nannos-admin` client scope (optional on `nannos-cli` only,
+- The identity provider gains the `console:admin` client scope (optional on `nannos-cli` only,
   gated on one realm role per environment, `<env>-nannos-platform-admin`, which the
-  provisioner creates and each environment's console-backend fills). Its admin client needs `view-realm` besides `manage-users` to look up
-  the role and list its members. Until the scope and role exist, admin work from a terminal
+  provisioner creates and each environment's console-backend fills). Its admin client looks
+  the role up and lists its members with `manage-realm` (or `view-realm`) and maps it with
+  `manage-users`, both already held by the deployed admin client. Permission scopes are named
+  `<resource server>:<permission>` (the Keycloak repo's scope naming convention). Until the scope and role exist, admin work from a terminal
   goes through an `editor` service account.
 - On non-admin routes a service account is a plain user: list endpoints that widen in admin
   mode do not widen for it.
@@ -151,7 +153,7 @@ We decided:
   leak handling that the identity provider already provides.
 - Rejected: an allowlist of Bearer clients that may use admin mode (as nannos#386 also
   dropped). `azp` alone cannot tell a first-party caller from a broker-minted token; the
-  `nannos-admin` scope can, because only `nannos-cli` may request it.
+  `console:admin` scope can, because only `nannos-cli` may request it.
 - Rejected: admitting any Bearer token of an administrator on admin routes. It would hand an
   administrator's powers to every client holding one of their tokens (cockpit backend, chat
   bots), which nannos#386 closed off.

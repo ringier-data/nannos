@@ -209,7 +209,7 @@ def _cli_claims(**o) -> dict:
         "sid": "s-1",
         "auth_time": int(time.time()) - 60,  # signed in with --admin a minute ago
         "typ": "Bearer",
-        "scope": "openid profile email nannos-admin",
+        "scope": "openid profile email console:admin",
         "preferred_username": "person@example.com",
         "aud": ["agent-console"],  # _cli_app sets OIDC_CLIENT_ID to this
     } | o

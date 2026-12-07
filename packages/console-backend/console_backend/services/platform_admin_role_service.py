@@ -1,6 +1,6 @@
 """Mirror the platform-admin flag into a Keycloak realm role (ADR-0019).
 
-Keycloak issues the ``nannos-admin`` client scope only to holders of a realm role, one per
+Keycloak issues the ``console:admin`` client scope only to holders of a realm role, one per
 environment (``<env>-nannos-platform-admin``; this environment's in
 ``KEYCLOAK_PLATFORM_ADMIN_ROLE``, unset = nothing is synced). The realm is shared, so each
 environment reconciles only its own role. Who is a platform administrator is decided here, in

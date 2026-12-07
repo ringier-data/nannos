@@ -1,5 +1,5 @@
 """Recognise the Bearer principals of the admin API (ADR-0019): managed service accounts and
-platform administrators calling from the CLI with a ``nannos-admin`` token.
+platform administrators calling from the CLI with a ``console:admin`` token.
 
 Runs inside the session middleware. A request with no session whose Bearer token names a
 managed service account as its client (``azp`` starting ``sa-``) acts only as that account,
@@ -18,7 +18,7 @@ validated twice: only a token whose unverified ``azp`` names a service account i
 ``require_admin`` then decides an admin route by the account's platform role, and resource
 checks by its grants. The admin-mode header plays no part.
 
-A request with no session whose token carries the ``nannos-admin`` scope from the CLI client
+A request with no session whose token carries the ``console:admin`` scope from the CLI client
 is looked at too (``cli_admin_person_sub``): when it is a person's token for this backend, the
 person's user row is resolved for this request (``request.state.cli_admin_user``; never
 onboarded here) and ``require_admin`` admits them as ``owner`` only while that row says
@@ -99,7 +99,7 @@ class BearerPrincipalMiddleware(BaseHTTPMiddleware):
     async def _cli_admin(
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]], token: str
     ) -> Response:
-        """A token with the ``nannos-admin`` scope from the CLI client. Never refused here: a
+        """A token with the ``console:admin`` scope from the CLI client. Never refused here: a
         token that is not a person's CLI admin token for this backend, or whose person has no
         user row, simply resolves nobody, and the route answers as for any person's token."""
         try:

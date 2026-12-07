@@ -302,7 +302,7 @@ def managed_service_account_client(claims: dict) -> str | None:
 
 #: The client scope that carries a person's admin right in a token (ADR-0019). Only the CLI
 #: client may request it; the identity provider grants it on demand (``nannos login --admin``).
-CLI_ADMIN_SCOPE = "nannos-admin"
+CLI_ADMIN_SCOPE = "console:admin"
 #: ``request.state.admin_channel`` (and the audit row's ``channel``) for an admin call made with
 #: a CLI admin token.
 ADMIN_CHANNEL_CLI = "cli"
@@ -315,7 +315,7 @@ def token_scopes(claims: dict) -> set[str]:
 
 
 def requests_cli_admin(claims: dict) -> bool:
-    """Whether *claims* (validated or not) carry the ``nannos-admin`` scope from the CLI client,
+    """Whether *claims* (validated or not) carry the ``console:admin`` scope from the CLI client,
     so are worth looking at as a CLI admin token. The decision is ``cli_admin_person_sub``."""
     cli_client_id = config.oidc.cli_client_id
     return bool(cli_client_id) and claims.get("azp") == cli_client_id and CLI_ADMIN_SCOPE in token_scopes(claims)
@@ -324,7 +324,7 @@ def requests_cli_admin(claims: dict) -> bool:
 def cli_admin_person_sub(claims: dict) -> str | None:
     """The person's subject when validated *claims* are a CLI admin token (ADR-0019), else None:
 
-    - the ``nannos-admin`` scope, and ``azp`` the CLI client (``OIDC_CLI_CLIENT_ID``): the scope
+    - the ``console:admin`` scope, and ``azp`` the CLI client (``OIDC_CLI_CLIENT_ID``): the scope
       from any other client, the console's own (a broker-minted token) included, is nothing;
     - ``aud`` names this backend, in either ``OIDC_BEARER_AUDIENCE_MODE`` (report mode never
       admits an admin token for another audience);
@@ -449,7 +449,7 @@ def _bearer_admin(request: Request) -> tuple[User, PlatformRole] | None:
         if not person.is_administrator or person.is_service_account:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="The nannos-admin scope needs a platform administrator",
+                detail="The console:admin scope needs a platform administrator",
             )
         _ensure_fresh_cli_elevation(getattr(request.state, "cli_admin_auth_time", None))
         request.state.admin_channel = ADMIN_CHANNEL_CLI

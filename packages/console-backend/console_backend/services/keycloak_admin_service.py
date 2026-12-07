@@ -10,7 +10,8 @@ Required Keycloak Configuration:
          realm role)
        - manage-clients (to read the groups mapper of the OIDC clients, and to manage
          service-account clients, ADR-0019)
-       - view-realm (to look up the platform-admin realm role and list its members, ADR-0019)
+       - view-realm or manage-realm (to look up the platform-admin realm role and list its
+         members, ADR-0019; the deployed admin client holds manage-realm)
        On Keycloak 26.8.2 or later the admin client also needs the `kc-admin-api` client scope.
 
     2. Client credentials grant enabled on admin client
@@ -530,7 +531,7 @@ class KeycloakAdminService:
 
     async def get_realm_role(self, role_name: str) -> dict | None:
         """The realm role's representation, or None when the realm has no such role. Needs
-        ``view-realm``. Never creates the role: the Keycloak provisioner owns it."""
+        ``view-realm`` (or ``manage-realm``). Never creates the role: the Keycloak provisioner owns it."""
         try:
             return await self.admin.a_get_realm_role(role_name)
         except KeycloakGetError as e:
@@ -564,7 +565,7 @@ class KeycloakAdminService:
 
     async def realm_role_member_ids(self, role_name: str) -> set[str]:
         """Ids of the users holding the realm role directly (not through a group or a composite
-        role). Needs ``view-realm`` and ``query-users`` (``manage-users`` implies it)."""
+        role). Needs ``view-realm`` (or ``manage-realm``) and ``query-users`` (``manage-users`` implies it)."""
         try:
             members = await self.admin.a_get_realm_role_members(role_name, {"briefRepresentation": True})
         except KeycloakError as e:
