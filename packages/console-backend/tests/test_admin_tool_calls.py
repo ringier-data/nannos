@@ -191,3 +191,21 @@ def test_the_response_model_is_typed_in_openapi():
     assert ref.endswith("/ToolCallPage")
     assert set(schema["components"]["schemas"]["ToolCall"]["properties"]) == set(PAGE["items"][0])
     assert {p["name"] for p in get["parameters"]} >= {"user_id", "server", "tool", "since", "until", "limit", "cursor"}
+
+
+@pytest.mark.asyncio
+async def test_facets_go_through_like_the_list():
+    facets = {
+        "servers": ["crm"],
+        "tools": [{"server": "crm", "tool": "list_accounts"}],
+        "clients": ["https://chatgpt.com/oauth/client.json"],
+        "channels": ["front_door"],
+        "outcomes": ["ok"],
+    }
+    with respx.mock(assert_all_called=True) as router:
+        router.post(TOKEN_URL).mock(return_value=httpx.Response(200, json={"access_token": "cc", "expires_in": 300}))
+        route = router.get(f"{CALLS_URL}/facets").mock(return_value=httpx.Response(200, json=facets))
+        async with _app(_log_client()) as client:
+            answer = await client.get(f"{ROUTE}/facets", params={"since": "2026-12-01T00:00:00Z"})
+    assert answer.status_code == 200 and answer.json() == facets
+    assert parse_qs(route.calls[0].request.url.query.decode()) == {"since": ["2026-12-01T00:00:00Z"]}

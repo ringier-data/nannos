@@ -20,6 +20,7 @@ import {
   getUserApiV1AdminUsersUserIdGetOptions,
   listToolCallsApiV1AdminToolCallsGetQueryKey,
   listUsersApiV1AdminUsersGetOptions,
+  toolCallFacetsApiV1AdminToolCallsFacetsGetOptions,
 } from '@/api/generated/@tanstack/react-query.gen';
 import type { ListToolCallsApiV1AdminToolCallsGetData, ToolCall } from '@/api/generated';
 import { httpStatusOf } from '@/api/setupClient';
@@ -389,6 +390,13 @@ export function ToolActivityPage() {
     limit: byScript ? SCRIPT_PAGE_SIZE : PAGE_SIZE,
   };
 
+  // The values the filters can take (the log's facets); the page works without them.
+  const { data: facets } = useQuery({
+    ...toolCallFacetsApiV1AdminToolCallsFacetsGetOptions(),
+    staleTime: 60_000,
+    retry: false,
+  });
+
   const {
     data,
     error,
@@ -438,9 +446,18 @@ export function ToolActivityPage() {
       return next;
     });
 
-  // Options: what is known, what the loaded rows show, and the current value.
+  // Options: what the log holds (its facets), what is known, what the loaded rows show, and the
+  // current value.
   const clientOptions = new Map<string, string>(KNOWN_CLIENTS.map((c) => [c.id, c.label]));
   const channelOptions = new Set<string>(['front_door']);
+  const serverOptions = new Set<string>(facets?.servers ?? []);
+  const toolOptions = new Set<string>(
+    (facets?.tools ?? []).filter((t) => !filters.server || t.server === filters.server).map((t) => t.tool),
+  );
+  for (const id of facets?.clients ?? []) if (!clientOptions.has(id)) clientOptions.set(id, clientLabel(id) ?? id);
+  for (const c of facets?.channels ?? []) channelOptions.add(c);
+  if (filters.server) serverOptions.add(filters.server);
+  if (filters.tool) toolOptions.add(filters.tool);
   for (const call of loaded) {
     if (call.client && !clientOptions.has(call.client)) clientOptions.set(call.client, clientLabel(call.client) ?? call.client);
     channelOptions.add(call.channel);
@@ -450,6 +467,9 @@ export function ToolActivityPage() {
   }
   if (filters.channel) channelOptions.add(filters.channel);
   const outcomeOptions = [...KNOWN_OUTCOMES];
+  for (const o of facets?.outcomes ?? []) {
+    if (!outcomeOptions.some((k) => k.value === o)) outcomeOptions.push({ value: o, label: outcomeLabel(o) });
+  }
   if (filters.outcome && !outcomeOptions.some((o) => o.value === filters.outcome)) {
     outcomeOptions.push({ value: filters.outcome, label: outcomeLabel(filters.outcome) });
   }
@@ -488,22 +508,38 @@ export function ToolActivityPage() {
               className="w-[240px] pl-9"
             />
           </div>
-          <Input
-            placeholder="Server"
-            value={filters.server ?? ''}
-            onChange={(e) => setFilter('server', e.target.value, true)}
-            className="w-[150px] font-mono text-sm"
-            aria-label="Server (exact name)"
-            title="Exact server name"
-          />
-          <Input
-            placeholder="Tool"
-            value={filters.tool ?? ''}
-            onChange={(e) => setFilter('tool', e.target.value, true)}
-            className="w-[150px] font-mono text-sm"
-            aria-label="Tool (exact name)"
-            title="Exact tool name"
-          />
+          <Select
+            value={filters.server ?? ALL}
+            onValueChange={(v) =>
+              // One update: a tool belongs to its server, so another server clears the tool.
+              update(withFilter(withFilter(searchParams, 'server', v === ALL ? null : v), 'tool', null))
+            }
+          >
+            <SelectTrigger className="w-[170px] font-mono text-sm" aria-label="Server">
+              <SelectValue placeholder="Server" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All servers</SelectItem>
+              {[...serverOptions].sort().map((name) => (
+                <SelectItem key={name} value={name} className="font-mono text-sm">
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={filters.tool ?? ALL} onValueChange={(v) => setFilter('tool', v === ALL ? null : v)}>
+            <SelectTrigger className="w-[200px] font-mono text-sm" aria-label="Tool">
+              <SelectValue placeholder="Tool" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All tools</SelectItem>
+              {[...toolOptions].sort().map((name) => (
+                <SelectItem key={name} value={name} className="font-mono text-sm">
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Select value={filters.outcome ?? ALL} onValueChange={(v) => setFilter('outcome', v === ALL ? null : v)}>
             <SelectTrigger className="w-[170px]" aria-label="Outcome">
               <SelectValue placeholder="Outcome" />

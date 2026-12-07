@@ -94,12 +94,19 @@ class ToolCallLogClient:
 
     async def list_tool_calls(self, query: list[tuple[str, str]]) -> ToolCallLogAnswer:
         """``GET /api/v1/tool-calls`` with *query* as given. A 401 renews the token once."""
+        return await self._get("/api/v1/tool-calls", query)
+
+    async def facets(self, query: list[tuple[str, str]]) -> ToolCallLogAnswer:
+        """``GET /api/v1/tool-calls/facets``: the values the filters can take."""
+        return await self._get("/api/v1/tool-calls/facets", query)
+
+    async def _get(self, path: str, query: list[tuple[str, str]]) -> ToolCallLogAnswer:
         for attempt in (1, 2):
             token = await self._access_token()
             try:
                 async with self._client() as client:
                     response = await client.get(
-                        f"{self.base_url}/api/v1/tool-calls",
+                        f"{self.base_url}{path}",
                         params=query,
                         headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
                     )

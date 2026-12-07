@@ -62,3 +62,20 @@ class ToolCallPage(BaseModel):
 
     items: list[ToolCall]
     next_cursor: str | None = None
+
+
+class ToolCallTool(BaseModel):
+    """A tool, by its server."""
+
+    server: str
+    tool: str
+
+
+class ToolCallFacets(BaseModel):
+    """The values the tool-call log's filters can take, in a time window (sorted, capped)."""
+
+    servers: list[str]
+    tools: list[ToolCallTool]
+    clients: list[str]
+    channels: list[str]
+    outcomes: list[str]

@@ -9069,6 +9069,34 @@ export type ToolCall = {
 };
 
 /**
+ * ToolCallFacets
+ *
+ * The values the tool-call log's filters can take, in a time window (sorted, capped).
+ */
+export type ToolCallFacets = {
+    /**
+     * Servers
+     */
+    servers: Array<string>;
+    /**
+     * Tools
+     */
+    tools: Array<ToolCallTool>;
+    /**
+     * Clients
+     */
+    clients: Array<string>;
+    /**
+     * Channels
+     */
+    channels: Array<string>;
+    /**
+     * Outcomes
+     */
+    outcomes: Array<string>;
+};
+
+/**
  * ToolCallPage
  *
  * A page of tool calls, newest first; ``next_cursor`` fetches the next (None: the last).
@@ -9082,6 +9110,22 @@ export type ToolCallPage = {
      * Next Cursor
      */
     next_cursor?: string | null;
+};
+
+/**
+ * ToolCallTool
+ *
+ * A tool, by its server.
+ */
+export type ToolCallTool = {
+    /**
+     * Server
+     */
+    server: string;
+    /**
+     * Tool
+     */
+    tool: string;
 };
 
 /**
@@ -17170,6 +17214,48 @@ export type ListToolCallsApiV1AdminToolCallsGetResponses = {
 };
 
 export type ListToolCallsApiV1AdminToolCallsGetResponse = ListToolCallsApiV1AdminToolCallsGetResponses[keyof ListToolCallsApiV1AdminToolCallsGetResponses];
+
+export type ToolCallFacetsApiV1AdminToolCallsFacetsGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Since
+         */
+        since?: string | null;
+        /**
+         * Until
+         */
+        until?: string | null;
+    };
+    url: '/api/v1/admin/tool-calls/facets';
+};
+
+export type ToolCallFacetsApiV1AdminToolCallsFacetsGetErrors = {
+    /**
+     * No tool-gateway is configured (TOOL_GATEWAY_URL).
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+    /**
+     * The tool-gateway could not be reached.
+     */
+    502: unknown;
+};
+
+export type ToolCallFacetsApiV1AdminToolCallsFacetsGetError = ToolCallFacetsApiV1AdminToolCallsFacetsGetErrors[keyof ToolCallFacetsApiV1AdminToolCallsFacetsGetErrors];
+
+export type ToolCallFacetsApiV1AdminToolCallsFacetsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ToolCallFacets;
+};
+
+export type ToolCallFacetsApiV1AdminToolCallsFacetsGetResponse = ToolCallFacetsApiV1AdminToolCallsFacetsGetResponses[keyof ToolCallFacetsApiV1AdminToolCallsFacetsGetResponses];
 
 export type ConsoleListModelsData = {
     body?: never;

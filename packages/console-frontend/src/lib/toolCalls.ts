@@ -78,6 +78,7 @@ export const KNOWN_CLIENTS: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'https://chatgpt.com/oauth/client.json', label: 'ChatGPT' },
   { id: 'https://claude.ai/oauth/mcp-oauth-client-metadata', label: 'claude.ai' },
   { id: 'https://claude.ai/oauth/claude-code-client-metadata', label: 'Claude Code' },
+  { id: 'https://chatgpt.com/oauth/codex/client.json', label: 'Codex' },
   { id: 'https://opencode.ai/oauth/opencode/client.json', label: 'OpenCode' },
   { id: 'https://vscode.dev/oauth/client-metadata.json', label: 'VS Code' },
 ];

@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from ..dependencies import require_admin
-from ..models.tool_gateway import ToolCallPage
+from ..models.tool_gateway import ToolCallFacets, ToolCallPage
 from ..models.user import User
 from ..services.tool_call_log_client import ToolCallLogClient, ToolCallLogUnavailable
 
@@ -64,6 +64,30 @@ async def list_tool_calls(
     log = _client(request)
     try:
         answer = await log.list_tool_calls(list(request.query_params.multi_items()))
+    except ToolCallLogUnavailable as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e)) from None
+    return JSONResponse(content=answer.body, status_code=answer.status_code, headers={"Cache-Control": "no-store"})
+
+
+@router.get(
+    "/facets",
+    response_model=ToolCallFacets,
+    responses={
+        404: {"description": "No tool-gateway is configured (TOOL_GATEWAY_URL)."},
+        502: {"description": "The tool-gateway could not be reached."},
+    },
+)
+async def tool_call_facets(
+    request: Request,
+    _admin: User = Depends(require_admin),
+    since: datetime | None = Query(default=None),
+    until: datetime | None = Query(default=None),
+) -> JSONResponse:
+    """The servers, tools, apps, channels and outcomes the log holds (default: its retention
+    window), for the page's filters. Passed on to the gateway unchanged."""
+    log = _client(request)
+    try:
+        answer = await log.facets(list(request.query_params.multi_items()))
     except ToolCallLogUnavailable as e:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e)) from None
     return JSONResponse(content=answer.body, status_code=answer.status_code, headers={"Cache-Control": "no-store"})

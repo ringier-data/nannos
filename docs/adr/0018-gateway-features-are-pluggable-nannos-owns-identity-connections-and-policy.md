@@ -24,8 +24,7 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >
 > - **Why its own service.** Tool calls last up to 120 s, scripts up to 60 s and use CPU
 >   (QuickJS); console-backend serves the UI, REST, Socket.IO (sticky sessions) and the
->   scheduler on one replica. Apart, the gateway scales on its own (stateless, two or more
->   replicas, autoscaled), a console restart does not cut tool calls, and the public mcp host
+>   scheduler on one replica. Apart, the gateway scales on its own (stateless), a console restart does not cut tool calls, and the public mcp host
 >   reaches a pod that holds no admin API and no database rights beyond its own.
 > - **What it is.** The MCP server (`/mcp`, `/mcp/code`, the protected-resource metadata, the
 >   token verifier, code mode) and, behind it, the same gateway code the agents use
@@ -62,9 +61,9 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   fixed time. The gateway serves it through an admin query API; console-backend's "Tool
 >   activity" page reads it through that API. Front-door calls leave `audit_logs` (which stays
 >   for changes) and the `front_door` usage rows go (cost 0; the log counts calls).
-> - **Hosting.** Its own Deployment and Service (two replicas, autoscaled), its own image
->   (`nannos-tool-gateway`); the mcp host's route points to it, console-backend no longer serves
->   that host. Locally, `just up --front-door=on` starts it as a process of the slot.
+> - **Hosting.** Its own Deployment and Service and its own image (`nannos-tool-gateway`); the mcp
+>   host's route points to it, console-backend no longer serves that host. One replica on dev and
+>   staging, no autoscaling; it is stateless, so prod scales it out in its own overlay. Locally, `just up --front-door=on` starts it as a process of the slot.
 > - **Rollout.** The front door is part of the unreleased gateway package, so nothing moves on
 >   staging or prod: the package ships with the gateway service instead of console-backend's
 >   front door. Dev runs console-backend's front door until the service is deployed there.
