@@ -523,13 +523,26 @@ async def initialize_services(app: "FastAPI") -> None:
     )
 
     # The tool-gateway service (the MCP front door, ADR-0018 Amendment 10): the front-door
-    # token trade.
+    # token trade, and the gateway's tool-call log read for admins (only with TOOL_GATEWAY_URL).
     from .services.front_door_token_service import FrontDoorTokenService
+    from .services.tool_call_log_client import ToolCallLogClient
 
     app.state.front_door_token_service = FrontDoorTokenService(
         user_service=app.state.user_service,
         token_service=app.state.scheduler_token_service,
         audit_service=app.state.audit_service,
+    )
+    app.state.tool_call_log_client = (
+        ToolCallLogClient(
+            base_url=config.tool_gateway.url,
+            issuer=config.oidc.issuer,
+            client_id=config.oidc.client_id,
+            client_secret=config.oidc.client_secret.get_secret_value(),
+            scope=config.tool_gateway.scope,
+            timeout_seconds=config.tool_gateway.timeout_seconds,
+        )
+        if config.tool_gateway.url
+        else None
     )
 
     app.state.scheduler_engine = SchedulerEngine(

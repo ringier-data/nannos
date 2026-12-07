@@ -494,13 +494,16 @@ def _split_words(raw: str) -> list[str]:
 class ToolGatewayConfig(BaseModel):
     """What console-backend does for the tool-gateway service, the MCP front door for outside
     chat clients (ADR-0018 Amendment 10): it trades an app's front-door token for the user's
-    ``tool-gateway`` token.
+    ``tool-gateway`` token, and reads the gateway's tool-call log for the console.
 
     Existing Keycloak clients keep their tokens: ``agent-console`` reaches the gateway's
     audience only through the optional client scope ``scope`` (an audience mapper), which
-    console-backend names on the requests made for the gateway.
+    console-backend names on exactly the two requests made for the gateway.
     """
 
+    #: The gateway's base URL (``http://tool-gateway:8080``). Unset: the tool-call log is not
+    #: served (``/api/v1/admin/tool-calls`` answers 404).
+    url: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_URL", "").rstrip("/"))
     #: The audience a front-door token carries (``aud``, exactly). Console bearer paths refuse a
     #: token for it. Unset: ``FRONTEND_URL``'s scheme and port with ``mcp.`` before its host,
     #: path ``/mcp`` (the front door's resource URL).
@@ -513,6 +516,8 @@ class ToolGatewayConfig(BaseModel):
     audience: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_AUDIENCE", "tool-gateway"))
     #: The optional client scope of ``agent-console`` that adds :attr:`audience` to a token.
     scope: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_SCOPE", "nannos-tool-gateway"))
+    #: How long one read of the tool-call log may take.
+    timeout_seconds: float = Field(default_factory=lambda: float(os.getenv("TOOL_GATEWAY_TIMEOUT_SECONDS", "15")))
 
 
 def _env_bool(name: str, default: str) -> bool:

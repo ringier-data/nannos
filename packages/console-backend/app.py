@@ -60,6 +60,7 @@ from console_backend.routers.admin_mcp_gateway_server_access_router import (
 )
 from console_backend.routers.admin_model_gateway_router import router as admin_model_gateway_router
 from console_backend.routers.admin_system_status_router import router as admin_system_status_router
+from console_backend.routers.admin_tool_calls_router import router as admin_tool_calls_router
 from console_backend.routers.admin_user_router import router as admin_user_router
 from console_backend.routers.analytics_router import router as analytics_router
 from console_backend.routers.auth_router import router as auth_router
@@ -473,6 +474,7 @@ app.include_router(rate_card_router)
 app.include_router(admin_model_gateway_router)
 app.include_router(admin_budget_router)
 app.include_router(admin_system_status_router)
+app.include_router(admin_tool_calls_router)
 app.include_router(models_router)
 app.include_router(notification_router)
 # Scheduler router MUST be registered before ConsoleMcp is built below
