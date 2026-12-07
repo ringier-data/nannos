@@ -34,8 +34,15 @@ while ! psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -qtAc "SELE
   sleep 2
 done
 
-psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 -qtAc \
-  "CREATE SCHEMA IF NOT EXISTS \"$SCHEMA\""
+# Create the schema only when it is missing: a deployed database role usually may not create
+# schemas (the infrastructure creates it for the role), and PostgreSQL checks that privilege
+# even for CREATE SCHEMA IF NOT EXISTS on an existing schema.
+EXISTS=$(psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 -qtAc \
+  "SELECT 1 FROM pg_namespace WHERE nspname = '$SCHEMA'")
+if [ "$EXISTS" != "1" ]; then
+  psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 -qtAc \
+    "CREATE SCHEMA \"$SCHEMA\""
+fi
 echo "Database is ready, schema $SCHEMA exists. Starting migration..."
 
 RAMBLER_HOST=$PGHOST \
