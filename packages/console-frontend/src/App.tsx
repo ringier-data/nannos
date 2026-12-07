@@ -26,6 +26,7 @@ import { UserDetailPage } from './pages/admin/UserDetailPage';
 import { GroupsPage } from './pages/admin/GroupsPage';
 import { GroupDetailPage } from './pages/admin/GroupDetailPage';
 import { AuditPage } from './pages/admin/AuditPage';
+import { ToolActivityPage } from './pages/admin/ToolActivityPage';
 import { RateCardsPage } from './pages/admin/RateCardsPage';
 import { ModelGatewayPage } from './pages/admin/ModelGatewayPage';
 import { BudgetGuardPage } from './pages/admin/BudgetGuardPage';
@@ -149,6 +150,14 @@ function App() {
           element={
             <AdminRoute>
               <AuditPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="admin/tool-activity"
+          element={
+            <AdminRoute>
+              <ToolActivityPage />
             </AdminRoute>
           }
         />
