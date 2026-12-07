@@ -320,6 +320,7 @@ async def _rpc(
     *,
     headers: dict[str, str] | None = None,
     protocol: str | None = None,
+    path: str = "/mcp",
 ):
     sent = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json", **(headers or {})}
     if token is not None:
@@ -334,9 +335,7 @@ async def _rpc(
         sent.update({"MCP-Protocol-Version": protocol, "Mcp-Method": method})
         if method == "tools/call":
             sent["Mcp-Name"] = params["name"]
-    response = await http.post(
-        "/mcp", headers=sent, json={"jsonrpc": "2.0", "id": 7, "method": method, "params": params}
-    )
+    response = await http.post(path, headers=sent, json={"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
     if response.status_code != 200:
         return response, None
     from console_backend.services.mcp_tool_client import parse_envelope

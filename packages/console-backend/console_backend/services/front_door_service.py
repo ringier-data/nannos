@@ -412,7 +412,7 @@ class FrontDoorService:
         async def finish(outcome: str, result: mcp_types.CallToolResult, *, forwarded: bool = False):
             record["outcome"] = outcome
             record["elapsed_ms"] = int((time.perf_counter() - started) * 1000)
-            await self._record(db, caller, record, forwarded=forwarded)
+            await self.record(db, caller, record, forwarded=forwarded)
             return result
 
         try:
@@ -563,7 +563,7 @@ class FrontDoorService:
 
     # -------------------------------------------------------------------------- record
 
-    async def _record(
+    async def record(
         self, db: AsyncSession, caller: FrontDoorCaller, record: dict[str, Any], *, forwarded: bool
     ) -> None:
         """One audit record per call; one usage row per forwarded call. Never values."""

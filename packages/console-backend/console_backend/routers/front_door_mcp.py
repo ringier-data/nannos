@@ -13,6 +13,10 @@ reachable through the front door's host, and the front door never through the co
 * ``GET /.well-known/oauth-protected-resource<path>``: RFC 9728 metadata, the location the
   401 challenge points at. Also at ``/.well-known/oauth-protected-resource`` for clients that
   probe the host's root. Fetchable cross-origin (CORS), unlike the endpoint.
+* ``POST <path>/code`` (``/mcp/code``) and its metadata at
+  ``/.well-known/oauth-protected-resource<path>/code``: code mode (Amendment 9,
+  ``services/front_door_code.py``): five tools instead of the user's full listing, which is
+  too large for some clients (ChatGPT). Same token, audience and scope as ``<path>``.
 * Anything else on the host: 404.
 
 **Auth** is FastMCP's resource-server auth (``RemoteAuthProvider``): the metadata, the 401
@@ -67,6 +71,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from ..config import config
 from ..dependencies import token_is_service_account
 from ..models.user import UserStatus
+from ..services.front_door_code import CALL, CALL_READ, EXECUTE, EXECUTE_READ, SEARCH, CodeModeService
+from ..services.front_door_code import INSTRUCTIONS as CODE_MODE_INSTRUCTIONS
 from ..services.front_door_service import (
     FrontDoorCaller,
     FrontDoorRefusal,
@@ -199,7 +205,24 @@ class FrontDoorMcp:
         if not self.configured:
             logger.error("MCP front door not served: OIDC_ISSUER or FRONT_DOOR_RESOURCE_URL is missing")
             return
-        self.auth = RemoteAuthProvider(
+        #: Code mode's exact path (Amendment 9).
+        self.code_path: str = self.path.rstrip("/") + "/code"
+        self.auth, self.server, self._endpoint = self._build(self.path, _FrontDoorMiddleware(self))
+        self.code_auth, self.code_server, self._code_endpoint = self._build(
+            self.code_path, _CodeModeMiddleware(self), instructions=CODE_MODE_INSTRUCTIONS
+        )
+        self._code_mode: CodeModeService | None = None
+        self._router = Router(routes=self._routes(), redirect_slashes=False)
+
+    # ------------------------------------------------------------------------ wiring
+
+    def _build(
+        self, path: str, middleware: Middleware, *, instructions: str | None = None
+    ) -> tuple[RemoteAuthProvider, FastMCP, Any]:
+        """One endpoint: its resource-server auth (a provider per path: it keeps the path its
+        metadata names), its FastMCP server and its ASGI app."""
+        issuer = config.front_door_authorization_server
+        auth = RemoteAuthProvider(
             token_verifier=FrontDoorTokenVerifier(issuer=issuer, audience=config.front_door_audience),
             authorization_servers=[AnyHttpUrl(issuer)],
             base_url=self.origin,
@@ -210,18 +233,19 @@ class FrontDoorMcp:
             resource_name="Nannos",
         )
         ttl = config.front_door.listing_ttl_seconds
-        self.server: FastMCP = FastMCP(
+        server: FastMCP = FastMCP(
             _SERVER_NAME,
-            auth=self.auth,
-            middleware=[_FrontDoorMiddleware(self)],
+            instructions=instructions,
+            auth=auth,
+            middleware=[middleware],
             # tools/list differs per user: a client may cache it for as long as the service
             # reuses it, never share it (2026-07-28 caching: ttlMs, cacheScope "private").
             cache_ttl=ttl if ttl > 0 else None,
             cache_scope="private" if ttl > 0 else None,
         )
-        metadata_url = str(build_resource_metadata_url(AnyHttpUrl(config.front_door_resource_url)))
-        self._endpoint = self.server.http_app(
-            path=self.path,
+        metadata_url = str(build_resource_metadata_url(AnyHttpUrl(f"{self.origin}{path}")))
+        endpoint = server.http_app(
+            path=path,
             transport="streamable-http",
             stateless_http=True,
             json_response=False,
@@ -230,13 +254,12 @@ class FrontDoorMcp:
             allowed_hosts=[self.host],
             allowed_origins=[self.origin],
         )
-        self._router = Router(routes=self._routes(), redirect_slashes=False)
-
-    # ------------------------------------------------------------------------ wiring
+        return auth, server, endpoint
 
     def _routes(self) -> list[Route]:
-        """The endpoint and the metadata, each at its exact path."""
-        routes = [Route(self.path, endpoint=self._endpoint)]
+        """Each endpoint and its metadata, each at its exact path."""
+        routes = [Route(self.path, endpoint=self._endpoint), Route(self.code_path, endpoint=self._code_endpoint)]
+        routes.extend(self.code_auth.get_well_known_routes(mcp_path=self.code_path))
         well_known = self.auth.get_well_known_routes(mcp_path=self.path)
         routes.extend(well_known)
         if well_known and well_known[0].path != WELL_KNOWN_PROTECTED_RESOURCE:
@@ -254,11 +277,18 @@ class FrontDoorMcp:
         await self._router(scope, receive, send)
 
     def lifespan(self) -> AbstractAsyncContextManager[None]:
-        """The transport's lifespan, for the application's own lifespan to enter (it builds a
-        fresh session manager each time, so it is re-entrant across lifespans)."""
+        """The transports' lifespans, for the application's own lifespan to enter (each builds
+        a fresh session manager each time, so it is re-entrant across lifespans)."""
         if not self.configured:
             return contextlib.nullcontext()
-        return self._endpoint.lifespan(self._endpoint)
+        return self._lifespans()
+
+    @contextlib.asynccontextmanager
+    async def _lifespans(self) -> AsyncIterator[None]:
+        async with contextlib.AsyncExitStack() as stack:
+            await stack.enter_async_context(self._endpoint.lifespan(self._endpoint))
+            await stack.enter_async_context(self._code_endpoint.lifespan(self._code_endpoint))
+            yield
 
     @contextlib.asynccontextmanager
     async def _db(self) -> AsyncIterator[AsyncSession]:
@@ -270,6 +300,12 @@ class FrontDoorMcp:
     @property
     def service(self) -> FrontDoorService:
         return self._state.front_door_service
+
+    @property
+    def code_mode(self) -> CodeModeService:
+        if self._code_mode is None:
+            self._code_mode = CodeModeService(self.service, self._db)
+        return self._code_mode
 
     async def caller(self) -> FrontDoorCaller | str:
         """The authenticated request's caller, or why Nannos cannot serve this person."""
@@ -294,7 +330,11 @@ class FrontDoorMcp:
 def _as_tool(listed: ListedTool) -> Tool:
     """A listed tool as FastMCP lists it (it is answered by :class:`_FrontDoorMiddleware`,
     never run by FastMCP)."""
-    wire = listed.as_mcp()
+    return _wire_tool(listed.as_mcp())
+
+
+def _wire_tool(wire: mcp_types.Tool) -> Tool:
+    """An MCP tool as FastMCP lists it, answered by a middleware, never run by FastMCP."""
     return Tool(
         name=wire.name,
         title=wire.title,
@@ -357,4 +397,61 @@ class _FrontDoorMiddleware(Middleware):
                 )
             except FrontDoorUnknownTool:
                 raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {name}") from None
+        return ToolResult.from_mcp_result(result)
+
+
+class _CodeModeMiddleware(Middleware):
+    """Code mode (Amendment 9): ``tools/list`` is the five code-mode tools, and ``tools/call``
+    runs them for the request's caller (``services/front_door_code.py``)."""
+
+    def __init__(self, door: FrontDoorMcp) -> None:
+        self._door = door
+
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[mcp_types.ListToolsRequest],
+        call_next: CallNext[mcp_types.ListToolsRequest, Sequence[Tool]],
+    ) -> Sequence[Tool]:
+        caller = await self._door.caller()
+        if isinstance(caller, str):
+            return []
+        async with self._door._db() as db:
+            try:
+                tools = await self._door.code_mode.tools(db, caller)
+            except FrontDoorRefusal:
+                logger.info("Front door: user %s cannot be served; empty code-mode listing", caller.user.id)
+                return []
+        logger.info("Front door code-mode listing for user %s via client %s", caller.user.id, caller.oauth_client_id)
+        return [_wire_tool(t) for t in tools]
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mcp_types.CallToolRequestParams],
+        call_next: CallNext[mcp_types.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        name = context.message.name
+        arguments = dict(context.message.arguments or {})
+        caller = await self._door.caller()
+        if isinstance(caller, str):
+            return ToolResult(content=[mcp_types.TextContent(type="text", text=caller)], is_error=True)
+        code = self._door.code_mode
+        async with self._door._db() as db:
+            try:
+                if name == SEARCH:
+                    run = code.search(db, caller, str(arguments.get("query") or ""), arguments.get("limit"))
+                elif name in (CALL, CALL_READ):
+                    run = code.call(
+                        db,
+                        caller,
+                        str(arguments.get("name") or ""),
+                        arguments.get("arguments") or {},
+                        read_only=name == CALL_READ,
+                    )
+                elif name in (EXECUTE, EXECUTE_READ):
+                    run = code.execute(db, caller, arguments.get("code"), read_only=name == EXECUTE_READ)
+                else:
+                    raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {name}")
+                result = await with_progress_keepalive(run, fastmcp_ping(context))
+            except FrontDoorRefusal as e:
+                return ToolResult(content=[mcp_types.TextContent(type="text", text=e.message)], is_error=True)
         return ToolResult.from_mcp_result(result)
