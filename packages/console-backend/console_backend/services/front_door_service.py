@@ -516,13 +516,27 @@ class FrontDoorService:
 
         Reused until 30 s before they expire. A user with no usable offline token has not
         signed in to the console (or not for 30 days): a ``FrontDoorRefusal`` that says so.
+
+        One listing asks this source from several gateway and server listings at once (LiteLLM
+        is listed per server, in parallel), while minting uses the request's one ``db``
+        session, which must never be used concurrently (SQLAlchemy refuses with
+        ``InvalidRequestError``). So minting is serialised per source, and a caller that waited
+        takes the token the first one cached instead of minting again.
         """
+        lock = asyncio.Lock()
 
         async def source(audience: str) -> str:
             key = (user.id, audience)
             cached = self._gateway_tokens.get(key)
             if cached is not None:
                 return cached
+            async with lock:
+                cached = self._gateway_tokens.get(key)
+                if cached is not None:
+                    return cached
+                return await mint(audience, key)
+
+        async def mint(audience: str, key: tuple[str, str]) -> str:
             from .scheduler_token_service import NoOfflineTokenError, OfflineTokenExpiredError
 
             try:

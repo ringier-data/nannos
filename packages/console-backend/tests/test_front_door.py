@@ -8,6 +8,7 @@ respx; the vaulted offline token and the Nannos-held connections are fakes.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import time
@@ -1297,3 +1298,26 @@ async def test_a_name_both_gateways_serve_is_listed_and_called_on_the_users_copy
         result = await service.call_tool(pg_session, caller, "crm_list_accounts", {})
     assert result.is_error is False
     assert [c["url"] for c in calls] == [url]
+
+
+class _DbUsingTokens(FakeTokens):
+    """A vault that uses the session it is handed, as the real token service does."""
+
+    async def get_exchanged_token_response(self, db, user_id: str, audience: str) -> dict:
+        from sqlalchemy import text
+
+        await db.execute(text("SELECT pg_sleep(0.05)"))
+        return await super().get_exchanged_token_response(db, user_id, audience)
+
+
+@pytest.mark.asyncio
+async def test_parallel_gateway_listings_share_one_token_source_safely(pg_session, user):
+    """A listing asks the token source from several gateway/server listings at once (LiteLLM is
+    listed per server, in parallel); the source must not use the request's one session
+    concurrently (SQLAlchemy refuses that with InvalidRequestError), and mints once."""
+    tokens = _DbUsingTokens()
+    service = _service(tokens=tokens)
+    source = service._token_source(pg_session, user)
+    results = await asyncio.gather(*(source("gatana") for _ in range(4)), return_exceptions=True)
+    assert not [r for r in results if isinstance(r, BaseException)], results
+    assert tokens.minted == [(user.id, "gatana")]
