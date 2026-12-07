@@ -322,7 +322,7 @@ def managed_service_account_client(claims: dict) -> str | None:
 
 
 #: The client scope that carries a person's admin right in a token (ADR-0019). Only the CLI
-#: client may request it; the identity provider grants it on demand (``nannos login --admin``).
+#: client may request it; the identity provider grants it on demand (``nannos auth login --admin``).
 CLI_ADMIN_SCOPE = "console:admin"
 #: ``request.state.admin_channel`` (and the audit row's ``channel``) for an admin call made with
 #: a CLI admin token.
@@ -436,7 +436,7 @@ def _ensure_fresh_cli_elevation(auth_time: object) -> None:
         limit = f"{minutes} minute{'s' if minutes != 1 else ''}" if max_age % 60 == 0 else f"{max_age} seconds"
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"The admin sign-in is older than {limit} (or undated); run `nannos login --admin` again",
+            detail=f"The admin sign-in is older than {limit} (or undated); run `nannos auth login --admin` again",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

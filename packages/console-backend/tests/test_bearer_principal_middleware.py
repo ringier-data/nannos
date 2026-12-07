@@ -204,7 +204,7 @@ def _person(**o) -> User:
 
 
 def _cli_claims(**o) -> dict:
-    """A person's token from the CLI, signed in with ``nannos login --admin``."""
+    """A person's token from the CLI, signed in with ``nannos auth login --admin``."""
     return {
         "sub": "p-sub",
         "azp": CLI,
@@ -394,7 +394,7 @@ def test_a_stale_or_undated_admin_sign_in_is_401_with_a_way_out(monkeypatch, cla
         r = c.post("/api/v1/admin/service-accounts", headers=_auth(claims))
     assert r.status_code == 401
     assert r.headers["WWW-Authenticate"] == "Bearer"
-    assert "nannos login --admin" in r.json()["detail"] and "15 minutes" in r.json()["detail"]
+    assert "nannos auth login --admin" in r.json()["detail"] and "15 minutes" in r.json()["detail"]
     app.state.audit_service.log_action.assert_not_awaited()
 
 
