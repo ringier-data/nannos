@@ -3,7 +3,7 @@
 What its callers (the orchestrator, agent-runner, stored sub-agent and watch references)
 depend on: the tool names, input schemas that accept an explicit null and carry no $ref,
 the route's own auth rule surfacing as a tool error, the forwarded headers, text results,
-and the in-process call.
+and the annotations each tool carries from its route.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from fastmcp import Client
 from pydantic import BaseModel
 
 from console_backend.config import config
-from console_backend.routers.console_mcp import TRIAGE_ONLY_TOOLS, ConsoleMcp
+from console_backend.routers.console_mcp import TRIAGE_ONLY_TOOLS, ConsoleMcp, tool_annotations
 
 #: The console's MCP tools. Agents, sub-agents' ``mcp_tools`` and watches' ``check_tool``
 #: name them: a rename breaks every stored reference, so this list changes only on purpose.
@@ -102,7 +102,7 @@ def test_no_input_schema_carries_a_ref():
 
 @pytest.mark.asyncio
 async def test_the_wire_listing_is_the_catalogue():
-    """mcp_router reads ConsoleMcp.tools; /mcp must serve the same schemas."""
+    """mcp_router reads ConsoleMcp.tools; /mcp must serve the same schemas and annotations."""
     async with Client(_console().server) as client:
         listed = {t.name: t for t in await client.list_tools()}
     served = {t.name: t for t in _console().tools}
@@ -111,6 +111,62 @@ async def test_the_wire_listing_is_the_catalogue():
         assert tool.input_schema == served[name].input_schema, name
         assert tool.description == served[name].description, name
         assert tool.output_schema is None, name
+        assert tool.annotations == served[name].annotations, name
+
+
+#: The console tools that only read: every GET route, and the POSTs whose body is a query.
+READ_ONLY_TOOLS = {
+    "console_list_bug_reports",
+    "console_list_delivery_channels",
+    "console_list_mcp_servers",
+    "console_list_models",
+    "console_list_my_groups",
+    "console_list_sub_agents",
+    "console_grep_mcp_tools",
+    "console_search_skills",
+    "console_web_fetch",
+    "console_web_query",
+    "console_web_search",
+    "scheduler_get_job",
+    "scheduler_list_jobs",
+    "scheduler_list_shared_jobs",
+}
+#: The console tools that destroy: every DELETE route, and the skill-file deletion.
+DESTRUCTIVE_TOOLS = {
+    "console_delete_skill_file",
+    "scheduler_delete_job",
+    "scheduler_remove_group_default_job",
+}
+
+
+def test_every_tool_says_whether_it_reads_writes_or_destroys():
+    annotations = {t.name: t.annotations for t in _console().tools}
+    for name, hints in annotations.items():
+        assert hints is not None, name
+        if name in READ_ONLY_TOOLS:
+            assert (hints.readOnlyHint, hints.destructiveHint) == (True, False), name
+        elif name in DESTRUCTIVE_TOOLS:
+            assert (hints.readOnlyHint, hints.destructiveHint) == (False, True), name
+        else:
+            assert (hints.readOnlyHint, hints.destructiveHint) == (False, False), name
+
+
+@pytest.mark.parametrize(
+    ("name", "method", "read_only", "destructive"),
+    [
+        ("anything", "GET", True, False),
+        ("console_web_search", "POST", True, False),
+        ("console_search_skills", "POST", True, False),
+        ("anything", "DELETE", False, True),
+        ("console_delete_skill_file", "POST", False, True),
+        ("anything", "POST", False, False),
+        ("anything", "PATCH", False, False),
+        ("anything", "put", False, False),
+    ],
+)
+def test_annotations_follow_the_route(name, method, read_only, destructive):
+    hints = tool_annotations(name, method)
+    assert (hints.readOnlyHint, hints.destructiveHint) == (read_only, destructive)
 
 
 def test_an_optional_parameter_validates_with_null():

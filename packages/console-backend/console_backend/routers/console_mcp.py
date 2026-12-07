@@ -13,6 +13,10 @@ its route's ``operation_id`` (agents and stored references name tools by it).
   (cost attribution, ``services.forwarded_attribution``) on to the route, and nothing
   else. A route that refuses (401/403/422/...) answers the call as a tool error naming
   the status.
+* **Annotations** come from the route (:func:`tool_annotations`): a ``GET`` and the
+  read-through searches only read; a ``DELETE`` and a file deletion destroy; anything else
+  writes without destroying. Clients (and the tool-gateway behind which these tools are
+  served to outside apps, ADR-0018 Amendment 10) ask the user to confirm from them.
 * **Results** are the route's JSON as indented text, as the console's tools have always
   answered (a watch's CEL reads it as ``result``); no structured content or output schema.
 * **Long calls** send a progress and a log notification every
@@ -53,8 +57,23 @@ MCP_TAG = "MCP"
 FORWARDED_HEADERS = ("authorization", "x-nannos-context")
 #: Listed on ``/mcp`` only to a caller who may triage bug reports (the route checks too).
 TRIAGE_ONLY_TOOLS = frozenset({"console_set_bug_report_external_link"})
+#: POST routes that only read: searches whose body is the query, not a change.
+READ_ONLY_POSTS = frozenset({"console_web_search", "console_web_query", "console_web_fetch", "console_search_skills"})
+#: Non-DELETE routes that destroy something.
+DESTRUCTIVE_TOOLS = frozenset({"console_delete_skill_file"})
 
 _BASE_URL = "http://apiserver"
+
+
+def tool_annotations(name: str, method: str) -> mcp_types.ToolAnnotations:
+    """What a console tool does, by its route: reads (``GET`` and :data:`READ_ONLY_POSTS`),
+    destroys (``DELETE`` and :data:`DESTRUCTIVE_TOOLS`), or writes without destroying."""
+    method = method.upper()
+    if method == "GET" or name in READ_ONLY_POSTS:
+        return mcp_types.ToolAnnotations(readOnlyHint=True, destructiveHint=False)
+    if method == "DELETE" or name in DESTRUCTIVE_TOOLS:
+        return mcp_types.ToolAnnotations(readOnlyHint=False, destructiveHint=True)
+    return mcp_types.ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 
 
 class ConsoleMcp:
@@ -84,10 +103,12 @@ class ConsoleMcp:
 
     def _shape(self, route: HTTPRoute, component: Any) -> None:
         """Each tool as the console has always listed it: no output schema (results are
-        text), ``$ref``s inlined, and the summary above the description."""
+        text), ``$ref``s inlined, the summary above the description, and the annotations of
+        its route (:func:`tool_annotations`)."""
         if not isinstance(component, OpenAPITool):
             return
         component.output_schema = None
+        component.annotations = tool_annotations(component.name, route.method)
         component.parameters = dereference_refs(component.parameters)
         if route.summary and route.description:
             component.description = f"{route.summary}\n\n{route.description}"
