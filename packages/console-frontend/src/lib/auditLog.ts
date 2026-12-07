@@ -3,23 +3,38 @@
  * and its `/facets`.
  */
 import type { AuditAction, AuditEntityType, AuditLog } from '@/api/generated';
-import { shortId, urlFilters, type UrlFilters } from '@/lib/urlFilters';
+import { defineFilters, type FilterKeyOf } from '@/lib/filterBar';
+import { shortId, type UrlFilters } from '@/lib/urlFilters';
 
-/** The filters the page keeps in its URL; each is a query parameter of the list API. */
-export const AUDIT_FILTER_KEYS = [
-  'search',
-  'entity_type',
-  'entity_id',
-  'action',
-  'actor',
-  'from_date',
-  'to_date',
-] as const;
+/**
+ * The filters the page keeps in its URL; each is a query parameter of the list API. The entity
+ * id has no control of its own (it is set from a row or through "Add filter" and shown as a
+ * chip); it belongs to its type, so it is edited with it, and another type clears it.
+ */
+export const AUDIT_FILTERS = defineFilters([
+  { key: 'search', label: 'Search', kind: 'text', placement: 'bar', placeholder: 'Search actor or entity ID...', width: 'w-[240px]' },
+  { key: 'entity_type', label: 'Entity type', kind: 'select', placement: 'bar', placeholder: 'All types', clears: ['entity_id'], width: 'w-[220px]' },
+  { key: 'action', label: 'Action', kind: 'select', placement: 'bar', placeholder: 'All actions', width: 'w-[200px]' },
+  { key: 'actor', label: 'Actor', kind: 'user', placement: 'bar', placeholder: 'All actors', width: 'w-[220px]' },
+  { key: 'from_date', label: 'From', kind: 'datetime', placement: 'bar' },
+  { key: 'to_date', label: 'To', kind: 'datetime', placement: 'bar' },
+  {
+    key: 'entity_id',
+    label: 'Entity ID',
+    kind: 'id',
+    placement: 'chip',
+    mono: true,
+    placeholder: 'An entity ID, or "GET /api/v1/…"',
+    editWith: 'entity_type',
+    chipName: (filters) => (filters.entity_type ? entityTypeLabel(filters.entity_type) : 'Entity'),
+  },
+]);
 
-export type AuditFilterKey = (typeof AUDIT_FILTER_KEYS)[number];
+export const AUDIT_FILTER_KEYS = AUDIT_FILTERS.keys;
+export type AuditFilterKey = FilterKeyOf<typeof AUDIT_FILTERS>;
 export type AuditFilters = UrlFilters<AuditFilterKey>;
 
-export const { filtersFromParams, withFilter, withoutFilters } = urlFilters(AUDIT_FILTER_KEYS);
+export const { filtersFromParams, withFilter, withoutFilters, withEdits } = AUDIT_FILTERS;
 
 export type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline';
 
