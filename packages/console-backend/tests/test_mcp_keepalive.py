@@ -95,3 +95,40 @@ async def test_outer_cancellation_cancels_underlying_tool_task():
         await outer
     # The underlying tool task must have received the cancellation (no orphan leak).
     await asyncio.wait_for(cancelled.wait(), timeout=1.0)
+
+
+# ---------------------------------------------------------------- fastmcp_ping
+
+
+def _context(meta, protocol):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    fastmcp_context = SimpleNamespace(
+        request_context=SimpleNamespace(meta=meta, protocol_version=protocol),
+        report_progress=AsyncMock(),
+        log=AsyncMock(),
+    )
+    return SimpleNamespace(fastmcp_context=fastmcp_context), fastmcp_context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "meta, protocol, progress, logged",
+    [
+        ({"progressToken": 7}, "2026-07-28", True, False),
+        ({"progressToken": 7}, "2025-11-25", True, False),
+        (None, "2025-11-25", False, True),
+        ({}, "2026-07-28", False, False),  # logging is deprecated from 2026-07-28 (SEP-2577)
+    ],
+)
+async def test_fastmcp_ping_sends_progress_with_a_token_and_logs_only_where_logging_exists(
+    meta, protocol, progress, logged
+):
+    from console_backend.utils.mcp_keepalive import fastmcp_ping
+
+    context, fastmcp_context = _context(meta, protocol)
+    ping = fastmcp_ping(context)
+    await ping(0.5)
+    assert fastmcp_context.report_progress.await_count == (1 if progress else 0)
+    assert fastmcp_context.log.await_count == (1 if logged else 0)

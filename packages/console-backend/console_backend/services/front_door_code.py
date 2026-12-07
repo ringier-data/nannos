@@ -18,7 +18,10 @@ What a client may do is what the user granted it at sign-in (Amendment 8).
 
 Every tool call goes through :meth:`FrontDoorService.call_tool`: as the user, audited and
 counted per call, a missing connection as an error with the connect link. A script is
-recorded too (its length and how many calls it started, never its code). Limits follow
+recorded too, by its length and how many calls it started, never its code: the code can
+carry personal data (names, addresses in literals) and is kept by the client in its own chat
+history. A ``script_id`` on the script's record and on each of its calls' records ties them
+together. Limits follow
 LiteLLM's MCP code mode (BerriAI/litellm#49201). A failed script may have made some of its
 calls; nothing is retried.
 
@@ -32,6 +35,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from collections import Counter
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -53,9 +57,10 @@ SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 class CodeLimits:
     """One script's limits (LiteLLM's code mode, BerriAI/litellm#49201)."""
 
-    #: Wall-clock seconds for the whole script, tool calls included: room for a clear error
-    #: inside a client's 30-second wait.
-    timeout_seconds: float = 25.0
+    #: Wall-clock seconds for the whole script, tool calls included. LiteLLM's 25 s fits its
+    #: 30-second transport; ours keeps the connection alive with progress notifications
+    #: (``utils.mcp_keepalive``), and one slow upstream (DeepWiki) takes about 25 s itself.
+    timeout_seconds: float = 60.0
     memory_bytes: int = 64 * 1024 * 1024
     code_bytes: int = 128 * 1024
     #: One tool result handed to the script.
@@ -251,13 +256,13 @@ class CodeModeService:
     # ------------------------------------------------------------------------- call
 
     async def call(
-        self, db: AsyncSession, caller: FrontDoorCaller, name: str, arguments: Any
+        self, db: AsyncSession, caller: FrontDoorCaller, name: str, arguments: Any, *, script_id: str
     ) -> mcp_types.CallToolResult:
-        """One tool call, as :meth:`FrontDoorService.call_tool` runs it."""
+        """One tool call of script ``script_id``, as :meth:`FrontDoorService.call_tool` runs it."""
         if not isinstance(arguments, dict):
             return tool_error("arguments must be an object.")
         try:
-            return await self._service.call_tool(db, caller, name, arguments)
+            return await self._service.call_tool(db, caller, name, arguments, script_id=script_id)
         except FrontDoorUnknownTool:
             return tool_error(f"Unknown tool '{name}'. Find tools with search and use the name it returns.")
 
@@ -267,6 +272,8 @@ class CodeModeService:
         """Run one script; ``{output, error, calls_started}``. Recorded with its length and the
         calls it started, never its code."""
         started = time.perf_counter()
+        # Links the script's record to each call it made (they are recorded on their own).
+        script_id = uuid.uuid4().hex
         progress = {"calls": 0}
         outcome: dict[str, Any] = {"output": [], "error": None, "calls_started": 0}
         refusal = None
@@ -281,7 +288,9 @@ class CodeModeService:
 
         async with self._scripts:
             try:
-                outcome = await asyncio.wait_for(self._run(caller, code, progress), timeout=LIMITS.timeout_seconds)
+                outcome = await asyncio.wait_for(
+                    self._run(caller, code, progress, script_id), timeout=LIMITS.timeout_seconds
+                )
             except TimeoutError:
                 calls = progress["calls"]
                 outcome = {
@@ -296,6 +305,7 @@ class CodeModeService:
             {
                 "oauth_client": caller.oauth_client_id,
                 "tool": EXECUTE,
+                "script_id": script_id,
                 "server": "code",
                 "outcome": "script_error" if outcome["error"] else "ok",
                 "code_chars": len(code),
@@ -312,7 +322,9 @@ class CodeModeService:
         )
         return _result(outcome, summary, is_error=bool(outcome["error"]))
 
-    async def _run(self, caller: FrontDoorCaller, code: str, progress: dict[str, int]) -> dict[str, Any]:
+    async def _run(
+        self, caller: FrontDoorCaller, code: str, progress: dict[str, int], script_id: str
+    ) -> dict[str, Any]:
         import quickjs_rs as qjs
 
         in_flight = asyncio.Semaphore(LIMITS.max_concurrent_calls)
@@ -329,7 +341,7 @@ class CodeModeService:
                 # Each call has its own session: a script runs calls in parallel, and one
                 # session must never be used concurrently.
                 async with self._sessions() as session:
-                    result = await self.call(session, caller, name, arguments)
+                    result = await self.call(session, caller, name, arguments, script_id=script_id)
             payload = json.dumps(result.model_dump(mode="json", by_alias=True, exclude_none=True), default=str)
             if len(payload.encode()) > LIMITS.result_bytes:
                 payload = json.dumps(

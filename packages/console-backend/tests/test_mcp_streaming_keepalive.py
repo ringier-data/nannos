@@ -2,7 +2,7 @@
 
 Guards the two-part fix together, over a real server and the client the orchestrator uses
 (FastMCP's):
-  1. ConsoleMcp sends progress/log notifications during a slow tool call;
+  1. ConsoleMcp sends progress notifications during a slow tool call;
   2. /mcp answers over SSE (``json_response=False``), so those notifications flush as
      events while the call runs instead of being buffered until the tool returns.
 
@@ -102,7 +102,9 @@ async def test_keepalive_notifications_stream_before_result():
         f"notifications did not stream before result: {notifications} vs result_at={result_at:.2f}"
     )
     assert any(kind == "progress" for _, kind in notifications)
-    assert any(kind == "log" for _, kind in notifications)
+    # The client gave a progress token, so no log notification is sent (it is only for
+    # clients without one, before 2026-07-28: utils.mcp_keepalive).
+    assert not any(kind == "log" for _, kind in notifications)
 
 
 @pytest.mark.asyncio

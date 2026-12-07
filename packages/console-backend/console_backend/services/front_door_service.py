@@ -397,17 +397,26 @@ class FrontDoorService:
     # ---------------------------------------------------------------------- tools/call
 
     async def call_tool(
-        self, db: AsyncSession, caller: FrontDoorCaller, name: str, arguments: dict[str, Any]
+        self,
+        db: AsyncSession,
+        caller: FrontDoorCaller,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        script_id: str | None = None,
     ) -> mcp_types.CallToolResult:
         """Run one call for ``caller`` and record it. A refused call is a tool error the
         outside client's model reads, as from any MCP server; only a name the caller is not
-        listed raises (:class:`FrontDoorUnknownTool`, after the record)."""
+        listed raises (:class:`FrontDoorUnknownTool`, after the record). ``script_id`` links
+        the record to the code-mode script that made the call."""
         started = time.perf_counter()
         record: dict[str, Any] = {
             "oauth_client": caller.oauth_client_id,
             "tool": name,
             "arg_keys": sorted(str(k) for k in arguments),
         }
+        if script_id is not None:
+            record["script_id"] = script_id
 
         async def finish(outcome: str, result: mcp_types.CallToolResult, *, forwarded: bool = False):
             record["outcome"] = outcome

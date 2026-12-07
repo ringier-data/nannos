@@ -180,6 +180,8 @@ return results.map((r) => r.structuredContent.ok);
     script_row = next(r for r in rows if r["changes"]["tool"] == "execute")
     assert script_row["changes"]["calls_started"] == 3 and script_row["changes"]["code_chars"] == len(script)
     assert "crm_list_accounts" not in json.dumps(script_row["changes"])
+    # The script and each of its calls share one script id.
+    assert {r["changes"]["script_id"] for r in rows} == {script_row["changes"]["script_id"]}
 
 
 @pytest.mark.asyncio
