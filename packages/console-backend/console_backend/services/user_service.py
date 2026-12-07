@@ -829,9 +829,11 @@ class UserService:
         # this path lowercases, so a mixed-case SCIM address would never match its own row — the
         # login would try to insert a second one and trip `idx_users_email_unique` (which is itself
         # on LOWER(email)), and the placeholder subject would never be reconciled.
+        # An empty e-mail names no one: a client-credentials token carries none, and matching
+        # on '' would resolve every service account onto the first one's row (ADR-0019).
         check_query = text(
             "SELECT id, sub, email, keycloak_mirror_pending, deleted_at FROM users "
-            "WHERE LOWER(email) = :email OR sub = :sub"
+            "WHERE (:email <> '' AND LOWER(email) = :email) OR sub = :sub"
         )
         results = await db.execute(check_query, {"email": email, "sub": sub})
         rows = results.mappings().all()

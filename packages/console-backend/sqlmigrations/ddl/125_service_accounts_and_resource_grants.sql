@@ -8,7 +8,7 @@
 ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'service_account';
 ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'resource_grant';
 -- One row per request, no body: a write a service account made through the API, and every
--- admin call a platform administrator made with a CLI admin token (`nannos-admin` scope),
+-- admin call a platform administrator made with a CLI admin token (`console:admin` scope),
 -- reads included (action 'read'), with the CLI as its channel.
 ALTER TYPE audit_entity_type ADD VALUE IF NOT EXISTS 'api_request';
 ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'rotate';

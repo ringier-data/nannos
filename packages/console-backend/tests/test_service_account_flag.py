@@ -162,3 +162,35 @@ async def test_upsert_raises_the_flag_on_an_existing_row(pg_session: AsyncSessio
         pg_session, sub="sa-late", email="", first_name="", last_name="", is_service_account=True
     )
     assert corrected.is_service_account is True
+
+
+@pytest.mark.asyncio
+async def test_two_service_accounts_without_email_get_rows_of_their_own(pg_session: AsyncSession):
+    """Found by QA on dev: client-credentials tokens carry no e-mail, and the upsert matched
+    users by e-mail, so the second service account re-keyed the first one's row and every
+    service account shared one user row (grants, ownership, audit attribution)."""
+    user_service = _user_service()
+
+    first = await user_service.upsert_user(
+        pg_session, sub="sa-first", email="", first_name="First", last_name="", is_service_account=True
+    )
+    second = await user_service.upsert_user(
+        pg_session, sub="sa-second", email="", first_name="Second", last_name="", is_service_account=True
+    )
+    assert first.id != second.id
+    assert second.sub == "sa-second"
+    rows = (
+        (
+            await pg_session.execute(
+                text("SELECT sub FROM users WHERE id IN (:a, :b) ORDER BY sub"), {"a": first.id, "b": second.id}
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert rows == ["sa-first", "sa-second"]  # the first row was not re-keyed
+
+    again = await user_service.upsert_user(
+        pg_session, sub="sa-first", email="", first_name="First", last_name="", is_service_account=True
+    )
+    assert again.id == first.id
