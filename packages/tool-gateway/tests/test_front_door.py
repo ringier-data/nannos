@@ -641,3 +641,49 @@ def test_console_tool_names_are_not_doubled():
 
     assert console_tool_name("console_list_models") == "console_list_models"
     assert console_tool_name("scheduler_list_jobs") == "console_scheduler_list_jobs"
+
+
+async def test_concurrent_listings_of_one_user_list_the_gateways_once():
+    """Two requests at once (a client searching twice) share one listing."""
+    import asyncio
+
+    harness = Harness()
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users())
+        mock_tools(router, [])
+        async with harness.client() as http:
+            token = front_door_token()
+            await asyncio.gather(*(rpc(http, "tools/list", token=token) for _ in range(3)))
+            listings = sum(
+                1 for call in router.calls if call.request.url == TOOLS_URL and b'"tools/list"' in call.request.content
+            )
+    assert listings == 1
+
+
+async def test_a_listing_that_missed_a_gateway_is_kept_only_briefly(monkeypatch):
+    """A gateway that timed out is tried again on the next request after the short partial TTL."""
+    from tool_gateway import service as service_module
+
+    monkeypatch.setattr(service_module, "PARTIAL_LISTING_TTL_S", 0.0)
+    harness = Harness()
+    attempts = {"n": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["method"] == "tools/list":
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise httpx.ReadTimeout("slow", request=request)
+            return rpc_reply({"tools": [{"name": "list_accounts", "inputSchema": {"type": "object"}}]})
+        return rpc_reply({"content": []})
+
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users())
+        mock_tools(router, [])
+        router.post(TOOLS_URL).mock(side_effect=flaky)
+        async with harness.client() as http:
+            _, first = await rpc(http, "tools/list", token=front_door_token())
+            _, second = await rpc(http, "tools/list", token=front_door_token())
+    first_names = {t["name"] for t in first["result"]["tools"]}
+    second_names = {t["name"] for t in second["result"]["tools"]}
+    assert "crm_list_accounts" not in first_names
+    assert "crm_list_accounts" in second_names

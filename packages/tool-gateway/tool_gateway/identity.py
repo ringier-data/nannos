@@ -336,6 +336,15 @@ class FrontDoorTrade:
                     return hit
                 traded = await self._fetch(front_door_token)
                 self._cache.put(key, traded, traded.expires_at - REFRESH_MARGIN_S)
+                # Which front-door token (a hash prefix, never the token) and how long its trade
+                # is reused: a trade on every request means the client changes tokens, or the
+                # minted token lives shorter than the reuse margin.
+                logger.info(
+                    "Front door: traded token %s for user %s, reused for %.0f s",
+                    key[:12],
+                    traded.user_id,
+                    max(0.0, traded.expires_at - REFRESH_MARGIN_S - time.time()),
+                )
                 return traded
         finally:
             if not lock.locked():

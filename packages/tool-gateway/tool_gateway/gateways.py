@@ -46,7 +46,9 @@ NeedsConnection = dict[str, NeedCredentials]
 #: has through the front door, and need the user's own gateway identity.
 CONSOLE_NOT_SERVED = frozenset({"console_grep_mcp_tools", "console_list_mcp_servers"})
 
-LIST_TIMEOUT_S = 10.0
+# One gateway's tools/list. LiteLLM lists every granted server behind one call and took longer
+# than 10 s on dev (2026-12-07); a listing waits for all gateways, so this bounds it.
+LIST_TIMEOUT_S = 20.0
 
 
 class GatewayError(RuntimeError):

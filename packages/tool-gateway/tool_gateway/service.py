@@ -59,6 +59,8 @@ from .identity import GatewayIdentityRefused, UserIdentity
 from .tool_calls import ToolCallLog, ToolCallRecord
 
 logger = logging.getLogger(__name__)
+#: Seconds a listing that missed a gateway is reused: the next request tries that gateway again.
+PARTIAL_LISTING_TTL_S = 5.0
 
 #: Longest tool name served (the MCP specification's limit; the shortest is one character).
 _MAX_TOOL_NAME = 128
@@ -222,6 +224,7 @@ class FrontDoorService:
         self._log = log
         self._http = http_client
         self._listings = _TtlCache()
+        self._listing_locks: dict[str, asyncio.Lock] = {}
 
     def need_credentials_message(self, need: NeedCredentials) -> str:
         """What the user is told when a server needs them to connect (no sign-in card here)."""
@@ -244,16 +247,36 @@ class FrontDoorService:
     # ---------------------------------------------------------------------- tools/list
 
     async def list_tools(self, caller: Caller) -> list[ListedTool]:
-        """The tools ``caller`` may see, ordered by name; cached per user for the listing TTL."""
+        """The tools ``caller`` may see, ordered by name; cached per user for the listing TTL.
+
+        One listing per user at a time: concurrent requests (a client searching twice at once)
+        wait for it instead of listing every gateway again. A listing that missed a gateway (a
+        timeout, an error) is kept only briefly, so the next request tries that gateway again
+        instead of serving the partial list for the whole TTL.
+        """
         key = caller.user_id
         cached = self._listings.get(key)
         if cached is not None:
             return cached
-        listed = await self._list_uncached(caller.identity)
-        self._listings.put(key, listed, self._config.listing_ttl_seconds)
-        return listed
+        lock = self._listing_locks.setdefault(key, asyncio.Lock())
+        try:
+            async with lock:
+                cached = self._listings.get(key)
+                if cached is not None:
+                    return cached
+                listed, complete = await self._list_uncached(caller.identity)
+                ttl = (
+                    self._config.listing_ttl_seconds
+                    if complete
+                    else min(PARTIAL_LISTING_TTL_S, self._config.listing_ttl_seconds)
+                )
+                self._listings.put(key, listed, ttl)
+                return listed
+        finally:
+            if not lock.locked():
+                self._listing_locks.pop(key, None)
 
-    async def _list_uncached(self, user: UserIdentity) -> list[ListedTool]:
+    async def _list_uncached(self, user: UserIdentity) -> tuple[list[ListedTool], bool]:
         registry = self._registry()
         gateways = list(registry)
         needs: NeedsConnection = {}
@@ -263,6 +286,7 @@ class FrontDoorService:
         results = await asyncio.gather(*listers, return_exceptions=True)
         answered: list[tuple[ToolGateway, list[tuple[dict[str, Any], ToolRef | None]]]] = []
         console_tools: list[tuple[dict[str, Any], ToolRef | None]] = []
+        complete = True
         for gateway, result in zip([*gateways, self._console], results):
             if isinstance(result, BaseException):
                 # One gateway down leaves the others' tools.
@@ -271,6 +295,7 @@ class FrontDoorService:
                         "Front door: %s left out for user %s (no token for its audience)", gateway.name, user.user_id
                     )
                 else:
+                    complete = False
                     logger.warning(
                         "Front door: listing %s for user %s failed: %s",
                         gateway.name,
@@ -318,7 +343,7 @@ class FrontDoorService:
                 )
             )
         # One order for every listing of the same tools (clients cache and diff listings).
-        return sorted(listed, key=lambda t: t.name)
+        return sorted(listed, key=lambda t: t.name), complete
 
     # ---------------------------------------------------------------------- tools/call
 
