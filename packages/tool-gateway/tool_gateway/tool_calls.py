@@ -48,6 +48,8 @@ logger = logging.getLogger(__name__)
 MAX_LIMIT = 200
 DEFAULT_LIMIT = 50
 PURGE_BATCH = 10_000
+#: Most distinct values per facet.
+MAX_FACETS = 500
 
 metadata = MetaData()
 
@@ -215,6 +217,30 @@ class ToolCallLog:
         page = [dict(r) for r in rows[:limit]]
         next_cursor = encode_cursor(page[-1]["at"], page[-1]["id"]) if len(rows) > limit else None
         return [_as_item(r) for r in page], next_cursor
+
+    async def facets(self, since: datetime | None, until: datetime | None) -> dict[str, list[Any]]:
+        """The distinct values of the filterable columns in a time window, for a page's filter
+        lists: sorted, each capped at :data:`MAX_FACETS`. Bounded by time (the ``at`` index)."""
+        window = [c for c in (since and tool_calls.c.at >= since, until and tool_calls.c.at < until) if c is not None]
+        where = and_(true(), *window)
+
+        def distinct(*columns: Any):
+            not_null = [c.isnot(None) for c in columns]
+            return select(*columns).where(where, *not_null).distinct().order_by(*columns).limit(MAX_FACETS)
+
+        async with self.engine.connect() as conn:
+            servers = (await conn.execute(distinct(tool_calls.c.server))).scalars().all()
+            tools = (await conn.execute(distinct(tool_calls.c.server, tool_calls.c.tool))).all()
+            clients = (await conn.execute(distinct(tool_calls.c.client))).scalars().all()
+            channels = (await conn.execute(distinct(tool_calls.c.channel))).scalars().all()
+            outcomes = (await conn.execute(distinct(tool_calls.c.outcome))).scalars().all()
+        return {
+            "servers": list(servers),
+            "tools": [{"server": server, "tool": tool} for server, tool in tools],
+            "clients": list(clients),
+            "channels": list(channels),
+            "outcomes": list(outcomes),
+        }
 
     async def purge(self, retention_days: int, *, batch: int = PURGE_BATCH) -> int:
         """Delete rows older than ``retention_days``, in batches; the number deleted."""

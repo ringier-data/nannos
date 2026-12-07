@@ -162,7 +162,7 @@ def _reader_token(azp: str = "agent-console", aud=("agent-console", "tool-gatewa
     return sign({"azp": azp, "aud": list(aud), "sub": "sa", "preferred_username": f"service-account-{azp}", **extra})
 
 
-async def _api(log, token: str | None, query: str = ""):
+async def _api(log, token: str | None, query: str = "", params: dict | None = None):
     harness = Harness(log=log)
     app = create_app(
         Components(config=config(), service=harness.service, trade=harness.trade, log=log, http=harness.http),
@@ -170,7 +170,7 @@ async def _api(log, token: str | None, query: str = ""):
     )
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://tool-gateway:8080") as http:
-        return await http.get(f"/api/v1/tool-calls{query}", headers=headers)
+        return await http.get(f"/api/v1/tool-calls{query}", headers=headers, params=params)
 
 
 @pytest.mark.parametrize(
@@ -208,3 +208,44 @@ async def test_the_query_api_pages_through_the_log(tool_call_log):
 async def test_the_query_api_refuses_a_bad_query(tool_call_log, query):
     response = await _api(tool_call_log, _reader_token(), query)
     assert response.status_code == 400
+
+
+async def test_facets_list_the_distinct_values_in_the_window(tool_call_log):
+    await _seed(
+        tool_call_log,
+        [
+            _row(1, client="b-client", outcome="tool_error"),
+            _row(2, server="github", tool="search_issues", client="a-client"),
+            _row(3, server="code", tool="execute", client="a-client"),
+            _row(3, client=None),
+            _row(60 * 24 * 100, server="ancient", tool="gone", client="old-client"),
+        ],
+    )
+    facets = await tool_call_log.facets(NOW - timedelta(days=90), None)
+    assert facets == {
+        "servers": ["code", "crm", "github"],
+        "tools": [
+            {"server": "code", "tool": "execute"},
+            {"server": "crm", "tool": "list_accounts"},
+            {"server": "github", "tool": "search_issues"},
+        ],
+        "clients": ["a-client", "b-client"],
+        "channels": ["front_door"],
+        "outcomes": ["ok", "tool_error"],
+    }
+    window = await tool_call_log.facets(NOW - timedelta(minutes=2), NOW - timedelta(minutes=1))
+    assert window["servers"] == ["github"]
+
+
+async def test_the_facets_api_needs_a_reader_and_defaults_to_the_retention_window(tool_call_log):
+    now = datetime.now(UTC)
+    for at, server in ((now - timedelta(days=1), "recent"), (now - timedelta(days=91), "expired")):
+        await tool_call_log.write(ToolCallRecord(channel="front_door", outcome="ok", at=at, server=server, tool="t"))
+    assert (await _api(tool_call_log, None, "/facets")).status_code == 401
+    assert (await _api(tool_call_log, _reader_token(azp="orchestrator"), "/facets")).status_code == 403
+    assert (await _api(tool_call_log, _reader_token(), "/facets?since=nope")).status_code == 400
+    response = await _api(tool_call_log, _reader_token(), "/facets")
+    assert response.status_code == 200 and response.json()["servers"] == ["recent"]
+    since = (now - timedelta(days=100)).isoformat()
+    widened = await _api(tool_call_log, _reader_token(), "/facets", params={"since": since})
+    assert widened.json()["servers"] == ["expired", "recent"]

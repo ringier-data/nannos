@@ -11,12 +11,16 @@ decides who may see the log (console-backend: administrators only).
 script_id`` (exact), ``since``/``until`` (ISO 8601; ``since`` inclusive, ``until`` exclusive),
 ``q`` (a substring of server or tool), ``limit`` (1–200, default 50), ``cursor`` (opaque, from
 the previous page). Answer ``{"items": [ToolCall], "next_cursor": str | null}``, newest first.
+
+``GET /api/v1/tool-calls/facets`` (same auth): the distinct values for a page's filter lists in
+``since``/``until`` (default: the retention window), ``{"servers", "tools": [{server, tool}],
+"clients", "channels", "outcomes"}``, sorted, at most 500 each.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ringier_a2a_sdk.auth import JWTValidationError
@@ -118,5 +122,26 @@ def tool_calls_endpoint(config: Config, log: ToolCallLog | None):
             return _error(400, "invalid_query", str(e))
         logger.info("Tool-call log read by %s: %d item(s)", reader, len(items))
         return JSONResponse({"items": items, "next_cursor": next_cursor}, headers=_NO_STORE)
+
+    return endpoint
+
+
+def facets_endpoint(config: Config, log: ToolCallLog | None):
+    async def endpoint(request: Request) -> JSONResponse:
+        reader = await authorize_reader(request, config)
+        if isinstance(reader, JSONResponse):
+            return reader
+        if log is None:
+            return _error(503, "unavailable", "The tool-call log is not configured.")
+        try:
+            since = _parse_time("since", request.query_params.get("since"))
+            until = _parse_time("until", request.query_params.get("until"))
+        except ValueError as e:
+            return _error(400, "invalid_query", str(e))
+        if since is None and config.retention_days > 0:
+            since = datetime.now(UTC) - timedelta(days=config.retention_days)
+        facets = await log.facets(since, until)
+        logger.info("Tool-call log facets read by %s", reader)
+        return JSONResponse(facets, headers=_NO_STORE)
 
     return endpoint

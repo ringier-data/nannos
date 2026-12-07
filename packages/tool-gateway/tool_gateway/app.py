@@ -3,7 +3,7 @@
 * **The front door's host** (``FRONT_DOOR_RESOURCE_URL``'s): the MCP endpoints and their
   metadata (:mod:`tool_gateway.mcp_server`) and ``/health``; nothing else.
 * **Every other host** (the in-cluster service name, a pod IP the load balancer's health
-  check uses): ``/health`` and the internal API (``GET /api/v1/tool-calls``); the MCP paths
+  check uses): ``/health`` and the internal API (``GET /api/v1/tool-calls``, ``…/facets``); the MCP paths
   are 404 there, so the front door is never served on another host and the internal API never
   on the public one.
 * **Lifespan**: the MCP transports, the tool-call log's engine and its retention task
@@ -28,7 +28,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Host, Mount, Route, Router
 
-from .api import tool_calls_endpoint
+from .api import facets_endpoint, tool_calls_endpoint
 from .config import Config, load_config
 from .gateways import ConsoleGateway, UpstreamCredentials
 from .identity import Exchanger, FrontDoorTrade
@@ -143,6 +143,7 @@ def create_app(components: Components | None = None, *, retention: bool = True) 
         routes=[
             Route("/health", health, methods=["GET"]),
             Route("/api/v1/tool-calls", tool_calls_endpoint(config, parts.log), methods=["GET"]),
+            Route("/api/v1/tool-calls/facets", facets_endpoint(config, parts.log), methods=["GET"]),
         ],
         redirect_slashes=False,
     )
