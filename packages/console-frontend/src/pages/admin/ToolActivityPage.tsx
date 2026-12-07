@@ -3,7 +3,6 @@ import { Link, useSearchParams } from 'react-router';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import {
   Braces,
-  Calendar,
   ChevronDown,
   ChevronRight,
   CloudOff,
@@ -12,9 +11,7 @@ import {
   Loader2,
   MessagesSquare,
   RefreshCw,
-  Search,
   Unplug,
-  X,
 } from 'lucide-react';
 import { listToolCallsApiV1AdminToolCallsGet } from '@/api/generated/sdk.gen';
 import {
@@ -25,14 +22,12 @@ import type { ListToolCallsApiV1AdminToolCallsGetData, ToolCall } from '@/api/ge
 import { httpStatusOf } from '@/api/setupClient';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableRowsSkeleton } from '@/components/skeletons';
 import { EmptyState, TableEmptyRow } from '@/components/EmptyState';
 import { Field, IdField } from '@/components/admin/DetailFields';
 import { FilterLink } from '@/components/admin/FilterLink';
-import { UserFilter } from '@/components/admin/UserFilter';
+import { FilterBar } from '@/components/admin/FilterBar';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useUserName } from '@/hooks/use-user-name';
 import { cn, getErrorMessage } from '@/lib/utils';
@@ -40,6 +35,7 @@ import { config } from '@/config';
 import {
   KNOWN_CLIENTS,
   KNOWN_OUTCOMES,
+  TOOL_CALL_FILTERS,
   channelLabel,
   clientLabel,
   filtersFromParams,
@@ -55,13 +51,13 @@ import {
   type FilterKey,
   type OutcomeTone,
 } from '@/lib/toolCalls';
-import { isoToLocalInput, localInputToIso, shortId } from '@/lib/urlFilters';
+import type { FilterOption, FilterSources } from '@/lib/filterBar';
+import { shortId } from '@/lib/urlFilters';
 
 const PAGE_SIZE = 50;
 // A script makes at most 100 calls; one page then holds the script row and all of them.
 const SCRIPT_PAGE_SIZE = 200;
 const COLUMNS = 10;
-const ALL = 'all';
 
 type ToolCallsQuery = NonNullable<ListToolCallsApiV1AdminToolCallsGetData['query']>;
 
@@ -429,11 +425,15 @@ export function ToolActivityPage() {
     outcomeOptions.push({ value: filters.outcome, label: outcomeLabel(filters.outcome) });
   }
 
-  // Correlation filters have no control of their own: they are set from a row and shown as chips.
-  const chips: Array<{ key: FilterKey; label: string; value: string }> = [];
-  if (filters.conversation) chips.push({ key: 'conversation', label: 'Conversation', value: filters.conversation });
-  if (filters.client_request) chips.push({ key: 'client_request', label: 'Request', value: filters.client_request });
-  if (filters.script_id) chips.push({ key: 'script_id', label: 'Script', value: filters.script_id });
+  const mono = (values: Iterable<string>): FilterOption[] => [...values].sort().map((v) => ({ value: v, label: v }));
+  const filterSources: FilterSources<FilterKey> = {
+    server: { options: mono(serverOptions) },
+    tool: { options: mono(toolOptions) },
+    outcome: { options: outcomeOptions },
+    channel: { options: [...channelOptions].sort().map((c) => ({ value: c, label: channelLabel(c) })) },
+    client: { options: [...clientOptions].map(([id, label]) => ({ value: id, label, title: id })) },
+    user_id: { user: { by: 'id' } },
+  };
 
   const showSkeleton = isLoading || (isPlaceholderData && items.length === 0);
 
@@ -453,130 +453,7 @@ export function ToolActivityPage() {
       </div>
 
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              placeholder="Search server or tool..."
-              value={filters.q ?? ''}
-              onChange={(e) => setFilter('q', e.target.value, true)}
-              className="w-[240px] pl-9"
-            />
-          </div>
-          <Select
-            value={filters.server ?? ALL}
-            onValueChange={(v) =>
-              // One update: a tool belongs to its server, so another server clears the tool.
-              update(withFilter(withFilter(searchParams, 'server', v === ALL ? null : v), 'tool', null))
-            }
-          >
-            <SelectTrigger className="w-[170px] font-mono text-sm" aria-label="Server">
-              <SelectValue placeholder="Server" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All servers</SelectItem>
-              {[...serverOptions].sort().map((name) => (
-                <SelectItem key={name} value={name} className="font-mono text-sm">
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={filters.tool ?? ALL} onValueChange={(v) => setFilter('tool', v === ALL ? null : v)}>
-            <SelectTrigger className="w-[200px] font-mono text-sm" aria-label="Tool">
-              <SelectValue placeholder="Tool" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All tools</SelectItem>
-              {[...toolOptions].sort().map((name) => (
-                <SelectItem key={name} value={name} className="font-mono text-sm">
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={filters.outcome ?? ALL} onValueChange={(v) => setFilter('outcome', v === ALL ? null : v)}>
-            <SelectTrigger className="w-[170px]" aria-label="Outcome">
-              <SelectValue placeholder="Outcome" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All outcomes</SelectItem>
-              {outcomeOptions.map((o) => (
-                <SelectItem key={o.value} value={o.value}>
-                  {o.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={filters.channel ?? ALL} onValueChange={(v) => setFilter('channel', v === ALL ? null : v)}>
-            <SelectTrigger className="w-[150px]" aria-label="Channel">
-              <SelectValue placeholder="Channel" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All channels</SelectItem>
-              {[...channelOptions].sort().map((c) => (
-                <SelectItem key={c} value={c}>
-                  {channelLabel(c)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={filters.client ?? ALL} onValueChange={(v) => setFilter('client', v === ALL ? null : v)}>
-            <SelectTrigger className="w-[160px]" aria-label="App">
-              <SelectValue placeholder="App" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All apps</SelectItem>
-              {[...clientOptions].map(([id, label]) => (
-                <SelectItem key={id} value={id} title={id}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <UserFilter value={filters.user_id ?? ''} onChange={(id) => setFilter('user_id', id)} />
-          <div className="flex items-center gap-2">
-            <Calendar className="h-4 w-4 text-muted-foreground" />
-            <Input
-              type="datetime-local"
-              value={isoToLocalInput(filters.since)}
-              onChange={(e) => setFilter('since', localInputToIso(e.target.value), true)}
-              className="w-[200px]"
-              aria-label="From"
-            />
-            <span className="text-muted-foreground">to</span>
-            <Input
-              type="datetime-local"
-              value={isoToLocalInput(filters.until)}
-              onChange={(e) => setFilter('until', localInputToIso(e.target.value), true)}
-              className="w-[200px]"
-              aria-label="To"
-            />
-          </div>
-        </div>
-
-        {(chips.length > 0 || anyFilter) && (
-          <div className="flex flex-wrap items-center gap-2">
-            {chips.map((chip) => (
-              <Badge key={chip.key} variant="secondary" className="gap-1 pr-1" title={chip.value}>
-                {chip.label}: <span className="font-mono">{shortId(chip.value, 12)}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${chip.label.toLowerCase()} filter`}
-                  className="rounded-full p-0.5 hover:bg-muted-foreground/20"
-                  onClick={() => setFilter(chip.key, null)}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </Badge>
-            ))}
-            {anyFilter && (
-              <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => update(withoutFilters(searchParams))}>
-                Clear filters
-              </Button>
-            )}
-          </div>
-        )}
+        <FilterBar set={TOOL_CALL_FILTERS} params={searchParams} onParams={update} sources={filterSources} />
 
         {byScript && (
           <p className="text-sm text-muted-foreground">

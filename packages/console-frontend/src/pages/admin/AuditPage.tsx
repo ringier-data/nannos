@@ -1,7 +1,7 @@
 import { Fragment, useState, type MouseEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { Calendar, ChevronDown, ChevronRight, CloudOff, ExternalLink, Loader2, RefreshCw, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, CloudOff, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import { listAuditLogsApiV1AdminAuditLogsGet } from '@/api/generated/sdk.gen';
 import {
   auditLogFacetsApiV1AdminAuditLogsFacetsGetOptions,
@@ -11,19 +11,18 @@ import type { AuditAction, AuditEntityType, AuditLog, ListAuditLogsApiV1AdminAud
 import { httpStatusOf } from '@/api/setupClient';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableRowsSkeleton } from '@/components/skeletons';
 import { EmptyState, TableEmptyRow } from '@/components/EmptyState';
 import { AuditDiffViewer } from '@/components/admin/AuditDiffViewer';
 import { CopyButton } from '@/components/admin/mcp/CopyButton';
 import { Field, IdField } from '@/components/admin/DetailFields';
 import { FilterLink } from '@/components/admin/FilterLink';
-import { UserFilter } from '@/components/admin/UserFilter';
+import { FilterBar } from '@/components/admin/FilterBar';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { cn, getErrorMessage } from '@/lib/utils';
 import {
+  AUDIT_FILTERS,
   ACTION_OPTIONS,
   ENTITY_TYPE_OPTIONS,
   actionColors,
@@ -37,14 +36,15 @@ import {
   filtersFromParams,
   parseApiRequest,
   withFilter,
+  withEdits,
   withoutFilters,
   type AuditFilterKey,
 } from '@/lib/auditLog';
-import { isoToLocalInput, localInputToIso, shortId } from '@/lib/urlFilters';
+import type { FilterOption, FilterSources } from '@/lib/filterBar';
+import { shortId } from '@/lib/urlFilters';
 
 const PAGE_SIZE = 50;
 const COLUMNS = 7;
-const ALL = 'all';
 const SERVICE_ACCOUNTS_PAGE = '/app/admin/service-accounts';
 
 type AuditQuery = NonNullable<ListAuditLogsApiV1AdminAuditLogsGetData['query']>;
@@ -289,7 +289,7 @@ export function AuditPage() {
   const onFilter: OnFilter = (key, value) => setFilter(key, value);
   // An entity id belongs to its type: both are set together.
   const onEntity = (log: AuditLog) =>
-    update(withFilter(withFilter(searchParams, 'entity_type', log.entity_type), 'entity_id', log.entity_id));
+    update(withEdits(searchParams, { entity_type: log.entity_type, entity_id: log.entity_id }));
 
   const toggle = (id: number) =>
     setExpanded((prev) => {
@@ -300,21 +300,23 @@ export function AuditPage() {
     });
 
   // Options: the facets (with counts) when loaded, else every known value; always the current one.
-  const typeCounts = new Map<string, number>(facets?.entity_types.map((f) => [f.value, f.count]) ?? []);
-  const typeOptions: Array<readonly [string, string]> = facets
-    ? facets.entity_types.map((f) => [f.value, entityTypeLabel(f.value)] as const)
-    : [...ENTITY_TYPE_OPTIONS];
-  if (entityType && !typeOptions.some(([v]) => v === entityType)) typeOptions.push([entityType, entityTypeLabel(entityType)]);
-  typeOptions.sort((a, b) => a[1].localeCompare(b[1]));
+  const typeOptions: FilterOption[] = facets
+    ? facets.entity_types.map((f) => ({ value: f.value, label: entityTypeLabel(f.value), count: f.count }))
+    : ENTITY_TYPE_OPTIONS.map(([value, label]) => ({ value, label }));
+  if (entityType && !typeOptions.some((o) => o.value === entityType)) {
+    typeOptions.push({ value: entityType, label: entityTypeLabel(entityType), count: facets ? 0 : undefined });
+  }
+  typeOptions.sort((a, b) => a.label.localeCompare(b.label));
 
-  const actionCounts = new Map<string, number>(facets?.actions.map((f) => [f.value, f.count]) ?? []);
-  const actionOptions: Array<readonly [string, string]> = facets
-    ? facets.actions.map((f) => [f.value, actionLabel(f.value)] as const)
-    : [...ACTION_OPTIONS];
-  if (action && !actionOptions.some(([v]) => v === action)) actionOptions.push([action, actionLabel(action)]);
-  actionOptions.sort((a, b) => a[1].localeCompare(b[1]));
+  const actionOptions: FilterOption[] = facets
+    ? facets.actions.map((f) => ({ value: f.value, label: actionLabel(f.value), count: f.count }))
+    : ACTION_OPTIONS.map(([value, label]) => ({ value, label }));
+  if (action && !actionOptions.some((o) => o.value === action)) {
+    actionOptions.push({ value: action, label: actionLabel(action), count: facets ? 0 : undefined });
+  }
+  actionOptions.sort((a, b) => a.label.localeCompare(b.label));
 
-  const sum = (counts: Map<string, number>) => [...counts.values()].reduce((a, b) => a + b, 0);
+  const sum = (options: FilterOption[]) => options.reduce((total, o) => total + (o.count ?? 0), 0);
 
   const actorSuggestions = (facets?.actors ?? []).map((a) => ({
     value: a.sub,
@@ -327,9 +329,18 @@ export function AuditPage() {
   const actorName =
     actorSuggestions.find((a) => a.value === filters.actor)?.label ?? (actorRow ? actorLabel(actorRow) : null);
 
+  const filterSources: FilterSources<AuditFilterKey> = {
+    entity_type: {
+      options: typeOptions,
+      total: facets ? sum(typeOptions) : undefined,
+      // The entity id editor sets the type too, whatever the current id narrows the facets to.
+      choices: ENTITY_TYPE_OPTIONS.map(([value, label]) => ({ value, label })),
+    },
+    action: { options: actionOptions, total: facets ? sum(actionOptions) : undefined },
+    actor: { user: { by: 'sub', suggestions: actorSuggestions, selectedLabel: actorName } },
+  };
+
   const showSkeleton = isLoading || (isPlaceholderData && items.length === 0);
-  const countBadge = (n: number | undefined) =>
-    n === undefined ? null : <span className="ml-1 tabular-nums text-muted-foreground">({n.toLocaleString()})</span>;
 
   return (
     <div className="space-y-6 p-4">
@@ -344,113 +355,19 @@ export function AuditPage() {
         </Button>
       </div>
 
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              placeholder="Search actor or entity ID..."
-              value={filters.search ?? ''}
-              onChange={(e) => setFilter('search', e.target.value, true)}
-              className="w-[240px] pl-9"
-            />
-          </div>
-          <Select
-            value={entityType ?? ALL}
-            onValueChange={(v) =>
-              // One update: an entity id belongs to its type, so another type clears it.
-              update(withFilter(withFilter(searchParams, 'entity_type', v === ALL ? null : v), 'entity_id', null))
-            }
-          >
-            <SelectTrigger className="w-[220px]" aria-label="Entity type">
-              <SelectValue placeholder="Entity type" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>
-                All types{facets && countBadge(sum(typeCounts))}
-              </SelectItem>
-              {typeOptions.map(([value, label]) => (
-                <SelectItem key={value} value={value}>
-                  {label}
-                  {facets && countBadge(typeCounts.get(value) ?? 0)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={action ?? ALL} onValueChange={(v) => setFilter('action', v === ALL ? null : v)}>
-            <SelectTrigger className="w-[200px]" aria-label="Action">
-              <SelectValue placeholder="Action" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>
-                All actions{facets && countBadge(sum(actionCounts))}
-              </SelectItem>
-              {actionOptions.map(([value, label]) => (
-                <SelectItem key={value} value={value}>
-                  {label}
-                  {facets && countBadge(actionCounts.get(value) ?? 0)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <UserFilter
-            by="sub"
-            value={filters.actor ?? ''}
-            onChange={(sub) => setFilter('actor', sub)}
-            selectedLabel={actorName}
-            suggestions={actorSuggestions}
-            placeholder="All actors"
-            clearLabel="Any actor"
-            className="w-[220px]"
-          />
-          <div className="flex items-center gap-2">
-            <Calendar className="h-4 w-4 text-muted-foreground" />
-            <Input
-              type="datetime-local"
-              value={isoToLocalInput(filters.from_date)}
-              onChange={(e) => setFilter('from_date', localInputToIso(e.target.value), true)}
-              className="w-[200px]"
-              aria-label="From"
-            />
-            <span className="text-muted-foreground">to</span>
-            <Input
-              type="datetime-local"
-              value={isoToLocalInput(filters.to_date)}
-              onChange={(e) => setFilter('to_date', localInputToIso(e.target.value), true)}
-              className="w-[200px]"
-              aria-label="To"
-            />
-          </div>
-        </div>
-
-        <div className="flex min-h-7 flex-wrap items-center gap-2">
-          {facets && (
+      <FilterBar
+        set={AUDIT_FILTERS}
+        params={searchParams}
+        onParams={update}
+        sources={filterSources}
+        summary={
+          facets && (
             <span className="text-sm text-muted-foreground">
               {plural(facets.total, 'entry', 'entries')} {anyFilter ? 'match' : 'in total'}
             </span>
-          )}
-          {filters.entity_id && (
-            // The entity id has no control of its own: it is set from a row and shown as a chip.
-            <Badge variant="secondary" className="gap-1 pr-1" title={filters.entity_id}>
-              {entityType ? entityTypeLabel(entityType) : 'Entity'}:{' '}
-              <span className="font-mono">{shortId(filters.entity_id, 32)}</span>
-              <button
-                type="button"
-                aria-label="Remove entity filter"
-                className="rounded-full p-0.5 hover:bg-muted-foreground/20"
-                onClick={() => setFilter('entity_id', null)}
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </Badge>
-          )}
-          {anyFilter && (
-            <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => update(withoutFilters(searchParams))}>
-              Clear filters
-            </Button>
-          )}
-        </div>
-      </div>
+          )
+        }
+      />
 
       {isError && !data ? (
         <div className="rounded-lg border">
