@@ -5,6 +5,7 @@
  * The log holds argument *names* only, never values; nothing here adds to that.
  */
 import type { ToolCall } from '@/api/generated';
+import { urlFilters, type UrlFilters } from '@/lib/urlFilters';
 
 /** The filters the page keeps in its URL; each is a query parameter of the list API. */
 export const FILTER_KEYS = [
@@ -23,36 +24,9 @@ export const FILTER_KEYS = [
 ] as const;
 
 export type FilterKey = (typeof FILTER_KEYS)[number];
-export type ToolCallFilters = Partial<Record<FilterKey, string>>;
+export type ToolCallFilters = UrlFilters<FilterKey>;
 
-/**
- * The filters set in a URL query string; blank values are absent. Values are kept as
- * typed (a search box bound to one must be able to hold a trailing space); trim them
- * where they become a request.
- */
-export function filtersFromParams(params: URLSearchParams): ToolCallFilters {
-  const filters: ToolCallFilters = {};
-  for (const key of FILTER_KEYS) {
-    const value = params.get(key);
-    if (value && value.trim()) filters[key] = value;
-  }
-  return filters;
-}
-
-/** `params` with `key` set to `value`, or removed when the value is empty; other params kept. */
-export function withFilter(params: URLSearchParams, key: FilterKey, value: string | null | undefined): URLSearchParams {
-  const next = new URLSearchParams(params);
-  if (value && value.trim()) next.set(key, value);
-  else next.delete(key);
-  return next;
-}
-
-/** `params` without any filter (non-filter params kept). */
-export function withoutFilters(params: URLSearchParams): URLSearchParams {
-  const next = new URLSearchParams(params);
-  for (const key of FILTER_KEYS) next.delete(key);
-  return next;
-}
+export const { filtersFromParams, withFilter, withoutFilters } = urlFilters(FILTER_KEYS);
 
 /** The code-mode script itself: one row per `execute`, its calls carry the same `script_id`. */
 export function isScriptRun(call: Pick<ToolCall, 'server' | 'tool'>): boolean {
@@ -159,31 +133,6 @@ export function formatDuration(ms: number | null | undefined): string {
   const seconds = totalSeconds % 60;
   return seconds ? `${minutes} min ${seconds} s` : `${minutes} min`;
 }
-
-/** The first characters of an id, for a compact cell (the full id is in the row details). */
-export function shortId(id: string, length = 8): string {
-  return id.length > length + 1 ? `${id.slice(0, length)}…` : id;
-}
-
-function pad(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
-/** An ISO 8601 instant as a `datetime-local` input value, in the browser's time zone. */
-export function isoToLocalInput(iso: string | undefined): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-/** A `datetime-local` input value (browser time zone) as an ISO 8601 instant; '' when empty or invalid. */
-export function localInputToIso(value: string): string {
-  if (!value) return '';
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
-}
-
 
 /**
  * Where a call's server can be looked at: a LiteLLM-served server has its page in the console

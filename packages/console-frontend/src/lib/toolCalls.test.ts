@@ -8,12 +8,9 @@ import {
   formatDuration,
   isScriptCall,
   isScriptRun,
-  isoToLocalInput,
-  localInputToIso,
   outcomeLabel,
   outcomeTone,
   scriptFirst,
-  shortId,
   withFilter,
   withoutFilters,
 } from './toolCalls';
@@ -102,19 +99,6 @@ describe('formatting', () => {
     expect(formatDuration(42_000)).toBe('42 s');
     expect(formatDuration(125_000)).toBe('2 min 5 s');
     expect(formatDuration(120_000)).toBe('2 min');
-  });
-
-  it('short ids', () => {
-    expect(shortId('abcdefghijkl')).toBe('abcdefgh…');
-    expect(shortId('abcdefghi')).toBe('abcdefghi');
-  });
-
-  it('round-trips datetime-local values', () => {
-    const iso = localInputToIso('2026-12-07T09:30');
-    expect(iso).toMatch(/Z$/);
-    expect(isoToLocalInput(iso)).toBe('2026-12-07T09:30');
-    expect(localInputToIso('')).toBe('');
-    expect(isoToLocalInput('not a date')).toBe('');
   });
 
   it('channel labels', () => {

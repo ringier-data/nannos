@@ -18,9 +18,7 @@ import {
 } from 'lucide-react';
 import { listToolCallsApiV1AdminToolCallsGet } from '@/api/generated/sdk.gen';
 import {
-  getUserApiV1AdminUsersUserIdGetOptions,
   listToolCallsApiV1AdminToolCallsGetQueryKey,
-  listUsersApiV1AdminUsersGetOptions,
   toolCallFacetsApiV1AdminToolCallsFacetsGetOptions,
 } from '@/api/generated/@tanstack/react-query.gen';
 import type { ListToolCallsApiV1AdminToolCallsGetData, ToolCall } from '@/api/generated';
@@ -32,9 +30,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableRowsSkeleton } from '@/components/skeletons';
 import { EmptyState, TableEmptyRow } from '@/components/EmptyState';
-import { SearchableSelect } from '@/components/SearchableSelect';
 import { CopyButton } from '@/components/admin/mcp/CopyButton';
+import { FilterLink } from '@/components/admin/FilterLink';
+import { UserFilter } from '@/components/admin/UserFilter';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
+import { useUserName } from '@/hooks/use-user-name';
 import { cn, getErrorMessage } from '@/lib/utils';
 import { config } from '@/config';
 import {
@@ -46,25 +46,22 @@ import {
   formatDuration,
   isScriptCall,
   isScriptRun,
-  isoToLocalInput,
-  localInputToIso,
   outcomeLabel,
   outcomeTone,
   scriptFirst,
   serverLinks,
-  shortId,
   withFilter,
   withoutFilters,
   type FilterKey,
   type OutcomeTone,
 } from '@/lib/toolCalls';
+import { isoToLocalInput, localInputToIso, shortId } from '@/lib/urlFilters';
 
 const PAGE_SIZE = 50;
 // A script makes at most 100 calls; one page then holds the script row and all of them.
 const SCRIPT_PAGE_SIZE = 200;
 const COLUMNS = 10;
 const ALL = 'all';
-const USER_STALE_MS = 5 * 60_000;
 
 type ToolCallsQuery = NonNullable<ListToolCallsApiV1AdminToolCallsGetData['query']>;
 
@@ -86,46 +83,6 @@ function OutcomeBadge({ outcome }: { outcome: string }) {
   );
 }
 
-/** A cell value that narrows the list to rows sharing it. */
-function FilterLink({
-  onClick,
-  title,
-  className,
-  children,
-}: {
-  onClick: () => void;
-  title: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      title={title}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-      className={cn('max-w-full truncate text-left hover:underline', className)}
-    >
-      {children}
-    </button>
-  );
-}
-
-/** "First Last" of a console user, from the admin user lookup (cached; shared across rows). */
-function useUserName(userId: string | null | undefined): string | null {
-  const { data } = useQuery({
-    ...getUserApiV1AdminUsersUserIdGetOptions({ path: { user_id: userId ?? '' } }),
-    enabled: !!userId,
-    staleTime: USER_STALE_MS,
-    retry: false,
-  });
-  if (!data) return null;
-  const user = data.data;
-  return `${user.first_name ?? ''} ${user.last_name ?? ''}`.trim() || user.email;
-}
-
 function UserCell({ userId, onFilter }: { userId: string | null | undefined; onFilter: (id: string) => void }) {
   const name = useUserName(userId);
   if (!userId) return <span className="text-muted-foreground">—</span>;
@@ -133,37 +90,6 @@ function UserCell({ userId, onFilter }: { userId: string | null | undefined; onF
     <FilterLink onClick={() => onFilter(userId)} title={`Only this user's calls (${userId})`}>
       {name ?? <span className="font-mono text-xs">{shortId(userId)}</span>}
     </FilterLink>
-  );
-}
-
-function UserFilter({ value, onChange }: { value: string; onChange: (id: string) => void }) {
-  const [search, setSearch] = useState('');
-  const selectedName = useUserName(value || null);
-  const { data, isFetching } = useQuery({
-    ...listUsersApiV1AdminUsersGetOptions({ query: { page: 1, limit: 20, search: search || undefined } }),
-    placeholderData: keepPreviousData,
-  });
-  const options = (data?.data ?? []).map((u) => ({
-    value: u.id,
-    label: `${u.first_name ?? ''} ${u.last_name ?? ''}`.trim() || u.email,
-    hint: u.email,
-  }));
-  if (value && !options.some((o) => o.value === value)) {
-    options.unshift({ value, label: selectedName ?? shortId(value), hint: value });
-  }
-  return (
-    <SearchableSelect
-      className="w-[200px]"
-      value={value}
-      onChange={onChange}
-      options={options}
-      onSearchChange={setSearch}
-      total={data?.meta.total}
-      isLoading={isFetching}
-      placeholder="All users"
-      searchPlaceholder="Search users..."
-      emptyLabel="No users match"
-    />
   );
 }
 
@@ -641,20 +567,7 @@ export function ToolActivityPage() {
               ))}
             </SelectContent>
           </Select>
-          <div className="flex items-center gap-1">
-            <UserFilter value={filters.user_id ?? ''} onChange={(id) => setFilter('user_id', id)} />
-            {filters.user_id && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8"
-                aria-label="Any user"
-                onClick={() => setFilter('user_id', null)}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            )}
-          </div>
+          <UserFilter value={filters.user_id ?? ''} onChange={(id) => setFilter('user_id', id)} />
           <div className="flex items-center gap-2">
             <Calendar className="h-4 w-4 text-muted-foreground" />
             <Input
