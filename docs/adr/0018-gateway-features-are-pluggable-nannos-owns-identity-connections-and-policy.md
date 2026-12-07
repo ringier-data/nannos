@@ -16,6 +16,51 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
 
+> **Amendment 9 (2026-12-07) — code mode: `search` and `execute` at `<resource>/code`.**
+> With Amendment 8 a client gets all of the user's tools, and a real user's listing was 1190
+> tools: ChatGPT refuses to load an app that large ("Couldn't update the app"), and no client
+> should spend that many tokens on tool definitions. The front door therefore also serves
+> **code mode** on a second endpoint, `https://mcp.<env domain>/mcp/code`:
+>
+> - **Two tools** (Cloudflare's code-mode shape). `search` ranks the user's tools for a task
+>   (the ranking `console_grep_mcp_tools` uses; plural words also match their singular) and
+>   returns name, description, input schema and whether the tool only reads; an empty query
+>   lists the services. `execute` runs JavaScript in which `await tools.call(name, args)` calls
+>   one tool and returns its MCP result; a single call is a one-line script.
+> - **The sandbox** is QuickJS compiled to WebAssembly (`quickjs_rs`, the engine the agents'
+>   PTC uses), in console-backend: no network, files, packages or state between runs. Limits
+>   follow LiteLLM's MCP code mode (BerriAI/litellm#49201), except the deadline: 60 s per
+>   script (one upstream, DeepWiki, takes about 25 s itself; progress notifications keep the
+>   call alive), 64 MiB, 128 KiB of code, 2 MiB per tool result, 256 KiB of output, 100 calls
+>   with 8 in flight, 4 scripts per process. A failed script may have made some of its calls
+>   (`calls_started`); nothing is retried.
+> - **Every call inside a script** goes through the same call path as a direct call: as the
+>   user, audited and counted per call, a missing connection as an error with the connect link.
+> - **Audit.** A script is one record (`execute`: code length, calls started, outcome, elapsed
+>   time) and each call it made is its own record, linked by a `script_id`. The code is never
+>   stored: it can carry personal data in literals, and the client keeps it in its chat
+>   history. Tool-call content stays with the gateways' opt-in, time-boxed debug sessions
+>   (Amendment 3); the front door adds no second content log.
+> - **One endpoint per mode, not a query parameter.** `/mcp/code` has its own protected-resource
+>   metadata naming exactly that URL; a query parameter would make the metadata name `/mcp`
+>   and a client that checks the two match could refuse to sign in. Same token, audience,
+>   scope and consent as `/mcp`. `/mcp` keeps listing every tool, for clients with their own
+>   tool search (Claude Code).
+> - **No read/write split.** A first version had `call_read`/`call` and `execute_read`/`execute`
+>   so a client could confirm writes from the hints. In a developer-mode ChatGPT app, ChatGPT
+>   ran a tool marked destructive without asking (2026-12-07), so the split bought nothing.
+>   What a client may do is what the user consented to (Amendment 8); server-side confirmation
+>   (MCP elicitation) remains the way to add one.
+> - **Token and cache cost.** About 600 tokens of tool definitions; `search`'s description
+>   names the services alphabetically without counts, so the definitions only change when the
+>   services do and a client's prompt cache keeps them. Results carry their data once, in
+>   `structuredContent`, with a one-line text summary (the client hands both to its model).
+>   Intermediate results stay in the script. The cost: a new task takes a search and a script,
+>   two round trips, where a listed tool takes one.
+> - **Measured with ChatGPT on dev:** services and scheduled jobs as a table (28 s), a DeepWiki
+>   question (31 s), resuming a scheduled job with a read-back in the same script (25 s); each
+>   time `search`, then one `execute`.
+
 > **Amendment 8 (2026-12-07) — the front door is a gateway: the user's grant is the policy.**
 > Point 9 narrowed an outside client's tools by a per-client profile owned by Nannos (tool
 > selectors and a risk ceiling, at most the agents' approval threshold, 0.8) and recognised each
@@ -35,7 +80,9 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   tool was estimated from its name. That is the Nannos agent's feature, not the gateway's, and
 >   nothing here is built on it. Tools above the agents' approval threshold are served too.
 > - **Confirmation is the client's.** It asks the user before a call as its own rules say, from
->   the tool's annotations. A gateway tool carries the annotations its server declares, passed on
+>   the tool's annotations (_found on 2026-12-07: ChatGPT does not ask in a developer-mode app,
+>   even for a tool marked destructive; see Amendment 9_).
+>   A gateway tool carries the annotations its server declares, passed on
 >   as a gateway does (servers are registered by Nannos administrators, so the hints come from
 >   servers Nannos chose); a console tool carries Nannos's, from what its route does (read-only,
 >   or a write that deletes). Server-side confirmation (MCP elicitation) is left for later: of the
@@ -577,7 +624,8 @@ already exists for console tools.
   dynamic registration stays closed._
 - **Tools:** filtered by the user's access policy, narrowed further by a per-client profile
   owned by Nannos.
-  _Amended by Amendment 8 (2026-12-07): the user's own tools, no per-client profile._
+  _Amended by Amendment 8 (2026-12-07): the user's own tools, no per-client profile. Code mode
+  (`<resource>/code`, Amendment 9) serves them through `search` and `execute`._
 - **Calls:** pass the risk gate and carry the user's Nannos-held connection.
   _Amended by Amendment 8: no risk gate; the client confirms, from the tools' annotations._
 - **Not yet connected:** a missing connection is a tool error with a link to the connections

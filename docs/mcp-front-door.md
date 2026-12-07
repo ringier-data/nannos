@@ -98,6 +98,8 @@ on that host only these exact paths:
 | `POST /mcp` | MCP over streamable HTTP, stateless. No redirect to `/mcp/`; `GET` is 405 (`Allow` names `POST`) |
 | `GET /.well-known/oauth-protected-resource/mcp` | RFC 9728 metadata; the 401 challenge points here |
 | `GET /.well-known/oauth-protected-resource` | The same, for clients that probe the host's root |
+| `POST /mcp/code` | Code mode (below): `search` and `execute` instead of the full listing |
+| `GET /.well-known/oauth-protected-resource/mcp/code` | Code mode's own metadata (`resource` = `…/mcp/code`) |
 
 Every other path on that host is 404, so the console's API and its `/mcp` are unreachable there;
 the console's host serves no front door and no metadata. The old `/mcp/front-door` path and its
@@ -186,8 +188,11 @@ middleware answers `tools/list` and `tools/call` for the request's caller.
 ### Confirmation is the client's
 
 The front door adds no approval of its own (ADR-0018 Amendment 8). The client asks the user
-before a call as its own rules say, from the tool's annotations: ChatGPT asks before every
-tool not marked read-only; Claude Code, VS Code and the others through their tool approvals.
+before a call as its own rules say, from the tool's annotations: Claude Code, VS Code and the
+others through their tool approvals. **ChatGPT does not ask in a developer-mode app**, not even
+for a tool marked destructive (tested 2026-12-07): there, the consent at sign-in ("including
+tools that change data") is the user's only decision. Server-side confirmation (MCP
+elicitation) is the way to add one.
 
 | Tool | Annotations |
 |---|---|
@@ -203,6 +208,41 @@ refresh-and-retry after a rejected Nannos-held token (Contract 4) reads the upst
 Server-side confirmation (MCP elicitation) is not used yet. Of the clients that matter,
 ChatGPT supports it only in the 2026-07-28 protocol, where a stateless server answers with an
 input-required result instead of a request over a session.
+
+### Code mode: `/mcp/code` (ADR-0018 Amendment 9)
+
+`/mcp` lists every tool the user may use, which for a real user was 1190 tools: ChatGPT refuses
+an app that large, and no client should spend that many tokens on definitions. Connect ChatGPT
+(and any client without its own tool search) to `https://mcp.<env domain>/mcp/code` instead. It
+serves two tools, with the user's tools behind them:
+
+- **`search`** `{query, limit}`: the best matches for a task, ranked like
+  `console_grep_mcp_tools` (plural words also match their singular), with description (at most
+  400 characters), input schema and whether the tool only reads. Five by default, 25 at most.
+  An empty query lists the services and their tool counts.
+- **`execute`** `{code}`: JavaScript with top-level `await`. `await tools.call(name, args)`
+  calls one tool and returns its MCP result `{content, structuredContent, isError}`; `return`
+  or `text(value)` decides what comes back; `console.log` is kept. One call is one line:
+  `return await tools.call("console_scheduler_list_jobs", {})`.
+
+How a script runs:
+
+| | |
+|---|---|
+| Sandbox | QuickJS compiled to WebAssembly (`quickjs_rs`, as the agents' PTC), inside console-backend; no network, files, packages or state between runs |
+| Limits | 60 s, 64 MiB, 128 KiB of code, 2 MiB per tool result, 256 KiB of output, 100 calls with 8 in flight, 4 scripts per process (more are refused as busy) |
+| Calls | Each `tools.call` takes the same path as a direct call on `/mcp`: as the user, audited and counted, a missing connection as an error with the connect link |
+| Failure | `{output, error, calls_started}` with `isError`; a failed script may have made some of its calls, and nothing is retried |
+| Result | The data once, in `structuredContent`; the text is a one-line summary |
+
+**Confirmations.** Code mode has no read/write split: ChatGPT ran a tool marked destructive
+without asking in a developer-mode app, so separate read and write tools bought nothing.
+`execute` is annotated as a destructive write, for clients that do ask.
+
+**Token and cache cost.** About 600 tokens of definitions. `search` names the services
+alphabetically, without counts, so the definitions change only when the services do and the
+client's prompt cache keeps them. Intermediate results stay in the script. A new task costs a
+search and a script, two round trips.
 
 ### The console's own tools
 
@@ -226,7 +266,11 @@ every one the user could call there, with these exceptions.
 
 - **Audit.** Every call, refused or not, is an audit record: entity `front_door_client`,
   action `tool_call`, entity id the OAuth client (`azp`). It carries the server, tool,
-  outcome, argument **names** and elapsed time, never argument values.
+  outcome, argument **names** and elapsed time, never argument values. A code-mode script is
+  one more record (`tool: execute`, `server: code`) with its length, the calls it started and
+  its outcome; it and each of its calls carry the same `script_id`. The script's code is never
+  stored: it can carry personal data, and the client keeps it in its chat history. Content of
+  tool calls is logged only by the gateway's opt-in debug sessions (ADR-0018 Amendment 3).
 - **Usage.** Every forwarded call is also a usage row: service `front_door`, one
   `tool_calls` unit, cost 0.
 

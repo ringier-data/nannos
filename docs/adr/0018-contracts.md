@@ -426,6 +426,23 @@ Research, design and the realm configuration are in [../mcp-front-door.md](../mc
   deletes (DELETE, and the skill-file removal). A server the user must connect first is one `connect_<server>` stand-in. A name two
   gateways serve is listed once, from the takeover rule's copy, and `tools/call` goes to the
   gateway it was listed from.
+- **Code mode (Amendment 9).** `POST /mcp/code` (exactly), with its own metadata at
+  `/.well-known/oauth-protected-resource/mcp/code` (`resource` = `<FRONT_DOOR_RESOURCE_URL>/code`);
+  same token, audience and scope as `/mcp`. `tools/list` is two tools:
+  - `search {query?, limit? (1–25, default 5)}`: `structuredContent` =
+    `{tools: [{name, service, description (≤400 chars), readOnly, destructive?, inputSchema,
+    outputSchema?}], total}`, or `{services: [{service, tools}], total}` for an empty query.
+    Annotated read-only. Its description names the user's services, alphabetically.
+  - `execute {code}`: JavaScript, top-level `await`; `tools.call(name, args)` resolves to the
+    tool's MCP result `{content, structuredContent?, isError}` (an unknown name is a result
+    with `isError`, not a throw); `return` / `text(value)` collect `output`; `console.log` is
+    kept in `logs`. `structuredContent` = `{output: [...], error: string|null, calls_started,
+    logs?}`, `isError` when `error` is set. Limits: 60 s, 64 MiB, 128 KiB of code, 2 MiB per
+    tool result, 256 KiB of output, 100 calls (8 in flight), 4 scripts per process. Annotated
+    not read-only, destructive, open world.
+  Text content is a one-line summary; the data is in `structuredContent` only. Each call a
+  script makes is recorded like a direct call plus `script_id`; the script is recorded as
+  `tool: execute, server: code` with `script_id`, `code_chars` and `calls_started`, never the code.
 - **`tools/call`.** Only a listed name; any other is JSON-RPC `-32602`. The gateway identifies the user with a token minted
   from their vaulted offline token (as scheduled runs do); a Nannos-held server gets the
   user's access token through the gateway's credential header (Contract 4), with the single
