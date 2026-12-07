@@ -6,8 +6,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from .user import PaginationMeta
-
 
 class AuditEntityType(str, Enum):
     """Audit entity type enum."""
@@ -99,6 +97,7 @@ class AuditLog(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     # The actor as the users table knows them now (set by the list query; empty when the
     # subject has no user row, e.g. a platform service).
+    actor_id: str | None = None
     actor_name: str | None = None
     actor_email: str | None = None
     actor_is_service_account: bool | None = None
@@ -107,8 +106,46 @@ class AuditLog(BaseModel):
         from_attributes = True
 
 
-class AuditLogListResponse(BaseModel):
-    """Paginated audit log list response."""
+class AuditLogPage(BaseModel):
+    """One page of the audit log, newest first."""
 
-    data: list[AuditLog]
-    meta: PaginationMeta
+    items: list[AuditLog]
+    next_cursor: str | None = Field(
+        default=None, description="Pass as ``cursor`` for the next (older) page; null on the last page."
+    )
+
+
+class AuditEntityTypeFacet(BaseModel):
+    value: AuditEntityType
+    count: int
+
+
+class AuditActionFacet(BaseModel):
+    value: AuditAction
+    count: int
+
+
+class AuditActorFacet(BaseModel):
+    """One actor of the matching entries, named as the users table knows them now (all empty
+    when the subject has no user row, e.g. a platform service)."""
+
+    sub: str
+    count: int
+    user_id: str | None = None
+    name: str | None = None
+    email: str | None = None
+    is_service_account: bool | None = None
+
+
+class AuditLogFacets(BaseModel):
+    """What the audit log holds under a set of filters, for the page's filter lists.
+
+    Each facet ignores its own filter (the entity types are counted under every filter but
+    ``entity_type``, and so on), so a list offers the values it can switch to; ``total``
+    counts the entries matching every filter. Sorted by count, most first; actors capped.
+    """
+
+    entity_types: list[AuditEntityTypeFacet]
+    actions: list[AuditActionFacet]
+    actors: list[AuditActorFacet]
+    total: int
