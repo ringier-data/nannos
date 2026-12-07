@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Check, Copy, KeyRound, Plus, RotateCw, Trash2 } from 'lucide-react';
+import { Bot, Check, Copy, Eye, EyeOff, KeyRound, Plus, RotateCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   createServiceAccountMutation,
@@ -21,7 +21,7 @@ import type {
   ServiceAccount,
   ServiceAccountSecret,
 } from '@/api/generated/types.gen';
-import { getErrorMessage } from '@/lib/utils';
+import { cn, getErrorMessage } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { config } from '@/config';
 import { Input } from '@/components/ui/input';
@@ -57,7 +57,7 @@ import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
 
 /** A service account's platform role (ADR-0019): what it may do on the admin routes. */
 const PLATFORM_ROLES: { value: PlatformRole; label: string; help: string }[] = [
-  { value: 'none', label: 'None', help: 'No admin routes: only what its grants allow.' },
+  { value: 'none', label: 'None', help: 'No admin routes. It can do only what its grants allow.' },
   {
     value: 'editor',
     label: 'Editor',
@@ -86,24 +86,51 @@ const formatDate = (value: string | null | undefined) =>
 /** Shows a client secret once, after create or rotate. Nothing else keeps it. */
 function SecretDialog({ secret, onClose }: { secret: ServiceAccountSecret | null; onClose: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState(false);
   const copy = async (label: string, value: string) => {
     await navigator.clipboard.writeText(value);
     setCopied(label);
     setTimeout(() => setCopied(null), 2000);
   };
-  const row = (label: string, value: string) => (
-    <div className="space-y-1.5">
-      <Label>{label}</Label>
-      <div className="flex items-center gap-2">
-        <code className="flex-1 text-sm bg-muted p-2.5 rounded-md break-all select-all">{value}</code>
-        <Button variant="outline" size="icon" onClick={() => copy(label, value)} aria-label={`Copy ${label}`}>
-          {copied === label ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-        </Button>
+  const close = () => {
+    setRevealed(false);
+    onClose();
+  };
+  const row = (label: string, value: string, masked = false) => {
+    const hidden = masked && !revealed;
+    return (
+      <div className="space-y-1.5">
+        <Label>{label}</Label>
+        <div className="flex items-center gap-2">
+          <code
+            className={cn(
+              'flex-1 min-w-0 text-sm bg-muted p-2.5 rounded-md break-all',
+              hidden ? 'select-none tracking-widest text-muted-foreground' : 'select-all',
+            )}
+            aria-label={hidden ? `${label} (hidden)` : undefined}
+          >
+            {hidden ? '•'.repeat(24) : value}
+          </code>
+          {masked && (
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setRevealed((r) => !r)}
+              aria-label={revealed ? `Hide ${label}` : `Show ${label}`}
+              aria-pressed={revealed}
+            >
+              {revealed ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </Button>
+          )}
+          <Button variant="outline" size="icon" onClick={() => copy(label, value)} aria-label={`Copy ${label}`}>
+            {copied === label ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+          </Button>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
   return (
-    <Dialog open={!!secret} onOpenChange={(open) => !open && onClose()}>
+    <Dialog open={!!secret} onOpenChange={(open) => !open && close()}>
       <DialogContent className="max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -111,13 +138,13 @@ function SecretDialog({ secret, onClose }: { secret: ServiceAccountSecret | null
             Client credentials
           </DialogTitle>
           <DialogDescription>
-            Copy the secret now: it is not shown again. Store it where the caller reads it (a CI secret, a vault).
+            Copy the secret now: it cannot be retrieved later. Store it where the caller reads it (a CI secret, a vault).
           </DialogDescription>
         </DialogHeader>
         {secret && (
           <div className="space-y-4 py-2">
             {row('Client ID', secret.client_id)}
-            {row('Client secret', secret.client_secret)}
+            {row('Client secret', secret.client_secret, true)}
             {row('Token URL', secret.token_url)}
             <p className="text-xs text-muted-foreground">
               The caller requests a token with the client-credentials grant and sends it as{' '}
@@ -126,7 +153,7 @@ function SecretDialog({ secret, onClose }: { secret: ServiceAccountSecret | null
           </div>
         )}
         <DialogFooter>
-          <Button onClick={onClose}>Done</Button>
+          <Button onClick={close}>Done</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -488,16 +515,26 @@ export function ServiceAccountsPage() {
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
               <Label htmlFor="sa-slug">Identifier</Label>
-              <div className="flex items-center gap-1">
-                <span className="text-sm text-muted-foreground">{config.serviceAccountClientPrefix}</span>
+              <div className="flex items-stretch">
+                <span className="inline-flex items-center whitespace-nowrap rounded-l-md border border-r-0 bg-muted px-3 font-mono text-sm text-muted-foreground">
+                  {config.serviceAccountClientPrefix}
+                </span>
                 <Input
                   id="sa-slug"
+                  className="rounded-l-none font-mono"
                   placeholder="ci-deploy"
                   value={slug}
                   onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                  aria-describedby="sa-slug-help"
                 />
               </div>
-              <p className="text-xs text-muted-foreground">Lowercase letters, digits and dashes.</p>
+              <p id="sa-slug-help" className="text-xs text-muted-foreground">
+                Lowercase letters, digits and dashes. Client ID:{' '}
+                <code className="font-mono">
+                  {config.serviceAccountClientPrefix}
+                  {slug || 'ci-deploy'}
+                </code>
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="sa-name">Name</Label>
@@ -513,27 +550,42 @@ export function ServiceAccountsPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="sa-platform-role">Platform role</Label>
-              <Select value={platformRole} onValueChange={(v) => setPlatformRole(v as PlatformRole)}>
-                <SelectTrigger id="sa-platform-role">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {PLATFORM_ROLES.map((r) => (
-                    <SelectItem key={r.value} value={r.value}>
-                      {r.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <ul className="space-y-0.5 text-xs text-muted-foreground">
-                {PLATFORM_ROLES.map((r) => (
-                  <li key={r.value}>
-                    <span className="font-medium">{r.label}:</span> {r.help}
-                  </li>
-                ))}
-              </ul>
-              <p className="text-xs text-muted-foreground">Prefer grants on the resources it needs.</p>
+              <Label id="sa-platform-role">Access to admin routes</Label>
+              <div role="radiogroup" aria-labelledby="sa-platform-role" className="grid gap-2">
+                {PLATFORM_ROLES.map((r) => {
+                  const selected = platformRole === r.value;
+                  return (
+                    <button
+                      key={r.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setPlatformRole(r.value)}
+                      className={cn(
+                        'flex items-start gap-3 rounded-md border p-3 text-left transition-colors',
+                        selected ? 'border-primary bg-primary/5' : 'hover:bg-muted/50',
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border',
+                          selected ? 'border-primary' : 'border-muted-foreground/50',
+                        )}
+                        aria-hidden
+                      >
+                        {selected && <span className="h-2 w-2 rounded-full bg-primary" />}
+                      </span>
+                      <span className="space-y-0.5">
+                        <span className="block text-sm font-medium">{r.label}</span>
+                        <span className="block text-xs text-muted-foreground">{r.help}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Most accounts need none: give them grants on the resources they use instead.
+              </p>
             </div>
           </div>
           <DialogFooter>
