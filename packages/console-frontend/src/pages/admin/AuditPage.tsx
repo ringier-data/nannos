@@ -363,7 +363,8 @@ export function AuditPage() {
         summary={
           facets && (
             <span className="text-sm text-muted-foreground">
-              {plural(facets.total, 'entry', 'entries')} {anyFilter ? 'match' : 'in total'}
+              {plural(facets.total, 'entry', 'entries')}{' '}
+              {anyFilter ? (facets.total === 1 ? 'matches' : 'match') : 'in total'}
             </span>
           )
         }
