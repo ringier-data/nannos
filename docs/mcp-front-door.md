@@ -1,7 +1,8 @@
 # The MCP front door for outside chat clients
 
 ADR-0018 point 9, as built. ChatGPT, claude.ai and other remote-MCP clients connect to
-console-backend at `https://mcp.<env domain>/mcp`, a host of its own. The identity provider (Keycloak) is
+the `tool-gateway` service (`packages/tool-gateway`, ADR-0018 Amendment 10) at
+`https://mcp.<env domain>/mcp`, a host of its own. The identity provider (Keycloak) is
 the authorization server. Nannos decides what each client may see and call. The interface
 is pinned in [Contract 6](adr/0018-contracts.md#contract-6-the-mcp-front-door).
 
@@ -81,17 +82,21 @@ revision deprecates DCR (kept for at least twelve months).
 
 ### Where it lives
 
-On a host of its own, `https://mcp.<env domain>/mcp` (for example
-`https://mcp.d.nannos.ringier.ch/mcp` on dev, `https://mcp.nannos.ringier.ch/mcp` on prod), not
-on the console's host. The console's `/mcp` serves console tools to Nannos's own services, which
-call it with their own tokens and expect a handshake without one; the front door must challenge
-every unauthenticated request with a 401 pointing at its metadata and accept only tokens minted
-for it. Separate hosts keep the two apart completely and give the front door the URL the RFC 9728
-metadata locations are derived from.
+In its own service, `tool-gateway` (ADR-0018 Amendment 10): tool calls last up to 120 s and
+scripts use CPU, so it scales apart from console-backend (two or more replicas, autoscaled), a
+console restart does not cut calls, and the public host reaches a pod that holds no admin API and
+no database rights beyond its own schema. console-backend keeps what Nannos owns: users, the
+offline-token vault, Nannos-held connections, the access policy, the LiteLLM keys, the console's
+own tools (its `/mcp`) and the "Tool activity" page.
 
-`FRONT_DOOR_RESOURCE_URL` is that URL. console-backend serves the front door **only** for requests
-whose `Host` is the host of that URL (a Starlette `Host` route ahead of every other route), and
-on that host only these exact paths:
+On a host of its own, `https://mcp.<env domain>/mcp` (for example
+`https://mcp.d.nannos.ringier.ch/mcp` on dev, `https://mcp.nannos.ringier.ch/mcp` on prod). The
+front door must challenge every unauthenticated request with a 401 pointing at its metadata and
+accept only tokens minted for it; the host gives it the URL the RFC 9728 metadata locations are
+derived from.
+
+`FRONT_DOOR_RESOURCE_URL` is that URL. The service answers on that host (a Starlette `Host` route)
+only these exact paths:
 
 | Path (on the front door's host) | Purpose |
 |---|---|
@@ -100,37 +105,43 @@ on that host only these exact paths:
 | `GET /.well-known/oauth-protected-resource` | The same, for clients that probe the host's root |
 | `POST /mcp/code` | Code mode (below): `search` and `execute` instead of the full listing |
 | `GET /.well-known/oauth-protected-resource/mcp/code` | Code mode's own metadata (`resource` = `…/mcp/code`) |
+| `GET /health` | Liveness (no auth) |
 
-Every other path on that host is 404, so the console's API and its `/mcp` are unreachable there;
-the console's host serves no front door and no metadata. The old `/mcp/front-door` path and its
-metadata next to the endpoint are gone. With the front door off, its host answers 404 throughout.
+Every other path on that host is 404. On **any other host** (the in-cluster name
+`tool-gateway:8080`, a pod IP the load balancer's health check uses) the service answers only
+`GET /health` and its internal API, `GET /api/v1/tool-calls` and `GET /api/v1/tool-calls/facets`
+(below); the MCP paths are 404 there.
 
 **Routing the deployment must provide.** A DNS name `mcp.<env domain>` and a TLS certificate for
-it on the load balancer, which forwards to console-backend's API port, keeping the `Host` header,
-exactly these three paths of that host:
+it on the load balancer, which forwards to the `tool-gateway` Service's port 8080, keeping the
+`Host` header, exactly these paths of that host:
 
 | Match | Path |
 |---|---|
 | Exact | `/mcp` |
 | Exact | `/.well-known/oauth-protected-resource/mcp` |
 | Exact | `/.well-known/oauth-protected-resource` |
+| Exact | `/mcp/code` |
+| Exact | `/.well-known/oauth-protected-resource/mcp/code` |
 
-console-backend gets `FRONT_DOOR_ENABLED=true`, `FRONT_DOOR_RESOURCE_URL=https://mcp.<env
-domain>/mcp` and `FRONT_DOOR_SCOPES=nannos-front-door-<env>` (the client scope of §3.1);
-`FRONT_DOOR_AUDIENCE` defaults to the resource URL. `example-k8s-deployment/base/gateway.yaml`
-(`front-door-route`) shows the route.
+`example-k8s-deployment/base/gateway.yaml` (`front-door-route`) shows the route and
+`base/tool-gateway.yaml` the Deployment, Service, autoscaler and target-group health check
+(`/health`). console-backend serves no front door any more; it gets `FRONT_DOOR_AUDIENCE` (the same
+value, which its bearer paths refuse) and `TOOL_GATEWAY_URL` (the in-cluster URL of the query API).
 
-**Locally**, a slot's front door is `http://mcp.localhost:<backend port>/mcp` (`mcp.localhost`
-resolves to loopback): the backend directly, because the console's dev server proxies with
-`changeOrigin` and so rewrites `Host`. Tests reach it with that `Host` header. A tunnel for an
-outside client must forward its own host name as `Host` and goes in `FRONT_DOOR_RESOURCE_URL`.
+**Locally** (`just up --front-door=on`), the tool gateway is a process of the slot on port
+`tool_gateway` (slot N `4N006`, slot 0 `5006`) and its front door is
+`http://mcp.localhost:<that port>/mcp` (`mcp.localhost` resolves to loopback). Tests reach it with
+that `Host` header. A tunnel for an outside client must forward its own host name as `Host` and
+goes in `FRONT_DOOR_RESOURCE_URL`.
 
 ### The wire, and which spec rule it follows
 
-The server is FastMCP 4 (`routers/front_door_mcp.py`) on the MCP Python SDK 2.3: FastMCP's
+The server is FastMCP 4 (`tool_gateway/mcp_server.py`) on the MCP Python SDK 2.3: FastMCP's
 `RemoteAuthProvider` serves the metadata and the challenge, `FrontDoorTokenVerifier` (a FastMCP
-`TokenVerifier`) checks the bearer, FastMCP's host/origin guard checks `Origin`, and a FastMCP
-middleware answers `tools/list` and `tools/call` for the request's caller.
+`TokenVerifier`, `tool_gateway/identity.py`) checks the bearer, FastMCP's host/origin guard checks
+`Origin`, and a FastMCP middleware answers `tools/list` and `tools/call` for the request's caller
+(`tool_gateway/service.py`).
 
 | Situation | Answer |
 |---|---|
@@ -138,8 +149,8 @@ middleware answers `tools/list` and `tools/call` for the request's caller.
 | A token that is not a front-door access token (signature, issuer, audience, expiry, an ID token, no `sub`/`azp`) | 401, `error="invalid_token"` plus `resource_metadata` |
 | A client's service-account token | 403, `error="insufficient_scope"` plus `resource_metadata`: valid, but not a person's |
 | An `Origin` header other than the front door's own origin | 403 (MCP transport rule against DNS rebinding); no `Origin` (a product's servers) passes |
-| A person Nannos cannot serve: never signed in, not active, or no vaulted sign-in | `tools/list` is empty; a call is a tool error (`isError`) saying why and what to do. Not an HTTP status: a 403 reads as "step up your scopes" to an MCP client, and no new sign-in at the client fixes these |
-| `tools/call` of a name the caller is not listed | JSON-RPC error `-32602` (audited as `refused_unknown`) |
+| A person Nannos cannot serve: never signed in, not active, or no vaulted sign-in (console-backend refuses the trade, below) | `tools/list` is empty; a call is a tool error (`isError`) carrying console-backend's message (sign in to the console once, account suspended, …). Not an HTTP status: a 403 reads as "step up your scopes" to an MCP client, and no new sign-in at the client fixes these |
+| `tools/call` of a name the caller is not listed | JSON-RPC error `-32602` (logged as `refused_unknown`) |
 | A listed tool failing upstream, or a server the user must connect first | a tool error (`isError`) |
 
 - **Issuer.** The metadata's `authorization_servers` is `OIDC_ISSUER`, exactly, and tokens are
@@ -156,29 +167,47 @@ middleware answers `tools/list` and `tools/call` for the request's caller.
 
 ### A request
 
-1. **Token.** As in the table above. `aud` must contain `FRONT_DOOR_AUDIENCE` (default: the
-   resource URL).
-2. **User.** `sub` must be a known, active Nannos user (one who has signed in to the console at
-   least once); otherwise nothing is listed and calls say why.
-3. **Client.** Any client holding such a token is served (ADR-0018 Amendment 8). Which
-   clients can get one is the realm's configuration (§3): the clients the provisioning creates,
-   and anonymous registration only if a deployment opens it. `azp` is recorded, never matched.
-4. **`tools/list`.** The user's own tools: their gateway tools, listed through the tool-gateway
-   seam as the console lists them (so the gateway's per-user view, and with it the user's
-   access policy, applies), and the console's own tools (below). Nothing narrows them further:
-   what the user granted the client at sign-in is what it gets. A server name both Gatana and
-   the Nannos-administered gateway serve is listed once, from the copy the takeover rule picks
-   for the user (ADR-0018 Amendment 4), and its calls go to that gateway. A tool is named
-   `<server>_<tool>` in exposed form; its schema and annotations pass through (below). Listings
-   are cached per user for `FRONT_DOOR_LISTING_TTL_SECONDS` (60).
-5. **`tools/call`.** Only a currently listed name. The call goes to the gateway
-   that serves the tool, as the user:
-   - **Identity.** The gateway sees the user through a token minted from their vaulted
-     offline token, the path scheduled runs and the voice agent use (ADR-0011). The outside
-     client's own token never leaves the front door: the MCP specification forbids passing
-     it through, and it is minted for the front door alone.
-   - **Upstream credential.** When Nannos holds the server's connections, the user's
-     upstream access token travels in the gateway's credential header (Contract 4).
+1. **Token.** As in the table above. `aud` must be exactly `FRONT_DOOR_AUDIENCE` (default: the
+   resource URL). The token is never forwarded.
+2. **Trade.** The gateway authenticates to console-backend as itself (client credentials of
+   client `tool-gateway`, audience `agent-console`) and hands over the app's front-door token:
+   `POST {CONSOLE_BACKEND_URL}/api/v1/tool-gateway/front-door/token`, body `{"token": …}`.
+   console-backend validates that token itself (issuer, audience exactly the front door's, an
+   access token of a person), finds the user by `sub` (known, active) and mints from their
+   vaulted offline token a token with audience `tool-gateway` (`{access_token, expires_in,
+   user_id}`, audited per mint). The answer is cached per front-door token (by its SHA-256) until
+   30 s before the minted token expires; refusals are not cached. A refusal (`{code, message}`:
+   `invalid_front_door_token`, `user_unknown`, `sign_in_required`, `user_inactive`,
+   `identity_provider_unavailable`) is an empty listing and a tool error with its message;
+   console-backend unreachable, or refusing the gateway itself (`caller_*`), is "try again
+   shortly". The gateway cannot mint for anyone it holds no valid front-door token of.
+3. **Exchange.** The user's `tool-gateway` token is exchanged (RFC 8693, as client
+   `tool-gateway`) for each audience a gateway needs: `agent-console` (console tools, the LiteLLM
+   key route, Nannos-held connections) and Gatana's audience; cached per (user, audience) until
+   30 s before expiry. **When the identity provider refuses an exchange** (it may not let
+   `tool-gateway` exchange into Gatana's audience), that is logged once per audience (no token),
+   remembered per user for a minute, and that gateway's tools are left out of the listing; the
+   others are served. The service warns at startup when `TOOL_GATEWAYS` names `gatana`; drop
+   it from the service's `TOOL_GATEWAYS` to switch Gatana off there.
+4. **Client.** Any client holding such a token is served (ADR-0018 Amendment 8). Which
+   clients can get one is the realm's configuration (§3). `azp` is recorded, never matched.
+5. **`tools/list`.** The user's own tools: their gateway tools, listed through the SDK's gateway
+   seam (`ringier_a2a_sdk.tools`, `TOOL_GATEWAYS`) as an agent lists them, so the gateway's
+   per-user view and the user's access policy apply; and the console's own tools (below).
+   Nothing narrows them further. A server name both Gatana and the Nannos-administered gateway
+   serve is listed once, from the copy the takeover rule picks for the user (ADR-0018 Amendment
+   4), and its calls go to that gateway. A gateway tool is named `<server>_<tool>` in exposed form;
+   its schema and annotations pass through. One gateway failing leaves the others' tools.
+   Listings are cached per user for `FRONT_DOOR_LISTING_TTL_SECONDS` (60).
+6. **`tools/call`.** Only a currently listed name. The call goes to the gateway that served the
+   listing, as the user:
+   - **Identity.** The gateway's identity headers from the user's exchanged token (Gatana: a
+     bearer for its audience; LiteLLM: the user's key, from console-backend's key route with the
+     `agent-console` token). The outside client's own token never leaves the front door.
+   - **Upstream credential.** When Nannos holds the server's connections (its holder is
+     `nannos` on the gateway that serves it), the user's upstream access token from
+     console-backend's connections route (`NannosConnectionsProvider`, Contract 4) travels in the
+     gateway's credential header, with the single refresh-and-retry (`call_with_upstream_retry`).
    - **Missing connection.** A missing connection is a tool error whose text carries the
      connect link and the Connections page, with the `need_credentials` model in the
      result's `_meta` under `nannos/need_credentials` (not `structuredContent`, which a
@@ -197,7 +226,7 @@ elicitation) is the way to add one.
 | Tool | Annotations |
 |---|---|
 | A gateway tool | Its server's own, passed on unchanged, as a gateway does (none declared, none sent: the specification's defaults, not read-only and possibly destructive). Servers are registered by Nannos administrators, so the hints come from servers Nannos chose |
-| A console tool | Nannos's, from its route: `readOnlyHint: true, destructiveHint: false` when it only reads (GET, or the read-only searches below), else `readOnlyHint: false`, with `destructiveHint: true` only for a route that deletes (DELETE, and the skill-file removal) |
+| A console tool | Nannos's, as console-backend's `/mcp` declares them from each route: `readOnlyHint: true, destructiveHint: false` when it only reads (GET, or the read-only searches), else `readOnlyHint: false`, with `destructiveHint: true` only for a route that deletes; passed on unchanged |
 | A `connect_<server>` stand-in | `readOnlyHint: true, destructiveHint: false` |
 
 Nannos's risk scores are not used: they are recorded the first time an agent meets a tool,
@@ -229,9 +258,9 @@ How a script runs:
 
 | | |
 |---|---|
-| Sandbox | QuickJS compiled to WebAssembly (`quickjs_rs`, as the agents' PTC), inside console-backend; no network, files, packages or state between runs |
+| Sandbox | QuickJS compiled to WebAssembly (`quickjs_rs`, as the agents' PTC), inside the tool gateway; no network, files, packages or state between runs |
 | Limits | 60 s, 64 MiB, 128 KiB of code, 2 MiB per tool result, 256 KiB of output, 100 calls with 8 in flight, 4 scripts per process (more are refused as busy) |
-| Calls | Each `tools.call` takes the same path as a direct call on `/mcp`: as the user, audited and counted, a missing connection as an error with the connect link |
+| Calls | Each `tools.call` takes the same path as a direct call on `/mcp`: as the user, one row of the tool-call log each, a missing connection as an error with the connect link |
 | Failure | `{output, error, calls_started}` with `isError`; a failed script may have made some of its calls, and nothing is retried |
 | Result | The data once, in `structuredContent`; the text is a one-line summary |
 
@@ -247,54 +276,88 @@ search and a script, two round trips.
 ### The console's own tools
 
 The front door also serves the console's own MCP tools (`console_*`, `scheduler_*`: the
-routes the console serves on `/mcp` to Nannos's agents), under the server name `console`:
-every one the user could call there, with these exceptions.
+routes the console serves on `/mcp` to Nannos's agents), under the server name `console`. The
+console's `/mcp` is one more gateway (`ConsoleGateway`): listed and called over HTTP at
+`CONSOLE_BACKEND_MCP_URL` (default `{CONSOLE_BACKEND_URL}/mcp/`) with
+`Authorization: Bearer <the user's agent-console token>`, like an agent. The console's own
+per-caller hiding applies (web-grounding tools a deployment hides, the triage-only tool).
 
 - **Never served:** `console_grep_mcp_tools` and `console_list_mcp_servers`. They list the
-  user's gateway tools, which the client already has through the front door, and they need
-  the user's own gateway identity.
-- **Hidden as on `/mcp`:** web-grounding tools a deployment hides, and the bug-report triage
-  tool for a user who may not triage.
+  user's gateway tools, which the client already has through the front door.
 - **Names.** Server-prefixed like gateway tools, without doubling a prefix:
   `console_list_models`, `console_scheduler_list_jobs`.
-- **How a call runs.** In process, as the user the front door resolved. The client's token
-  never reaches the console's bearer validation. The route runs through the same executor as
-  `/mcp`, so its own permission checks apply to exactly that user. Calls are audited and
-  logged as `front_door` usage like gateway calls, with argument names only.
+- **Annotations** are console-backend's, passed through.
+- **A refused route** (401/403/422, …) is a tool error naming its status, never echoing the
+  route's response.
 
-### Records
+### Records: the tool-call log
 
-- **Audit.** Every call, refused or not, is an audit record: entity `front_door_client`,
-  action `tool_call`, entity id the OAuth client (`azp`). It carries the server, tool,
-  outcome, argument **names** and elapsed time, never argument values. A code-mode script is
-  one more record (`tool: execute`, `server: code`) with its length, the calls it started and
-  its outcome; it and each of its calls carry the same `script_id`. When the client names its
-conversation and the user's request (ChatGPT: `_meta["openai/session"]`, the same for every call
-of one chat, and `_meta["openai/request_id"]`, the same for every call answering one message),
-every record carries them as `conversation` and `client_request`; nothing else of `_meta` is kept. The script's code is never
-  stored: it can carry personal data, and the client keeps it in its chat history. Content of
-  tool calls is logged only by the gateway's opt-in debug sessions (ADR-0018 Amendment 3).
-- **Usage.** Every forwarded call is also a usage row: service `front_door`, one
-  `tool_calls` unit, cost 0.
+The gateway keeps its own log (ADR-0018 Amendment 10), table `tool_calls` in its own schema
+(`TOOL_GATEWAY_DB_SCHEMA`, default `tool_gateway`) of the shared PostgreSQL, created by the
+package's rambler migrations (`packages/tool-gateway/sqlmigrations`; `migrate.sh` creates the
+schema, then rambler runs with it as search path). Front-door calls no longer write
+`audit_logs` (which stays for changes) or `front_door` usage rows.
 
-### Configuration (console-backend)
+- **One row per call**, refused or not, and one per code-mode script (`server` `code`, `tool`
+  `execute`), tied to its calls by `script_id`: `id, at, user_id, channel` (`front_door`),
+  `client` (the `azp`), `conversation`, `client_request` (ChatGPT: `_meta["openai/session"]`, the
+  same for every call of one chat, and `_meta["openai/request_id"]`, the same for every call
+  answering one message; nothing else of `_meta` is kept), `gateway`, `server`, `tool`,
+  `outcome` (`ok`, `tool_error`, `need_credentials`, `refused_identity`, `refused_unknown`,
+  `failed`, `script_error`), `elapsed_ms`, `arg_keys` (argument **names**), `calls_started`,
+  `code_chars`. Never a value, never a script's code: it can carry personal data, and the client
+  keeps it in its chat history. Content of tool calls is logged only by the gateway's opt-in
+  debug sessions (ADR-0018 Amendment 3). A call by a person the trade refused has no `user_id`.
+- **Writes never fail a call**: a failed write is logged (ids only) and the result goes back.
+- **Retention**: rows older than `TOOL_CALL_RETENTION_DAYS` (90) are deleted in batches, checked
+  every `TOOL_CALL_RETENTION_INTERVAL_SECONDS` (3600) by each replica.
+- **Indexes**: `(at, id)`, `(user_id, at)`, `(server, tool, at)`, `conversation`, `script_id`.
+
+**`GET /api/v1/tool-calls`** (internal host only): a Bearer client-credentials token of a client
+in `TOOL_CALLS_READERS` (default `agent-console`), whose `aud` names `tool-gateway`
+(console-backend asks for it with the optional scope `nannos-tool-gateway`), issued by
+`OIDC_ISSUER`, without a user session (`sid`) and with the client's own service account as
+subject; anything else 401/403. Query: `user_id, channel, client, server, tool, outcome,
+conversation, client_request, script_id` (exact), `since` (inclusive) / `until` (exclusive, ISO
+8601 with a zone), `q` (case-insensitive substring of server or tool), `limit` (1–200, default 50),
+`cursor` (opaque). Answer `{"items": [ToolCall], "next_cursor": str | null}`, newest first (keyset
+over `(at, id)`), `id` as a string. A bad parameter is 400 `{code, message}`.
+
+**`GET /api/v1/tool-calls/facets`** (same auth): `since`/`until` (default: the retention window) →
+`{"servers", "tools": [{"server", "tool"}], "clients", "channels", "outcomes"}`, the distinct
+values in the window, sorted, at most 500 each, for a page's filter lists.
+
+console-backend's admin route `GET /api/v1/admin/tool-calls` passes its query string through with
+its own client-credentials token; the console's "Tool activity" page reads it.
+
+### Configuration (tool-gateway)
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FRONT_DOOR_ENABLED` | `false` | Serve the front door and its metadata (its host answers 404 otherwise) |
-| `FRONT_DOOR_RESOURCE_URL` | `FRONTEND_URL`'s scheme and port, `mcp.` + its host, path `/mcp` | The canonical URL users enter; its host is the only one the front door answers (it must differ from the console's) and its path the endpoint's. Deployed: `https://mcp.<env domain>/mcp` |
-| `FRONT_DOOR_AUDIENCE` | the resource URL | The `aud` a token must carry |
+| `OIDC_ISSUER` | — (required) | The identity provider's issuer: announced as `authorization_servers`, and what every token is validated against |
+| `FRONT_DOOR_RESOURCE_URL` | `http://mcp.localhost:8080/mcp` | The canonical URL users enter; its host is the only one the front door answers, its path the endpoint's. Deployed: `https://mcp.<env domain>/mcp` |
+| `FRONT_DOOR_AUDIENCE` | the resource URL | The exact `aud` a front-door token must carry (same value on console-backend) |
 | `FRONT_DOOR_SCOPES` | `nannos-front-door` | `scopes_supported`, and the 401's `scope` (`offline_access` dropped). Deployed: `nannos-front-door-<env>` |
 | `FRONT_DOOR_LISTING_TTL_SECONDS` | `60` | Listing cache per user, and the listing's `ttlMs` |
 | `FRONT_DOOR_CALL_TIMEOUT_SECONDS` | `120` | One forwarded call |
+| `TOOL_GATEWAY_CLIENT_ID` | `tool-gateway` | The service's own client (client credentials, token exchange), and the audience the query API requires |
+| `TOOL_GATEWAY_CLIENT_SECRET` | — (secret) | Its secret |
+| `CONSOLE_BACKEND_URL` | — (required) | console-backend (the trade, the LiteLLM key and connections routes) |
+| `CONSOLE_BACKEND_MCP_URL` | `{CONSOLE_BACKEND_URL}/mcp/` | The console's `/mcp` (console tools) |
+| `CONSOLE_BACKEND_CLIENT_ID` | `agent-console` | console-backend's audience |
+| `CONSOLE_FRONTEND_URL` | `CONSOLE_BACKEND_URL` | The console's public URL: connect links (Contract 2), the Connections page, the sign-in link |
+| `TOOL_GATEWAYS`, `MCP_GATEWAY_URL`, `MCP_GATEWAY_CLIENT_ID`, `LITELLM_MCP_URL` / `LLM_GATEWAY_URL`, `LITELLM_SERVER_NAMES`, `NEED_CREDENTIALS_CONNECT_URL_TEMPLATE` | as for the agents | The gateways (`ringier_a2a_sdk.tools`, Contracts 2, 4, 5) |
+| `TOOL_CALLS_READERS` | `agent-console` | Clients whose client-credentials token may read the log |
+| `TOOL_CALL_RETENTION_DAYS` | `90` | Rows kept (0: never deleted) |
+| `TOOL_CALL_RETENTION_INTERVAL_SECONDS` | `3600` | How often each replica deletes expired rows |
+| `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SSLMODE` | `localhost`, `5432`, `nannos`, `tool_gateway`, —, — | The shared PostgreSQL (migrations: `RAMBLER_SSLMODE`, default `require`) |
+| `TOOL_GATEWAY_DB_SCHEMA` | `tool_gateway` | The log's schema |
+| `API_PORT` | `8080` | The listening port |
 
-**The front-door audience must never be console-backend's own client id.** The backend's
-REST and socket bearer paths accept only access tokens whose `aud` names this backend's
-client (`OIDC_BEARER_AUDIENCE_MODE=report` accepts other audiences and logs them), and a
-token that carries the front-door audience without also naming this backend's client is
-refused in either mode. A token given to an outside client therefore cannot call the console
-API. The front door, in turn, accepts only access tokens carrying its own audience (an ID
-token is refused, as on every console Bearer path).
+**The front-door audience must never be console-backend's own client id.** console-backend's
+REST and socket bearer paths accept only access tokens whose `aud` names its client, and refuse a
+token that carries the front-door audience without also naming it, in either audience mode. A token
+given to an outside client therefore cannot call the console API.
 
 ## 3. Realm configuration (for an administrator to apply)
 
@@ -302,7 +365,7 @@ Nannos does not change the realm. Apply the following in the Keycloak admin cons
 later; 26.8 was current when this was written). `<resource>` below is the front door's URL,
 for example `https://mcp.example.com/mcp`.
 
-Apply §3.1, §3.5 and §3.6; §3.4 only for a client without a metadata document. §3.2 and §3.3 are only for a deployment that opens dynamic client
+Apply §3.1, §3.5, §3.6 and §3.7; §3.4 only for a client without a metadata document. §3.2 and §3.3 are only for a deployment that opens dynamic client
 registration instead of pre-registered clients (ADR-0018 Amendment 5).
 
 ### 3.1 The front-door audience: a client scope
@@ -406,9 +469,19 @@ documents now and then (the reference provisioning does it on every run).
 ### 3.6 Routing
 
 The front door has a host of its own (§2, "Where it lives"): the load balancer forwards
-`mcp.<env domain>`'s three exact paths, and nothing else of that host, to console-backend's API
-port with the `Host` header kept (`example-k8s-deployment/base/gateway.yaml`,
+`mcp.<env domain>`'s exact front-door paths, and nothing else of that host, to the `tool-gateway`
+Service's port 8080 with the `Host` header kept (`example-k8s-deployment/base/gateway.yaml`,
 `front-door-route`). The console's host needs no front-door route.
+
+### 3.7 The tool gateway's client
+
+`tool-gateway`: confidential, service account on (client credentials), standard token exchange
+on, standard flow and direct grants off; audience mappers `agent-console` (its client-credentials
+token reaches the trade route; it may exchange users' tokens for console-backend) and, for Gatana,
+Gatana's audience. console-backend's client gets an optional client scope `nannos-tool-gateway`
+(audience mapper `tool-gateway`), which it names when it mints the user's token in the trade and
+when it requests its own token for the query API. Without permission to exchange into Gatana's
+audience the gateway serves the other gateways only (§2, "A request", step 3).
 
 ## Open points
 
@@ -422,3 +495,6 @@ port with the `Host` header kept (`example-k8s-deployment/base/gateway.yaml`,
 - **Accounts without a console sign-in.** A user who never signed in to the console has no
   vaulted offline token, so the front door can list and call nothing for them. They are
   told to sign in once.
+- **Gatana behind the tool gateway.** Whether the realm lets client `tool-gateway` exchange into
+  Gatana's audience without changing Gatana's own client is open; until it does, Gatana's tools
+  are missing from the front door (logged once per process).

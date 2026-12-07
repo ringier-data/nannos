@@ -37,8 +37,9 @@ set -euo pipefail
 #                holds its own).
 #   --search=off|litellm-searxng          web search through the slot's Model Gateway, backed by
 #                a shared SearXNG (development only).
-#   --front-door=off|on                   the MCP front door for outside chat clients
-#                                         (at FRONT_DOOR_RESOURCE_URL, default http://mcp.localhost:<backend>/mcp).
+#   --front-door=off|on                   the MCP front door for outside chat clients: the tool-gateway
+#                                         service (ADR-0018 Amendment 10), at FRONT_DOOR_RESOURCE_URL
+#                                         (default http://mcp.localhost:<tool-gateway port>/mcp).
 #   --sandbox=off|gatana                  the sub-agent code sandbox.
 #
 # The base URL should point to the root of your LLM server — /v1 is appended
@@ -158,7 +159,7 @@ export CONSOLE_BACKEND_PORT="$(slot_port "$_SLOT" backend)"
 LLM_GATEWAY_PORT="$(slot_port "$_SLOT" gateway)"
 _P_FRONTEND="$(slot_port "$_SLOT" frontend)"; _P_ORCHESTRATOR="$(slot_port "$_SLOT" orchestrator)"
 _P_RUNNER="$(slot_port "$_SLOT" runner)"; _P_VOICE="$(slot_port "$_SLOT" voice)"
-_P_SOFFICE="$(slot_port "$_SLOT" soffice)"
+_P_SOFFICE="$(slot_port "$_SLOT" soffice)"; _P_TOOL_GATEWAY="$(slot_port "$_SLOT" tool_gateway)"
 _P_DBG_BACKEND="$(slot_port "$_SLOT" dbg_backend)"; _P_DBG_ORCHESTRATOR="$(slot_port "$_SLOT" dbg_orchestrator)"
 _P_DBG_RUNNER="$(slot_port "$_SLOT" dbg_runner)"; _P_DBG_VOICE="$(slot_port "$_SLOT" dbg_voice)"
 if [[ "$_SLOT" == 0 ]]; then
@@ -614,6 +615,7 @@ if [[ "$_HAS_AWS" == true ]]; then
       _SSM_KC_ORCHESTRATOR=/nannos/keycloak/orchestrator-secret
       _SSM_KC_ADMIN=/nannos/keycloak/nannos-admin-secret
       _SSM_KC_RUNNER=/nannos/keycloak/agent-runner-secret
+      _SSM_KC_TOOL_GATEWAY=/nannos/keycloak/tool-gateway-secret
     )
   fi
   _ssm_load "${_SSM_PAIRS[@]}"
@@ -706,6 +708,7 @@ _OIDC_SECRET_BACKEND="local-secret"
 _OIDC_SECRET_ORCHESTRATOR="local-secret"
 _OIDC_SECRET_ADMIN="local-secret"
 _OIDC_SECRET_AGENT_RUNNER="local-secret"
+_OIDC_SECRET_TOOL_GATEWAY="${TOOL_GATEWAY_CLIENT_SECRET:-local-secret}"
 _KC_BASE_URL="http://localhost:8180"
 _KC_REALM="nannos"
 
@@ -727,6 +730,8 @@ if [[ "$_OIDC_MODE" == "remote-ssm" ]]; then
   fi
   _OIDC_SECRET_AGENT_RUNNER="${_SSM_KC_RUNNER:-}"
   [[ -n "$_OIDC_SECRET_AGENT_RUNNER" ]] || warn "Could not fetch agent-runner secret — agent runner will use backend secret"
+  # The tool gateway's own client (--front-door=on); a value in .env wins.
+  _OIDC_SECRET_TOOL_GATEWAY="${TOOL_GATEWAY_CLIENT_SECRET:-${_SSM_KC_TOOL_GATEWAY:-}}"
 
   ok "OIDC secrets loaded from SSM"
 
@@ -745,6 +750,7 @@ elif [[ "$_OIDC_MODE" == "remote-manual" ]]; then
   _OIDC_SECRET_ORCHESTRATOR="$_shared_secret"
   _OIDC_SECRET_ADMIN="$_shared_secret"
   _OIDC_SECRET_AGENT_RUNNER="$_shared_secret"
+  _OIDC_SECRET_TOOL_GATEWAY="${TOOL_GATEWAY_CLIENT_SECRET:-$_shared_secret}"
   ok "OIDC configured with shared secret"
 fi
 
@@ -991,10 +997,26 @@ case "$_P_FRONT_DOOR" in
   off) export FRONT_DOOR_ENABLED=false ;;
   on) export FRONT_DOOR_ENABLED=true ;;
 esac
-# The front door answers only its own host (docs/mcp-front-door.md §2). Locally that is
-# mcp.localhost (resolves to loopback) on the BACKEND's port: the console's dev server proxies
-# with changeOrigin, which rewrites the Host header. A tunnel sets its own URL in .env.
-export FRONT_DOOR_RESOURCE_URL="${FRONT_DOOR_RESOURCE_URL:-http://mcp.localhost:${CONSOLE_BACKEND_PORT}/mcp}"
+# The front door is the tool-gateway service (ADR-0018 Amendment 10), a process of the stack
+# when on. It answers only its own host (docs/mcp-front-door.md §2): locally mcp.localhost
+# (resolves to loopback) on the tool gateway's port. A tunnel sets its own URL in .env.
+# console-backend reads the same audience (its bearer paths refuse it) and finds the gateway's
+# query API at TOOL_GATEWAY_URL.
+export FRONT_DOOR_RESOURCE_URL="${FRONT_DOOR_RESOURCE_URL:-http://mcp.localhost:${_P_TOOL_GATEWAY}/mcp}"
+export FRONT_DOOR_AUDIENCE="${FRONT_DOOR_AUDIENCE:-$FRONT_DOOR_RESOURCE_URL}"
+export NANNOS_TOOL_GATEWAY_PORT="$_P_TOOL_GATEWAY"
+if [[ "${FRONT_DOOR_ENABLED:-false}" == true ]]; then
+  export NANNOS_FRONT_DOOR_OFF=false
+  export TOOL_GATEWAY_URL="${TOOL_GATEWAY_URL:-http://localhost:${_P_TOOL_GATEWAY}}"
+  export TOOL_GATEWAY_CLIENT_SECRET="$_OIDC_SECRET_TOOL_GATEWAY"
+  [[ -n "$TOOL_GATEWAY_CLIENT_SECRET" ]] \
+    || warn "No secret for the tool-gateway client (/nannos/keycloak/tool-gateway-secret or TOOL_GATEWAY_CLIENT_SECRET in .env) — the front door cannot identify anyone"
+  [[ "$_OIDC_MODE" != local ]] \
+    || warn "--front-door=on with the local Keycloak: its realm has no tool-gateway client or front-door scope; use the remote IdP"
+else
+  export NANNOS_FRONT_DOOR_OFF=true
+  unset TOOL_GATEWAY_CLIENT_SECRET
+fi
 _INFRA_PROFILES=""
 [[ -z "$_TEST_SERVERS" ]] || _INFRA_PROFILES="fake-oauth"
 [[ "$_P_SEARCH" != litellm-searxng ]] || _INFRA_PROFILES="${_INFRA_PROFILES:+$_INFRA_PROFILES,}search"
@@ -1056,6 +1078,7 @@ summary = {
     "orchestrator": "http://localhost:$_P_ORCHESTRATOR",
     "runner": "http://localhost:$_P_RUNNER",
     "voice-agent": "http://localhost:$_P_VOICE",
+    "tool-gateway": "http://localhost:$_P_TOOL_GATEWAY",
     "gateway": "http://localhost:$LLM_GATEWAY_PORT",
     "databases": {"console": "$_DB_CONSOLE", "docstore": "$_DB_DOCSTORE"},
     "postgres": {"console": "localhost:5401", "docstore": "localhost:5402"},
@@ -1106,6 +1129,9 @@ fi
   printf '  Agent Runner ...... http://localhost:%s\n' "$_P_RUNNER"
   printf '  Voice Agent ....... http://localhost:%s\n' "$_P_VOICE"
   printf '  soffice-worker .... http://localhost:%s\n' "$_P_SOFFICE"
+  if [[ "$_EFF_FRONT_DOOR" == on ]]; then
+    printf '  Tool gateway ...... http://localhost:%s  (front door: %s)\n' "$_P_TOOL_GATEWAY" "$FRONT_DOOR_RESOURCE_URL"
+  fi
   printf '  Model Gateway ..... %s  (admin UI /ui: %s / %s)\n' "$LLM_GATEWAY_URL" "${LITELLM_UI_USERNAME:-admin}" "${LITELLM_UI_PASSWORD:-sk-nannos-local}"
   printf '  Keycloak .......... %s\n' "$_KC_BASE_URL"
   printf '  PostgreSQL ........ localhost:5401/%s, localhost:5402/%s (also holds checkpoints)\n' "$_DB_CONSOLE" "$_DB_DOCSTORE"

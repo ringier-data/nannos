@@ -21,6 +21,7 @@
 #   NANNOS_TEST_SERVERS_OFF                                        true unless --tools names litellm
 #   NANNOS_FUNCTION_MODULE, NANNOS_FUNCTIONS_PORT, NANNOS_DEMO_OAUTH_PORT, NANNOS_FAKE_OAUTH_ISSUER
 #   NANNOS_INFRA_PROFILES                                          shared optional services (infra.sh)
+#   NANNOS_FRONT_DOOR_OFF, NANNOS_TOOL_GATEWAY_PORT                 the tool gateway (--front-door=on)
 
 version: "0.5"
 
@@ -90,6 +91,17 @@ processes:
     depends_on:
       infra: {condition: process_completed_successfully}
 
+  # The tool gateway's own schema (tool_gateway) in the console database, as deployed.
+  migrate-tool-gateway:
+    namespace: 1-infra
+    command: "'${NANNOS_ROOT}/scripts/local-dev/migrate.sh' tool-gateway"
+    log_location: ${NANNOS_LOG_DIR}/migrate-tool-gateway.log
+    log_configuration: *log
+    availability: *once
+    disabled: ${NANNOS_FRONT_DOOR_OFF:-true}
+    depends_on:
+      migrate-console: {condition: process_completed_successfully}
+
   keycloak-setup:
     namespace: 1-infra
     command: "'${NANNOS_ROOT}/scripts/local-dev/keycloak-setup.sh'"
@@ -138,6 +150,14 @@ processes:
     command: "uv sync --quiet"
     working_dir: ${NANNOS_ROOT}/packages/soffice-worker
     availability: *once
+  deps-tool-gateway:
+    namespace: 2-deps
+    log_location: ${NANNOS_LOG_DIR}/deps-tool-gateway.log
+    log_configuration: *log
+    command: "uv sync --quiet"
+    working_dir: ${NANNOS_ROOT}/packages/tool-gateway
+    availability: *once
+    disabled: ${NANNOS_FRONT_DOOR_OFF:-true}
   deps-frontend:
     namespace: 2-deps
     log_location: ${NANNOS_LOG_DIR}/deps-frontend.log
@@ -281,6 +301,38 @@ processes:
     readiness_probe:
       exec:
         command: "'${NANNOS_ROOT}/scripts/local-dev/ready.sh' '${NANNOS_STACK_DIR}' console-backend http://127.0.0.1:${CONSOLE_BACKEND_PORT:-5001}/api/v1/health"
+      <<: *probe
+
+  # The MCP front door for outside chat clients (ADR-0018 Amendment 10), on its own host:
+  # FRONT_DOOR_RESOURCE_URL (default http://mcp.localhost:<tool-gateway port>/mcp). Its secret
+  # (TOOL_GATEWAY_CLIENT_SECRET) and the gateway variables (TOOL_GATEWAYS, MCP_GATEWAY_*,
+  # LLM_GATEWAY_URL, FRONT_DOOR_*) come from the stack's environment.
+  tool-gateway:
+    namespace: 3-backend
+    command: "rm -f '${NANNOS_STACK_DIR}/ready/tool-gateway'; exec uv run uvicorn app:app --host 0.0.0.0 --port ${NANNOS_TOOL_GATEWAY_PORT:-5006} --reload --reload-dir tool_gateway --log-config log_conf.yml --no-access-log"
+    working_dir: ${NANNOS_ROOT}/packages/tool-gateway
+    log_location: ${NANNOS_LOG_DIR}/tool-gateway.log
+    log_configuration: *log
+    disabled: ${NANNOS_FRONT_DOOR_OFF:-true}
+    environment:
+      - "OIDC_ISSUER=${NANNOS_OIDC_ISSUER}"
+      - "TOOL_GATEWAY_CLIENT_ID=tool-gateway"
+      - "CONSOLE_BACKEND_URL=http://localhost:${CONSOLE_BACKEND_PORT:-5001}"
+      - "CONSOLE_FRONTEND_URL=${NANNOS_FRONTEND_URL}"
+      - "POSTGRES_HOST=localhost"
+      - "POSTGRES_PORT=5401"
+      - "POSTGRES_DB=${NANNOS_DB_CONSOLE:-console}"
+      - "POSTGRES_USER=postgres"
+      - "POSTGRES_PASSWORD=password"
+      - "TOOL_GATEWAY_DB_SCHEMA=tool_gateway"
+      - "LOG_LEVEL=INFO"
+    depends_on:
+      deps-tool-gateway: {condition: process_completed_successfully}
+      migrate-tool-gateway: {condition: process_completed_successfully}
+      console-backend: {condition: process_healthy}
+    readiness_probe:
+      exec:
+        command: "'${NANNOS_ROOT}/scripts/local-dev/ready.sh' '${NANNOS_STACK_DIR}' tool-gateway http://127.0.0.1:${NANNOS_TOOL_GATEWAY_PORT:-5006}/health"
       <<: *probe
 
   catalog-worker:

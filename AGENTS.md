@@ -56,6 +56,7 @@ none of them serves an agent card, so none is a delegation target.
 | `client-slack-frontend` | React/TS | SPA | 8080 | Slack admin config UI |
 | `client-email` | Node/TS | A2A Svc | 3001 | Email client via AWS SES/SNS. Express 5 |
 | `client-google-chat` | Node/TS | A2A Svc | 3000 | Google Chat bot. Express 5, per-user OIDC auth |
+| `tool-gateway` | Python | MCP Svc | 8080 | The MCP front door for outside chat clients (`/mcp`, `/mcp/code`; ADR-0018 Amendment 10): verifies front-door tokens, trades them at console-backend for the user's `tool-gateway` token, calls the user's gateways through `ringier_a2a_sdk.tools` and the console's `/mcp`, and keeps the tool-call log (own schema, `GET /api/v1/tool-calls`) |
 | `mcp-function-runtime` | Node/JS | MCP Svc | 8080 | Serves a hosted-function tool module (`schema` + `fn(args, credentials)`) as a stateless streamable-HTTP MCP server; base image for our own tool servers (ADR-0018 point 6) |
 
 ### Dependency Chain
@@ -191,7 +192,7 @@ the slot on its databases, `--<flag>=default` drops it.
 | `--tools=` | `gatana`, `litellm`, `mixed` (= `gatana,litellm`) | `TOOL_GATEWAYS`; `litellm` also starts the local test servers (registered at the slot's LiteLLM) and the fake OAuth server. Without `gatana`, `MCP_GATEWAY_URL` is emptied |
 | `--connections=` | `gateway`, `nannos` | who holds users' upstream logins on the `litellm` entry (default `nannos`: exactly the servers with a connection server; Gatana always holds its own) |
 | `--search=` | `off`, `litellm-searxng` | a shared SearXNG (compose profile `search`, `:5410`) as the slot gateway's `web-search` search tool, and `WEB_GROUNDING_ENABLED` with `WEB_SEARCH_PROVIDER=litellm`. Development only (docs/web-grounding.md) |
-| `--front-door=` | `off`, `on` | `FRONT_DOOR_ENABLED`; served on its own host, `FRONT_DOOR_RESOURCE_URL` (default `http://mcp.localhost:<backend port>/mcp`, the backend directly, not through the console's dev server) |
+| `--front-door=` | `off`, `on` | the `tool-gateway` process (port `tool_gateway`: slot N `4N006`, slot 0 `5006`) and its migrations (schema `tool_gateway` of the slot's console database); served on its own host, `FRONT_DOOR_RESOURCE_URL` (default `http://mcp.localhost:<tool-gateway port>/mcp`). console-backend gets `FRONT_DOOR_AUDIENCE` and `TOOL_GATEWAY_URL`. Needs the remote IdP (the local realm has no `tool-gateway` client) and the client's secret (`TOOL_GATEWAY_CLIENT_SECRET` in `.env`, else SSM `/nannos/keycloak/tool-gateway-secret`) |
 | `--sandbox=` | `off`, `gatana` | `SANDBOX_PROVIDER` (gatana needs `GATANA_*` in `.env`) |
 
 - **Test servers** (with `--tools` naming `litellm`): `hello`, the function runtime
@@ -217,12 +218,14 @@ the slot on its databases, `--<flag>=default` drops it.
   database instead of creating `local-sN-*` groups at the shared IdP — set it before `just seed`
   when you must not write to the IdP.
 - **Outside chat clients** need the front door on public HTTPS. To try ChatGPT or claude.ai against
-  a slot, put a tunnel in front of the BACKEND's port (e.g. `cloudflared tunnel --url
-  http://localhost:<backend port>`), make sure it forwards its own host name as `Host` (the front
-  door answers only that host), set `FRONT_DOOR_RESOURCE_URL=https://<tunnel host>/mcp` in the
+  a slot, put a tunnel in front of the TOOL GATEWAY's port (e.g. `cloudflared tunnel --url
+  http://localhost:<tool-gateway port>`), make sure it forwards its own host name as `Host` (the
+  front door answers only that host), set `FRONT_DOOR_RESOURCE_URL=https://<tunnel host>/mcp` in the
   worktree's `.env`, `just restart`, and register the tunnel URL in the IdP as
   docs/mcp-front-door.md §3 describes (the IdP decides which clients get in; Nannos keeps no list). Without a tunnel the front door is reachable only by local MCP clients, at
-  `http://mcp.localhost:<backend port>/mcp` (in tests: any request whose `Host` is the front door's).
+  `http://mcp.localhost:<tool-gateway port>/mcp` (in tests: any request whose `Host` is the front door's).
+  Its calls are in `~/.nannos/slots/N/logs/tool-gateway.log` and in the tool-call log
+  (`tool_gateway.tool_calls` of the slot's console database; console page "Tool activity").
 
 **Testing the staging sequence locally.** The rollout order (ADR-0018) in one slot, each step on
 the same databases:
