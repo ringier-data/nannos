@@ -125,17 +125,14 @@ describe('formatting', () => {
 
 
 describe('serverLinks', () => {
-  it('links a gateway server to its console page, and a Gatana one to Gatana', () => {
+  it('links a LiteLLM server to its console page, and a Gatana one to Gatana', () => {
     expect(serverLinks({ server: 'github', gateway: 'gatana' }, 'https://g.example.test/')).toEqual({
-      console: '/app/admin/mcp-servers/github',
       gatana: 'https://g.example.test/dashboard/servers/github',
     });
     expect(serverLinks({ server: 'deepwiki', gateway: 'litellm' }, 'https://g.example.test')).toEqual({
       console: '/app/admin/mcp-servers/deepwiki',
     });
-    expect(serverLinks({ server: 'github', gateway: 'gatana' }, '')).toEqual({
-      console: '/app/admin/mcp-servers/github',
-    });
+    expect(serverLinks({ server: 'github', gateway: 'gatana' }, '')).toEqual({});
   });
 
   it('has nothing for console tools, scripts or unknown servers', () => {

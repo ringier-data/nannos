@@ -186,9 +186,10 @@ export function localInputToIso(value: string): string {
 
 
 /**
- * Where a call's server can be looked at: its page in the console (a server behind a tool
- * gateway; not the console's own tools or a code-mode script) and, for a Gatana-served call,
- * its page in Gatana's UI. LiteLLM's UI is not reachable from outside the cluster, so none.
+ * Where a call's server can be looked at: a LiteLLM-served server has its page in the console
+ * (the console administers LiteLLM's servers only), a Gatana-served one its page in Gatana's UI.
+ * The console's own tools and code-mode scripts have none; LiteLLM's own UI is not reachable
+ * from outside the cluster.
  */
 export function serverLinks(
   call: { server?: string | null; gateway?: string | null },
@@ -197,7 +198,8 @@ export function serverLinks(
   const server = call.server ?? '';
   if (!server || !call.gateway || server === 'console' || server === 'code') return {};
   const name = encodeURIComponent(server);
-  const links: { console?: string; gatana?: string } = { console: `/app/admin/mcp-servers/${name}` };
+  const links: { console?: string; gatana?: string } = {};
+  if (call.gateway === 'litellm') links.console = `/app/admin/mcp-servers/${name}`;
   if (call.gateway === 'gatana' && gatanaUiUrl) {
     links.gatana = `${gatanaUiUrl.replace(/\/+$/, '')}/dashboard/servers/${name}`;
   }

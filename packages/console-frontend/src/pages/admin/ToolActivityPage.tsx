@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useState, type MouseEvent, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import {
@@ -191,6 +191,38 @@ function ServerLinks({ call }: { call: ToolCall }) {
       )}
     </span>
   );
+}
+
+/** The icon beside the server name: the console page when there is one, else Gatana's. */
+function ServerCellLink({ call }: { call: ToolCall }) {
+  const links = serverLinks(call, config.gatanaUiUrl);
+  const className = 'shrink-0 text-muted-foreground hover:text-foreground';
+  const stop = (e: MouseEvent) => e.stopPropagation();
+  if (links.console) {
+    const label = `Open ${call.server} in Nannos`;
+    return (
+      <Link to={links.console} className={className} title={label} aria-label={label} onClick={stop}>
+        <ExternalLink className="h-3 w-3" />
+      </Link>
+    );
+  }
+  if (links.gatana) {
+    const label = `Open ${call.server} in Gatana`;
+    return (
+      <a
+        href={links.gatana}
+        target="_blank"
+        rel="noopener noreferrer"
+        className={className}
+        title={label}
+        aria-label={label}
+        onClick={stop}
+      >
+        <ExternalLink className="h-3 w-3" />
+      </a>
+    );
+  }
+  return null;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -765,17 +797,7 @@ export function ToolActivityPage() {
                               <FilterLink onClick={() => setFilter('server', call.server)} title={`Only server ${call.server}`}>
                                 {call.server}
                               </FilterLink>
-                              {serverLinks(call, config.gatanaUiUrl).console && (
-                                <Link
-                                  to={serverLinks(call, config.gatanaUiUrl).console as string}
-                                  className="shrink-0 text-muted-foreground hover:text-foreground"
-                                  title={`Open ${call.server} in Nannos`}
-                                  aria-label={`Open ${call.server} in Nannos`}
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <ExternalLink className="h-3 w-3" />
-                                </Link>
-                              )}
+                              <ServerCellLink call={call} />
                             </span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
