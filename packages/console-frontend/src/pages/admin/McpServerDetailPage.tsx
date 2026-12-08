@@ -5,14 +5,14 @@ import { AlertTriangle, ArrowLeft, FlaskConical, Info, Loader2, MoreHorizontal, 
 import {
   disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation,
   enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation,
-  getMcpServerApiV1AdminMcpServersNameGetOptions,
-  getMcpServerApiV1AdminMcpServersNameGetQueryKey,
-  getMcpServerToolsApiV1AdminMcpServersNameToolsGetOptions,
-  getMcpServerToolsApiV1AdminMcpServersNameToolsGetQueryKey,
-  listMcpServersApiV1AdminMcpServersGetOptions,
-  listMcpServersApiV1AdminMcpServersGetQueryKey,
+  getMcpServerOptions,
+  getMcpServerQueryKey,
+  listMcpServerToolsOptions,
+  listMcpServerToolsQueryKey,
+  listMcpServersOptions,
+  listMcpServersQueryKey,
   resetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostMutation,
-  testMcpServerApiV1AdminMcpServersNameTestPostMutation,
+  testMcpServerMutation,
 } from '@/api/generated/@tanstack/react-query.gen';
 import type { GatewayMcpServer, GatewayMcpServerTestResult } from '@/api/generated';
 import { formatApiError } from '@/api/scheduler';
@@ -65,9 +65,9 @@ export function McpServerDetailPage() {
   const { name = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const serverQuery = useQuery(getMcpServerApiV1AdminMcpServersNameGetOptions({ path: { name } }));
-  const listQuery = useQuery(listMcpServersApiV1AdminMcpServersGetOptions());
-  const toolsQuery = useQuery(getMcpServerToolsApiV1AdminMcpServersNameToolsGetOptions({ path: { name } }));
+  const serverQuery = useQuery(getMcpServerOptions({ path: { name } }));
+  const listQuery = useQuery(listMcpServersOptions());
+  const toolsQuery = useQuery(listMcpServerToolsOptions({ path: { name } }));
   const server = serverQuery.data;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -89,7 +89,7 @@ export function McpServerDetailPage() {
   const [confirmAccess, setConfirmAccess] = useState<{ ask: MovingConfirmation; next: GrantDrafts } | null>(null);
   const gatana = useGatanaServers(listQuery.data ? listQuery.data.gateways.some((g) => g.name === 'gatana') : undefined);
 
-  const test = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
+  const test = useMutation(testMcpServerMutation());
   const reset = useMutation(resetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostMutation());
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
@@ -99,9 +99,9 @@ export function McpServerDetailPage() {
 
   const refresh = async () => {
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: getMcpServerApiV1AdminMcpServersNameGetQueryKey({ path: { name } }) }),
-      queryClient.invalidateQueries({ queryKey: listMcpServersApiV1AdminMcpServersGetQueryKey() }),
-      queryClient.invalidateQueries({ queryKey: getMcpServerToolsApiV1AdminMcpServersNameToolsGetQueryKey({ path: { name } }) }),
+      queryClient.invalidateQueries({ queryKey: getMcpServerQueryKey({ path: { name } }) }),
+      queryClient.invalidateQueries({ queryKey: listMcpServersQueryKey() }),
+      queryClient.invalidateQueries({ queryKey: listMcpServerToolsQueryKey({ path: { name } }) }),
     ]);
   };
 
@@ -414,7 +414,7 @@ export function McpServerDetailPage() {
             if (removed) navigate('/app/admin/mcp-servers');
           }}
           onRemoved={(gone) => {
-            void queryClient.invalidateQueries({ queryKey: listMcpServersApiV1AdminMcpServersGetQueryKey() });
+            void queryClient.invalidateQueries({ queryKey: listMcpServersQueryKey() });
             if (gone) setRemoved(true);
             else void refresh();
           }}

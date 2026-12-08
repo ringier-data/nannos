@@ -3,8 +3,8 @@ import { useMutation } from '@tanstack/react-query';
 import { Loader2, Search } from 'lucide-react';
 import type { GatewayMcpServer, GatewayMcpServerDiscovery, GatewayMcpServerUpdate } from '@/api/generated';
 import {
-  discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation,
-  updateMcpServerApiV1AdminMcpServersNamePatchMutation,
+  discoverMcpServerMutation,
+  updateMcpServerMutation,
 } from '@/api/generated/@tanstack/react-query.gen';
 import { formatApiError } from '@/api/scheduler';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -73,8 +73,8 @@ export function EditServerDialog({
   // now is given a URI reserved for it, sent with the login.
   const reserved = useReservedRedirectUri(!server.login);
   const redirectUri = server.login?.redirect_uri ?? reserved?.redirectUri ?? null;
-  const discover = useMutation(discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation());
-  const update = useMutation(updateMcpServerApiV1AdminMcpServersNamePatchMutation());
+  const discover = useMutation(discoverMcpServerMutation());
+  const update = useMutation(updateMcpServerMutation());
 
   const set = <K extends keyof ServerFormState>(key: K, value: ServerFormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));

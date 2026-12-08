@@ -29,7 +29,7 @@ import {
   getGroupAccessibleJobsApiV1GroupsGroupIdAccessibleJobsGetQueryKey,
   schedulerAddGroupDefaultJobMutation,
   schedulerRemoveGroupDefaultJobMutation,
-  listMcpServersApiV1AdminMcpServersGetOptions,
+  listMcpServersOptions,
 } from '@/api/generated/@tanstack/react-query.gen';
 import type { ActionOutcome } from '@nannos/embed-sdk';
 import type { RoleEnum, McpGatewayStatusResponse, McpGatewayServerPermissionsResponse } from '@/api/generated';
@@ -288,7 +288,7 @@ function GroupDetail() {
   // Which gateways this deployment lists (is Gatana one of them?), and Gatana's own servers:
   // the Gatana grant picker offers only those, never a server another gateway serves.
   const { data: adminServerList } = useQuery({
-    ...listMcpServersApiV1AdminMcpServersGetOptions(),
+    ...listMcpServersOptions(),
     enabled: !isNaN(groupId) && isAdminView,
   });
   const gatanaConfigured = (adminServerList?.gateways ?? []).some((g) => g.name === 'gatana');

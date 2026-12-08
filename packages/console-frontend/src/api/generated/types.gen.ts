@@ -12985,87 +12985,87 @@ export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostRespons
 
 export type RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponse = RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponses[keyof RotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostResponses];
 
-export type ListMcpServersApiV1AdminMcpServersGetData = {
+export type ListMcpServersData = {
     body?: never;
     path?: never;
     query?: never;
     url: '/api/v1/admin/mcp-servers';
 };
 
-export type ListMcpServersApiV1AdminMcpServersGetResponses = {
+export type ListMcpServersResponses = {
     /**
      * Successful Response
      */
     200: GatewayMcpServerList;
 };
 
-export type ListMcpServersApiV1AdminMcpServersGetResponse = ListMcpServersApiV1AdminMcpServersGetResponses[keyof ListMcpServersApiV1AdminMcpServersGetResponses];
+export type ListMcpServersResponse = ListMcpServersResponses[keyof ListMcpServersResponses];
 
-export type CreateMcpServerApiV1AdminMcpServersPostData = {
+export type CreateMcpServerData = {
     body: GatewayMcpServerCreate;
     path?: never;
     query?: never;
     url: '/api/v1/admin/mcp-servers';
 };
 
-export type CreateMcpServerApiV1AdminMcpServersPostErrors = {
+export type CreateMcpServerErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type CreateMcpServerApiV1AdminMcpServersPostError = CreateMcpServerApiV1AdminMcpServersPostErrors[keyof CreateMcpServerApiV1AdminMcpServersPostErrors];
+export type CreateMcpServerError = CreateMcpServerErrors[keyof CreateMcpServerErrors];
 
-export type CreateMcpServerApiV1AdminMcpServersPostResponses = {
+export type CreateMcpServerResponses = {
     /**
      * Successful Response
      */
     201: GatewayMcpServer;
 };
 
-export type CreateMcpServerApiV1AdminMcpServersPostResponse = CreateMcpServerApiV1AdminMcpServersPostResponses[keyof CreateMcpServerApiV1AdminMcpServersPostResponses];
+export type CreateMcpServerResponse = CreateMcpServerResponses[keyof CreateMcpServerResponses];
 
-export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostData = {
+export type DiscoverMcpServerData = {
     body: GatewayMcpServerDiscoverRequest;
     path?: never;
     query?: never;
     url: '/api/v1/admin/mcp-servers/discover';
 };
 
-export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostErrors = {
+export type DiscoverMcpServerErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostError = DiscoverMcpServerApiV1AdminMcpServersDiscoverPostErrors[keyof DiscoverMcpServerApiV1AdminMcpServersDiscoverPostErrors];
+export type DiscoverMcpServerError = DiscoverMcpServerErrors[keyof DiscoverMcpServerErrors];
 
-export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponses = {
+export type DiscoverMcpServerResponses = {
     /**
      * Successful Response
      */
     200: GatewayMcpServerDiscovery;
 };
 
-export type DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponse = DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponses[keyof DiscoverMcpServerApiV1AdminMcpServersDiscoverPostResponses];
+export type DiscoverMcpServerResponse = DiscoverMcpServerResponses[keyof DiscoverMcpServerResponses];
 
-export type ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostData = {
+export type ReserveMcpServerRedirectUriData = {
     body?: never;
     path?: never;
     query?: never;
     url: '/api/v1/admin/mcp-servers/redirect-uri';
 };
 
-export type ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostResponses = {
+export type ReserveMcpServerRedirectUriResponses = {
     /**
      * Successful Response
      */
     200: GatewayMcpServerRedirectUri;
 };
 
-export type ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostResponse = ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostResponses[keyof ReserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostResponses];
+export type ReserveMcpServerRedirectUriResponse = ReserveMcpServerRedirectUriResponses[keyof ReserveMcpServerRedirectUriResponses];
 
 export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetData = {
     body?: never;
@@ -13101,7 +13101,7 @@ export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetResponses = {
 
 export type ListGatanaServersApiV1AdminMcpServersGatanaServersGetResponse = ListGatanaServersApiV1AdminMcpServersGatanaServersGetResponses[keyof ListGatanaServersApiV1AdminMcpServersGatanaServersGetResponses];
 
-export type DeleteMcpServerApiV1AdminMcpServersNameDeleteData = {
+export type DeleteMcpServerData = {
     body?: never;
     path: {
         /**
@@ -13113,25 +13113,25 @@ export type DeleteMcpServerApiV1AdminMcpServersNameDeleteData = {
     url: '/api/v1/admin/mcp-servers/{name}';
 };
 
-export type DeleteMcpServerApiV1AdminMcpServersNameDeleteErrors = {
+export type DeleteMcpServerErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type DeleteMcpServerApiV1AdminMcpServersNameDeleteError = DeleteMcpServerApiV1AdminMcpServersNameDeleteErrors[keyof DeleteMcpServerApiV1AdminMcpServersNameDeleteErrors];
+export type DeleteMcpServerError = DeleteMcpServerErrors[keyof DeleteMcpServerErrors];
 
-export type DeleteMcpServerApiV1AdminMcpServersNameDeleteResponses = {
+export type DeleteMcpServerResponses = {
     /**
      * Successful Response
      */
     200: GatewayMcpServerRemoval;
 };
 
-export type DeleteMcpServerApiV1AdminMcpServersNameDeleteResponse = DeleteMcpServerApiV1AdminMcpServersNameDeleteResponses[keyof DeleteMcpServerApiV1AdminMcpServersNameDeleteResponses];
+export type DeleteMcpServerResponse = DeleteMcpServerResponses[keyof DeleteMcpServerResponses];
 
-export type GetMcpServerApiV1AdminMcpServersNameGetData = {
+export type GetMcpServerData = {
     body?: never;
     path: {
         /**
@@ -13143,25 +13143,25 @@ export type GetMcpServerApiV1AdminMcpServersNameGetData = {
     url: '/api/v1/admin/mcp-servers/{name}';
 };
 
-export type GetMcpServerApiV1AdminMcpServersNameGetErrors = {
+export type GetMcpServerErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type GetMcpServerApiV1AdminMcpServersNameGetError = GetMcpServerApiV1AdminMcpServersNameGetErrors[keyof GetMcpServerApiV1AdminMcpServersNameGetErrors];
+export type GetMcpServerError = GetMcpServerErrors[keyof GetMcpServerErrors];
 
-export type GetMcpServerApiV1AdminMcpServersNameGetResponses = {
+export type GetMcpServerResponses = {
     /**
      * Successful Response
      */
     200: GatewayMcpServer;
 };
 
-export type GetMcpServerApiV1AdminMcpServersNameGetResponse = GetMcpServerApiV1AdminMcpServersNameGetResponses[keyof GetMcpServerApiV1AdminMcpServersNameGetResponses];
+export type GetMcpServerResponse = GetMcpServerResponses[keyof GetMcpServerResponses];
 
-export type UpdateMcpServerApiV1AdminMcpServersNamePatchData = {
+export type UpdateMcpServerData = {
     body: GatewayMcpServerUpdate;
     path: {
         /**
@@ -13173,25 +13173,25 @@ export type UpdateMcpServerApiV1AdminMcpServersNamePatchData = {
     url: '/api/v1/admin/mcp-servers/{name}';
 };
 
-export type UpdateMcpServerApiV1AdminMcpServersNamePatchErrors = {
+export type UpdateMcpServerErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type UpdateMcpServerApiV1AdminMcpServersNamePatchError = UpdateMcpServerApiV1AdminMcpServersNamePatchErrors[keyof UpdateMcpServerApiV1AdminMcpServersNamePatchErrors];
+export type UpdateMcpServerError = UpdateMcpServerErrors[keyof UpdateMcpServerErrors];
 
-export type UpdateMcpServerApiV1AdminMcpServersNamePatchResponses = {
+export type UpdateMcpServerResponses = {
     /**
      * Successful Response
      */
     200: GatewayMcpServer;
 };
 
-export type UpdateMcpServerApiV1AdminMcpServersNamePatchResponse = UpdateMcpServerApiV1AdminMcpServersNamePatchResponses[keyof UpdateMcpServerApiV1AdminMcpServersNamePatchResponses];
+export type UpdateMcpServerResponse = UpdateMcpServerResponses[keyof UpdateMcpServerResponses];
 
-export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetData = {
+export type ListMcpServerToolsData = {
     body?: never;
     path: {
         /**
@@ -13203,25 +13203,25 @@ export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetData = {
     url: '/api/v1/admin/mcp-servers/{name}/tools';
 };
 
-export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetErrors = {
+export type ListMcpServerToolsErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetError = GetMcpServerToolsApiV1AdminMcpServersNameToolsGetErrors[keyof GetMcpServerToolsApiV1AdminMcpServersNameToolsGetErrors];
+export type ListMcpServerToolsError = ListMcpServerToolsErrors[keyof ListMcpServerToolsErrors];
 
-export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetResponses = {
+export type ListMcpServerToolsResponses = {
     /**
      * Successful Response
      */
     200: GatewayMcpServerToolList;
 };
 
-export type GetMcpServerToolsApiV1AdminMcpServersNameToolsGetResponse = GetMcpServerToolsApiV1AdminMcpServersNameToolsGetResponses[keyof GetMcpServerToolsApiV1AdminMcpServersNameToolsGetResponses];
+export type ListMcpServerToolsResponse = ListMcpServerToolsResponses[keyof ListMcpServerToolsResponses];
 
-export type TestMcpServerApiV1AdminMcpServersNameTestPostData = {
+export type TestMcpServerData = {
     body?: never;
     path: {
         /**
@@ -13233,23 +13233,91 @@ export type TestMcpServerApiV1AdminMcpServersNameTestPostData = {
     url: '/api/v1/admin/mcp-servers/{name}/test';
 };
 
-export type TestMcpServerApiV1AdminMcpServersNameTestPostErrors = {
+export type TestMcpServerErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type TestMcpServerApiV1AdminMcpServersNameTestPostError = TestMcpServerApiV1AdminMcpServersNameTestPostErrors[keyof TestMcpServerApiV1AdminMcpServersNameTestPostErrors];
+export type TestMcpServerError = TestMcpServerErrors[keyof TestMcpServerErrors];
 
-export type TestMcpServerApiV1AdminMcpServersNameTestPostResponses = {
+export type TestMcpServerResponses = {
     /**
      * Successful Response
      */
     200: GatewayMcpServerTestResult;
 };
 
-export type TestMcpServerApiV1AdminMcpServersNameTestPostResponse = TestMcpServerApiV1AdminMcpServersNameTestPostResponses[keyof TestMcpServerApiV1AdminMcpServersNameTestPostResponses];
+export type TestMcpServerResponse = TestMcpServerResponses[keyof TestMcpServerResponses];
+
+export type DeleteMcpServerAccessData = {
+    body?: never;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+        /**
+         * Group Id
+         */
+        group_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/{name}/access/{group_id}';
+};
+
+export type DeleteMcpServerAccessErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteMcpServerAccessError = DeleteMcpServerAccessErrors[keyof DeleteMcpServerAccessErrors];
+
+export type DeleteMcpServerAccessResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteMcpServerAccessResponse = DeleteMcpServerAccessResponses[keyof DeleteMcpServerAccessResponses];
+
+export type PutMcpServerAccessData = {
+    body: ToolServerGrantWrite;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+        /**
+         * Group Id
+         */
+        group_id: number;
+    };
+    query?: never;
+    url: '/api/v1/admin/mcp-servers/{name}/access/{group_id}';
+};
+
+export type PutMcpServerAccessErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PutMcpServerAccessError = PutMcpServerAccessErrors[keyof PutMcpServerAccessErrors];
+
+export type PutMcpServerAccessResponses = {
+    /**
+     * Successful Response
+     */
+    200: GatewayMcpServerGrantView;
+};
+
+export type PutMcpServerAccessResponse = PutMcpServerAccessResponses[keyof PutMcpServerAccessResponses];
 
 export type DisableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteData = {
     body?: never;

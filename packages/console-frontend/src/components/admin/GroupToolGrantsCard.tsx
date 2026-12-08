@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Plus } from 'lucide-react';
 import {
   deleteToolGrantApiV1AdminGroupsGroupIdToolGrantsServerDeleteMutation,
-  listMcpServersApiV1AdminMcpServersGetOptions,
+  listMcpServersOptions,
   listToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetOptions,
   listToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetQueryKey,
   putToolGrantApiV1AdminGroupsGroupIdToolGrantsServerPutMutation,
@@ -59,7 +59,7 @@ export function GroupToolGrantsCard({
 }) {
   const queryClient = useQueryClient();
   const grantsQuery = useQuery(listToolGrantsApiV1AdminGroupsGroupIdToolGrantsGetOptions({ path: { group_id: groupId } }));
-  const serversQuery = useQuery(listMcpServersApiV1AdminMcpServersGetOptions());
+  const serversQuery = useQuery(listMcpServersOptions());
   const grants = useMemo(() => grantsQuery.data?.grants ?? [], [grantsQuery.data]);
   const servers = useMemo(() => serversQuery.data?.servers ?? [], [serversQuery.data]);
   const byName = useMemo(() => new Map(servers.map((s) => [s.name, s])), [servers]);

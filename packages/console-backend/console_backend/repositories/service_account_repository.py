@@ -234,26 +234,29 @@ class ResourceGrantRepository(AuditedRepository):
             await self.delete_grant(db, actor, grant.id)
 
 
+#: The grants that reach user ``:uid``: theirs, their live groups' (a group delete is soft and
+#: leaves its members), and those of the enabled service account whose user row they are.
+_GRANTS_OF_USER = """
+    SELECT g.resource_id, g.role FROM resource_grants g
+    WHERE g.resource_type = :rt AND (
+        (g.principal_type = 'user' AND g.principal_id = :uid)
+        OR (g.principal_type = 'group' AND g.principal_id IN (
+            SELECT m.user_group_id::text FROM user_group_members m
+            JOIN user_groups ug ON ug.id = m.user_group_id AND ug.deleted_at IS NULL
+            WHERE m.user_id = :uid))
+        OR (g.principal_type = 'service_account' AND g.principal_id IN (
+            SELECT id::text FROM service_accounts WHERE user_id = :uid AND enabled))
+    )
+"""
+
+
 async def granted_role_for_user(
     db: AsyncSession, user_id: str, resource_type: ResourceType, resource_id: str
 ) -> GrantRole | None:
     """The highest role ``user_id`` holds on a resource: granted to them, to one of their
     groups, or to the enabled service account whose user row they are."""
     result = await db.execute(
-        text(
-            """
-            SELECT g.role FROM resource_grants g
-            WHERE g.resource_type = :rt AND g.resource_id IN (:rid, '*') AND (
-                (g.principal_type = 'user' AND g.principal_id = :uid)
-                OR (g.principal_type = 'group' AND g.principal_id IN (
-                    SELECT m.user_group_id::text FROM user_group_members m
-                    JOIN user_groups ug ON ug.id = m.user_group_id AND ug.deleted_at IS NULL
-                    WHERE m.user_id = :uid))
-                OR (g.principal_type = 'service_account' AND g.principal_id IN (
-                    SELECT id::text FROM service_accounts WHERE user_id = :uid AND enabled))
-            )
-            """
-        ),
+        text(f"SELECT role FROM ({_GRANTS_OF_USER}) AS held WHERE resource_id IN (:rid, '*')"),
         {"rt": resource_type.value, "rid": resource_id, "uid": user_id},
     )
     roles = [GrantRole(r) for r in result.scalars().all()]
@@ -268,20 +271,7 @@ async def granted_roles_for_user(
     if not resource_ids:
         return {}
     result = await db.execute(
-        text(
-            """
-            SELECT g.resource_id, g.role FROM resource_grants g
-            WHERE g.resource_type = :rt AND (g.resource_id = ANY(:rids) OR g.resource_id = '*') AND (
-                (g.principal_type = 'user' AND g.principal_id = :uid)
-                OR (g.principal_type = 'group' AND g.principal_id IN (
-                    SELECT m.user_group_id::text FROM user_group_members m
-                    JOIN user_groups ug ON ug.id = m.user_group_id AND ug.deleted_at IS NULL
-                    WHERE m.user_id = :uid))
-                OR (g.principal_type = 'service_account' AND g.principal_id IN (
-                    SELECT id::text FROM service_accounts WHERE user_id = :uid AND enabled))
-            )
-            """
-        ),
+        text(f"SELECT resource_id, role FROM ({_GRANTS_OF_USER}) AS held WHERE resource_id = ANY(:rids) OR resource_id = '*'"),
         {"rt": resource_type.value, "rids": resource_ids, "uid": user_id},
     )
     best: dict[str, GrantRole] = {}
@@ -293,6 +283,13 @@ async def granted_roles_for_user(
     return best
 
 
+async def granted_resource_ids_for_user(db: AsyncSession, user_id: str, resource_type: ResourceType) -> set[str]:
+    """The ids of the resources of *resource_type* that ``user_id`` holds any role on (as
+    ``granted_role_for_user`` counts them); ``*`` among them means every one."""
+    result = await db.execute(text(_GRANTS_OF_USER), {"rt": resource_type.value, "uid": user_id})
+    return {row[0] for row in result.all()}
+
+
 def audited_resource_grants() -> ResourceGrantRepository:
     """A :class:`ResourceGrantRepository` with its audit service, for a service that deletes a
     principal's or a resource's grants as part of its own change (a group, an agent)."""
@@ -301,4 +298,3 @@ def audited_resource_grants() -> ResourceGrantRepository:
     repository = ResourceGrantRepository()
     repository.set_audit_service(AuditService())
     return repository
-

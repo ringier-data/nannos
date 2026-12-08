@@ -3,9 +3,9 @@ import { useMutation } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Info, Loader2, Search, XCircle } from 'lucide-react';
 import type { GatewayMcpServer, GatewayMcpServerCreate, GatewayMcpServerDiscovery } from '@/api/generated';
 import {
-  createMcpServerApiV1AdminMcpServersPostMutation,
-  discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation,
-  testMcpServerApiV1AdminMcpServersNameTestPostMutation,
+  createMcpServerMutation,
+  discoverMcpServerMutation,
+  testMcpServerMutation,
 } from '@/api/generated/@tanstack/react-query.gen';
 import { formatApiError } from '@/api/scheduler';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -95,9 +95,9 @@ export function AddServerWizard({
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const reserved = useReservedRedirectUri(open);
 
-  const discover = useMutation(discoverMcpServerApiV1AdminMcpServersDiscoverPostMutation());
-  const create = useMutation(createMcpServerApiV1AdminMcpServersPostMutation());
-  const listTools = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
+  const discover = useMutation(discoverMcpServerMutation());
+  const create = useMutation(createMcpServerMutation());
+  const listTools = useMutation(testMcpServerMutation());
 
   const set = <K extends keyof ServerFormState>(key: K, value: ServerFormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));

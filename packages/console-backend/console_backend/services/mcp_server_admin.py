@@ -60,7 +60,9 @@ from ..models.mcp_server_admin import (
     McpServerAuth,
     ToolGatewayInfo,
 )
+from ..models.service_account import ResourceType
 from ..models.user import User
+from ..repositories.service_account_repository import ResourceGrantRepository
 from .connection_service import (
     ConnectionRefusal,
     ConnectionService,
@@ -309,6 +311,36 @@ def _check_shared_headers(headers: dict[str, str] | None, *, required: bool) -> 
             )
 
 
+def _check_maintainer_change(
+    record: GatewayServerRecord, login: ConnectionServer | None, body: GatewayMcpServerUpdate
+) -> None:
+    """What a ``maintainer`` may not change (ADR-0019): where a server's credentials come from
+    or go. Changing ``auth``, the shared key or the per-user login would swap the credential
+    every user of the server calls with, and re-pointing the URL of a server that sends a
+    credential (a shared key, or each user's own sign-in) would hand that credential to whoever
+    answers at the new URL. Both are the ``owner``'s; 403, naming the field."""
+    refused = [
+        field
+        for field, changed in (
+            ("auth", body.auth is not None and body.auth != _auth_of(record, login)),
+            ("shared_headers", body.shared_headers is not None),
+            ("login", body.login is not None),
+            ("confirm_reconnect", body.confirm_reconnect),
+        )
+        if changed
+    ]
+    if refused:
+        raise McpServerAdminError(
+            403, f"{', '.join(refused)}: changing how a server signs in needs the owner role on it"
+        )
+    if body.url is not None and body.url != record.url and _auth_of(record, login) != "none":
+        raise McpServerAdminError(
+            403,
+            "url: this server sends a credential (a shared key or users' own sign-ins); "
+            "re-pointing it needs the owner role on it",
+        )
+
+
 class McpServerAdminService:
     def __init__(
         self,
@@ -321,6 +353,7 @@ class McpServerAdminService:
         caller_client_id: str,
         prober: McpServerProber | None = None,
         content_logging: McpContentLogging | None = None,
+        resource_grants: ResourceGrantRepository | None = None,
     ) -> None:
         self._connections = connections
         self._tool_access = tool_access
@@ -330,6 +363,7 @@ class McpServerAdminService:
         self._caller = caller_client_id
         self._prober = prober
         self._content_logging = content_logging
+        self._resource_grants = resource_grants
 
     # ------------------------------------------------------------------ reads
 
@@ -685,12 +719,16 @@ class McpServerAdminService:
         if callable(forget):
             forget()
 
-    async def update(self, db: AsyncSession, actor: User, name: str, body: GatewayMcpServerUpdate) -> GatewayMcpServer:
+    async def update(
+        self, db: AsyncSession, actor: User, name: str, body: GatewayMcpServerUpdate, *, owner: bool = True
+    ) -> GatewayMcpServer:
+        """Change a server. ``owner`` false is a ``maintainer`` (ADR-0019): it may not change
+        where the server's credentials come from or go (``_check_maintainer_change``)."""
         if body.grants is not None:
             raise McpServerAdminError(
                 422,
                 "grants: access is not changed by an update; use PUT/DELETE "
-                "/api/v1/admin/groups/{group_id}/tool-grants/{server}",
+                "/api/v1/admin/mcp-servers/{name}/access/{group_id}",
             )
         record = await self._find(name)
         if record.from_config:
@@ -701,6 +739,8 @@ class McpServerAdminService:
         connector = self._connector(record.gateway)
         logins = await self._logins(db)
         current_login = logins.get(name)
+        if not owner:
+            _check_maintainer_change(record, current_login, body)
         auth = body.auth or _auth_of(record, current_login)
         if body.auth is not None and body.auth != "user_login" and body.login is not None:
             raise McpServerAdminError(422, "login: only for auth user_login")
@@ -858,8 +898,43 @@ class McpServerAdminService:
             removal.gateway_error = f"The {record.gateway} gateway refused the removal: {e}"
             return removal
         self._forget_served(connector)
+        await self._forget_roles(db, actor, name)
         logger.info("MCP server %s removed from %s by %s", name, record.gateway, actor.id)
         return removal
+
+    async def _forget_roles(self, db: AsyncSession, actor: User, name: str) -> None:
+        """The roles granted on a removed server (not those on ``*``): a later server of the same
+        name must not inherit who may manage this one. Only once the gateway removed it, so an
+        owner whose removal the gateway refused can still retry."""
+        if self._resource_grants is None:
+            return
+        for grant in await self._resource_grants.list(db, resource_type=ResourceType.MCP_SERVER, resource_id=name):
+            await self._resource_grants.delete_grant(db, actor, grant.id)
+        await db.commit()
+
+    # ------------------------------------------------------------------ who may use it
+
+    async def grant_access(
+        self, db: AsyncSession, actor: User, name: str, group_id: int, tools: list[str] | None
+    ) -> GatewayMcpServerGrantView:
+        """Let ``group_id`` use the server: every tool (``tools`` None) or those listed, replacing
+        what the group had. Only a server a gateway serves (a config-file one too)."""
+        await self._find(name)
+        await self._check_groups(db, [GatewayMcpServerGrant(group_id=group_id)])
+        try:
+            await self._tool_access.put_grant(db, actor, group_id, name, tools)
+        except ValueError as e:
+            raise McpServerAdminError(409, str(e)) from None
+        await db.commit()
+        await self._tool_access.after_commit()
+        return next(g for g in (await self._grants(db)).get(name, []) if g.group_id == group_id)
+
+    async def withdraw_access(self, db: AsyncSession, actor: User, name: str, group_id: int) -> None:
+        """Withdraw ``group_id``'s use of the server; 404 when it had none."""
+        if not await self._tool_access.delete_grant(db, actor, group_id, name):
+            raise McpServerAdminError(404, f"Group {group_id} may not use '{name}'")
+        await db.commit()
+        await self._tool_access.after_commit()
 
     # ------------------------------------------------------------------ tool list
 
