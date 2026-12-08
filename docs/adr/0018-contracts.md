@@ -354,6 +354,8 @@ Admin routes (audited; entity `tool_server_grant` / `gateway_key`):
 | `GET /api/v1/admin/groups/{group_id}/tool-grants` | `{grants: [{id, group_id, server, tools: [..] \| null, created_at, updated_at}]}` |
 | `PUT /api/v1/admin/groups/{group_id}/tool-grants/{server}` | body `{tools: [..] \| null}`; 201 created / 200 replaced, the grant |
 | `DELETE /api/v1/admin/groups/{group_id}/tool-grants/{server}` | 204; 404 when the group does not grant it |
+| `PUT /api/v1/admin/mcp-servers/{name}/access/{group_id}` | the same grant keyed on the server (public API, ADR-0019): body `{tools: [..] \| null}`; 200, `{group_id, group_name, tools, member_count}`; 404 when no gateway serves the server, 422 for an unknown group. A server `owner` may call it |
+| `DELETE /api/v1/admin/mcp-servers/{name}/access/{group_id}` | 204; 404 when the group does not use it |
 | `GET /api/v1/admin/users/{user_id}/tool-access` | `{user_id, servers: {slug: [..] \| null}}` |
 | `GET /api/v1/admin/users/{user_id}/gateway-key` | `{keys: [{user_id, gateway, state, key_alias, projected, projected_at, created_at}]}` (never the key) |
 | `POST /api/v1/admin/users/{user_id}/gateway-key/rotate` | 204; 404 when the user has no key |
