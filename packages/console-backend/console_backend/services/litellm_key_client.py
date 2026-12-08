@@ -125,20 +125,28 @@ class LiteLLMKeyClient:
         self._servers_cache = (now + _SERVERS_TTL_S, served)
         return served
 
-    async def generate(self, *, user_id: str, key_alias: str, object_permission: dict[str, Any]) -> str:
-        """Mint a key for ``user_id`` carrying ``object_permission``; returns the key."""
-        data = await self._call(
-            "POST",
-            "/key/generate",
-            {
-                "user_id": user_id,
-                "key_alias": key_alias,
-                "models": [NO_DEFAULT_MODELS],
-                "allowed_routes": [MCP_INFERENCE_ROUTES],
-                "object_permission": object_permission,
-                "metadata": {"nannos_purpose": "tool-gateway"},
-            },
-        )
+    async def generate(
+        self,
+        *,
+        user_id: str,
+        key_alias: str,
+        object_permission: dict[str, Any],
+        duration_seconds: int | None = None,
+    ) -> str:
+        """Mint a key for ``user_id`` carrying ``object_permission``; returns the key. With
+        ``duration_seconds`` the proxy refuses the key once that long has passed (its
+        ``duration``); without, the key lives until it is deleted."""
+        body: dict[str, Any] = {
+            "user_id": user_id,
+            "key_alias": key_alias,
+            "models": [NO_DEFAULT_MODELS],
+            "allowed_routes": [MCP_INFERENCE_ROUTES],
+            "object_permission": object_permission,
+            "metadata": {"nannos_purpose": "tool-gateway"},
+        }
+        if duration_seconds is not None:
+            body["duration"] = f"{int(duration_seconds)}s"
+        data = await self._call("POST", "/key/generate", body)
         key = data.get("key") if isinstance(data, dict) else None
         if not isinstance(key, str) or not key:
             raise LiteLLMProxyError("LiteLLM /key/generate returned no key")

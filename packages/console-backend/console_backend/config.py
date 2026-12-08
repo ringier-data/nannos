@@ -215,6 +215,15 @@ class MCPGatewayConfig(BaseModel):
     litellm_server_names: str = Field(default_factory=lambda: os.getenv("LITELLM_SERVER_NAMES", ""))
     #: How long a Nannos service may cache a user's key (the route says so with every key).
     litellm_key_cache_seconds: int = Field(default_factory=lambda: int(os.getenv("LITELLM_KEY_CACHE_SECONDS", "60")))
+    #: How long a user's LiteLLM key lives at the proxy (``LITELLM_USER_KEY_DURATION``: ``30s``,
+    #: ``15m``, ``1h``, ``1d``; ``never`` for a key without expiry). A key is renewed before it
+    #: expires (:attr:`litellm_user_key_renew_before`), so no holder ever sends an expired one.
+    litellm_user_key_duration: str = Field(default_factory=lambda: os.getenv("LITELLM_USER_KEY_DURATION", "1h"))
+    #: A key with less than this left is replaced by a new one on its next hand-out; the old one
+    #: stays valid until its own expiry, so a holder's cached copy or a call in flight never fails.
+    litellm_user_key_renew_before: str = Field(
+        default_factory=lambda: os.getenv("LITELLM_USER_KEY_RENEW_BEFORE", "10m")
+    )
     #: How often the projector writes marked keys and pending revocations to the proxy.
     litellm_projection_interval_seconds: float = Field(
         default_factory=lambda: float(os.getenv("LITELLM_PROJECTION_INTERVAL_SECONDS", "10"))

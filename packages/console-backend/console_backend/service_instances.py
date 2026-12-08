@@ -79,7 +79,7 @@ from .services.skill_registry_service import SkillRegistryService
 from .services.mcp_gateway_server_access_service import McpGatewayServerAccessService
 from .services.litellm_key_client import LiteLLMKeyClient
 from .services.sub_agent_service import SubAgentService
-from .services.tool_access_service import ToolAccessService
+from .services.tool_access_service import ToolAccessService, key_lifetime
 from .services.tool_gateways import LocalLiteLLMKeySource, set_litellm_key_source, set_litellm_user_servers
 from .services.tool_risk_service import ToolRiskService
 from .services.usage_service import UsageService
@@ -495,6 +495,11 @@ async def initialize_services(app: "FastAPI") -> None:
     app.state.group_tool_grant_repository = GroupToolGrantRepository()
     app.state.group_tool_grant_repository.set_audit_service(app.state.audit_service)
     app.state.litellm_key_client = LiteLLMKeyClient()
+    key_duration, key_renew_before = key_lifetime(
+        config.mcp_gateway.litellm_user_key_duration,
+        config.mcp_gateway.litellm_user_key_renew_before,
+        config.mcp_gateway.litellm_key_cache_seconds,
+    )
     app.state.tool_access_service = ToolAccessService(
         grants=app.state.group_tool_grant_repository,
         keys=UserGatewayKeyRepository(),
@@ -505,6 +510,8 @@ async def initialize_services(app: "FastAPI") -> None:
         enabled=config.mcp_gateway.litellm_enabled,
         cache_seconds=config.mcp_gateway.litellm_key_cache_seconds,
         session_factory=get_async_session_factory(),
+        key_duration_seconds=key_duration,
+        key_renew_before_seconds=key_renew_before,
     )
     # A deleted or suspended user's key is revoked; membership changes re-project keys.
     app.state.user_service.set_tool_access_service(app.state.tool_access_service)
