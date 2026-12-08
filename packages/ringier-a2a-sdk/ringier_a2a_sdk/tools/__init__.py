@@ -1,6 +1,8 @@
 """Tool identity and the tool-gateway seam (ADR-0018)."""
 
 from .gateway import (
+    AGENT_TOOLS_VIA_TOOL_GATEWAY_ENV,
+    CONVERSATION_HEADER,
     DEFAULT_CONNECTIONS_HOLDER,
     LITELLM_KEY_ROUTE,
     ConsoleBackendKeySource,
@@ -14,19 +16,25 @@ from .gateway import (
     LiteLLMKeySource,
     LiteLLMUserAccess,
     McpEndpoint,
+    NannosToolGateway,
     ServerListing,
     TokenSource,
     ToolGateway,
+    TOOL_GATEWAY_SERVER_PARAM,
     UpstreamHeaders,
+    agent_gateways_from_env,
+    agent_tools_via_tool_gateway,
     build_gateways,
     build_gateways_from_env,
     console_backend_key_source,
+    exchange_scopes_for,
     gateway_spec_from_env,
     no_upstream_headers,
     parse_litellm_server_names,
     parse_tool_gateways,
     reset_clash_warnings,
     resolve_server_clash,
+    tool_gateway_audience,
 )
 from .nannos_connections import NannosConnectionsProvider, NotNannosHeld, UpstreamCredentialsError
 from .tool_ref import (
@@ -45,7 +53,9 @@ from .tool_ref import (
 from .upstream_retry import Rejection, call_with_upstream_retry, may_rerun, rejection_in_error, rejection_in_result
 
 __all__ = [
+    "AGENT_TOOLS_VIA_TOOL_GATEWAY_ENV",
     "CONSOLE_SERVER",
+    "CONVERSATION_HEADER",
     "CONSOLE_TOOL_PREFIXES",
     "DEFAULT_CONNECTIONS_HOLDER",
     "LITELLM_KEY_ROUTE",
@@ -62,20 +72,25 @@ __all__ = [
     "LiteLLMUserAccess",
     "McpEndpoint",
     "NannosConnectionsProvider",
+    "NannosToolGateway",
     "Rejection",
     "ServerListing",
+    "TOOL_GATEWAY_SERVER_PARAM",
     "TokenSource",
     "ToolGateway",
     "ToolRef",
     "NotNannosHeld",
     "UpstreamCredentialsError",
     "UpstreamHeaders",
+    "agent_gateways_from_env",
+    "agent_tools_via_tool_gateway",
     "build_gateways",
     "build_gateways_from_env",
     "call_with_upstream_retry",
     "console_backend_key_source",
     "default_litellm_server_name",
     "entry_matches",
+    "exchange_scopes_for",
     "gateway_spec_from_env",
     "is_console_tool_name",
     "is_tool_key",
@@ -90,4 +105,5 @@ __all__ = [
     "rejection_in_result",
     "sanitize_tool_name",
     "split_prefixed_name",
+    "tool_gateway_audience",
 ]
