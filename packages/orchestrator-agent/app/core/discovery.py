@@ -42,6 +42,7 @@ from ringier_a2a_sdk.tools import (
     GatewayServer,
     ToolGateway,
     UpstreamHeaders,
+    agent_gateways_from_env,
     build_gateways,
 )
 from ringier_a2a_sdk.utils.mcp_errors import (
@@ -71,6 +72,7 @@ class DiscoveryReport:
     def mark_incomplete(self, reason: str) -> None:
         self.complete = False
         self.reasons.append(reason)
+
 
 class AgentDiscoveryService:
     """Service for discovering available sub-agents and tools.
@@ -227,7 +229,10 @@ def _setting(config: Any, name: str, default: str = "") -> str:
 
 def gateways_from_settings(config: Any) -> GatewayRegistry:
     """The deployment's tool gateways from ``AgentSettings`` (TOOL_GATEWAYS, MCP_GATEWAY_URL,
-    MCP_GATEWAY_CLIENT_ID)."""
+    MCP_GATEWAY_CLIENT_ID), or the tool-gateway service alone when ``AGENT_TOOLS_VIA_TOOL_GATEWAY``
+    is on (ADR-0018 Amendment 11)."""
+    if (via_service := agent_gateways_from_env()) is not None:
+        return via_service
     return build_gateways(
         names=_setting(config, "TOOL_GATEWAYS") or None,
         gatana_url=_setting(config, "MCP_GATEWAY_URL"),
@@ -488,9 +493,7 @@ class ToolDiscoveryService:
             # it names (a key is "<server>/<tool>"): the stand-in is never a whitelist entry.
             wanted_servers = {entry.partition("/")[0] for entry in white_list or [] if "/" in entry}
             stand_ins = [
-                connect_placeholder_tool(
-                    slug, need, recheck=lambda slug=slug: upstream_headers(slug, provider)
-                )
+                connect_placeholder_tool(slug, need, recheck=lambda slug=slug: upstream_headers(slug, provider))
                 for slug, need in to_connect.items()
                 if not white_list or slug in wanted_servers
             ]

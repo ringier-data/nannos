@@ -53,6 +53,7 @@ from ringier_a2a_sdk.tools import (
     ToolRef,
     UpstreamHeaders,
     entry_matches,
+    exchange_scopes_for,
     is_tool_key,
     normalize_tool_entry,
 )
@@ -786,7 +787,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             return await self.oauth2_client.exchange_token(
                 subject_token=self.user_token,
                 target_client_id=target_client_id,
-                requested_scopes=["openid", "profile", "offline_access"],
+                requested_scopes=["openid", "profile", "offline_access", *exchange_scopes_for(target_client_id)],
             )
         except Exception as e:
             raise _TokenExchangeError(f"Exchanging token for {target_client_id} failed") from e

@@ -348,7 +348,9 @@ class VoiceAgent(BaseAgent):
         endpoints: list[ServerEndpoint] = []
         if plan.servers:
             try:
-                endpoints = await server_endpoints(plan, user_ctx.get if user_ctx is not None else None)
+                endpoints = await server_endpoints(
+                    plan, user_ctx.get if user_ctx is not None else None, conversation=session_key
+                )
             except Exception as exc:
                 logger.warning("Tool endpoints for %s unavailable (%s)", session_key, type(exc).__name__)
         if not plan.aggregate:

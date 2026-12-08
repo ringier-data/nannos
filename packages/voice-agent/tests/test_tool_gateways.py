@@ -81,6 +81,7 @@ class TestPlan:
         plan = plan_call(build_gateways(gatana_url="https://gw.test/mcp"), ["fn/search", "gcal_list_events"])
         assert plan.aggregate is True and plan.servers == ()
 
+
 class TestCallSetup:
     async def _create(self, monkeypatch, mcp_tools: list[str]):
         monkeypatch.setenv("TOOL_GATEWAYS", "gatana")
@@ -242,6 +243,59 @@ class TestUpstreamAuth:
         assert await tokens.get("agent-console") == "exchanged"
         oidc.exchange_token.assert_awaited_once_with(subject_token="user-tok", target_client_id="agent-console")
 
+    @pytest.mark.asyncio
+    async def test_a_token_near_its_expiry_is_exchanged_again(self):
+        def jwt_with(exp: float) -> str:
+            import base64
+            import json
+
+            body = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).rstrip(b"=").decode()
+            return f"h.{body}.s"
+
+        import time
+
+        minted = [jwt_with(time.time() + 30), jwt_with(time.time() + 600)]
+        oidc = MagicMock(exchange_token=AsyncMock(side_effect=minted))
+        tokens = VoiceUserTokens("user-tok", oidc)
+        assert await tokens.get("agent-console") == minted[0]
+        # 30 s left is inside the leeway: exchanged again, then reused.
+        assert await tokens.get("agent-console") == minted[1]
+        assert await tokens.get("agent-console") == minted[1]
+        assert oidc.exchange_token.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_the_tool_gateway_audience_is_exchanged_with_its_scope(self, monkeypatch):
+        monkeypatch.delenv("TOOL_GATEWAY_AUDIENCE", raising=False)
+        monkeypatch.delenv("TOOL_GATEWAY_SCOPE", raising=False)
+        oidc = MagicMock(exchange_token=AsyncMock(return_value="exchanged"))
+        await VoiceUserTokens("user-tok", oidc).get("tool-gateway")
+        oidc.exchange_token.assert_awaited_once_with(
+            subject_token="user-tok", target_client_id="tool-gateway", requested_scopes=["nannos-tool-gateway"]
+        )
+
+    @pytest.mark.asyncio
+    async def test_identity_is_renewed_per_request_and_kept_when_it_cannot_be(self):
+        keys = iter(["Bearer sk-2", RuntimeError("caller token expired")])
+        seen: list[str | None] = []
+
+        async def identity() -> dict[str, str]:
+            key = next(keys)
+            if isinstance(key, Exception):
+                raise key
+            return {"x-litellm-api-key": key}
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request.headers.get("x-litellm-api-key"))
+            return httpx2.Response(200)
+
+        auth = UpstreamCredentialsAuth("crm-api", None, object(), identity=identity)
+        async with httpx2.AsyncClient(
+            transport=httpx2.MockTransport(handler), auth=auth, headers={"x-litellm-api-key": "Bearer sk-1"}
+        ) as client:
+            await client.post("http://proxy:4000/mcp/crm_api")
+            await client.post("http://proxy:4000/mcp/crm_api")
+        assert seen == ["Bearer sk-2", "Bearer sk-1"]
+
 
 # ------------------------------------------------------------------ the LiteLLM gateway (Amendment 1)
 
@@ -281,6 +335,25 @@ class TestLiteLLM:
         assert endpoint.headers == {"x-litellm-api-key": "Bearer sk-user"}
         assert not any(k.lower() == "authorization" for k in endpoint.headers)
         assert asked == ["exchanged-agent-console"]
+
+    @pytest.mark.asyncio
+    async def test_through_the_tool_gateway_every_server_has_a_session_naming_the_call(self, monkeypatch):
+        monkeypatch.setenv("AGENT_TOOLS_VIA_TOOL_GATEWAY", "true")
+        monkeypatch.setenv("TOOL_GATEWAY_URL", "http://tool-gateway:8080")
+        monkeypatch.delenv("TOOL_GATEWAY_AUDIENCE", raising=False)
+        registry = tool_gateways.build_gateways_from_env()
+        plan = plan_call(registry, ["crm-api/search", "github/get_me"])
+        assert plan.aggregate is False
+        assert [(g.name, s) for g, s in plan.servers] == [("tool-gateway", "crm-api"), ("tool-gateway", "github")]
+        endpoints = await server_endpoints(plan, _exchanged, conversation="CA123")
+        assert [e.url for e in endpoints] == [
+            "http://tool-gateway:8080/internal/mcp?server=crm-api",
+            "http://tool-gateway:8080/internal/mcp?server=github",
+        ]
+        assert endpoints[0].headers == {
+            "Authorization": "Bearer exchanged-tool-gateway",
+            "X-Nannos-Conversation-Id": "CA123",
+        }
 
     @pytest.mark.asyncio
     async def test_next_to_gatana_the_users_key_places_litellm_servers(self):
