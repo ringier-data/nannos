@@ -36,7 +36,10 @@ from console_backend.models.skills_registry import (
     SkillSearchResponse,
     SkillSourceInfo,
 )
+from console_backend.models.service_account import ResourceType
 from console_backend.models.user import User
+from console_backend.public_api import PUBLIC_TAG
+from console_backend.repositories.service_account_repository import granted_role_for_user
 from console_backend.services.skill_registry_service import OwnerVersion, SkillReferencedError, SkillRegistryService
 from console_backend.services.skills_registry_service import skills_registry_service
 from console_backend.services.sub_agent_service import PromptLimitError
@@ -84,6 +87,36 @@ def _owner_version_response(owner_version: OwnerVersion | None) -> OwnerVersionR
     return OwnerVersionResponse(
         sub_agent_id=owner_version.sub_agent_id, version=owner_version.version, approved=owner_version.approved
     )
+
+
+class SkillDetailFile(BaseModel):
+    path: str
+    content: str
+
+
+class SkillRegistryDetail(BaseModel):
+    """A registry skill with its files (``GET /detail/{skill_id}``).
+
+    ``scope`` 'sub-agent' with ``sub_agent_id``: the skill belongs to that agent (ADR-0011:
+    other agents reference it, never copy it); 'standalone': an agent-agnostic import.
+    """
+
+    id: str
+    name: str
+    slug: str
+    description: str | None = None
+    source_type: str
+    source_repo: str | None = None
+    source_ref: str | None = None
+    visibility: str
+    scope: str | None = None
+    sub_agent_id: int | None = None
+    sandbox_required: bool = False
+    content_hash: str
+    security_verdict: str | None = None
+    files: list[SkillDetailFile]
+    created_at: str
+    updated_at: str
 
 
 class RegistrySkillUpdateResponse(BaseModel):
@@ -166,21 +199,26 @@ async def _check_sub_agent_skill_access(
         """),
         {"agent_id": entry.sub_agent_id, "user_id": user.id},
     )
-    if result.scalar_one_or_none() is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Skill '{entry.id}' not found in registry",
-        )
+    if result.scalar_one_or_none() is not None:
+        return
+    # A resource grant on the parent agent (ADR-0019) lets its holder read the agent's skills,
+    # as it lets them read the agent: every grant role includes viewer. Writes never pass here.
+    if read_only and await granted_role_for_user(db, user.id, ResourceType.SUB_AGENT, str(entry.sub_agent_id)):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"Skill '{entry.id}' not found in registry",
+    )
 
 
-@router.get("/search", response_model=SkillSearchResponse)
+@router.get("/search", response_model=SkillSearchResponse, tags=[PUBLIC_TAG], operation_id="search_skills")
 async def search_skills(
     request: Request,
-    q: str = Query(..., min_length=1, max_length=200, description="Search query"),
+    q: str = Query(..., min_length=1, max_length=200, description="Search query ('*' lists every skill)"),
     source: str = Query(default="registry", description="'registry' (internal) or 'external' (skills.sh)"),
     limit: int = Query(default=50, ge=1, le=200, description="Max results to return"),
     offset: int = Query(default=0, ge=0, description="Offset for pagination"),
-    user: User = Depends(require_auth),
+    user: User = Depends(require_auth_or_bearer_token),
     db: AsyncSession = Depends(get_db_session),
 ) -> SkillSearchResponse:
     """Search for skills.
@@ -268,14 +306,19 @@ async def browse_repo(
     )
 
 
-@router.get("/detail/{skill_id}")
+@router.get(
+    "/detail/{skill_id}", response_model=SkillRegistryDetail, tags=[PUBLIC_TAG], operation_id="get_skill"
+)
 async def get_skill_detail(
     request: Request,
     skill_id: str,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_auth_or_bearer_token),
     db: AsyncSession = Depends(get_db_session),
-):
-    """Get a skill's detail from the internal registry by ID or slug."""
+) -> SkillRegistryDetail:
+    """Get a skill's detail from the internal registry by ID or slug.
+
+    Readable when it is public, the caller owns it, or it belongs to an agent the caller can
+    reach or holds a resource grant on (ADR-0019); anything else is 404."""
     skill_registry_service = get_skill_registry_service(request)
     entry = await skill_registry_service.get_by_id_or_slug(db, skill_id)
     if entry is None:
@@ -285,24 +328,24 @@ async def get_skill_detail(
         )
     await _check_registry_read_access(request, db, entry, user)
 
-    return {
-        "id": entry.id,
-        "name": entry.name,
-        "slug": entry.slug,
-        "description": entry.description,
-        "source_type": entry.source_type,
-        "source_repo": entry.source_repo,
-        "source_ref": entry.source_ref,
-        "visibility": entry.visibility,
-        "scope": entry.scope,
-        "sub_agent_id": entry.sub_agent_id,
-        "sandbox_required": entry.sandbox_required,
-        "content_hash": entry.content_hash,
-        "security_verdict": entry.security_verdict,
-        "files": [{"path": f.path, "content": f.content} for f in entry.files],
-        "created_at": entry.created_at.isoformat(),
-        "updated_at": entry.updated_at.isoformat(),
-    }
+    return SkillRegistryDetail(
+        id=entry.id,
+        name=entry.name,
+        slug=entry.slug,
+        description=entry.description,
+        source_type=entry.source_type,
+        source_repo=entry.source_repo,
+        source_ref=entry.source_ref,
+        visibility=entry.visibility,
+        scope=entry.scope,
+        sub_agent_id=entry.sub_agent_id,
+        sandbox_required=entry.sandbox_required,
+        content_hash=entry.content_hash,
+        security_verdict=entry.security_verdict,
+        files=[SkillDetailFile(path=f.path, content=f.content) for f in entry.files],
+        created_at=entry.created_at.isoformat(),
+        updated_at=entry.updated_at.isoformat(),
+    )
 
 
 @router.get("/detail/{skill_id}/versions")

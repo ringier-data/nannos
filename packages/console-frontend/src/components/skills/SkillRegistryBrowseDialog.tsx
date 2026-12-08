@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { searchSkillsApiV1SkillsRegistrySearchGetOptions } from '@/api/generated/@tanstack/react-query.gen';
+import { searchSkillsOptions } from '@/api/generated/@tanstack/react-query.gen';
 import type { SkillSearchResult } from '@/api/generated/types.gen';
 
 interface SkillRegistryBrowseDialogProps {
@@ -56,7 +56,7 @@ export function SkillRegistryBrowseDialog({
   }, []);
 
   const { data: searchResults, isLoading: searchLoading } = useQuery({
-    ...searchSkillsApiV1SkillsRegistrySearchGetOptions({
+    ...searchSkillsOptions({
       query: { q: searchDebounced, source: 'registry', limit: 20, offset: searchOffset },
     }),
     enabled: open && searchDebounced.length >= 1,

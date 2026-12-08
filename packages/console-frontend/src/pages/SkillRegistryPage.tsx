@@ -27,11 +27,11 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  searchSkillsApiV1SkillsRegistrySearchGetOptions,
-  searchSkillsApiV1SkillsRegistrySearchGetQueryKey,
+  searchSkillsOptions,
+  searchSkillsQueryKey,
   removeSkillApiV1SkillsRegistrySkillIdDeleteMutation,
-  getSkillDetailApiV1SkillsRegistryDetailSkillIdGetOptions,
-  getSkillDetailApiV1SkillsRegistryDetailSkillIdGetQueryKey,
+  getSkillOptions,
+  getSkillQueryKey,
 } from '@/api/generated/@tanstack/react-query.gen';
 import {
   writeRegistryFileApiV1SkillsRegistrySkillIdFilesFilePathPut,
@@ -242,7 +242,7 @@ export function SkillRegistryPage() {
   const [totalCount, setTotalCount] = useState(0);
 
   const { data: searchData, isLoading: searchLoading } = useQuery({
-    ...searchSkillsApiV1SkillsRegistrySearchGetOptions({
+    ...searchSkillsOptions({
       query: { q: searchQuery || '*', source: 'registry', limit: PAGE_SIZE, offset: searchOffset } as any,
     }),
   });
@@ -273,7 +273,7 @@ export function SkillRegistryPage() {
 
   // Fetch detail for selected skill (includes files inline)
   const { data: skillDetail, isLoading: detailLoading } = useQuery({
-    ...getSkillDetailApiV1SkillsRegistryDetailSkillIdGetOptions({
+    ...getSkillOptions({
       path: { skill_id: selectedSkillId! },
     }),
     enabled: !!selectedSkillId,
@@ -298,7 +298,7 @@ export function SkillRegistryPage() {
     // and the list would stay empty. The effect replaces the list when page 0 arrives.
     setSearchOffset(0);
     queryClient.invalidateQueries({
-      queryKey: searchSkillsApiV1SkillsRegistrySearchGetQueryKey({
+      queryKey: searchSkillsQueryKey({
         query: { q: searchQuery || '*', source: 'registry', limit: PAGE_SIZE, offset: 0 } as any,
       }),
     });
@@ -307,7 +307,7 @@ export function SkillRegistryPage() {
   const invalidateDetail = () => {
     if (selectedSkillId) {
       queryClient.invalidateQueries({
-        queryKey: getSkillDetailApiV1SkillsRegistryDetailSkillIdGetQueryKey({
+        queryKey: getSkillQueryKey({
           path: { skill_id: selectedSkillId },
         }),
       });

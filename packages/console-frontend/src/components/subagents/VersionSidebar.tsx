@@ -38,15 +38,15 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import {
-  getSubAgentApiV1SubAgentsSubAgentIdGetOptions,
-  getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetQueryKey,
+  getSubAgentOptions,
+  listSubAgentVersionsQueryKey,
 } from '@/api/generated/@tanstack/react-query.gen';
 import {
-  getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGet,
+  listSubAgentVersions,
   deleteVersionApiV1SubAgentsSubAgentIdVersionsVersionDelete,
   revertToVersionApiV1SubAgentsSubAgentIdVersionsVersionRevertPost,
   setDefaultVersionApiV1SubAgentsSubAgentIdDefaultVersionPut,
-  submitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPost,
+  submitSubAgentVersion,
 } from '@/api/generated/sdk.gen';
 import { ExpandableText } from './ExpandableText';
 import { VersionDiffViewer } from './VersionDiffViewer';
@@ -133,14 +133,14 @@ export function VersionSidebar({
     fetchNextPage,
   } = useInfiniteQuery({
     queryKey: [
-      ...getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetQueryKey({
+      ...listSubAgentVersionsQueryKey({
         path: { sub_agent_id: subAgent.id },
         query: versionsQuery,
       }),
       'infinite',
     ] as const,
     queryFn: async ({ pageParam, signal }) => {
-      const { data, response } = await getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGet({
+      const { data, response } = await listSubAgentVersions({
         path: { sub_agent_id: subAgent.id },
         query: { ...versionsQuery, page: pageParam },
         signal,
@@ -167,7 +167,7 @@ export function VersionSidebar({
   // joinable by number but are gone from the history.
   const fetchVersion = async (version: number): Promise<SubAgentConfigVersion | null> => {
     const agent = await queryClient.fetchQuery(
-      getSubAgentApiV1SubAgentsSubAgentIdGetOptions({
+      getSubAgentOptions({
         path: { sub_agent_id: subAgent.id },
         query: { version },
       }),
@@ -196,7 +196,7 @@ export function VersionSidebar({
 
   const submitMutation = useMutation({
     mutationFn: ({ version, changeSummary }: { version: number; changeSummary: string }) =>
-      submitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPost({
+      submitSubAgentVersion({
         path: { sub_agent_id: subAgent.id, version },
         body: { change_summary: changeSummary },
         throwOnError: true,
@@ -240,8 +240,8 @@ export function VersionSidebar({
         predicate: (query) => {
           const key = query.queryKey[0];
           return typeof key === 'object' && key !== null && '_id' in key && 
-            (key._id === 'getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGet' ||
-             key._id === 'getSubAgentApiV1SubAgentsSubAgentIdGet');
+            (key._id === 'listSubAgentVersions' ||
+             key._id === 'getSubAgent');
         },
       });
       setDeleteVersion(null);
@@ -269,8 +269,8 @@ export function VersionSidebar({
         predicate: (query) => {
           const key = query.queryKey[0];
           return typeof key === 'object' && key !== null && '_id' in key && 
-            (key._id === 'getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGet' ||
-             key._id === 'getSubAgentApiV1SubAgentsSubAgentIdGet');
+            (key._id === 'listSubAgentVersions' ||
+             key._id === 'getSubAgent');
         },
       });
       onRefresh?.();

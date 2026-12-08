@@ -7485,6 +7485,44 @@ export type SharedJobDefinition = {
 };
 
 /**
+ * SkillActivationCreated
+ *
+ * What ``POST /skills/activations`` did.
+ *
+ * ``switched``: the skill was already active on the agent and its mode changed (ADR-0011).
+ * ``pending_approval``: the config version the activation wrote was not auto-approved and
+ * waits for review (ADR-0012).
+ */
+export type SkillActivationCreated = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Skill
+     */
+    skill: string;
+    scope: ScopeEnum;
+    mode: ModeEnum2;
+    /**
+     * Switched
+     */
+    switched: boolean;
+    /**
+     * Inline
+     */
+    inline?: boolean | null;
+    /**
+     * Pending Approval
+     */
+    pending_approval: boolean;
+    /**
+     * Activated
+     */
+    activated?: boolean;
+};
+
+/**
  * SkillActivationListResponse
  *
  * Response for listing activations for an agent.
@@ -7863,6 +7901,20 @@ export type SkillDetail = {
 };
 
 /**
+ * SkillDetailFile
+ */
+export type SkillDetailFile = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Content
+     */
+    content: string;
+};
+
+/**
  * SkillFile
  *
  * A single file within a skill (SKILL.md, examples, etc.).
@@ -8094,6 +8146,81 @@ export type SkillProvenance = {
      * The SKILL.md URL inside the tree
      */
     source_path: string;
+};
+
+/**
+ * SkillRegistryDetail
+ *
+ * A registry skill with its files (``GET /detail/{skill_id}``).
+ *
+ * ``scope`` 'sub-agent' with ``sub_agent_id``: the skill belongs to that agent (ADR-0011:
+ * other agents reference it, never copy it); 'standalone': an agent-agnostic import.
+ */
+export type SkillRegistryDetail = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Slug
+     */
+    slug: string;
+    /**
+     * Description
+     */
+    description?: string | null;
+    /**
+     * Source Type
+     */
+    source_type: string;
+    /**
+     * Source Repo
+     */
+    source_repo?: string | null;
+    /**
+     * Source Ref
+     */
+    source_ref?: string | null;
+    /**
+     * Visibility
+     */
+    visibility: string;
+    /**
+     * Scope
+     */
+    scope?: string | null;
+    /**
+     * Sub Agent Id
+     */
+    sub_agent_id?: number | null;
+    /**
+     * Sandbox Required
+     */
+    sandbox_required?: boolean;
+    /**
+     * Content Hash
+     */
+    content_hash: string;
+    /**
+     * Security Verdict
+     */
+    security_verdict?: string | null;
+    /**
+     * Files
+     */
+    files: Array<SkillDetailFile>;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
 };
 
 /**
@@ -14650,7 +14777,7 @@ export type DeleteSubAgentApiV1SubAgentsSubAgentIdDeleteResponses = {
 
 export type DeleteSubAgentApiV1SubAgentsSubAgentIdDeleteResponse = DeleteSubAgentApiV1SubAgentsSubAgentIdDeleteResponses[keyof DeleteSubAgentApiV1SubAgentsSubAgentIdDeleteResponses];
 
-export type GetSubAgentApiV1SubAgentsSubAgentIdGetData = {
+export type GetSubAgentData = {
     body?: never;
     path: {
         /**
@@ -14669,23 +14796,23 @@ export type GetSubAgentApiV1SubAgentsSubAgentIdGetData = {
     url: '/api/v1/sub-agents/{sub_agent_id}';
 };
 
-export type GetSubAgentApiV1SubAgentsSubAgentIdGetErrors = {
+export type GetSubAgentErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type GetSubAgentApiV1SubAgentsSubAgentIdGetError = GetSubAgentApiV1SubAgentsSubAgentIdGetErrors[keyof GetSubAgentApiV1SubAgentsSubAgentIdGetErrors];
+export type GetSubAgentError = GetSubAgentErrors[keyof GetSubAgentErrors];
 
-export type GetSubAgentApiV1SubAgentsSubAgentIdGetResponses = {
+export type GetSubAgentResponses = {
     /**
      * Successful Response
      */
     200: SubAgent;
 };
 
-export type GetSubAgentApiV1SubAgentsSubAgentIdGetResponse = GetSubAgentApiV1SubAgentsSubAgentIdGetResponses[keyof GetSubAgentApiV1SubAgentsSubAgentIdGetResponses];
+export type GetSubAgentResponse = GetSubAgentResponses[keyof GetSubAgentResponses];
 
 export type ConsoleUpdateSubAgentData = {
     body: SubAgentUpdate;
@@ -14926,7 +15053,7 @@ export type UpdateSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsPutRespo
 
 export type UpdateSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsPutResponse = UpdateSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsPutResponses[keyof UpdateSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsPutResponses];
 
-export type GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetData = {
+export type ListSubAgentVersionsData = {
     body?: never;
     path: {
         /**
@@ -14957,25 +15084,25 @@ export type GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetData = {
     url: '/api/v1/sub-agents/{sub_agent_id}/versions';
 };
 
-export type GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetErrors = {
+export type ListSubAgentVersionsErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetError = GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetErrors[keyof GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetErrors];
+export type ListSubAgentVersionsError = ListSubAgentVersionsErrors[keyof ListSubAgentVersionsErrors];
 
-export type GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetResponses = {
+export type ListSubAgentVersionsResponses = {
     /**
-     * Response Get Sub Agent Versions Api V1 Sub Agents  Sub Agent Id  Versions Get
+     * Response List Sub Agent Versions
      *
      * Successful Response
      */
     200: Array<SubAgentConfigVersion>;
 };
 
-export type GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetResponse = GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetResponses[keyof GetSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetResponses];
+export type ListSubAgentVersionsResponse = ListSubAgentVersionsResponses[keyof ListSubAgentVersionsResponses];
 
 export type RevertToVersionApiV1SubAgentsSubAgentIdVersionsVersionRevertPostData = {
     body?: never;
@@ -15011,7 +15138,7 @@ export type RevertToVersionApiV1SubAgentsSubAgentIdVersionsVersionRevertPostResp
 
 export type RevertToVersionApiV1SubAgentsSubAgentIdVersionsVersionRevertPostResponse = RevertToVersionApiV1SubAgentsSubAgentIdVersionsVersionRevertPostResponses[keyof RevertToVersionApiV1SubAgentsSubAgentIdVersionsVersionRevertPostResponses];
 
-export type SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPostData = {
+export type SubmitSubAgentVersionData = {
     body: SubAgentSubmitRequest;
     path: {
         /**
@@ -15027,23 +15154,23 @@ export type SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmi
     url: '/api/v1/sub-agents/{sub_agent_id}/versions/{version}/submit';
 };
 
-export type SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPostErrors = {
+export type SubmitSubAgentVersionErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPostError = SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPostErrors[keyof SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPostErrors];
+export type SubmitSubAgentVersionError = SubmitSubAgentVersionErrors[keyof SubmitSubAgentVersionErrors];
 
-export type SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPostResponses = {
+export type SubmitSubAgentVersionResponses = {
     /**
      * Successful Response
      */
     200: SubAgent;
 };
 
-export type SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPostResponse = SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPostResponses[keyof SubmitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPostResponses];
+export type SubmitSubAgentVersionResponse = SubmitSubAgentVersionResponses[keyof SubmitSubAgentVersionResponses];
 
 export type DeleteVersionApiV1SubAgentsSubAgentIdVersionsVersionDeleteData = {
     body?: never;
@@ -21234,14 +21361,14 @@ export type ConsoleUpdatePlaybookResponses = {
 
 export type ConsoleUpdatePlaybookResponse = ConsoleUpdatePlaybookResponses[keyof ConsoleUpdatePlaybookResponses];
 
-export type SearchSkillsApiV1SkillsRegistrySearchGetData = {
+export type SearchSkillsData = {
     body?: never;
     path?: never;
     query: {
         /**
          * Q
          *
-         * Search query
+         * Search query ('*' lists every skill)
          */
         q: string;
         /**
@@ -21266,23 +21393,23 @@ export type SearchSkillsApiV1SkillsRegistrySearchGetData = {
     url: '/api/v1/skills/registry/search';
 };
 
-export type SearchSkillsApiV1SkillsRegistrySearchGetErrors = {
+export type SearchSkillsErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type SearchSkillsApiV1SkillsRegistrySearchGetError = SearchSkillsApiV1SkillsRegistrySearchGetErrors[keyof SearchSkillsApiV1SkillsRegistrySearchGetErrors];
+export type SearchSkillsError = SearchSkillsErrors[keyof SearchSkillsErrors];
 
-export type SearchSkillsApiV1SkillsRegistrySearchGetResponses = {
+export type SearchSkillsResponses = {
     /**
      * Successful Response
      */
     200: SkillSearchResponse;
 };
 
-export type SearchSkillsApiV1SkillsRegistrySearchGetResponse = SearchSkillsApiV1SkillsRegistrySearchGetResponses[keyof SearchSkillsApiV1SkillsRegistrySearchGetResponses];
+export type SearchSkillsResponse = SearchSkillsResponses[keyof SearchSkillsResponses];
 
 export type BrowseRepoApiV1SkillsRegistryBrowseGetData = {
     body?: never;
@@ -21334,7 +21461,7 @@ export type BrowseRepoApiV1SkillsRegistryBrowseGetResponses = {
 
 export type BrowseRepoApiV1SkillsRegistryBrowseGetResponse = BrowseRepoApiV1SkillsRegistryBrowseGetResponses[keyof BrowseRepoApiV1SkillsRegistryBrowseGetResponses];
 
-export type GetSkillDetailApiV1SkillsRegistryDetailSkillIdGetData = {
+export type GetSkillData = {
     body?: never;
     path: {
         /**
@@ -21346,21 +21473,23 @@ export type GetSkillDetailApiV1SkillsRegistryDetailSkillIdGetData = {
     url: '/api/v1/skills/registry/detail/{skill_id}';
 };
 
-export type GetSkillDetailApiV1SkillsRegistryDetailSkillIdGetErrors = {
+export type GetSkillErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type GetSkillDetailApiV1SkillsRegistryDetailSkillIdGetError = GetSkillDetailApiV1SkillsRegistryDetailSkillIdGetErrors[keyof GetSkillDetailApiV1SkillsRegistryDetailSkillIdGetErrors];
+export type GetSkillError = GetSkillErrors[keyof GetSkillErrors];
 
-export type GetSkillDetailApiV1SkillsRegistryDetailSkillIdGetResponses = {
+export type GetSkillResponses = {
     /**
      * Successful Response
      */
-    200: unknown;
+    200: SkillRegistryDetail;
 };
+
+export type GetSkillResponse = GetSkillResponses[keyof GetSkillResponses];
 
 export type GetSkillVersionsApiV1SkillsRegistryDetailSkillIdVersionsGetData = {
     body?: never;
@@ -21938,7 +22067,7 @@ export type ConsoleDeleteSkillFileResponses = {
 
 export type ConsoleDeleteSkillFileResponse = ConsoleDeleteSkillFileResponses[keyof ConsoleDeleteSkillFileResponses];
 
-export type ListActivationsApiV1SkillsActivationsSubAgentIdGetData = {
+export type ListSkillActivationsData = {
     body?: never;
     path: {
         /**
@@ -21950,48 +22079,50 @@ export type ListActivationsApiV1SkillsActivationsSubAgentIdGetData = {
     url: '/api/v1/skills/activations/{sub_agent_id}';
 };
 
-export type ListActivationsApiV1SkillsActivationsSubAgentIdGetErrors = {
+export type ListSkillActivationsErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type ListActivationsApiV1SkillsActivationsSubAgentIdGetError = ListActivationsApiV1SkillsActivationsSubAgentIdGetErrors[keyof ListActivationsApiV1SkillsActivationsSubAgentIdGetErrors];
+export type ListSkillActivationsError = ListSkillActivationsErrors[keyof ListSkillActivationsErrors];
 
-export type ListActivationsApiV1SkillsActivationsSubAgentIdGetResponses = {
+export type ListSkillActivationsResponses = {
     /**
      * Successful Response
      */
     200: SkillActivationListResponse;
 };
 
-export type ListActivationsApiV1SkillsActivationsSubAgentIdGetResponse = ListActivationsApiV1SkillsActivationsSubAgentIdGetResponses[keyof ListActivationsApiV1SkillsActivationsSubAgentIdGetResponses];
+export type ListSkillActivationsResponse = ListSkillActivationsResponses[keyof ListSkillActivationsResponses];
 
-export type ActivateSkillApiV1SkillsActivationsPostData = {
+export type CreateSkillActivationData = {
     body: SkillActivationRequest;
     path?: never;
     query?: never;
     url: '/api/v1/skills/activations';
 };
 
-export type ActivateSkillApiV1SkillsActivationsPostErrors = {
+export type CreateSkillActivationErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type ActivateSkillApiV1SkillsActivationsPostError = ActivateSkillApiV1SkillsActivationsPostErrors[keyof ActivateSkillApiV1SkillsActivationsPostErrors];
+export type CreateSkillActivationError = CreateSkillActivationErrors[keyof CreateSkillActivationErrors];
 
-export type ActivateSkillApiV1SkillsActivationsPostResponses = {
+export type CreateSkillActivationResponses = {
     /**
      * Successful Response
      */
-    201: unknown;
+    201: SkillActivationCreated;
 };
 
-export type DeactivateSkillApiV1SkillsActivationsActivationIdDeleteData = {
+export type CreateSkillActivationResponse = CreateSkillActivationResponses[keyof CreateSkillActivationResponses];
+
+export type DeleteSkillActivationData = {
     body?: never;
     path: {
         /**
@@ -22003,23 +22134,23 @@ export type DeactivateSkillApiV1SkillsActivationsActivationIdDeleteData = {
     url: '/api/v1/skills/activations/{activation_id}';
 };
 
-export type DeactivateSkillApiV1SkillsActivationsActivationIdDeleteErrors = {
+export type DeleteSkillActivationErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type DeactivateSkillApiV1SkillsActivationsActivationIdDeleteError = DeactivateSkillApiV1SkillsActivationsActivationIdDeleteErrors[keyof DeactivateSkillApiV1SkillsActivationsActivationIdDeleteErrors];
+export type DeleteSkillActivationError = DeleteSkillActivationErrors[keyof DeleteSkillActivationErrors];
 
-export type DeactivateSkillApiV1SkillsActivationsActivationIdDeleteResponses = {
+export type DeleteSkillActivationResponses = {
     /**
      * Successful Response
      */
     204: void;
 };
 
-export type DeactivateSkillApiV1SkillsActivationsActivationIdDeleteResponse = DeactivateSkillApiV1SkillsActivationsActivationIdDeleteResponses[keyof DeactivateSkillApiV1SkillsActivationsActivationIdDeleteResponses];
+export type DeleteSkillActivationResponse = DeleteSkillActivationResponses[keyof DeleteSkillActivationResponses];
 
 export type UpdateActivationApiV1SkillsActivationsActivationIdUpdatePostData = {
     body?: never;

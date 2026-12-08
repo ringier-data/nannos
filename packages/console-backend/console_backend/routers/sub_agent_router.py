@@ -1,7 +1,7 @@
 """Router for sub-agent management endpoints."""
 
 import logging
-from typing import Any, Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +42,7 @@ from ..models.embed_binding import (
     EmbedBindingUpsert,
 )
 from ..models.user import User
+from ..public_api import PUBLIC_TAG
 from ..services.model_status import annotate_models
 from ..services.embed_binding_service import EmbedBindingError, EmbedBindingService
 from ..services.sub_agent_service import SubAgentService
@@ -63,6 +64,25 @@ def get_embed_binding_service(request: Request) -> EmbedBindingService:
 
 #: Fields the host ALWAYS publishes for a bound sub-agent (ADR-0006).
 _HOST_MANAGED_FIELDS = ("description", "system_prompt", "skills")
+
+
+async def _ensure_readable(
+    request: Request, db: AsyncSession, service: SubAgentService, sub_agent: SubAgent, user: User
+) -> None:
+    """403 unless *user* may read *sub_agent*: an administrator in admin mode, its owner, anyone
+    the console lists it for, or the holder of a resource grant on it (ADR-0019; every grant role
+    includes viewer). Grants are for managing an agent, so they stay out of the listing, which is
+    also what a user may call."""
+    if is_admin_mode(request, user):
+        return
+    # The one read rule (owner, public, group access, a resource grant), then what the user's
+    # accessible listing holds (an agent activated for them, e.g. through an embed).
+    if await service.check_user_permission(db, sub_agent.id, user.id, "read", sub_agent=sub_agent):
+        return
+    accessible, _ = await service.get_accessible_sub_agents(db, user.id)
+    if any(sa.id == sub_agent.id for sa in accessible):
+        return
+    raise HTTPException(status_code=403, detail="Access denied")
 
 
 async def _reject_if_embed_bound(
@@ -127,18 +147,9 @@ async def _reject_if_embed_bound(
         )
 
 
-
-async def _can_read(request: Request, db: AsyncSession, sub_agent_id: int, user_id: str, sub_agent: Any) -> bool:
-    """The one read rule for an agent and its versions: what ``check_user_permission("read")``
-    allows (owner, public, group access, a resource grant), else what the user's accessible
-    listing holds (an agent activated for them, e.g. through an embed)."""
-    service = get_sub_agent_service(request)
-    if await service.check_user_permission(db, sub_agent_id, user_id, "read", sub_agent=sub_agent):
-        return True
-    accessible, _ = await service.get_accessible_sub_agents(db, user_id)
-    return any(sa.id == sub_agent_id for sa in accessible)
-
-@router.get("", response_model=SubAgentListResponse, tags=["MCP"], operation_id="console_list_sub_agents")
+@router.get(
+    "", response_model=SubAgentListResponse, tags=["MCP", PUBLIC_TAG], operation_id="console_list_sub_agents"
+)
 async def list_sub_agents(
     request: Request,
     db: DbSession,
@@ -286,9 +297,7 @@ async def get_sub_agent_by_config_hash(
         if not sub_agent:
             raise HTTPException(status_code=404, detail="Config version not found")
 
-        # Check access
-        if not await _can_read(request, db, sub_agent.id, user.id, sub_agent):
-            raise HTTPException(status_code=403, detail="Access denied")
+        await _ensure_readable(request, db, sub_agent_service, sub_agent, user)
 
         await sub_agent_service.resolve_imported_skills(db, sub_agent)
         await annotate_models(request, db, [sub_agent.config_version])
@@ -324,9 +333,7 @@ async def get_sub_agent_by_config_version(
         if not sub_agent:
             raise HTTPException(status_code=404, detail="Config version not found")
 
-        # Check access
-        if not await _can_read(request, db, sub_agent.id, user.id, sub_agent):
-            raise HTTPException(status_code=403, detail="Access denied")
+        await _ensure_readable(request, db, sub_agent_service, sub_agent, user)
 
         await sub_agent_service.resolve_imported_skills(db, sub_agent)
         await annotate_models(request, db, [sub_agent.config_version])
@@ -472,7 +479,7 @@ async def refresh_embed_binding(
         raise HTTPException(status_code=404, detail=str(e))
 
 
-@router.get("/{sub_agent_id}", response_model=SubAgent)
+@router.get("/{sub_agent_id}", response_model=SubAgent, tags=[PUBLIC_TAG], operation_id="get_sub_agent")
 async def get_sub_agent(
     request: Request,
     sub_agent_id: int,
@@ -499,14 +506,10 @@ async def get_sub_agent(
     """
     sub_agent_service = get_sub_agent_service(request)
     try:
-        effective_admin = is_admin_mode(request, user)
         sub_agent = await sub_agent_service.get_sub_agent_by_id(db, sub_agent_id, version=version)
         if not sub_agent:
             raise HTTPException(status_code=404, detail="Sub-agent not found")
-
-        # Check access: the one read rule (owner, public, group, or a resource grant).
-        if not effective_admin and not await _can_read(request, db, sub_agent_id, user.id, sub_agent):
-            raise HTTPException(status_code=403, detail="Access denied")
+        await _ensure_readable(request, db, sub_agent_service, sub_agent, user)
 
         await sub_agent_service.resolve_imported_skills(db, sub_agent)
         await annotate_models(request, db, [sub_agent.config_version])
@@ -525,7 +528,9 @@ async def get_sub_agent(
         raise HTTPException(status_code=500, detail="Failed to get sub-agent")
 
 
-@router.patch("/{sub_agent_id}", response_model=SubAgent, tags=["MCP"], operation_id="console_update_sub_agent")
+@router.patch(
+    "/{sub_agent_id}", response_model=SubAgent, tags=["MCP", PUBLIC_TAG], operation_id="console_update_sub_agent"
+)
 async def update_sub_agent(
     request: Request,
     sub_agent_id: int,
@@ -766,13 +771,18 @@ async def get_sub_agent_permissions(
         raise HTTPException(status_code=500, detail="Failed to get permissions")
 
 
-@router.get("/{sub_agent_id}/versions", response_model=list[SubAgentConfigVersion])
+@router.get(
+    "/{sub_agent_id}/versions",
+    response_model=list[SubAgentConfigVersion],
+    tags=[PUBLIC_TAG],
+    operation_id="list_sub_agent_versions",
+)
 async def get_sub_agent_versions(
     request: Request,
     response: Response,
     sub_agent_id: int,
     db: DbSession,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_auth_or_bearer_token),
     search: str | None = Query(None, description="Search by change summary or version hash"),
     page: int = Query(1, ge=1, description="Page number"),
     limit: int | None = Query(None, ge=1, le=100, description="Items per page"),
@@ -780,20 +790,16 @@ async def get_sub_agent_versions(
     """Get configuration versions for a sub-agent, newest first.
 
     Returns version history with all configuration data.
-    User must be owner, have group access, or be admin.
-    `X-Total-Count` carries how many versions match; history only grows, so the
+    User must be owner, have group access, hold a resource grant on it (ADR-0019), or be
+    admin. `X-Total-Count` carries how many versions match; history only grows, so the
     console pages it.
     """
     sub_agent_service = get_sub_agent_service(request)
     try:
-        effective_admin = is_admin_mode(request, user)
         sub_agent = await sub_agent_service.get_sub_agent_by_id(db, sub_agent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail="Sub-agent not found")
-
-        # Check access
-        if not effective_admin and not await _can_read(request, db, sub_agent_id, user.id, sub_agent):
-            raise HTTPException(status_code=403, detail="Access denied")
+        await _ensure_readable(request, db, sub_agent_service, sub_agent, user)
 
         versions, total = await sub_agent_service.get_config_versions(
             db, sub_agent_id, search=search, page=page, limit=limit
@@ -894,18 +900,24 @@ async def revert_to_version(
         raise HTTPException(status_code=500, detail="Failed to revert to version")
 
 
-@router.post("/{sub_agent_id}/versions/{version}/submit", response_model=SubAgent)
+@router.post(
+    "/{sub_agent_id}/versions/{version}/submit",
+    response_model=SubAgent,
+    tags=[PUBLIC_TAG],
+    operation_id="submit_sub_agent_version",
+)
 async def submit_version_for_approval(
     request: Request,
     sub_agent_id: int,
     version: int,
     data: SubAgentSubmitRequest,
     db: DbSession,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_auth_or_bearer_token),
 ) -> SubAgent:
     """Submit a specific version for admin approval.
 
-    Owner, admin, or users with write access can submit. Version must be in 'draft' or 'rejected' status.
+    Owner, admin, or users with write access (a ``maintainer`` or ``owner`` resource grant
+    included, ADR-0019) can submit. Version must be in 'draft' or 'rejected' status.
     Requires a change_summary describing what changed in this version.
     """
     sub_agent_service = get_sub_agent_service(request)

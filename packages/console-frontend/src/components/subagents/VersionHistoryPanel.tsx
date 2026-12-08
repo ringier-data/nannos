@@ -37,7 +37,7 @@ import {
   deleteVersionApiV1SubAgentsSubAgentIdVersionsVersionDelete,
   revertToVersionApiV1SubAgentsSubAgentIdVersionsVersionRevertPost,
   setDefaultVersionApiV1SubAgentsSubAgentIdDefaultVersionPut,
-  submitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPost,
+  submitSubAgentVersion,
 } from '@/api/generated/sdk.gen';
 import { ExpandableText } from './ExpandableText';
 import { VersionDiffViewer } from './VersionDiffViewer';
@@ -95,7 +95,7 @@ export function VersionHistoryPanel({ subAgent, versions, isOwner, isAdmin: _isA
 
   const submitMutation = useMutation({
     mutationFn: ({ version, changeSummary }: { version: number; changeSummary: string }) =>
-      submitVersionForApprovalApiV1SubAgentsSubAgentIdVersionsVersionSubmitPost({
+      submitSubAgentVersion({
         path: { sub_agent_id: subAgent.id, version },
         body: { change_summary: changeSummary },
       }),

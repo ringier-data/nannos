@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  searchSkillsApiV1SkillsRegistrySearchGetOptions,
+  searchSkillsOptions,
   browseRepoApiV1SkillsRegistryBrowseGetOptions,
   importSkillApiV1SkillsRegistryImportPostMutation,
 } from '@/api/generated/@tanstack/react-query.gen';
@@ -186,7 +186,7 @@ export function SkillImportPanel({ onClose, onImported }: SkillImportPanelProps)
   // Search query
   const searchEnabled = mode !== 'browse' && debouncedQuery.length >= 2;
   const { data: searchData, isLoading: searchLoading } = useQuery({
-    ...searchSkillsApiV1SkillsRegistrySearchGetOptions({
+    ...searchSkillsOptions({
       query: {
         q: debouncedQuery,
         source: 'external',
