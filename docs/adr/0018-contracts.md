@@ -315,11 +315,15 @@ below). The voice agent's client id must be in `CONNECTIONS_TOKEN_CALLERS` for b
   user). No body.
 - **200** `{"api_key": str, "servers": [slug, ...], "cache_seconds": int}`, `Cache-Control:
   no-store`. Minted on the user's first call; a key whose grant is stale is re-projected
-  before it is handed out.
+  before it is handed out; a key with `LITELLM_USER_KEY_RENEW_BEFORE` (default `10m`) or less
+  left is replaced first (see lifecycle). `cache_seconds` is `LITELLM_KEY_CACHE_SECONDS`
+  (default 60), never more than the time left before the key's renewal margin, so a cached key
+  always has at least the margin to live (0: do not cache).
 - **403** not a Nannos service acting for an active user; **404** `litellm` is not in
   `TOOL_GATEWAYS`; **503** the proxy could not be reached (nothing is stored).
-- Callers: `ringier_a2a_sdk.tools.ConsoleBackendKeySource` (orchestrator, agent-runner),
-  cached per user `sub` for `min(cache_seconds, 60)` s, one cache per process.
+- Callers: `ringier_a2a_sdk.tools.ConsoleBackendKeySource` (orchestrator, agent-runner, the
+  voice agent, the tool-gateway service), cached per user `sub` for `min(cache_seconds, 60)` s,
+  one cache per process, asked per call (the voice agent: per request of its sessions).
   console-backend's own tool calls resolve the key in-process
   (`services.tool_gateways.LocalLiteLLMKeySource`, the token validated like a bearer).
 
@@ -327,7 +331,9 @@ below). The voice agent's client id must be in `CONNECTIONS_TOKEN_CALLERS` for b
 `{"user_id": <Nannos users.id>, "key_alias": "nannos-tools-<user id>-<8 hex>", "models":
 ["no-default-models"], "allowed_routes": ["mcp_inference_routes"], "object_permission":
 {"mcp_servers": [...], "mcp_tool_permissions": {...}}, "metadata": {"nannos_purpose":
-"tool-gateway"}}`. Stored KMS-encrypted in `user_gateway_keys` (migration 121). No LiteLLM
+"tool-gateway"}, "duration": "<LITELLM_USER_KEY_DURATION in seconds>s"}` (no `duration` when it is
+`never`). Stored KMS-encrypted in `user_gateway_keys` (migration 121) with its `expires_at`
+(migration 127, taken before the proxy is asked, so never later than the proxy's). No LiteLLM
 user row is written; no server is `allow_all_keys`.
 
 **Policy** (migration 121, `group_tool_grants`): a group grants a server slug with
@@ -368,6 +374,12 @@ Admin routes (audited; entity `tool_server_grant` / `gateway_key`):
   active (SCIM `active=false` writes the status directly). The next use after reactivation
   mints a new key.
 - Rotation = mint a new key, mark the old one `revoking` (`/key/regenerate` is Enterprise).
+- Renewal (expiring keys): on a hand-out, a key with the margin or less left, or one without
+  expiry while keys have one, is marked `revoking` with `revoke_not_before` = its `expires_at`
+  (no expiry: now + the margin) and a new key is minted (logged, not audited). The projector
+  deletes a `revoking` key only once `revoke_not_before` has passed; a user's revocation clears
+  it on every key of the user (deleted at once). The reconcile marks active keys that expired
+  unused `revoking`; the next use mints a new one. A key past its expiry is never re-projected.
 - A key minted but not stored is deleted at the proxy at once.
 
 ### Tool-call content in the proxy's logs (Amendment 3)
@@ -467,11 +479,30 @@ of its own (ADR point 9). Research, design, configuration and the realm setup ar
   `_meta["nannos/need_credentials"]`.
 - **Records: the tool-call log.** Table `tool_calls` in the gateway's schema
   (`TOOL_GATEWAY_DB_SCHEMA`, default `tool_gateway`) of the shared PostgreSQL (package migrations),
-  one row per call or script: `id, at, user_id, channel ("front_door"), client (azp),
+  one row per call or script: `id, at, user_id, channel ("front_door" or "agent"), client (azp),
   conversation, client_request` (`_meta["openai/session"]` / `_meta["openai/request_id"]`),
   `script_id, gateway, server, tool, outcome, elapsed_ms, arg_keys` (names only)`, calls_started,
   code_chars`. Writes never fail a call; rows older than `TOOL_CALL_RETENTION_DAYS` (90) are
   deleted. No `audit_logs` record and no usage row per call.
+- **The agents' endpoint (Amendment 11)** (internal host): `POST /internal/mcp` (streamable HTTP,
+  stateless; `?server=<slug>` narrows listing and calls to one server) and `GET
+  /internal/v1/servers` → `{"servers": [{"slug"}]}` (`no-store`). Bearer: a person's access
+  token from `OIDC_ISSUER` whose `aud` names `tool-gateway` (`TOOL_GATEWAY_CLIENT_ID`) and whose
+  `azp` is in `TOOL_GATEWAY_AGENT_CALLERS` (default `orchestrator agent-runner voice-agent`);
+  anything else 401, any request with an `Origin` 403. The user's Nannos id is
+  console-backend's `GET /api/v1/auth/me` (`id`) with the user's `agent-console` token, reused per
+  subject for `TOOL_GATEWAY_AGENT_IDENTITY_TTL_SECONDS` (300); a refused user lists nothing and
+  gets tool errors. `tools/list` is the same per-user listing as `/mcp` without console tools,
+  named `<server>_<tool>` (never sanitized; a connect stand-in is `<server>_connect`), schemas,
+  annotations and `_meta` passed through. `tools/call` as on `/mcp`, except that Contract 2's
+  `NeedCredentials` is the tool error's text as its envelope (`{"need_credentials": {...}}`,
+  `connect_url` unchanged), plus `_meta["nannos/need_credentials"]`. Rows: channel `agent`,
+  `client` = the agent's `azp`, `conversation` = header `X-Nannos-Conversation-Id` (≤200 chars).
+  Agent side: `ringier_a2a_sdk.tools.NannosToolGateway` (name `tool-gateway`), the only gateway
+  when `AGENT_TOOLS_VIA_TOOL_GATEWAY` is on (`agent_gateways_from_env`: `TOOL_GATEWAY_URL`,
+  `TOOL_GATEWAY_AUDIENCE`); the agents exchange for that audience with the extra scope
+  `TOOL_GATEWAY_SCOPE` (default `nannos-tool-gateway`, `exchange_scopes_for`), forward no upstream
+  credential, and send the run's `conversation_id` (else its checkpoint thread) per call.
 - **Query API** (internal host): `GET /api/v1/tool-calls` and `GET /api/v1/tool-calls/facets`,
   Bearer client-credentials token of a client in `TOOL_CALLS_READERS` (default `agent-console`)
   whose `aud` names `tool-gateway`. `?user_id, channel, client, server, tool, outcome,

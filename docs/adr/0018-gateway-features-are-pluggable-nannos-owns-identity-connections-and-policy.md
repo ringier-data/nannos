@@ -16,11 +16,61 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
 
+> **Amendment 11 (2026-12-08) — Nannos's agents reach their tools through `tool-gateway`.**
+> Amendment 10 made the service the place every outside app's tool call passes. Nannos's own
+> agents (orchestrator, agent-runner, the voice agent) still called Gatana and LiteLLM
+> themselves, each with its own copy of the plumbing (the takeover rule, Contract 4 credentials
+> and their refresh-and-retry, the LiteLLM key), and none of their calls reached the tool-call
+> log. They now call through the same service, on an endpoint of its own, behind a switch.
+>
+> - **The internal endpoint.** `POST /internal/mcp` (MCP over streamable HTTP, stateless: every
+>   gateway tool of the user, named `<server>_<tool>`; `?server=<slug>` narrows it to one server,
+>   as Gatana's `includeOnlyServerSlugs` does) and `GET /internal/v1/servers`. In-cluster only:
+>   the app serves the mcp host the front door alone (these paths are 404 there), the public
+>   route names the front door's paths exactly, and a request with an `Origin` is refused. No
+>   second port: the host split already keeps the tool-call query API off the public host.
+> - **Authentication: the user's token, never a service key.** An agent sends the token it holds
+>   for the run, exchanged (RFC 8693, as the agent's own client) for the `tool-gateway`
+>   audience: the one token shape the service works with (Amendment 10), so it is exchanged
+>   onwards exactly as a traded front-door token is. The service serves a person's access token
+>   whose audience names it and whose `azp` is an agent's client (`TOOL_GATEWAY_AGENT_CALLERS`,
+>   default `orchestrator`, `agent-runner`, `voice-agent`). A shared key would let a caller act
+>   for anyone; the user's token lets an agent act only for the user whose run it is. The agents'
+>   clients reach the audience through the optional client scope `nannos-tool-gateway`, which
+>   they request on that one exchange only, so no existing token changes.
+> - **Run and user in the log.** A call is a row with channel `agent`, the agent's client as
+>   `client`, and the conversation the agent names in `X-Nannos-Conversation-Id` (the run's A2A
+>   context id; the call id for the voice agent). The token names a Keycloak subject; the row's
+>   `user_id` is the Nannos id console-backend gives for it (`GET /api/v1/auth/me` with the
+>   user's `agent-console` token), reused for five minutes. A user console-backend refuses gets
+>   an empty listing and a tool error, as on the front door. Values are never recorded.
+> - **What changes for agents.** With `AGENT_TOOLS_VIA_TOOL_GATEWAY=true` and `TOOL_GATEWAY_URL`,
+>   the service is an agent's only gateway (`NannosToolGateway`, on the same SDK seam; the
+>   service alone reads `TOOL_GATEWAYS`). The agent forwards no upstream credential and fetches no
+>   LiteLLM key. A server the user must connect answers a tool error whose text is Contract 2's
+>   envelope, so auth cards, in-task auth and the parking of scheduled runs (ADR-0009) work
+>   unchanged. Tool identities (`<server>/<tool>`) do not change, so stored references,
+>   whitelists, risk scores and HITL bypass rules keep matching; HITL stays in the agents.
+> - **What stays.** Gatana and LiteLLM behind the service, unchanged (takeover rule, per-user
+>   keys, Contract 4). Console tools stay each agent's own connection to console-backend's
+>   `/mcp`; console-backend's own tool calls (watch checks, scheduled-job pre-flight, its tool
+>   listing) keep calling the gateways.
+> - **Rollout.** Off by default, per service: the realm adds `nannos-tool-gateway` as an
+>   optional scope of the agents' clients; then the switch and `TOOL_GATEWAY_URL` on one agent at
+>   a time, dev, then staging, then prod, comparing listings and Tool activity. Turning it off
+>   restores the direct path at once. The service must list every gateway the agents used, and
+>   Gatana's tools need `tool-gateway` to be allowed to exchange into Gatana's audience
+>   (Amendment 10).
+> - **Out of scope.** Code mode for agents (they keep their PTC sandbox; `/mcp/code` stays the
+>   front door's); console tools through the service; per-request ids from agents; the voice
+>   agent's tool names stored before keys existed (still Gatana's aggregate endpoint); a
+>   NetworkPolicy admitting only the agents' pods (the token check is the gate today).
+
 > **Amendment 10 (2026-12-07) — the front door is its own service, `tool-gateway`.**
 > The front door (point 9, Amendments 5–9) moves out of console-backend into a package of its
 > own, `packages/tool-gateway`, deployed apart, before anything of it is released. It is the
 > place every tool call of a user passes: outside apps now, Nannos's own agents next
-> (Amendment 11, to come), so it is where calls are recorded and correlated.
+> (Amendment 11), so it is where calls are recorded and correlated.
 >
 > - **Why its own service.** Tool calls last up to 120 s, scripts up to 60 s and use CPU
 >   (QuickJS); console-backend serves the UI, REST, Socket.IO (sticky sessions) and the
@@ -49,7 +99,7 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >     anyone it holds no valid front-door token of: the voice agent's per-user mint route is the
 >     counter-example (security review of #386, H1).
 >   - **Agents** (Amendment 11) exchange the user's live token for the `tool-gateway` audience,
->     as they do for console-backend today.
+>     as they do for console-backend today, and call its internal endpoint.
 > - **Console tools** become one more server behind the gateway: it calls console-backend's
 >   `/mcp` over HTTP with the user's `agent-console` token, like an agent; the in-process path
 >   (`front_door_console`) goes. Annotations (read-only for GET routes and the read-through
@@ -462,6 +512,17 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   request. A user's deletion or suspension revokes their key (marked in the same transaction,
 >   deleted at the proxy once committed, retried until the proxy confirms); reactivation mints a
 >   new one. Rotation is generate-then-delete, because `/key/regenerate` is Enterprise.
+> - **Lifetime** _(2026-12-08)_. A key expires at the proxy (`LITELLM_USER_KEY_DURATION`, default
+>   `1h`; `never` keeps the old behaviour), so a key that leaks from a holder's memory is
+>   short-lived. Holders keep keys, not self-refreshing tokens, so console-backend renews for
+>   them: the key route hands a key out only while more than `LITELLM_USER_KEY_RENEW_BEFORE`
+>   (default `10m`, at least the callers' cache plus a minute) is left, and says to cache it no
+>   longer than until then. A key with less left is replaced on its next hand-out; the old one
+>   is deleted at the proxy only once it has expired by itself, so a cached copy or a call in
+>   flight never meets a deleted key (an admin rotation or a revocation still deletes at once).
+>   Every holder asks per call through its short cache; the voice agent, whose calls last up to
+>   an hour, asks per request of its sessions. A renewal is logged, not audited (a routine
+>   hand-out); the reconcile deletes keys that expired unused.
 > - **Function runtime isolation.** The proxy forwards the user's upstream token to Nannos's
 >   function runtime (point 6) as `Authorization`. What makes that header trustworthy is that only
 >   the proxy can reach the runtime: a Kubernetes NetworkPolicy admits ingress from the proxy alone
