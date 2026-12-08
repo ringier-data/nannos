@@ -14,11 +14,18 @@
   server's holder is ``nannos`` and the single refresh-and-retry (Contract 4). A missing
   connection is a tool error with the connect link; a refused identity a tool error saying why.
 * **Record.** Every call, refused or not, is one row of the tool-call log; never a value.
+* **Channels.** The same service answers Nannos's own agents on the internal endpoint
+  (Amendment 11, :mod:`tool_gateway.internal`): a caller's ``channel`` is ``agent`` there.
+  Agents see gateway tools only (they reach console tools on console-backend's ``/mcp``
+  themselves), named ``<server>_<tool>`` unsanitized (:func:`agent_tool_name`), and a server
+  the user must connect answers Contract 2's ``need_credentials`` envelope as the error's text,
+  which the agents' auth-card and run-parking paths read.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import Callable, Iterable
@@ -44,7 +51,7 @@ from ringier_a2a_sdk.tools import (
     sanitize_tool_name,
 )
 
-from .config import CHANNEL_FRONT_DOOR, Config
+from .config import CHANNEL_AGENT, CHANNEL_FRONT_DOOR, Config
 from .gateways import (
     CONSOLE_NOT_SERVED,
     ConsoleGateway,
@@ -92,12 +99,18 @@ class FrontDoorUnknownTool(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Caller:
-    """Who is calling: the user, the OAuth client, and the client's correlation ids."""
+    """Who is calling: the user, the OAuth client (an agent: its Keycloak client), the client's
+    correlation ids, and the channel the call came in on."""
 
     identity: UserIdentity
     oauth_client_id: str
     conversation: str | None = None
     client_request: str | None = None
+    channel: str = CHANNEL_FRONT_DOOR
+
+    @property
+    def agent(self) -> bool:
+        return self.channel == CHANNEL_AGENT
 
     @property
     def user_id(self) -> str:
@@ -199,6 +212,13 @@ def front_door_tool_name(ref: ToolRef) -> str:
     return sanitize_tool_name(f"{ref.server}_{ref.tool}")
 
 
+def agent_tool_name(ref: ToolRef) -> str:
+    """The name an agent sees for a gateway tool on the internal endpoint: ``<server>_<tool>``,
+    as the agents' :class:`~ringier_a2a_sdk.tools.NannosToolGateway` splits it again (never
+    sanitized here: the agents derive their model-facing names themselves)."""
+    return f"{ref.server}_{ref.tool}"
+
+
 def tool_error(message: str, *, need_credentials: NeedCredentials | None = None) -> mcp_types.CallToolResult:
     """A tool error the outside client's model reads: prose first (with the connect link),
     the contract as data in ``_meta``."""
@@ -252,7 +272,37 @@ class FrontDoorService:
             parts.append(f"Your connections: {self._config.connections_page_url}")
         return "\n".join(parts)
 
+    def need_credentials_error(self, caller: Caller, need: NeedCredentials) -> mcp_types.CallToolResult:
+        """A tool error for a server the user must connect: prose for an outside client, the
+        contract's envelope for an agent (whose detection reads it from the text)."""
+        if caller.agent:
+            return tool_error(need.to_error_text(), need_credentials=need)
+        return tool_error(self.need_credentials_message(need), need_credentials=need)
+
     # ---------------------------------------------------------------------- tools/list
+
+    async def channel_tools(self, caller: Caller, server: str | None = None) -> list[ListedTool]:
+        """The tools served on ``caller``'s channel, optionally one server's.
+
+        The front door: every listed tool, by its front-door name. An agent: the gateway tools
+        and connect stand-ins (no console tools), named by :func:`agent_tool_name`; a name two
+        servers would share in one listing is served once (the per-server endpoint has both).
+        """
+        listed = await self.list_tools(caller)
+        if not caller.agent:
+            return [t for t in listed if server is None or t.ref.server == server]
+        served: list[ListedTool] = []
+        seen: set[str] = set()
+        for tool in listed:
+            if tool.console or (server is not None and tool.ref.server != server):
+                continue
+            name = agent_tool_name(tool.ref)
+            if name in seen:
+                logger.warning("Agent listing: tool %s skipped (name not unique; listed per server)", tool.ref.key)
+                continue
+            seen.add(name)
+            served.append(dataclasses.replace(tool, name=name))
+        return sorted(served, key=lambda t: t.name)
 
     async def list_tools(self, caller: Caller) -> list[ListedTool]:
         """The tools ``caller`` may see, ordered by name; cached per user for the listing TTL.
@@ -356,13 +406,20 @@ class FrontDoorService:
     # ---------------------------------------------------------------------- tools/call
 
     async def call_tool(
-        self, caller: Caller, name: str, arguments: dict[str, Any], *, script_id: str | None = None
+        self,
+        caller: Caller,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        script_id: str | None = None,
+        server: str | None = None,
     ) -> mcp_types.CallToolResult:
         """Run one call for ``caller`` and record it. A refused call is a tool error; only a
-        name the caller is not listed raises (:class:`FrontDoorUnknownTool`, after the record)."""
+        name the caller is not listed raises (:class:`FrontDoorUnknownTool`, after the record).
+        ``server`` narrows the lookup to one server (an agent's per-server endpoint)."""
         started = time.perf_counter()
         record = ToolCallRecord(
-            channel=CHANNEL_FRONT_DOOR,
+            channel=caller.channel,
             outcome="",
             user_id=caller.user_id,
             client=caller.oauth_client_id,
@@ -379,7 +436,7 @@ class FrontDoorService:
             await self.record(record)
             return result
 
-        listed = await self.list_tools(caller)
+        listed = await self.channel_tools(caller, server)
         tool = next((t for t in listed if t.name == name), None)
         if tool is None and isinstance(listed, _Listing) and listed.failed:
             # The listing missed a gateway, which may serve this tool: a retryable failure,
@@ -397,11 +454,9 @@ class FrontDoorService:
         if tool.connect_first is not None:
             # The stand-in: nothing is called; the user is sent to connect in Nannos.
             need = tool.connect_first
-            if self._config.connections_page_url:
+            if self._config.connections_page_url and not caller.agent:
                 need = need.model_copy(update={"connect_url": self._config.connections_page_url})
-            return await finish(
-                "need_credentials", tool_error(self.need_credentials_message(need), need_credentials=need)
-            )
+            return await finish("need_credentials", self.need_credentials_error(caller, need))
 
         user = caller.identity
         gateway, server = tool.gateway, tool.ref.server
@@ -441,10 +496,7 @@ class FrontDoorService:
                     connect_url=connect_url_for(server),
                 )
         except NeedCredentialsError as e:
-            need = e.need_credentials
-            return await finish(
-                "need_credentials", tool_error(self.need_credentials_message(need), need_credentials=need)
-            )
+            return await finish("need_credentials", self.need_credentials_error(caller, e.need_credentials))
         except (UpstreamCredentialsError, GatewayIdentityRefused) as e:
             logger.warning("Front door: no upstream credential for %s (%s)", tool.ref.key, type(e).__name__)
             return await finish(
@@ -464,9 +516,7 @@ class FrontDoorService:
                 is_error=True,
             )
             if need is not None:
-                return await finish(
-                    "need_credentials", tool_error(self.need_credentials_message(need), need_credentials=need)
-                )
+                return await finish("need_credentials", self.need_credentials_error(caller, need))
             return await finish("tool_error", result)
         return await finish("ok", result)
 
@@ -500,7 +550,8 @@ class FrontDoorService:
         if self._log is not None:
             await self._log.write(record)
         logger.info(
-            "Front door call by user %s via client %s: %s/%s -> %s",
+            "Tool call (%s) by user %s via client %s: %s/%s -> %s",
+            record.channel,
             record.user_id,
             record.client,
             record.server,

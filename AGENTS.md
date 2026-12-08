@@ -56,7 +56,7 @@ none of them serves an agent card, so none is a delegation target.
 | `client-slack-frontend` | React/TS | SPA | 8080 | Slack admin config UI |
 | `client-email` | Node/TS | A2A Svc | 3001 | Email client via AWS SES/SNS. Express 5 |
 | `client-google-chat` | Node/TS | A2A Svc | 3000 | Google Chat bot. Express 5, per-user OIDC auth |
-| `tool-gateway` | Python | MCP Svc | 8080 | The MCP front door for outside chat clients (`/mcp`, `/mcp/code`; ADR-0018 Amendment 10): verifies front-door tokens, trades them at console-backend for the user's `tool-gateway` token, calls the user's gateways through `ringier_a2a_sdk.tools` and the console's `/mcp`, and keeps the tool-call log (own schema, `GET /api/v1/tool-calls`) |
+| `tool-gateway` | Python | MCP Svc | 8080 | The MCP front door for outside chat clients (`/mcp`, `/mcp/code`; ADR-0018 Amendment 10): verifies front-door tokens, trades them at console-backend for the user's `tool-gateway` token, calls the user's gateways through `ringier_a2a_sdk.tools` and the console's `/mcp`, and keeps the tool-call log (own schema, `GET /api/v1/tool-calls`). In-cluster it also serves Nannos's own agents (`/internal/mcp`, Amendment 11, behind each agent's `AGENT_TOOLS_VIA_TOOL_GATEWAY`, default off) |
 | `mcp-function-runtime` | Node/JS | MCP Svc | 8080 | Serves a hosted-function tool module (`schema` + `fn(args, credentials)`) as a stateless streamable-HTTP MCP server; base image for our own tool servers (ADR-0018 point 6) |
 
 ### Dependency Chain

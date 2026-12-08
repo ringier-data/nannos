@@ -1,7 +1,9 @@
 # The tool gateway (ADR-0018 Amendment 10): the MCP front door for outside chat clients
 # (docs/mcp-front-door.md) and the tool-call log. Stateless, two or more replicas. The public
 # mcp host routes to it (gateway.yaml, front-door-route); console-backend reaches its internal
-# API in-cluster (TOOL_GATEWAY_URL=http://tool-gateway:8080).
+# API in-cluster (TOOL_GATEWAY_URL=http://tool-gateway:8080), and so do the agents switched to it
+# (AGENT_TOOLS_VIA_TOOL_GATEWAY=true, ADR-0018 Amendment 11: /internal/mcp, never routed publicly;
+# TOOL_GATEWAY_AGENT_CALLERS names their clients, default orchestrator agent-runner voice-agent).
 apiVersion: v1
 kind: ServiceAccount
 metadata:

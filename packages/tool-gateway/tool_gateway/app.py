@@ -3,9 +3,11 @@
 * **The front door's host** (``FRONT_DOOR_RESOURCE_URL``'s): the MCP endpoints and their
   metadata (:mod:`tool_gateway.mcp_server`) and ``/health``; nothing else.
 * **Every other host** (the in-cluster service name, a pod IP the load balancer's health
-  check uses): ``/health`` and the internal API (``GET /api/v1/tool-calls``, ``…/facets``); the MCP paths
-  are 404 there, so the front door is never served on another host and the internal API never
-  on the public one.
+  check uses): ``/health``, the internal API (``GET /api/v1/tool-calls``, ``…/facets``) and the
+  agents' endpoint (``/internal/mcp``, ``/internal/v1/servers``, Amendment 11,
+  :mod:`tool_gateway.internal`); the front door's MCP paths are 404 there, so the front door is
+  never served on another host and the internal API and the agents' endpoint never on the
+  public one.
 * **Lifespan**: the MCP transports, the tool-call log's engine and its retention task
   (``TOOL_CALL_RETENTION_DAYS``, checked every ``TOOL_CALL_RETENTION_INTERVAL_SECONDS``), the
   OAuth client and the pooled HTTP client.
@@ -32,6 +34,7 @@ from .api import facets_endpoint, tool_calls_endpoint
 from .config import Config, load_config
 from .gateways import ConsoleGateway, UpstreamCredentials
 from .identity import Exchanger, FrontDoorTrade
+from .internal import AgentIdentities, InternalMcp
 from .mcp_server import FrontDoorMcp
 from .service import FrontDoorService
 from .tool_calls import ToolCallLog, make_engine
@@ -80,6 +83,8 @@ class Components:
     log: ToolCallLog | None
     http: httpx.AsyncClient
     oauth: OidcOAuth2Client | None = None
+    #: The user behind an agent's token (the internal endpoint); ``None``: not served.
+    agents: AgentIdentities | None = None
 
 
 def build_components(config: Config, registry: Callable[[], GatewayRegistry] | None = None) -> Components:
@@ -121,7 +126,14 @@ def build_components(config: Config, registry: Callable[[], GatewayRegistry] | N
         http_client=http,
         sign_in_url=config.console_sign_in_url,
     )
-    return Components(config=config, service=service, trade=trade, log=log, http=http, oauth=oauth)
+    agents = AgentIdentities(
+        console_backend_url=config.console_backend_url,
+        console_audience=config.console_client_id,
+        exchanger=exchanger,
+        http_client=http,
+        ttl_seconds=config.agent_identity_ttl_seconds,
+    )
+    return Components(config=config, service=service, trade=trade, log=log, http=http, oauth=oauth, agents=agents)
 
 
 async def _retention(log: ToolCallLog, days: int, interval: float) -> None:
@@ -139,11 +151,13 @@ def create_app(components: Components | None = None, *, retention: bool = True) 
     parts = components or build_components(load_config())
     config = parts.config
     door = FrontDoorMcp(config, parts.service, parts.trade)
+    agents = InternalMcp(config, parts.service, parts.agents) if parts.agents is not None else None
     internal = Router(
         routes=[
             Route("/health", health, methods=["GET"]),
             Route("/api/v1/tool-calls", tool_calls_endpoint(config, parts.log), methods=["GET"]),
             Route("/api/v1/tool-calls/facets", facets_endpoint(config, parts.log), methods=["GET"]),
+            *(agents.routes if agents is not None else []),
         ],
         redirect_slashes=False,
     )
@@ -160,7 +174,7 @@ def create_app(components: Components | None = None, *, retention: bool = True) 
         if retention and parts.log is not None and config.retention_days > 0:
             task = asyncio.create_task(_retention(parts.log, config.retention_days, config.retention_interval_seconds))
         try:
-            async with door.lifespan():
+            async with door.lifespan(), agents.lifespan() if agents is not None else contextlib.nullcontext():
                 yield
         finally:
             if task is not None:
@@ -175,5 +189,6 @@ def create_app(components: Components | None = None, *, retention: bool = True) 
 
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.front_door = door
+    app.state.internal_mcp = agents
     app.state.components = parts
     return app

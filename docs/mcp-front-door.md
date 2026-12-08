@@ -330,6 +330,14 @@ values in the window, sorted, at most 500 each, for a page's filter lists.
 console-backend's admin route `GET /api/v1/admin/tool-calls` passes its query string through with
 its own client-credentials token; the console's "Tool activity" page reads it.
 
+**Nannos's own agents** (ADR-0018 Amendment 11, behind `AGENT_TOOLS_VIA_TOOL_GATEWAY` on each
+agent, default off) call the same service on its internal host: `POST /internal/mcp` (every
+gateway tool of the user as `<server>_<tool>`, `?server=<slug>` for one server) and `GET
+/internal/v1/servers`, with the user's own token exchanged for `tool-gateway` by the agent (its
+`azp` in `TOOL_GATEWAY_AGENT_CALLERS`), never a service key. Their rows carry channel `agent`, the
+agent's client and the conversation from `X-Nannos-Conversation-Id`. These paths are 404 on the
+mcp host and are never routed publicly. Contract 6 (ADR-0018 contracts) has the details.
+
 ### Configuration (tool-gateway)
 
 | Variable | Default | Meaning |
@@ -348,6 +356,8 @@ its own client-credentials token; the console's "Tool activity" page reads it.
 | `CONSOLE_FRONTEND_URL` | `CONSOLE_BACKEND_URL` | The console's public URL: connect links (Contract 2), the Connections page, the sign-in link |
 | `TOOL_GATEWAYS`, `MCP_GATEWAY_URL`, `MCP_GATEWAY_CLIENT_ID`, `LITELLM_MCP_URL` / `LLM_GATEWAY_URL`, `LITELLM_SERVER_NAMES`, `NEED_CREDENTIALS_CONNECT_URL_TEMPLATE` | as for the agents | The gateways (`ringier_a2a_sdk.tools`, Contracts 2, 4, 5) |
 | `TOOL_CALLS_READERS` | `agent-console` | Clients whose client-credentials token may read the log |
+| `TOOL_GATEWAY_AGENT_CALLERS` | `orchestrator agent-runner voice-agent` | The agents' clients whose users' tokens the internal endpoint serves (Amendment 11) |
+| `TOOL_GATEWAY_AGENT_IDENTITY_TTL_SECONDS` | `300` | How long a user's Nannos id, looked up at console-backend for an agent's token, is reused |
 | `TOOL_CALL_RETENTION_DAYS` | `90` | Rows kept (0: never deleted) |
 | `TOOL_CALL_RETENTION_INTERVAL_SECONDS` | `3600` | How often each replica deletes expired rows |
 | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SSLMODE` | `localhost`, `5432`, `nannos`, `tool_gateway`, —, — | The shared PostgreSQL (migrations: `RAMBLER_SSLMODE`, default `require`) |
