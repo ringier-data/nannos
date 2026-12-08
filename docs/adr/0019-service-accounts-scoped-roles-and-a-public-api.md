@@ -1,5 +1,5 @@
 ---
-status: proposed (2026-12-04)
+status: proposed (2026-12-04). Amended 2026-12-08 (agents and skills in the public subset)
 ---
 
 # Service accounts, resource-scoped roles and a public API subset
@@ -215,3 +215,72 @@ carries a secret: shared header values and OAuth client secrets are write-only.
   an elevation that refreshes; the `auth_time` limit does, for admin calls only.
 - Open: federating CI identities (for example a CI job's OIDC token exchanged for a service
   account's token) so no secret is stored in CI; uploading function code to a runtime.
+
+## Amendment (2026-12-08): agents and skills in the public subset
+
+A repository can now keep agents and their skills, and CI can make Nannos match it
+(`nannos agents apply`, `nannos skills sync`) with a service account that holds `maintainer` on
+those agents and nothing else. The CLI compares and plans on its side; the console keeps one
+write path, the config save, with all its rules (ADR-0011 to ADR-0013).
+
+1. **Public operations.** Tagged `public`, all Bearer-capable:
+
+   | Operation | Route |
+   |---|---|
+   | `console_list_sub_agents` | `GET /api/v1/sub-agents` |
+   | `get_sub_agent` | `GET /api/v1/sub-agents/{id}` |
+   | `list_sub_agent_versions` | `GET /api/v1/sub-agents/{id}/versions` |
+   | `console_update_sub_agent` | `PATCH /api/v1/sub-agents/{id}` (the config save) |
+   | `submit_sub_agent_version` | `POST /api/v1/sub-agents/{id}/versions/{version}/submit` |
+   | `search_skills` | `GET /api/v1/skills/registry/search` |
+   | `get_skill` | `GET /api/v1/skills/registry/detail/{skill_id}` |
+   | `list_skill_activations` | `GET /api/v1/skills/activations/{sub_agent_id}` |
+   | `create_skill_activation` | `POST /api/v1/skills/activations` (a reference's mode) |
+   | `delete_skill_activation` | `DELETE /api/v1/skills/activations/{activation_id}` |
+
+   Two keep their `console_` ids: they are also the console's own MCP tools, which are named
+   after the operation id, and a route has one. `get_skill` and `create_skill_activation` now
+   declare their responses (`SkillRegistryDetail`, `SkillActivationCreated`), which were
+   untyped.
+
+2. **A skill has no grants of its own; its agent's grants decide.** An own skill is part of its
+   agent: every edit of it is a config version of the agent (ADR-0013), so whoever may write the
+   agent may write its skills, and nobody else.
+   - `viewer` on an agent reads it, its versions, its activations, and its own skills in the
+     registry, private ones included (`get_skill`; before, only the owner, groups and public
+     rows).
+   - `maintainer` and `owner` also save its config (own skills, references, prompt, tools),
+     set its references' modes and drop them, and submit a draft for approval.
+   - A standalone registry skill keeps its rule (its owner, or public); the public subset
+     offers no write of it.
+   - Referencing another agent's skill still needs that skill published (ADR-0006/0011). The
+     CLI publishes the owner's skill when its spec makes another agent reference it, and says
+     so in its plan.
+
+   Rejected: a `skill` resource type. A skill grant on an agent's own skill would change what
+   the agent runs without any right on the agent, and bypass the agent's approval.
+
+3. **Listing an agent's activations needs read access on the agent.** Before, any signed-in
+   user could list the agent-scoped activations of any agent id. Unchanged otherwise.
+
+4. **Grants stay out of the agent listing.** `console_list_sub_agents` is also what a user may
+   call through the orchestrator, so a grant is for managing an agent, not for using it. A
+   CI identity addresses its agents by id.
+
+5. **No secrets.** An agent's responses carry a Foundry secret's reference id and SSM name,
+   never its value; a skill's detail carries its files; activations carry ids and hashes.
+   The owner's e-mail stays in `SubAgent.owner` as before, for readers of the agent; the CLI
+   does not print it in its tables.
+
+Consequences:
+
+- The console's generated SDK names these operations after the new ids (`getSubAgent`,
+  `listSubAgentVersions`, `searchSkills`, …); the console was updated with it.
+- A declarative client compares on its side and writes one config version per agent that
+  differs; a second run with the same input writes nothing. A following reference is moved by
+  the owner's save, never by the client.
+- Rejected: a server-side "apply" (a PUT of an agent's whole spec). It would be a second write
+  path next to the config save, with the save's rules (auto-approval, inlining, ownership,
+  following bumps) to keep in step.
+- Open: whether a principal that maintains two agents may reference one agent's private skill
+  from the other without publishing it.
