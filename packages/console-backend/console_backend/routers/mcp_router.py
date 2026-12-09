@@ -732,7 +732,12 @@ async def _risk_rows(risk_service: Any, db: Any, tool_name: str) -> list[dict[st
     if ref is None:
         return await risk_service.get_scores_by_tool(db, tool_name)
     rows = await risk_service.get_scores_by_tool(db, sanitize_tool_name(ref.tool))
-    return [r for r in rows if r.get("server_slug") == ref.server]
+    keyed = [r for r in rows if r.get("server_slug") == ref.server]
+    # A tool scored only through a sub-agent's own catalogue before migration 118 kept its
+    # prefixed name under the gateway's slug (``crm_list_accounts`` / ``gatana``), which 118
+    # could not split. It is the same tool: take those rows too, the caller weighs the worst.
+    legacy = await risk_service.get_scores_by_tool(db, sanitize_tool_name(f"{ref.server}_{ref.tool}"))
+    return keyed + legacy
 
 
 async def _describes_a_read(request: Request, user: User, tool_name: str) -> bool:

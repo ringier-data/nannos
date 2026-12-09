@@ -198,19 +198,35 @@ class TestRiskLookupKeying:
     async def test_a_key_looks_up_its_tool_on_its_server(self, user, monkeypatch):
         _gateway(monkeypatch, {})
         risk = MagicMock()
-        risk.get_scores_by_tool = AsyncMock(
-            return_value=[
+        scores = {
+            "get_file_metadata": [
                 {"base_score": 0.9, "risk_factors": {}, "server_slug": "other"},
                 {"base_score": 0.05, "risk_factors": {}, "server_slug": "gdrive"},
             ]
-        )
+        }
+        risk.get_scores_by_tool = AsyncMock(side_effect=lambda db, name: scores.get(name, []))
         request = MagicMock()
         request.app.state.tool_risk_service = risk
         body = MCPToolInvokeRequest(tool_name="gdrive/get.file_metadata")
         result = await invoke_mcp_tool(body, request, AsyncMock(), user)
         # Folded like the catalogue folds names, and only this server's row counts.
-        assert risk.get_scores_by_tool.await_args.args[1] == "get_file_metadata"
+        assert risk.get_scores_by_tool.await_args_list[0].args[1] == "get_file_metadata"
         assert result.risk.base_score == 0.05
+
+    @pytest.mark.asyncio
+    async def test_a_key_also_finds_the_row_a_sub_agent_scored_under_its_prefixed_name(self, user, monkeypatch):
+        """Before migration 118 a sub-agent's own catalogue scored ``gdrive_get_file_metadata``
+        under the gateway's slug, which 118 could not split: the key still finds that score."""
+        _gateway(monkeypatch, {})
+        risk = MagicMock()
+        scores = {"gdrive_get_file_metadata": [{"base_score": 0.8, "risk_factors": {}, "server_slug": "gatana"}]}
+        risk.get_scores_by_tool = AsyncMock(side_effect=lambda db, name: scores.get(name, []))
+        request = MagicMock()
+        request.app.state.tool_risk_service = risk
+        body = MCPToolInvokeRequest(tool_name="gdrive/get.file_metadata", acknowledge_risk=True)
+        result = await invoke_mcp_tool(body, request, AsyncMock(), user)
+        assert result.risk.known is True
+        assert result.risk.base_score == 0.8
 
     @pytest.mark.asyncio
     async def test_a_legacy_name_is_looked_up_as_it_is(self, user, monkeypatch):

@@ -69,11 +69,15 @@ class ConnectionServerRepository(AuditedRepository):
         result = await db.execute(text(_SERVER_SELECT + " ORDER BY s.server"))
         return [dict(row) for row in result.mappings().all()]
 
-    async def update_server(self, db: AsyncSession, actor: User, server_pk: int, fields: dict[str, Any]) -> None:
-        """Update and drop the registration cache: any change to how the server is reached
-        may make it wrong, and the next connect rebuilds it."""
+    async def update_server(
+        self, db: AsyncSession, actor: User, server_pk: int, fields: dict[str, Any], *, drop_registration: bool
+    ) -> None:
+        """Update, and drop the registration cache when the change makes it wrong (the next
+        connect then rebuilds it). Users' refreshes run on the stored registration, so a
+        drop expires every connection: only a change to how the server is reached may."""
         await self.update(db=db, actor=actor, entity_id=server_pk, fields=fields)
-        await self.drop_registration(db, server_pk)
+        if drop_registration:
+            await self.drop_registration(db, server_pk)
 
     async def delete_server(self, db: AsyncSession, actor: User, server_pk: int) -> None:
         await self.delete(db=db, actor=actor, entity_id=server_pk, soft=False)

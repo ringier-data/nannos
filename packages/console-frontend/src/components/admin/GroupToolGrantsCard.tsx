@@ -29,7 +29,7 @@ import { ToolPickerDialog } from '@/components/admin/mcp/ToolPickerDialog';
 import { serverLabel, toolsLabel } from '@/components/admin/mcp/access';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
 import { useGatanaServers } from '@/components/admin/mcp/gatanaServers';
-import { grantMovingNotice, isMoving, revokeMovingNotice } from '@/components/admin/mcp/takeover';
+import { grantMovingNotice, isMoving, revokeMovingNotice, revokeUnknownNotice } from '@/components/admin/mcp/takeover';
 
 const SIGN_IN = { none: 'No sign-in', shared_key: 'One shared key', user_login: 'Each user signs in' } as const;
 
@@ -97,7 +97,7 @@ export function GroupToolGrantsCard({
   const remove = (names: string[]) => each(names, (server) => del.mutateAsync({ path: { group_id: groupId, server } }));
   /** Removing a moving server's grant asks first: its members fall back to Gatana's copy. */
   const askRemove = (names: string[]) => {
-    if (names.some((n) => isMoving({ name: n }, gatana.names))) setConfirmRemove(names);
+    if (!gatana.known || names.some((n) => isMoving({ name: n }, gatana.names))) setConfirmRemove(names);
     else void remove(names);
   };
 
@@ -303,10 +303,14 @@ export function GroupToolGrantsCard({
           open
           onOpenChange={(o) => !o && setConfirmRemove(null)}
           title={`Remove ${confirmRemove.length === 1 ? 'this server' : `${confirmRemove.length} servers`} from ${who}?`}
-          description={confirmRemove
-            .filter((n) => isMoving({ name: n }, gatana.names))
-            .map((n) => revokeMovingNotice(who, n))
-            .join(' ')}
+          description={
+            gatana.known
+              ? confirmRemove
+                  .filter((n) => isMoving({ name: n }, gatana.names))
+                  .map((n) => revokeMovingNotice(who, n))
+                  .join(' ')
+              : confirmRemove.map((n) => revokeUnknownNotice(who, n)).join(' ')
+          }
           confirmLabel="Remove access"
           onConfirm={() => {
             const names = confirmRemove;

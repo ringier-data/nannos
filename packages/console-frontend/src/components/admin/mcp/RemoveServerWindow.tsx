@@ -30,6 +30,7 @@ interface Line {
 export function RemoveServerWindow({
   server,
   moving = false,
+  gatanaKnown = true,
   onClose,
   onRemoved,
 }: {
@@ -37,6 +38,8 @@ export function RemoveServerWindow({
   server: GatewayMcpServer;
   /** Gatana serves the name too: removing this copy sends its groups back to Gatana's. */
   moving?: boolean;
+  /** False when Gatana's servers could not be read, so `moving` may be wrong. */
+  gatanaKnown?: boolean;
   onClose: () => void;
   /** True when the server is gone; false when something is left (retry). */
   onRemoved: (gone: boolean) => void;
@@ -100,7 +103,7 @@ export function RemoveServerWindow({
           <DialogTitle>
             {lines ? `Removing ${name}` : moving ? `Remove this copy of ${name}?` : `Remove ${name}?`}
           </DialogTitle>
-          {!lines && <DialogDescription>{removeServerDescription(server, moving)}</DialogDescription>}
+          {!lines && <DialogDescription>{removeServerDescription(server, moving, gatanaKnown)}</DialogDescription>}
         </DialogHeader>
         {lines && (
           <ul className="space-y-1.5 text-sm" data-testid="remove-run">

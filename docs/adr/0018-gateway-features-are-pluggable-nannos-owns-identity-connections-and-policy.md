@@ -667,6 +667,13 @@ need one.
 Gateway-side compression is dropped. The orchestrator stops auto-including the compression
 server's tools, and large results rely on Nannos's own offloading.
 
+Dropping the auto-include is safe only once Gatana compresses nothing. A server with output
+compression on still returns Gatana's compressed stub, which points at
+`compression_get_full_content`; an agent that no longer has that tool cannot expand it, and
+Nannos's offloading cannot recover what Gatana already cut. So before phase 1 ships, output
+compression is turned off on every server of the Gatana organization (one change, in Gatana,
+shared by every environment), and the phase-1 rollout checks that no server still reports it.
+
 ### 9. Outside chat clients
 
 console-backend serves an MCP front door. Its `/mcp` endpoint, authenticated by Keycloak,
@@ -748,7 +755,7 @@ together on staging in both reference configurations.
 | Phase | Content |
 |---|---|
 | 0 | Spike: an upstream token held by Nannos, forwarded by LiteLLM's header to the function runtime, then to the upstream; a forced expiry exercises refresh and the single retry. Confirm the outside-client authorization options and Keycloak's registration restrictions. |
-| 1 | Interfaces for features 1 to 3 with Gatana as the only implementation; the `(server, tool)` migration; the Nannos `need-credentials` contract; lazy sandbox imports; compression removed. |
+| 1 | Interfaces for features 1 to 3 with Gatana as the only implementation; the `(server, tool)` migration; the Nannos `need-credentials` contract; lazy sandbox imports; compression removed, after output compression is off on every Gatana server (section 8). |
 | 2 | Nannos-held connections: storage, refresh, connect flow, connections page, pre-flight for scheduled jobs. |
 | 3 | Function runtime; our hosted functions and stdio servers move to images. |
 | 4 | LiteLLM gateway implementation and per-user policy projection. |

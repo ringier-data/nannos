@@ -393,6 +393,7 @@ export function McpServerDetailPage() {
           key={server.name}
           server={server as GatewayMcpServer}
           moving={moving}
+          gatanaKnown={gatana.known}
           onClose={() => {
             setRemoving(false);
             if (removed) navigate('/app/admin/mcp-servers');

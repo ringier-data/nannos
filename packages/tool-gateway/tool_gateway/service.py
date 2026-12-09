@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -75,6 +75,14 @@ _MAX_ERROR_TEXT = 500
 CONVERSATION_META_KEYS = ("openai/session",)
 REQUEST_META_KEYS = ("openai/request_id",)
 _MAX_CORRELATION_ID = 200
+
+
+class _Listing(list):
+    """A user's listing, with the gateways that did not answer it (empty when complete)."""
+
+    def __init__(self, tools: Iterable[Any], *, failed: tuple[str, ...] = ()) -> None:
+        super().__init__(tools)
+        self.failed = failed
 
 
 class FrontDoorUnknownTool(Exception):
@@ -286,7 +294,7 @@ class FrontDoorService:
         results = await asyncio.gather(*listers, return_exceptions=True)
         answered: list[tuple[ToolGateway, list[tuple[dict[str, Any], ToolRef | None]]]] = []
         console_tools: list[tuple[dict[str, Any], ToolRef | None]] = []
-        complete = True
+        failed: list[str] = []
         for gateway, result in zip([*gateways, self._console], results):
             if isinstance(result, BaseException):
                 # One gateway down leaves the others' tools.
@@ -295,7 +303,7 @@ class FrontDoorService:
                         "Front door: %s left out for user %s (no token for its audience)", gateway.name, user.user_id
                     )
                 else:
-                    complete = False
+                    failed.append(gateway.name)
                     logger.warning(
                         "Front door: listing %s for user %s failed: %s",
                         gateway.name,
@@ -343,7 +351,7 @@ class FrontDoorService:
                 )
             )
         # One order for every listing of the same tools (clients cache and diff listings).
-        return sorted(listed, key=lambda t: t.name), complete
+        return _Listing(sorted(listed, key=lambda t: t.name), failed=tuple(failed)), not failed
 
     # ---------------------------------------------------------------------- tools/call
 
@@ -373,6 +381,15 @@ class FrontDoorService:
 
         listed = await self.list_tools(caller)
         tool = next((t for t in listed if t.name == name), None)
+        if tool is None and isinstance(listed, _Listing) and listed.failed:
+            # The listing missed a gateway, which may serve this tool: a retryable failure,
+            # not the permanent "Unknown tool" a client would stop calling it for.
+            return await finish(
+                "failed",
+                tool_error(
+                    f"{name} could not be checked: {', '.join(listed.failed)} did not answer. Try again shortly."
+                ),
+            )
         if tool is None:
             await finish("refused_unknown", tool_error(f"Unknown tool: {name}"))
             raise FrontDoorUnknownTool(name)

@@ -681,6 +681,7 @@ export function McpServersPage() {
           key={deleting.name}
           server={deleting}
           moving={moving(deleting)}
+          gatanaKnown={gatana.known}
           onClose={() => setDeleting(null)}
           onRemoved={refreshList}
         />

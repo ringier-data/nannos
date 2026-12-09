@@ -777,7 +777,7 @@ def wrap_tool_for_ptc(
         # 3. Per-user bypass rules (allow-all / allow-pattern this session).
         bypass_rules = getattr(context, "tool_bypass_rules", None) if context else None
         if bypass_rules and ConditionalHumanInTheLoopMiddleware._is_bypassed(
-            tool_name, server_slug, kwargs, bypass_rules
+            tool_name, server_slug, kwargs, bypass_rules, inner
         ):
             result = await _execute(runtime, kwargs, server_slug, turn=turn, call_key=call_key)
             if turn is not None:

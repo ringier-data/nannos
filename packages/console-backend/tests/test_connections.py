@@ -220,6 +220,9 @@ class TestReturnTo:
             "https://user@console.example.test/app",
             "/api/v1/connections/github/authorize",  # a loop
             f"{CONSOLE}/api/v1/auth/logout",
+            "/app/../api/v1/auth/logout",  # the browser resolves dot segments
+            "/./api/v1/auth/logout",
+            "/app/%2e%2e/api/v1/auth/logout",
             "/app\n/x",
             "app/relative",
             "/" + "a" * 3000,
@@ -289,6 +292,32 @@ class TestServerAdmin:
                 test_admin_user_db,
                 ConnectionServerCreate(server="github", display_name="Again", auth_mode="mcp_oauth", resource_url=MCP),
             )
+
+    @pytest.mark.asyncio
+    async def test_only_a_change_to_how_the_server_is_reached_drops_the_registration(
+        self, service, pg_session, test_admin_user_db, github
+    ):
+        """Users' refreshes run on the stored registration, so dropping it expires every
+        connection: a label, description or enable flag must keep it."""
+        servers = service._servers
+        registration = {
+            "authorize_url": f"{AS}/authorize",
+            "token_url": f"{AS}/token",
+            "client_id": "registered",
+            "redirect_uri": CALLBACK,
+        }
+        await servers.save_registration(pg_session, github.id, registration)
+        await service.update_server(
+            pg_session,
+            test_admin_user_db,
+            github.id,
+            ConnectionServerUpdate(display_name="GitHub (work)", description="Repos", enabled=True),
+        )
+        assert await servers.get_registration(pg_session, github.id) is not None
+        await service.update_server(
+            pg_session, test_admin_user_db, github.id, ConnectionServerUpdate(scopes=["repo", "read:org"])
+        )
+        assert await servers.get_registration(pg_session, github.id) is None
 
     @pytest.mark.asyncio
     async def test_an_update_can_clear_the_secret_and_drops_the_registration(
@@ -763,6 +792,20 @@ class TestAccessToken:
                 await service.access_token(pg_session, connected, "github", AccessTokenRequest(), "orchestrator")
             assert not mock.calls
         assert again.value.body.reason == NeedCredentialsReason.EXPIRED
+
+    @pytest.mark.asyncio
+    async def test_a_refused_client_is_a_502_and_keeps_the_users_grant(self, service, pg_session, connected):
+        """invalid_client is the client's configuration (a wrong secret), not the user's grant:
+        once an admin fixes the client, the connection must work without reconnecting."""
+        await self._expire_access(pg_session)
+        with respx.mock(assert_all_called=False) as mock:
+            mock.post(f"{AS}/token").respond(401, json={"error": "invalid_client"})
+            with pytest.raises(ConnectionRefusal) as exc:
+                await service.access_token(pg_session, connected, "github", AccessTokenRequest(), "orchestrator")
+        assert exc.value.status_code == 502
+        row = await _connection(pg_session, connected.id)
+        assert row["state"] != "expired"
+        assert bytes(row["refresh_token_encrypted"]) == b"sealed:rt-1"
 
     @pytest.mark.asyncio
     async def test_an_upstream_outage_is_a_502_and_keeps_the_connection(self, service, pg_session, connected):

@@ -58,6 +58,10 @@ class CodeLimits:
     #: 30-second transport; ours keeps the connection alive with progress notifications
     #: (``tool_gateway.keepalive``), and one slow upstream (DeepWiki) takes about 25 s itself.
     timeout_seconds: float = 60.0
+    #: Seconds the script may spend running JavaScript, time awaiting tool calls excluded.
+    #: The guest runs on the event loop's thread, so a busy loop stalls every other request
+    #: of this replica for this long; the wall-clock limit cannot preempt it.
+    cpu_seconds: float = 2.0
     memory_bytes: int = 64 * 1024 * 1024
     code_bytes: int = 128 * 1024
     #: One tool result handed to the script.
@@ -139,7 +143,7 @@ def code_mode_tools(services: list[str]) -> list[mcp_types.Tool]:
                 "console.log is kept. One call is one line: `return await tools.call(name, args)`. Combine "
                 "calls (Promise.all, loops, filtering) to return only what is needed. No network, files, "
                 f"packages or state between runs; at most {LIMITS.max_calls} calls, "
-                f"{int(LIMITS.timeout_seconds)} s. A failed script may have made some calls: check before "
+                f"{int(LIMITS.timeout_seconds)} s in all and {LIMITS.cpu_seconds:g} s of computing. A failed script may have made some calls: check before "
                 "running writes again."
             ),
             input_schema={
@@ -344,7 +348,7 @@ class CodeModeService:
             return payload
 
         runtime = qjs.Runtime(memory_limit=LIMITS.memory_bytes)
-        context = runtime.new_context(timeout=LIMITS.timeout_seconds)
+        context = runtime.new_context(timeout=LIMITS.cpu_seconds)
         error: str | None = None
         output: list[Any] = []
         logs: list[str] = []
@@ -356,13 +360,16 @@ class CodeModeService:
                 "if (__ret !== undefined) __out.push(__ret);\n"
                 "JSON.stringify({output: __out, logs: __logs});"
             )
-            raw = await context.eval_async(wrapped, timeout=LIMITS.timeout_seconds)
+            raw = await context.eval_async(wrapped, timeout=LIMITS.cpu_seconds)
             data = json.loads(raw) if isinstance(raw, str) else {"output": [], "logs": []}
             output, logs = data.get("output") or [], data.get("logs") or []
         except qjs.MemoryLimitError:
             error = f"The script used more than {LIMITS.memory_bytes // (1024 * 1024)} MiB."
         except qjs.TimeoutError:
-            error = f"The script ran longer than {int(LIMITS.timeout_seconds)} s."
+            error = (
+                f"The script computed for longer than {LIMITS.cpu_seconds:g} s (waiting for tool calls "
+                "excluded); move heavy work into fewer, narrower calls."
+            )
         except qjs.JSError as e:
             error = str(e)[:2000] or "The script failed."
         except qjs.QuickJSError as e:

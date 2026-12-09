@@ -1068,7 +1068,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             targets.append(_DiscoveryTarget(name, gateway, server, server_entries))
 
         if legacy:
-            aggregate = next((g for g in registry if g.has_aggregate_endpoint), None)
+            aggregate = registry.legacy_aggregate()
             if aggregate is None:
                 unrouted |= legacy
             else:

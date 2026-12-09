@@ -155,13 +155,13 @@ return results.map((r) => r.structuredContent.ok);
     "script, fragment",
     [
         ("throw new Error('boom')", "boom"),
-        ("while (true) {}", "longer than"),
+        ("while (true) {}", "computed for longer than"),
         ("const a = []; while (true) { a.push('x'.repeat(1e6)); }", "MiB"),
         ("return await fetch('https://example.test')", "fetch is not defined"),
     ],
 )
 async def test_a_failing_script_is_a_clear_error(monkeypatch, script, fragment):
-    monkeypatch.setattr(code_mode, "LIMITS", CodeLimits(timeout_seconds=1.0))
+    monkeypatch.setattr(code_mode, "LIMITS", CodeLimits(timeout_seconds=5.0, cpu_seconds=0.5))
     harness = Harness()
     with respx.mock(assert_all_called=False) as router:
         mock_console(router, Users())

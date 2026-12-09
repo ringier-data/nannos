@@ -186,6 +186,27 @@ class TestIsBypassed:
             is False
         )
 
+    def test_a_litellm_tool_matches_the_migrated_rule_by_its_tool_ref(self):
+        """LiteLLM names tools ``<server>-<tool>``: only the tool's ToolRef gives the
+        ``<tool>::<server>`` key that migration 118 wrote, not its name."""
+        from agent_common.core.tool_gateways import TOOL_REF_METADATA_KEY
+
+        tool = types.SimpleNamespace(name="github-get_me", metadata={TOOL_REF_METADATA_KEY: "github/get_me"})
+        rules = {"get_me::github": {"bypass_all": True}}
+        assert ConditionalHumanInTheLoopMiddleware._is_bypassed("github-get_me", "github", {}, rules, tool) is True
+        assert ConditionalHumanInTheLoopMiddleware._is_bypassed("github-get_me", "github", {}, rules) is False
+
+        ctx = types.SimpleNamespace(tool_bypass_rules={}, _pending_bypass_rules=[])
+        ConditionalHumanInTheLoopMiddleware._apply_bypass_rule(
+            tool_name="github-get_me",
+            server_slug="github",
+            bypass_all=True,
+            bypass_pattern=None,
+            context=ctx,
+            tool=tool,
+        )
+        assert "get_me::github" in ctx.tool_bypass_rules
+
     def test_roundtrip_apply_then_check(self):
         """Apply a rule via _apply_bypass_rule, then verify _is_bypassed uses it."""
         ctx = types.SimpleNamespace(tool_bypass_rules={}, _pending_bypass_rules=[])

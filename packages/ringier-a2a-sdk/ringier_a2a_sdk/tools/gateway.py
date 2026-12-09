@@ -650,6 +650,15 @@ class GatewayRegistry:
     def get(self, name: str) -> ToolGateway | None:
         return next((g for g in self.gateways if g.name == name), None)
 
+    def legacy_aggregate(self) -> ToolGateway | None:
+        """The gateway that serves legacy tool names (``<slug>_<tool>``, not a ``ToolRef`` key).
+
+        Such a name is Gatana-shaped by definition, so it is Gatana's aggregate endpoint or
+        nothing: LiteLLM's aggregate endpoint names tools ``<server>-<tool>`` and would match
+        none of them, whatever order the deployment lists the gateways in.
+        """
+        return next((g for g in self.gateways if isinstance(g, GatanaGateway) and g.has_aggregate_endpoint), None)
+
     def resolve(self, slug: str, candidates: Iterable[ToolGateway]) -> ToolGateway:
         """:func:`resolve_server_clash` in this registry's order."""
         return resolve_server_clash(slug, candidates, self.gateways)

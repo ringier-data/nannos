@@ -135,15 +135,9 @@ def registry() -> GatewayRegistry:
 
 
 def aggregate_gateway() -> ToolGateway | None:
-    """The one gateway with an aggregate endpoint, if exactly one has it.
-
-    Next to LiteLLM, Gatana is the one: a name that is not a key is a legacy Gatana-shaped
-    name (``<slug>_<tool>``), which LiteLLM's aggregate endpoint does not serve.
-    """
-    candidates = [g for g in registry() if g.has_aggregate_endpoint]
-    if len(candidates) > 1:
-        candidates = [g for g in candidates if g.name == "gatana"]
-    return candidates[0] if len(candidates) == 1 else None
+    """The gateway legacy Gatana-shaped names (``<slug>_<tool>``) go to: Gatana, or none.
+    LiteLLM's aggregate endpoint names tools ``<server>-<tool>`` and serves none of them."""
+    return registry().legacy_aggregate()
 
 
 @dataclass(frozen=True, slots=True)

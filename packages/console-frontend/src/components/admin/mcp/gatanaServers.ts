@@ -21,6 +21,9 @@ export function useGatanaServers(
 ): {
   data: GatanaServerList | undefined;
   names: string[];
+  /** Whether `names` is Gatana's real answer. False while loading or when it could not be
+   * read: then a name missing from `names` may still be a server Gatana serves. */
+  known: boolean;
   isLoading: boolean;
   refreshing: boolean;
   refresh: () => Promise<void>;
@@ -49,5 +52,6 @@ export function useGatanaServers(
       setRefreshing(false);
     }
   };
-  return { data: query.data, names, isLoading: enabled && query.isLoading, refreshing, refresh };
+  const known = !enabled || query.data?.available === true;
+  return { data: query.data, names, known, isLoading: enabled && query.isLoading, refreshing, refresh };
 }

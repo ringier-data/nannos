@@ -117,6 +117,13 @@ describe('removing a server', () => {
     expect(removeServerDescription(server([]), true)).toContain("already uses Gatana's copy of github");
   });
 
+  it('does not claim either outcome when Gatana could not be read', () => {
+    const text = removeServerDescription(granted, false, false);
+    expect(text).toContain('not known whether Gatana serves github too');
+    expect(text).not.toContain('loses access at once');
+    expect(text).not.toContain("goes back to Gatana's copy of github in this environment");
+  });
+
   it('keeps the generic text for a server that is not moving', () => {
     expect(removeServerDescription(server([]), false)).toBe(
       'No group has access. Agents and scheduled jobs that use its tools stop working.'

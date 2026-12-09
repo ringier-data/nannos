@@ -74,7 +74,7 @@ export function grantMovingNotice(gatanaServer: string, people: number | null): 
  * removed, not the server: the groups granted it go back to Gatana's copy in this environment
  * and their agents and jobs keep working through Gatana.
  */
-export function removeServerDescription(server: GatewayMcpServer, moving: boolean): string {
+export function removeServerDescription(server: GatewayMcpServer, moving: boolean, gatanaKnown = true): string {
   const grants = server.grants ?? [];
   const people = grants.reduce((n, g) => n + (g.member_count ?? 0), 0);
   const holders = (server.login?.connected_users ?? 0) + (server.login?.expired_users ?? 0);
@@ -88,10 +88,30 @@ export function removeServerDescription(server: GatewayMcpServer, moving: boolea
       : `No group is granted this copy; everyone here already uses Gatana's copy of ${server.name}. `;
     return `${groups}${signIns}Agents and scheduled jobs that use ${server.name}/… keep working through Gatana.`;
   }
+  if (!gatanaKnown) {
+    // Gatana's servers could not be read: it may serve this name too, and then members fall
+    // back to its copy instead of losing access. Say what is known, not a guess.
+    const groups = grants.length
+      ? `${groupsAndPeople(grants.length, people)} granted here ${grants.length === 1 ? 'loses' : 'lose'} this copy. `
+      : 'No group is granted this copy. ';
+    return (
+      `${groups}${signIns}Gatana's servers could not be read, so it is not known whether Gatana serves ` +
+      `${server.name} too: if it does, they go back to Gatana's copy; if not, agents and scheduled jobs ` +
+      'that use its tools stop working.'
+    );
+  }
   const groups = grants.length
     ? `${groupsAndPeople(grants.length, people)} ${grants.length === 1 ? 'loses' : 'lose'} access at once. `
     : 'No group has access. ';
   return `${groups}${signIns}Agents and scheduled jobs that use its tools stop working.`;
+}
+
+/** The confirm text for removing a group's grant when Gatana's servers could not be read. */
+export function revokeUnknownNotice(groupName: string, server: string): string {
+  return (
+    `Gatana's servers could not be read, so it is not known whether Gatana serves ${server} too: if it does, ` +
+    `${groupName} goes back to Gatana's copy; if not, its members lose access to ${server}.`
+  );
 }
 
 /** What a grant change on a moving server must confirm first, or null when nothing. */

@@ -419,6 +419,28 @@ async def test_a_refused_console_tool_names_its_status_but_never_echoes_the_resp
     assert called["result"]["isError"] is True and "status 403" in text and "secret-detail" not in text
 
 
+async def test_a_tool_missing_from_a_partial_listing_is_a_retryable_failure_not_unknown():
+    """The gateway that serves the tool did not answer the listing: the call fails with a
+    tool error saying to try again, not the protocol error clients treat as permanent."""
+    harness = Harness()
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users())
+        mock_tools(router, [])
+        router.post(TOOLS_URL).mock(side_effect=down)
+        async with harness.client() as http:
+            response, reply = await rpc(
+                http, "tools/call", {"name": "crm_list_accounts", "arguments": {}}, token=front_door_token()
+            )
+    assert response.status_code == 200
+    assert reply["result"]["isError"] is True
+    assert "Try again" in reply["result"]["content"][0]["text"]
+    assert [r.outcome for r in harness.log.rows] == ["failed"]
+
+
 async def test_an_unknown_tool_is_a_protocol_error():
     harness = Harness()
     calls: list[dict] = []
