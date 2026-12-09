@@ -63,7 +63,7 @@ NEVER use heredoc (`cat << EOF`) to write files - causes fatal errors. Use incre
 
 **CRITICAL: All database write operations (INSERT/UPDATE/DELETE) MUST use the repository pattern to ensure automatic audit logging.**
 
-The one deliberate exemption is cache bookkeeping that carries no business meaning: `users.entitlements_touched_at` (`services/entitlement_version.py`), bumped so the orchestrator's per-user entitlement version moves for gateway-held state. The admin action that triggers it is audited on its own.
+The deliberate exemptions start with bookkeeping that carries no business meaning: `users.entitlements_touched_at` (`services/entitlement_version.py`), bumped so the orchestrator's per-user entitlement version moves for gateway-held state (the admin action that triggers it is audited on its own), and `service_accounts.last_used_at` (`ServiceAccountRepository.touch`, at most once a minute). A service account's link to its user row is not bookkeeping: `link_user` writes it audited.
 
 Sign-in state is the other: `sessions`, `user_offline_tokens`, and the token broker's `broker_login_requests`, `broker_client_users` and `broker_bindings` (`repositories/broker_login_request_repository.py`). They are written directly because they record a sign-in, whose business effect (the user upsert) is audited where it happens. `user_offline_tokens` also takes credential bookkeeping that is not a sign-in and carries no business effect to audit: `mark_expired`, and Keycloak's rotated refresh token replacing the vaulted one (from the vault's own refreshes and the console session's, `SchedulerTokenService`). The broker's client registry (`broker_clients`) is admin data and goes through `BrokerClientRepository` like any other.
 
@@ -493,9 +493,11 @@ console's OIDC client and on the token-exchange targets: the orchestrator's clie
 (`ORCHESTRATOR_CLIENT_ID`) and the MCP gateway's client (`MCP_GATEWAY_CLIENT_ID`, when set; a realm
 without it, e.g. no gateway, is reported at INFO). Exchange copies claims from the *target* client's
 mappers. The console used to create the mapper at startup through the admin API. Keycloak 26.8.2
-makes protocol-mapper writes require `manage-realm`, which the console's admin client
-deliberately lacks, so whoever provisions the realm now owns the mapper and
-`check_group_mapper_configured` only reads it and compares it with the `GROUPS_MAPPER_*`
+makes protocol-mapper writes require `manage-realm`, so the realm's provisioning now owns the
+groups mapper and `check_group_mapper_configured` only reads it. (The deployed admin client does
+hold `manage-realm`, for the platform-admin role, ADR-0019; the one mapper the console still
+writes is the console-audience mapper inside a new service account's client, sent with
+`POST /clients`, which works against the deployed 26.8.2 realm.) The check reads it and compares it with the `GROUPS_MAPPER_*`
 constants and `EXPECTED_GROUPS_MAPPER_CONFIG`. That is the console's single expected copy; the
 local realm export (`scripts/local-dev/keycloak/realm-export.json`) and the external Keycloak
 provisioning hold copies that must match it. Self-hosters set it up from the root README

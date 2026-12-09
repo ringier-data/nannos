@@ -138,6 +138,14 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
     if hasattr(request.state, "user") and request.state.user:
         return request.state.user
 
+    # A service account's token: BearerPrincipalMiddleware already validated it and resolved
+    # its user row; validating and loading again would only repeat that work.
+    account_user = getattr(request.state, "bearer_user", None)
+    if isinstance(getattr(request.state, "service_account", None), ServiceAccount) and isinstance(
+        account_user, User
+    ):
+        return account_user
+
     # Try Bearer token authentication (used by orchestrator on behalf of user)
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.startswith("Bearer "):
@@ -309,9 +317,13 @@ ADMIN_CHANNEL_CLI = "cli"
 
 
 def token_scopes(claims: dict) -> set[str]:
-    """The token's OAuth scopes (``scope``, space-separated)."""
+    """The token's OAuth scopes: ``scope`` space-separated (RFC 9068, Keycloak) or a list."""
     scope = claims.get("scope")
-    return set(scope.split()) if isinstance(scope, str) else set()
+    if isinstance(scope, str):
+        return set(scope.split())
+    if isinstance(scope, list):
+        return {s for s in scope if isinstance(s, str)}
+    return set()
 
 
 def requests_cli_admin(claims: dict) -> bool:
@@ -493,7 +505,9 @@ def _admin_principal(request: Request) -> tuple[User, PlatformRole]:
 def require_identity_admin(request: Request) -> User:
     """``require_admin`` for the routes that manage identities and access (ADR-0019): service
     accounts, broker clients and SCIM tokens (create, update, rotate, disable, delete, and every
-    response that carries a secret), and resource grants (who may do what on a resource). Only
+    response that carries a secret), outbound SCIM endpoints (writes, tests and pushes: each
+    sends the stored token to the endpoint URL), and resource grants (who may do what on a
+    resource). Only
     ``owner`` passes; an ``editor`` service account is 403, so a leaked ``editor`` key cannot mint
     more keys or identities, nor widen its own or anyone else's access. Reading those resources
     (lists and details, which never carry a secret) stays on ``require_admin``.
@@ -509,7 +523,7 @@ def require_identity_admin(request: Request) -> User:
     return user
 
 
-def _caller_is_owner(request: Request) -> bool:
+def caller_is_owner(request: Request) -> bool:
     """Whether the caller acts as ``owner``: everyone but a service account whose platform role
     is not ``owner`` (a browser session, a person's token, a CLI admin, an owner account)."""
     if getattr(request.state, "user", None):
@@ -525,7 +539,7 @@ def ensure_owner(request: Request, action: str) -> None:
     who is a platform administrator (the flag, the ``admin`` system role, an administrator's
     status) or a service account's group memberships, on a route whose other uses an ``editor``
     keeps. *action* names what was refused, for the 403 detail."""
-    if not _caller_is_owner(request):
+    if not caller_is_owner(request):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"{action} needs the owner platform role",
@@ -537,7 +551,7 @@ async def ensure_owner_for_service_account_members(request: Request, db: AsyncSe
     account's group memberships give it access that would outlive a later downgrade of its
     platform role, so only an owner changes them (ADR-0019). People's memberships stay open.
     Looked up only for a caller that is not an owner."""
-    if _caller_is_owner(request) or not user_ids:
+    if caller_is_owner(request) or not user_ids:
         return
     result = await db.execute(
         text("SELECT 1 FROM users WHERE id = ANY(:ids) AND is_service_account IS TRUE LIMIT 1"),

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import jwt
 from fastapi import Request, Response
@@ -49,6 +50,7 @@ from ..dependencies import (
     requests_cli_admin,
 )
 from ..models.audit import AuditAction, AuditEntityType
+from ..services.service_account_service import resolve_service_account_user
 from ..utils.jwt_validators import validate_console_bearer
 
 logger = logging.getLogger(__name__)
@@ -127,23 +129,12 @@ class BearerPrincipalMiddleware(BaseHTTPMiddleware):
 
         # Set by require_admin only when it admitted this person on an admin route.
         if getattr(request.state, "admin_channel", None) == ADMIN_CHANNEL_CLI:
-            try:
-                async with get_async_session_factory()() as db:
-                    await state.audit_service.log_action(
-                        db,
-                        actor=user,
-                        entity_type=AuditEntityType.API_REQUEST,
-                        entity_id=f"{request.method} {request.url.path}",
-                        action=_WRITE_ACTIONS.get(request.method, AuditAction.READ),
-                        changes={
-                            "status": response.status_code,
-                            "channel": ADMIN_CHANNEL_CLI,
-                            "client": claims.get("azp"),
-                        },
-                    )
-                    await db.commit()
-            except Exception:  # noqa: BLE001 - auditing must not turn a done call into an error
-                logger.exception("Could not audit a CLI admin call (user=%s)", user.id)
+            await _audit_api_request(
+                request,
+                user,
+                _WRITE_ACTIONS.get(request.method, AuditAction.READ),
+                {"status": response.status_code, "channel": ADMIN_CHANNEL_CLI, "client": claims.get("azp")},
+            )
         return response
 
     async def _service_account(
@@ -174,17 +165,13 @@ class BearerPrincipalMiddleware(BaseHTTPMiddleware):
             if account is None or not account.enabled:
                 logger.warning("Refused a token of an unknown or disabled service account (client=%s)", client_id)
                 return _refuse("This service account is disabled or does not exist")
-            user = await state.user_service.get_user_by_sub(db, sub)
-            if user is None:
-                user = await state.user_service.upsert_user(
-                    db,
-                    sub=sub,
-                    email="",
-                    first_name=account.name,
-                    last_name="",
-                    is_service_account=True,
-                )
-            await state.service_account_repository.touch(db, account.id, user.id)
+            user = await resolve_service_account_user(
+                db,
+                account=account,
+                sub=sub,
+                user_service=state.user_service,
+                repository=state.service_account_repository,
+            )
             await db.commit()
         request.state.service_account = account
         request.state.bearer_user = user
@@ -194,17 +181,25 @@ class BearerPrincipalMiddleware(BaseHTTPMiddleware):
 
         action = _WRITE_ACTIONS.get(request.method)
         if action is not None:
-            try:
-                async with get_async_session_factory()() as db:
-                    await state.audit_service.log_action(
-                        db,
-                        actor=user,
-                        entity_type=AuditEntityType.API_REQUEST,
-                        entity_id=f"{request.method} {request.url.path}",
-                        action=action,
-                        changes={"status": response.status_code, "service_account": client_id},
-                    )
-                    await db.commit()
-            except Exception:  # noqa: BLE001 - auditing must not turn a done write into an error
-                logger.exception("Could not audit a service-account write (client=%s)", client_id)
+            await _audit_api_request(
+                request, user, action, {"status": response.status_code, "service_account": client_id}
+            )
         return response
+
+
+async def _audit_api_request(request: Request, actor: Any, action: AuditAction, changes: dict[str, Any]) -> None:
+    """One ``api_request`` audit row for a call that already ran. A failure is logged, never
+    raised: auditing must not turn a done call into an error."""
+    try:
+        async with get_async_session_factory()() as db:
+            await request.app.state.audit_service.log_action(
+                db,
+                actor=actor,
+                entity_type=AuditEntityType.API_REQUEST,
+                entity_id=f"{request.method} {request.url.path}",
+                action=action,
+                changes=changes,
+            )
+            await db.commit()
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not audit an API request (user=%s)", getattr(actor, "id", None))

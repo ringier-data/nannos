@@ -25,6 +25,9 @@ We decided:
 3. **Roles are granted on resources.** A grant is a (principal, role, resource) triple: the
    principal a user, group or service account; the role `viewer`, `maintainer` or `owner`; the
    resource a type and an id (an MCP server, a sub-agent, …; `*` for every resource of the type).
+   A `viewer` reads the resource, a `maintainer` also changes it, and only an `owner` also
+   manages it: deletes it and decides who else may use it (on a sub-agent, sharing it with
+   groups). A grant never lets anyone approve: approval keeps requiring group access.
    A service account has the grants it is given and nothing else; platform administrators keep
    every capability, and the existing group roles are unchanged.
 4. **A service account reaches the admin API by capability, never by admin mode.** It follows
@@ -51,6 +54,8 @@ We decided:
      identities, nor widen its own or anyone else's powers. It may not:
      - create, update, rotate, disable or revoke, or delete service accounts, broker clients
        and SCIM tokens (every response that carries a secret);
+     - create, update, test, delete or push to outbound SCIM endpoints (their stored bearer
+       token is sent to the endpoint URL, so whoever may change the URL may take the token);
      - create or delete resource grants;
      - change who is a platform administrator: a user's administrator flag, granting or
        removing the `admin` system role, or the status (suspend, activate, delete) of a user

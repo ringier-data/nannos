@@ -1,7 +1,7 @@
 """Router for sub-agent management endpoints."""
 
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +16,6 @@ from ..dependencies import (
     require_auth_or_bearer_token,
 )
 from ..models.listing import ActivationFilter, OwnershipFilter
-from ..models.service_account import ResourceType
 from ..models.tool_entries import ToolEntryError, check_tool_entries
 from ..models.sub_agent import (
     SubAgent,
@@ -42,7 +41,6 @@ from ..models.embed_binding import (
     EmbedBindingUpsert,
 )
 from ..models.user import User
-from ..repositories.service_account_repository import granted_role_for_user
 from ..services.model_status import annotate_models
 from ..services.embed_binding_service import EmbedBindingError, EmbedBindingService
 from ..services.sub_agent_service import SubAgentService
@@ -127,6 +125,17 @@ async def _reject_if_embed_bound(
             ),
         )
 
+
+
+async def _can_read(request: Request, db: AsyncSession, sub_agent_id: int, user_id: str, sub_agent: Any) -> bool:
+    """The one read rule for an agent and its versions: what ``check_user_permission("read")``
+    allows (owner, public, group access, a resource grant), else what the user's accessible
+    listing holds (an agent activated for them, e.g. through an embed)."""
+    service = get_sub_agent_service(request)
+    if await service.check_user_permission(db, sub_agent_id, user_id, "read", sub_agent=sub_agent):
+        return True
+    accessible, _ = await service.get_accessible_sub_agents(db, user_id)
+    return any(sa.id == sub_agent_id for sa in accessible)
 
 @router.get("", response_model=SubAgentListResponse, tags=["MCP"], operation_id="console_list_sub_agents")
 async def list_sub_agents(
@@ -277,8 +286,7 @@ async def get_sub_agent_by_config_hash(
             raise HTTPException(status_code=404, detail="Config version not found")
 
         # Check access
-        accessible, _ = await sub_agent_service.get_accessible_sub_agents(db, user.id)
-        if not any(sa.id == sub_agent.id for sa in accessible):
+        if not await _can_read(request, db, sub_agent.id, user.id, sub_agent):
             raise HTTPException(status_code=403, detail="Access denied")
 
         await sub_agent_service.resolve_imported_skills(db, sub_agent)
@@ -316,8 +324,7 @@ async def get_sub_agent_by_config_version(
             raise HTTPException(status_code=404, detail="Config version not found")
 
         # Check access
-        accessible, _ = await sub_agent_service.get_accessible_sub_agents(db, user.id)
-        if not any(sa.id == sub_agent.id for sa in accessible):
+        if not await _can_read(request, db, sub_agent.id, user.id, sub_agent):
             raise HTTPException(status_code=403, detail="Access denied")
 
         await sub_agent_service.resolve_imported_skills(db, sub_agent)
@@ -496,17 +503,9 @@ async def get_sub_agent(
         if not sub_agent:
             raise HTTPException(status_code=404, detail="Sub-agent not found")
 
-        # Check access
-        if not effective_admin and sub_agent.owner_user_id != user.id:
-            # Check group access
-            accessible, _ = await sub_agent_service.get_accessible_sub_agents(db, user.id)
-            # A resource grant (ADR-0019) lets its holder read the agent too: every grant role
-            # includes viewer. Grants are for managing an agent, so they stay out of the
-            # listing above, which is also what a user may call.
-            if not any(sa.id == sub_agent_id for sa in accessible) and (
-                await granted_role_for_user(db, user.id, ResourceType.SUB_AGENT, str(sub_agent_id)) is None
-            ):
-                raise HTTPException(status_code=403, detail="Access denied")
+        # Check access: the one read rule (owner, public, group, or a resource grant).
+        if not effective_admin and not await _can_read(request, db, sub_agent_id, user.id, sub_agent):
+            raise HTTPException(status_code=403, detail="Access denied")
 
         await sub_agent_service.resolve_imported_skills(db, sub_agent)
         await annotate_models(request, db, [sub_agent.config_version])
@@ -790,10 +789,8 @@ async def get_sub_agent_versions(
             raise HTTPException(status_code=404, detail="Sub-agent not found")
 
         # Check access
-        if not effective_admin and sub_agent.owner_user_id != user.id:
-            accessible, _ = await sub_agent_service.get_accessible_sub_agents(db, user.id)
-            if not any(sa.id == sub_agent_id for sa in accessible):
-                raise HTTPException(status_code=403, detail="Access denied")
+        if not effective_admin and not await _can_read(request, db, sub_agent_id, user.id, sub_agent):
+            raise HTTPException(status_code=403, detail="Access denied")
 
         versions, total = await sub_agent_service.get_config_versions(
             db, sub_agent_id, search=search, page=page, limit=limit
@@ -831,7 +828,8 @@ async def update_sub_agent_permissions(
 
         has_permission = effective_admin or sub_agent.owner_user_id == user.id
         if not has_permission:
-            has_permission = await sub_agent_service.check_user_permission(db, sub_agent_id, user.id, "write")
+            # Sharing with groups is managing the agent: through a grant it takes owner.
+            has_permission = await sub_agent_service.check_user_permission(db, sub_agent_id, user.id, "manage")
 
         if not has_permission:
             raise HTTPException(status_code=403, detail="Insufficient permissions or admin mode not enabled")

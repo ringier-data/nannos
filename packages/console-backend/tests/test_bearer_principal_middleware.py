@@ -73,7 +73,7 @@ def _app(monkeypatch, claims: dict | None, account: ServiceAccount | None, user:
     app = FastAPI()
     app.state.validate = validate
     app.state.service_account_repository = MagicMock(
-        get_by_client_id=AsyncMock(return_value=account), touch=AsyncMock()
+        get_by_client_id=AsyncMock(return_value=account), touch=AsyncMock(), link_user=AsyncMock()
     )
     app.state.user_service = MagicMock(
         upsert_user=AsyncMock(return_value=user or _user()), get_user_by_sub=AsyncMock(return_value=user)
@@ -110,8 +110,10 @@ def test_an_enabled_account_is_resolved_and_its_write_is_audited(monkeypatch):
     with TestClient(app) as c:
         r = c.post("/api/v1/sub-agents/7", headers=_auth(_sa_claims()))
     assert r.json() == {"bearer_user": "sa-user", "service_account": "sa-ci"}
-    touch = app.state.service_account_repository.touch
-    assert touch.await_args.args[1:] == (3, "sa-user")
+    repository = app.state.service_account_repository
+    assert repository.touch.await_args.args[1:] == (3,)
+    assert repository.link_user.await_args.args[1] == 3
+    assert repository.link_user.await_args.args[2].id == "sa-user"
     call = app.state.audit_service.log_action.await_args.kwargs
     assert call["entity_id"] == "POST /api/v1/sub-agents/7" and call["changes"]["status"] == 200
 
@@ -236,7 +238,7 @@ def _cli_app(monkeypatch, claims: dict, user: User | None, mode: str = "enforce"
     monkeypatch.setattr(mw, "get_async_session_factory", lambda: session)
 
     app = FastAPI()
-    app.state.service_account_repository = MagicMock(get_by_client_id=AsyncMock(), touch=AsyncMock())
+    app.state.service_account_repository = MagicMock(get_by_client_id=AsyncMock(), touch=AsyncMock(), link_user=AsyncMock())
     app.state.user_service = MagicMock(get_user_by_sub=AsyncMock(return_value=user), upsert_user=AsyncMock())
     app.state.audit_service = MagicMock(log_action=AsyncMock())
     app.add_middleware(mw.BearerPrincipalMiddleware)

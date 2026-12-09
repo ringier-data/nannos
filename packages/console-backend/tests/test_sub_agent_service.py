@@ -688,6 +688,19 @@ class TestSubAgentVersionCreation:
         assert versions[1].version == 1
 
 
+class TestDeletePermission:
+    @pytest.mark.asyncio
+    async def test_a_user_without_access_cannot_delete_someone_elses_agent(
+        self, pg_session: AsyncSession, sub_agent_service: SubAgentService, test_user_db: User, test_admin_user_db: User
+    ):
+        """The permission check was never awaited, so its coroutine was always truthy and any
+        signed-in user could delete any agent."""
+        agent = await _create_sub_agent(pg_session, test_admin_user_db, "Theirs", sub_agent_service)
+        with pytest.raises(PermissionError):
+            await sub_agent_service.delete_sub_agent(pg_session, agent.id, actor=test_user_db)
+        assert await sub_agent_service.get_sub_agent_by_id(pg_session, agent.id) is not None
+
+
 class TestVersionSubmissionWorkflow:
     """Test version submission for approval workflow."""
 

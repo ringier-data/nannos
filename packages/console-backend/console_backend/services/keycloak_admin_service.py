@@ -19,7 +19,9 @@ Required Keycloak Configuration:
     3. The console's OIDC client and the token-exchange targets carry the Group Membership
        mapper described by the GROUPS_MAPPER_* constants and ``EXPECTED_GROUPS_MAPPER_CONFIG``.
        Whoever provisions the realm creates it; this service only checks it (see
-       ``check_group_mapper_configured``) and never writes protocol mappers.
+       ``check_group_mapper_configured``). The one mapper it writes is the console-audience
+       mapper inside a new service account's client (``create_service_client``), which on
+       26.8.2 needs the manage-realm the deployed admin client holds.
 
 Usage:
     service = KeycloakAdminService(

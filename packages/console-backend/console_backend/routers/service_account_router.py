@@ -138,6 +138,15 @@ async def put_resource_grant(
     if body.principal_type is PrincipalType.SERVICE_ACCOUNT:
         if not body.principal_id.isdigit() or await _service(request).accounts.get(db, int(body.principal_id)) is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Service account not found")
+    # A grant names a sub-agent that exists, by its numeric id: a name or a typo would be stored
+    # and listed while granting nothing. MCP servers live on the gateways, so their names pass.
+    if body.resource_type is ResourceType.SUB_AGENT and body.resource_id != "*":
+        agents = request.app.state.sub_agent_service
+        if not body.resource_id.isdecimal() or await agents.get_sub_agent_by_id(db, int(body.resource_id)) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Sub-agent not found: a grant names an existing agent by its numeric id",
+            )
     grant = await _grants(request).create_grant(db, admin, body)
     await db.commit()
     return grant

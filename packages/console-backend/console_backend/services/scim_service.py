@@ -279,8 +279,10 @@ class ScimUserService:
                 "now": now,
             },
         )
-        # `active` may have changed: an administrator's realm role follows it (ADR-0019).
-        mark_platform_admin_change(db, user_id)
+        # An administrator's realm role follows `active` (ADR-0019): sync only when that changed
+        # for an administrator, not on every PUT.
+        if status != existing.status and existing.is_administrator:
+            mark_platform_admin_change(db, user_id)
 
         result = self._build_scim_user(
             id=user_id,
@@ -407,7 +409,7 @@ class ScimUserService:
     async def _fetch_user_row(self, db: AsyncSession, user_id: str):
         result = await db.execute(
             text("""
-                SELECT id, sub, email, first_name, last_name, status,
+                SELECT id, sub, email, first_name, last_name, status, is_administrator,
                        scim_external_id, scim_user_name, scim_attributes,
                        created_at, updated_at
                 FROM users

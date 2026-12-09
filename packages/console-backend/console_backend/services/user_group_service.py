@@ -24,6 +24,7 @@ from ..models.user import (
     UserStatus,
     has_idp_identity,
 )
+from ..models.service_account import PrincipalType
 from ..models.user_group import (
     BulkDeleteResult,
     MemberInfo,
@@ -36,6 +37,7 @@ from ..repositories.sub_agent_repository import SubAgentRepository
 from ..repositories.user_group_repository import UserGroupRepository
 from ..services.keycloak_admin_service import KeycloakAdminService
 from ..services.notification_service import NotificationService
+from ..repositories.service_account_repository import ResourceGrantRepository
 from ..repositories.onboarding_issues import (
     ONBOARDING_SORT,
     onboarding_column_sql,
@@ -672,6 +674,9 @@ class UserGroupService:
                 entity_id=group_id,
                 soft=True,
             )
+            # Its resource grants end with it (ADR-0019): the membership rows stay after a
+            # soft delete, so a grant left in place would keep admitting former members.
+            await ResourceGrantRepository().delete_for_principal(db, actor, PrincipalType.GROUP, str(group_id))
 
             logger.info(f"Deleted group: {group_id}")
             return True

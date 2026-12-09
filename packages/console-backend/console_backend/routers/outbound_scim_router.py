@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.session import get_db_session
-from ..dependencies import require_admin
+from ..dependencies import require_admin, require_identity_admin
 from ..models.outbound_scim import (
     OutboundScimEndpoint,
     OutboundScimEndpointCreate,
@@ -45,7 +45,7 @@ async def create_outbound_scim_endpoint(
     request: Request,
     db: DbSession,
     body: OutboundScimEndpointCreate,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_identity_admin),
 ) -> OutboundScimEndpointCreated:
     """Create a new outbound SCIM endpoint.
 
@@ -111,7 +111,7 @@ async def update_outbound_scim_endpoint(
     db: DbSession,
     endpoint_id: int,
     body: OutboundScimEndpointUpdate,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_identity_admin),
 ) -> OutboundScimEndpointDetailResponse:
     """Update an outbound SCIM endpoint."""
     service = get_endpoint_service(request)
@@ -138,7 +138,7 @@ async def delete_outbound_scim_endpoint(
     request: Request,
     db: DbSession,
     endpoint_id: int,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_identity_admin),
 ) -> None:
     """Soft-delete an outbound SCIM endpoint."""
     service = get_endpoint_service(request)
@@ -153,7 +153,7 @@ async def test_outbound_scim_endpoint(
     request: Request,
     db: DbSession,
     endpoint_id: int,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_identity_admin),
 ) -> OutboundScimTestResult:
     """Test connectivity to an outbound SCIM endpoint.
 
@@ -183,7 +183,7 @@ async def test_outbound_scim_endpoint(
 async def push_all_to_endpoint(
     request: Request,
     endpoint_id: int,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_identity_admin),
 ) -> OutboundScimPushAllResponse:
     """Push all users and groups to a specific outbound SCIM endpoint.
 

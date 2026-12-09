@@ -127,14 +127,17 @@ class PlatformAdminRoleService:
     async def sync_users(self, user_ids: list[str]) -> None:
         """Sync each user from a fresh read of their row; never raises."""
         try:
+            role = await self._role()  # once per pass, not once per user
+            if role is None:
+                return
             async with self.session_factory() as db:
                 for user_id in user_ids:
-                    await self.sync_user(db, user_id)
+                    await self.sync_user(db, user_id, role=role)
                 await db.commit()
         except Exception:  # noqa: BLE001 - a mirror failure must never surface
             logger.exception("Platform-admin role sync failed for %d user(s)", len(user_ids))
 
-    async def sync_user(self, db: AsyncSession, user_id: str) -> None:
+    async def sync_user(self, db: AsyncSession, user_id: str, *, role: dict | None = None) -> None:
         """Assign or remove the role for one user, as their row says now. A Keycloak error is
         logged and recorded on the row for the reconcile to retry; it is never raised."""
         row = (
@@ -159,7 +162,8 @@ class PlatformAdminRoleService:
             and row["deleted_at"] is None
         )
         try:
-            role = await self._role()
+            if role is None:
+                role = await self._role()
             if role is None:
                 return
             if should_hold:

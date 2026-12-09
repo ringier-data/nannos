@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.session import get_db_session
-from ..dependencies import ensure_owner, is_platform_administrator, require_admin, require_auth
+from ..dependencies import caller_is_owner, ensure_owner, is_platform_administrator, require_admin, require_auth
 from ..models.audit import AuditAction, AuditEntityType
 from ..models.user import (
     BulkUserOperationRequest,
@@ -54,6 +54,12 @@ def get_user_group_service(request: Request) -> UserGroupService:
     """Get user group service from app state."""
     return request.app.state.user_group_service
 
+
+
+def _status_needs_owner(target: User) -> bool:
+    """Whether changing *target*'s status takes owner: an administrator, or a service
+    account's user row (an editor must not switch off, or back on, an owner account)."""
+    return is_platform_administrator(target) or bool(target.is_service_account)
 
 @router.get("", response_model=UserListResponse)
 async def list_users(
@@ -459,9 +465,10 @@ async def update_user_status(
         )
 
     # Reactivating a suspended administrator hands their powers back, and suspending or deleting
-    # one takes them away: owner only (ADR-0019).
-    if update_request.status != current_user.status and is_platform_administrator(current_user):
-        ensure_owner(request, "Changing an administrator's status")
+    # one takes them away: owner only (ADR-0019). The same for a service account's row, whose
+    # status decides whether the account (an owner one, possibly) can act at all.
+    if update_request.status != current_user.status and _status_needs_owner(current_user):
+        ensure_owner(request, "Changing an administrator's or a service account's status")
 
     # Update status
     updated_user = await user_service.update_user_status(
@@ -508,10 +515,11 @@ async def bulk_update_users(
     user_service = get_user_service(request)
     # As for one user's status: an administrator's needs owner (ADR-0019). Checked for the whole
     # request before any operation runs.
-    for op in bulk_request.operations:
-        target = await user_service.get_user(db, op.user_id)
-        if target is not None and is_platform_administrator(target):
-            ensure_owner(request, "Changing an administrator's status")
+    if not caller_is_owner(request):  # an owner may change anyone: no need to load the targets
+        for op in bulk_request.operations:
+            target = await user_service.get_user(db, op.user_id)
+            if target is not None and _status_needs_owner(target):
+                ensure_owner(request, "Changing an administrator's or a service account's status")
     results = await user_service.bulk_update_users(
         db,
         actor=admin,

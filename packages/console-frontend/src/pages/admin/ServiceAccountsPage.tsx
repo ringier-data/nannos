@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, Check, Copy, Eye, EyeOff, KeyRound, Plus, RotateCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
+  consoleListSubAgentsOptions,
   createServiceAccountMutation,
   deleteResourceGrantMutation,
   deleteServiceAccountMutation,
@@ -189,14 +190,20 @@ function GrantsDialog({ account, onClose }: { account: ServiceAccount | null; on
     onError: (error) => toast.error(getErrorMessage(error)),
   });
   const grants = data?.grants ?? [];
+  // A sub-agent grant names an agent by id (the API refuses anything else): pick it, never type it.
+  const { data: agentsData } = useQuery({
+    ...consoleListSubAgentsOptions({ query: { limit: 100 } }),
+    enabled: !!account && resourceType === 'sub_agent',
+  });
+  const agents = agentsData?.items ?? [];
   return (
     <Dialog open={!!account} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>Grants of {account?.name}</DialogTitle>
           <DialogDescription>
-            What this account may manage. Viewer reads; maintainer and owner change. Use <code>*</code> for every
-            resource of a type.
+            What this account may manage. Viewer reads, maintainer also changes, owner also deletes and decides who
+            else may use it. Use <code>*</code> for every resource of a type.
           </DialogDescription>
         </DialogHeader>
         <div className="border rounded-lg">
@@ -245,7 +252,13 @@ function GrantsDialog({ account, onClose }: { account: ServiceAccount | null; on
         <div className="flex items-end gap-2">
           <div className="space-y-1.5">
             <Label>Type</Label>
-            <Select value={resourceType} onValueChange={(v) => setResourceType(v as ResourceType)}>
+            <Select
+              value={resourceType}
+              onValueChange={(v) => {
+                setResourceType(v as ResourceType);
+                setResourceId('');
+              }}
+            >
               <SelectTrigger className="w-36">
                 <SelectValue />
               </SelectTrigger>
@@ -260,12 +273,28 @@ function GrantsDialog({ account, onClose }: { account: ServiceAccount | null; on
           </div>
           <div className="flex-1 space-y-1.5">
             <Label htmlFor="grant-resource">Resource</Label>
-            <Input
-              id="grant-resource"
-              placeholder={resourceType === 'mcp_server' ? 'server name, or *' : 'sub-agent id, or *'}
-              value={resourceId}
-              onChange={(e) => setResourceId(e.target.value)}
-            />
+            {resourceType === 'sub_agent' ? (
+              <Select value={resourceId} onValueChange={setResourceId}>
+                <SelectTrigger id="grant-resource">
+                  <SelectValue placeholder="Select a sub-agent…" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="*">Every sub-agent (*)</SelectItem>
+                  {agents.map((agent) => (
+                    <SelectItem key={agent.id} value={String(agent.id)}>
+                      {agent.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Input
+                id="grant-resource"
+                placeholder="server name, or *"
+                value={resourceId}
+                onChange={(e) => setResourceId(e.target.value)}
+              />
+            )}
           </div>
           <div className="space-y-1.5">
             <Label>Role</Label>

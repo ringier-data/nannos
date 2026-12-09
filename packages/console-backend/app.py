@@ -108,6 +108,7 @@ from console_backend.services.conversation_service import ConversationService
 from console_backend.services.conversation_summary import maybe_summarize_conversation
 from console_backend.services.embed_binding_service import candidate_client_ids
 from console_backend.services.messages_service import MessagesService, _parse_task_state
+from console_backend.services.service_account_service import resolve_service_account_user
 from console_backend.services.socket_notification_manager import SocketNotificationManager
 from console_backend.utils.connection_pool import connection_pool
 from console_backend.utils.cookie_signer import verify_cookie
@@ -1702,7 +1703,18 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
                 )
                 return None
 
-        user = await sio.app_instance.state.user_service.get_user_by_sub(db, sub)  # type: ignore[attr-defined]
+        if names_service_account(claims):
+            # The same row, link and bookkeeping as on REST: created as a service account's.
+            user = await resolve_service_account_user(
+                db,
+                account=account,
+                sub=sub,
+                user_service=sio.app_instance.state.user_service,  # type: ignore[attr-defined]
+                repository=sio.app_instance.state.service_account_repository,  # type: ignore[attr-defined]
+            )
+            await db.commit()
+        else:
+            user = await sio.app_instance.state.user_service.get_user_by_sub(db, sub)  # type: ignore[attr-defined]
         if not user:
             try:
                 user = await sio.app_instance.state.user_service.upsert_user(  # type: ignore[attr-defined]

@@ -34,6 +34,7 @@ from console_backend.repositories.service_account_repository import (
     ResourceGrantRepository,
     ServiceAccountRepository,
     granted_role_for_user,
+    granted_roles_for_user,
 )
 from console_backend.services.audit_service import AuditService
 from console_backend.services.service_account_service import ServiceAccountService
@@ -78,6 +79,52 @@ class TestLifecycle:
         assert audits and all("s3cret" not in str(a) for a in audits)
 
     @pytest.mark.asyncio
+    async def test_an_unknown_owner_is_refused_before_the_provider_is_asked(self, svc, pg_session, test_admin_user_db):
+        with pytest.raises(HTTPException) as exc:
+            await svc.create(
+                pg_session, test_admin_user_db, ServiceAccountCreate(slug="orphan", name="Orphan", owner_id="nobody")
+            )
+        assert exc.value.status_code == 422
+        svc.keycloak.create_service_client.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_its_first_call_creates_a_service_account_row_and_links_it_audited(
+        self, svc, pg_session, test_admin_user_db
+    ):
+        """REST and the chat socket share this path: whichever the first call takes, the row is
+        a service account's and the account points at it (a socket-first account once got a
+        person's row and no link)."""
+        from console_backend.repositories.user_repository import UserRepository
+        from console_backend.services.service_account_service import resolve_service_account_user
+        from console_backend.services.user_service import UserService
+
+        repo = UserRepository()
+        repo.set_audit_service(AuditService())
+        users = UserService(user_repository=repo, audit_service=AuditService())
+        out = await svc.create(pg_session, test_admin_user_db, ServiceAccountCreate(slug="sock", name="Sock"))
+        account = out.service_account
+        user = await resolve_service_account_user(
+            pg_session, account=account, sub="sock-sub", user_service=users, repository=svc.accounts
+        )
+        assert user.is_service_account is True and user.first_name == "Sock"
+        assert await svc.accounts.user_id(pg_session, account.id) == user.id
+        links = await pg_session.execute(
+            text("SELECT COUNT(*) FROM audit_logs WHERE entity_type = 'service_account' AND entity_id = :id"),
+            {"id": str(account.id)},
+        )
+        before = links.scalar_one()
+        # A second call finds the same row and writes no second link.
+        again = await resolve_service_account_user(
+            pg_session, account=account, sub="sock-sub", user_service=users, repository=svc.accounts
+        )
+        assert again.id == user.id
+        links = await pg_session.execute(
+            text("SELECT COUNT(*) FROM audit_logs WHERE entity_type = 'service_account' AND entity_id = :id"),
+            {"id": str(account.id)},
+        )
+        assert links.scalar_one() == before
+
+    @pytest.mark.asyncio
     async def test_delete_retires_the_accounts_user_row(self, svc, pg_session, test_admin_user_db):
         """Found on dev: a deleted account stayed an active user on the Users page."""
         from console_backend.repositories.user_repository import UserRepository
@@ -94,7 +141,7 @@ class TestLifecycle:
         row = await users.upsert_user(
             pg_session, sub="gone-sub", email="", first_name="Gone", last_name="", is_service_account=True
         )
-        await svc.accounts.touch(pg_session, account_id, row.id)
+        await svc.accounts.link_user(pg_session, account_id, row)
         await pg_session.commit()
 
         await svc.delete(pg_session, test_admin_user_db, account_id)
@@ -228,12 +275,101 @@ class TestGrants:
         assert len(await svc.grants.list(pg_session, principal_type=PrincipalType.USER, principal_id=uid)) == 1
 
     @pytest.mark.asyncio
+    async def test_a_deleted_groups_grant_admits_no_former_member(
+        self, svc, pg_session, test_admin_user_db, test_user_db
+    ):
+        """A group delete is soft: its members stay, so the grant lookup must skip it."""
+        uid = test_user_db.id
+        gid = (await pg_session.execute(text("INSERT INTO user_groups (name) VALUES ('gone') RETURNING id"))).scalar_one()
+        await pg_session.execute(
+            text("INSERT INTO user_group_members (user_group_id, user_id, group_role) VALUES (:g, :u, 'read')"),
+            {"g": gid, "u": uid},
+        )
+        await svc.grants.create_grant(
+            pg_session,
+            test_admin_user_db,
+            ResourceGrantCreate(
+                principal_type=PrincipalType.GROUP,
+                principal_id=str(gid),
+                role=GrantRole.OWNER,
+                resource_type=ResourceType.SUB_AGENT,
+                resource_id="7",
+            ),
+        )
+        assert await granted_role_for_user(pg_session, uid, ResourceType.SUB_AGENT, "7") is GrantRole.OWNER
+        await pg_session.execute(text("UPDATE user_groups SET deleted_at = NOW() WHERE id = :g"), {"g": gid})
+        assert await granted_role_for_user(pg_session, uid, ResourceType.SUB_AGENT, "7") is None
+        assert await granted_roles_for_user(pg_session, uid, ResourceType.SUB_AGENT, ["7"]) == {}
+
+    @pytest.mark.asyncio
+    async def test_the_batch_lookup_gives_each_resource_its_highest_role(
+        self, svc, pg_session, test_admin_user_db, test_user_db
+    ):
+        uid = test_user_db.id
+        for rid, role in (("*", GrantRole.VIEWER), ("8", GrantRole.MAINTAINER)):
+            await svc.grants.create_grant(
+                pg_session,
+                test_admin_user_db,
+                ResourceGrantCreate(
+                    principal_type=PrincipalType.USER,
+                    principal_id=uid,
+                    role=role,
+                    resource_type=ResourceType.SUB_AGENT,
+                    resource_id=rid,
+                ),
+            )
+        assert await granted_roles_for_user(pg_session, uid, ResourceType.SUB_AGENT, ["7", "8"]) == {
+            "7": GrantRole.VIEWER,
+            "8": GrantRole.MAINTAINER,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("role", "read", "write", "manage"),
+        [
+            (GrantRole.VIEWER, True, False, False),
+            (GrantRole.MAINTAINER, True, True, False),
+            (GrantRole.OWNER, True, True, True),
+        ],
+    )
+    async def test_a_grant_reads_writes_and_manages_by_role_and_never_approves(
+        self, svc, pg_session, test_admin_user_db, test_user_db, role, read, write, manage
+    ):
+        """What owner adds over maintainer (ADR-0019): deleting and re-sharing ("manage").
+        Approval checks group access only (include_grants=False)."""
+        from types import SimpleNamespace
+
+        from console_backend.services.sub_agent_service import SubAgentService
+
+        await svc.grants.create_grant(
+            pg_session,
+            test_admin_user_db,
+            ResourceGrantCreate(
+                principal_type=PrincipalType.USER,
+                principal_id=test_user_db.id,
+                role=role,
+                resource_type=ResourceType.SUB_AGENT,
+                resource_id="7",
+            ),
+        )
+        agents = SubAgentService()
+        agent = SimpleNamespace(owner_user_id="someone-else", is_public=False)
+
+        async def can(permission: str, **kw) -> bool:
+            return await agents.check_user_permission(
+                pg_session, 7, test_user_db.id, permission, sub_agent=agent, **kw
+            )
+
+        assert (await can("read"), await can("write"), await can("manage")) == (read, write, manage)
+        assert await can("read", include_grants=False) is False
+
+    @pytest.mark.asyncio
     async def test_an_accounts_grant_reaches_its_user_row_only_while_enabled(
         self, svc, pg_session, test_admin_user_db, test_user_db
     ):
         out = await svc.create(pg_session, test_admin_user_db, ServiceAccountCreate(slug="bot", name="Bot"))
         pk = out.service_account.id
-        await svc.accounts.touch(pg_session, pk, test_user_db.id)  # its user row, linked on first call
+        await svc.accounts.link_user(pg_session, pk, test_user_db)  # its user row, linked on first call
         await svc.grants.create_grant(
             pg_session,
             test_admin_user_db,
@@ -376,6 +512,29 @@ def _dependency_calls(dependant) -> set:
     return calls
 
 
+class TestGrantTargets:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("resource_id", ["crm-agent", "404"])
+    async def test_a_sub_agent_grant_names_an_existing_agent_by_id(self, resource_id):
+        """A name or a deleted id was stored and listed while granting nothing."""
+        from console_backend.routers.service_account_router import put_resource_grant
+
+        request = MagicMock()
+        request.app.state.sub_agent_service.get_sub_agent_by_id = AsyncMock(return_value=None)
+        request.app.state.resource_grant_repository.create_grant = AsyncMock()
+        body = ResourceGrantCreate(
+            principal_type=PrincipalType.USER,
+            principal_id="u-1",
+            role=GrantRole.VIEWER,
+            resource_type=ResourceType.SUB_AGENT,
+            resource_id=resource_id,
+        )
+        with pytest.raises(HTTPException) as exc:
+            await put_resource_grant(body, request, _db(), _user())
+        assert exc.value.status_code == 404
+        request.app.state.resource_grant_repository.create_grant.assert_not_awaited()
+
+
 class TestIdentityRoutes:
     """Every route that manages an identity (service accounts, broker clients, SCIM tokens) or
     access (resource grants) needs ``owner``; reading them (no secret is ever returned on a
@@ -386,10 +545,11 @@ class TestIdentityRoutes:
         from fastapi.routing import APIRoute
 
         from console_backend.routers.broker_client_router import router as broker_clients
+        from console_backend.routers.outbound_scim_router import router as outbound_scim
         from console_backend.routers.scim_token_router import router as scim_tokens
         from console_backend.routers.service_account_router import router as service_accounts
 
-        for router in (service_accounts, broker_clients, scim_tokens):
+        for router in (service_accounts, broker_clients, scim_tokens, outbound_scim):
             for route in router.routes:
                 if isinstance(route, APIRoute):
                     yield route
@@ -408,6 +568,12 @@ class TestIdentityRoutes:
             ("DELETE", "/api/v1/admin/broker-clients/{client_pk}"),
             ("POST", "/api/v1/admin/scim-tokens"),
             ("DELETE", "/api/v1/admin/scim-tokens/{token_id}"),
+            # Each sends the stored bearer token to the endpoint URL an editor could change.
+            ("POST", "/api/v1/admin/outbound-scim-endpoints"),
+            ("PATCH", "/api/v1/admin/outbound-scim-endpoints/{endpoint_id}"),
+            ("DELETE", "/api/v1/admin/outbound-scim-endpoints/{endpoint_id}"),
+            ("POST", "/api/v1/admin/outbound-scim-endpoints/{endpoint_id}/test"),
+            ("POST", "/api/v1/admin/outbound-scim-endpoints/{endpoint_id}/push-all"),
         }
         for route in writes:
             calls = _dependency_calls(route.dependant)
@@ -485,6 +651,9 @@ class TestEditorCannotWidenPowers:
     PERSON = _user(id="t-1")
     ADMIN = _user(id="t-2", is_administrator=True, role=UserRole.ADMIN)
     ROLE_ADMIN = _user(id="t-3", role=UserRole.ADMIN)
+    #: A service account's user row: its status decides whether the account (an owner one,
+    #: possibly) can act at all, so an editor must neither switch it off nor back on.
+    ACCOUNT_ROW = _user(id="t-4", is_service_account=True)
 
     @staticmethod
     async def _call(route: str, request, body, target_id: str = "t"):
@@ -515,6 +684,8 @@ class TestEditorCannotWidenPowers:
         pytest.param("status", ADMIN, UserStatus.ACTIVE, id="change-an-administrators-status"),
         pytest.param("status", ROLE_ADMIN, UserStatus.SUSPENDED, id="suspend-an-admin-role-holder"),
         pytest.param("bulk", ADMIN, "activate", id="bulk-on-an-administrator"),
+        pytest.param("status", ACCOUNT_ROW, UserStatus.SUSPENDED, id="suspend-a-service-accounts-row"),
+        pytest.param("bulk", ACCOUNT_ROW, "activate", id="bulk-on-a-service-accounts-row"),
     ]
 
     @pytest.mark.parametrize(("route", "target", "body"), REFUSED)

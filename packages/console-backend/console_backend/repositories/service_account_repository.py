@@ -121,11 +121,21 @@ class ServiceAccountRepository(AuditedRepository):
     async def delete_account(self, db: AsyncSession, actor: User, pk: int) -> None:
         await self.delete(db=db, actor=actor, entity_id=pk, soft=False)
 
-    async def touch(self, db: AsyncSession, pk: int, user_id: str) -> None:
-        """Record a use and link the account's user row; not audited (nobody changed anything)."""
+    async def link_user(self, db: AsyncSession, pk: int, user: User) -> None:
+        """Link the account to its user row, audited: the link decides which row receives the
+        account's grants and which row ``delete`` soft-deletes. A no-op when already linked."""
+        if await self.user_id(db, pk) != user.id:
+            await self.update(db=db, actor=user, entity_id=pk, fields={"user_id": user.id})
+
+    async def touch(self, db: AsyncSession, pk: int) -> None:
+        """Record a use (``last_used_at``, usage bookkeeping exempt from audit), at most once a
+        minute: a polling job would otherwise pay a write per request."""
         await db.execute(
-            text("UPDATE service_accounts SET last_used_at = NOW(), user_id = :user_id WHERE id = :id"),
-            {"id": pk, "user_id": user_id},
+            text(
+                "UPDATE service_accounts SET last_used_at = NOW() WHERE id = :id"
+                " AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '1 minute')"
+            ),
+            {"id": pk},
         )
 
 
@@ -223,32 +233,6 @@ class ResourceGrantRepository(AuditedRepository):
         for grant in await self.list(db, principal_type=principal_type, principal_id=principal_id):
             await self.delete_grant(db, actor, grant.id)
 
-    async def best_role(
-        self,
-        db: AsyncSession,
-        *,
-        principals: list[tuple[PrincipalType, str]],
-        resource_type: ResourceType,
-        resource_id: str,
-    ) -> GrantRole | None:
-        """The highest role any of ``principals`` holds on the resource (or on all of its type)."""
-        if not principals:
-            return None
-        clauses, params = [], {"rt": resource_type.value, "rid": resource_id}
-        for i, (ptype, pid) in enumerate(principals):
-            clauses.append(f"(principal_type = :pt{i} AND principal_id = :pid{i})")
-            params[f"pt{i}"] = ptype.value
-            params[f"pid{i}"] = pid
-        result = await db.execute(
-            text(
-                "SELECT role FROM resource_grants WHERE resource_type = :rt"
-                " AND resource_id IN (:rid, '*') AND (" + " OR ".join(clauses) + ")"
-            ),
-            params,
-        )
-        roles = [GrantRole(r) for r in result.scalars().all()]
-        return max(roles, key=lambda r: ROLE_RANK[r]) if roles else None
-
 
 async def granted_role_for_user(
     db: AsyncSession, user_id: str, resource_type: ResourceType, resource_id: str
@@ -262,7 +246,9 @@ async def granted_role_for_user(
             WHERE g.resource_type = :rt AND g.resource_id IN (:rid, '*') AND (
                 (g.principal_type = 'user' AND g.principal_id = :uid)
                 OR (g.principal_type = 'group' AND g.principal_id IN (
-                    SELECT user_group_id::text FROM user_group_members WHERE user_id = :uid))
+                    SELECT m.user_group_id::text FROM user_group_members m
+                    JOIN user_groups ug ON ug.id = m.user_group_id AND ug.deleted_at IS NULL
+                    WHERE m.user_id = :uid))
                 OR (g.principal_type = 'service_account' AND g.principal_id IN (
                     SELECT id::text FROM service_accounts WHERE user_id = :uid AND enabled))
             )
@@ -272,3 +258,37 @@ async def granted_role_for_user(
     )
     roles = [GrantRole(r) for r in result.scalars().all()]
     return max(roles, key=lambda r: ROLE_RANK[r]) if roles else None
+
+
+async def granted_roles_for_user(
+    db: AsyncSession, user_id: str, resource_type: ResourceType, resource_ids: list[str]
+) -> dict[str, GrantRole]:
+    """:func:`granted_role_for_user` for several resources in one query: the highest role per
+    resource id (a grant on ``*`` counts for every one). Resources without a grant are absent."""
+    if not resource_ids:
+        return {}
+    result = await db.execute(
+        text(
+            """
+            SELECT g.resource_id, g.role FROM resource_grants g
+            WHERE g.resource_type = :rt AND (g.resource_id = ANY(:rids) OR g.resource_id = '*') AND (
+                (g.principal_type = 'user' AND g.principal_id = :uid)
+                OR (g.principal_type = 'group' AND g.principal_id IN (
+                    SELECT m.user_group_id::text FROM user_group_members m
+                    JOIN user_groups ug ON ug.id = m.user_group_id AND ug.deleted_at IS NULL
+                    WHERE m.user_id = :uid))
+                OR (g.principal_type = 'service_account' AND g.principal_id IN (
+                    SELECT id::text FROM service_accounts WHERE user_id = :uid AND enabled))
+            )
+            """
+        ),
+        {"rt": resource_type.value, "rids": resource_ids, "uid": user_id},
+    )
+    best: dict[str, GrantRole] = {}
+    for rid, role in result.all():
+        for target in resource_ids if rid == "*" else [rid]:
+            granted = GrantRole(role)
+            if target not in best or ROLE_RANK[granted] > ROLE_RANK[best[target]]:
+                best[target] = granted
+    return best
+

@@ -8,7 +8,7 @@ never stored or logged here.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
@@ -33,6 +33,22 @@ if TYPE_CHECKING:
     from .user_service import UserService
 
 logger = logging.getLogger(__name__)
+
+
+async def resolve_service_account_user(
+    db: AsyncSession, *, account: ServiceAccount, sub: str, user_service: Any, repository: Any
+) -> User:
+    """The user row a service account acts as: found by ``sub``, else created as a service
+    account's row (named after the account, no e-mail). Links it to the account and records
+    the use. The one path for REST (BearerPrincipalMiddleware) and the chat socket."""
+    user = await user_service.get_user_by_sub(db, sub)
+    if user is None:
+        user = await user_service.upsert_user(
+            db, sub=sub, email="", first_name=account.name, last_name="", is_service_account=True
+        )
+    await repository.link_user(db, account.id, user)
+    await repository.touch(db, account.id)
+    return user
 
 
 class ServiceAccountService:
@@ -95,6 +111,7 @@ class ServiceAccountService:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail=f"{client_id!r} is one of the platform's own clients"
             )
+        await self._check_owner(db, data.owner_id)
         idp = self._idp()
         try:
             uuid, secret = await idp.create_service_client(
@@ -162,6 +179,13 @@ class ServiceAccountService:
             fields["platform_role"] = data.platform_role.value
         if "description" in data.model_fields_set:
             fields["description"] = data.description
+        if "owner_id" in fields:
+            await self._check_owner(db, fields["owner_id"])
+        if not fields:
+            return current
+        # The row first, uncommitted: if the provider then refuses, raising rolls it back, so
+        # the table and the provider never disagree about whether the account is enabled.
+        updated = await self.accounts.update_account(db, actor, pk, fields)
         if "enabled" in fields and fields["enabled"] != current.enabled:
             uuid = await self.accounts.idp_client_uuid(db, pk)
             if uuid:
@@ -171,9 +195,19 @@ class ServiceAccountService:
                     raise HTTPException(
                         status_code=status.HTTP_502_BAD_GATEWAY, detail="The identity provider refused the change"
                     ) from e
-        if not fields:
-            return current
-        return await self.accounts.update_account(db, actor, pk, fields)
+        return updated
+
+    @staticmethod
+    async def _check_owner(db: AsyncSession, owner_id: str | None) -> None:
+        """An owner names an existing user: an unknown id failed the insert after the provider
+        had already acted, as a 500 logged as a duplicate."""
+        if not owner_id:
+            return
+        found = await db.execute(text("SELECT 1 FROM users WHERE id = :id"), {"id": owner_id})
+        if found.first() is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="owner_id: no such user"
+            )
 
     async def delete(self, db: AsyncSession, actor: User, pk: int) -> None:
         await self._get(db, pk)
