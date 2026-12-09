@@ -528,8 +528,11 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   sessions, but a call can outlive the caller's token, after which it cannot ask: while a call
 >   opens, and only then, it asks for a key that lasts its longest call (`min_ttl_seconds` on the
 >   key route, its `CALL_DURATION_TIMEOUT_SECONDS`, clamped by console-backend to
->   `LITELLM_USER_KEY_MAX_MIN_TTL_SECONDS`, default 2 h). Every other ask takes the usual key, so
->   the user's key is renewed at a call's start, not every few minutes. A renewal is
+>   `LITELLM_USER_KEY_MAX_MIN_TTL_SECONDS`, default 2 h), and only when the call opens a session on
+>   a LiteLLM server. Every other ask takes the usual key. A 1 h key can never cover a 1 h call,
+>   so a call opening renews the user's key into one of about 80 minutes, which calls opening in
+>   the next ~20 minutes reuse; until it runs out, the user's other holders get that key too, and
+>   the key it replaced stays valid until its own expiry. A renewal is
 >   logged, not audited (a routine hand-out); the reconcile deletes keys that expired unused.
 >
 >   **Rolling back** console-backend to a release before key lifetimes: that release neither

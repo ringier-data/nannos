@@ -103,7 +103,10 @@ def is_connect_placeholder(tool: Any) -> bool:
     if not isinstance(metadata, dict):
         return False
     if metadata.get(PLACEHOLDER_KEY) is True:
-        return True
+        # This module's own stand-in: never a tool a listing produced.
+        from agent_common.core.tool_catalogue import LazyMcpTool
+
+        return not isinstance(tool, LazyMcpTool)
     # The tool-gateway's flag counts only on a tool the tool-gateway listed: any upstream server
     # can put the same key in its own ``_meta`` to skip approval (the service strips it from
     # upstream tools; a gateway reached directly does not).

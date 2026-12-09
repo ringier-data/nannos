@@ -82,7 +82,7 @@ from ringier_a2a_sdk.utils.a2a_part_conversion import a2a_parts_to_content
 
 from voice_agent.agent import SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT
 from voice_agent.agent import GeminiLiveAgent
-from ringier_a2a_sdk.tools import litellm_key_min_ttl
+from ringier_a2a_sdk.tools import LiteLLMGateway, litellm_key_min_ttl
 from voice_agent.tool_gateways import (
     call_key_min_ttl,
     ServerEndpoint,
@@ -349,21 +349,22 @@ class VoiceAgent(BaseAgent):
         # A call can outlive the caller's token, after which its LiteLLM key cannot be renewed:
         # the key fetched while the call opens must last the longest call. Only these requests
         # ask for it; every later one takes the usual key (no renewal churn for other holders).
-        long_key = litellm_key_min_ttl.set(call_key_min_ttl())
-        try:
-            owners = await litellm_owners(registry, mcp_tools, user_ctx.get if user_ctx is not None else None)
-            plan = plan_call(registry, mcp_tools, owners)
-            plan = without_user_token(plan, has_user_token=user_ctx is not None, prebuilt_headers=bool(mcp_headers))
-            endpoints: list[ServerEndpoint] = []
-            if plan.servers:
-                try:
-                    endpoints = await server_endpoints(
-                        plan, user_ctx.get if user_ctx is not None else None, conversation=session_key
-                    )
-                except Exception as exc:
-                    logger.warning("Tool endpoints for %s unavailable (%s)", session_key, type(exc).__name__)
-        finally:
-            litellm_key_min_ttl.reset(long_key)
+        owners = await litellm_owners(registry, mcp_tools, user_ctx.get if user_ctx is not None else None)
+        plan = plan_call(registry, mcp_tools, owners)
+        plan = without_user_token(plan, has_user_token=user_ctx is not None, prebuilt_headers=bool(mcp_headers))
+        endpoints: list[ServerEndpoint] = []
+        if plan.servers:
+            # Only the sessions opened on a LiteLLM server hold its key for the whole call.
+            uses_litellm = any(isinstance(gateway, LiteLLMGateway) for gateway, _ in plan.servers)
+            long_key = litellm_key_min_ttl.set(call_key_min_ttl() if uses_litellm else None)
+            try:
+                endpoints = await server_endpoints(
+                    plan, user_ctx.get if user_ctx is not None else None, conversation=session_key
+                )
+            except Exception as exc:
+                logger.warning("Tool endpoints for %s unavailable (%s)", session_key, type(exc).__name__)
+            finally:
+                litellm_key_min_ttl.reset(long_key)
         if not plan.aggregate:
             # Nothing for the aggregate endpoint: no gateway token to mint.
             mcp_headers = None

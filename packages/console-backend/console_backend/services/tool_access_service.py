@@ -371,18 +371,21 @@ class ToolAccessService:
         )
 
     def _due_for_renewal(self, row: Mapping[str, Any], now: datetime, min_ttl_seconds: int | None = None) -> bool:
-        """Whether a key must be replaced before it is handed out: less than the margin (plus the
-        caller's minimum) left, or no expiry while keys are configured to have one."""
+        """Whether a key must be replaced before it is handed out: less than the margin left, or
+        no expiry while keys are configured to have one. A caller that keeps the key for
+        ``min_ttl_seconds`` (a voice call opening) needs that much, plus its cache, left: the
+        renewal margin is for holders that ask again, which it will not."""
         expires_at = row.get("expires_at")
         if expires_at is None:
             return self._key_duration is not None
-        return expires_at - now <= self._renew_before + timedelta(seconds=min_ttl_seconds or 0)
+        if min_ttl_seconds:
+            return expires_at - now <= timedelta(seconds=min_ttl_seconds + self._cache_seconds)
+        return expires_at - now <= self._renew_before
 
     def _duration_for(self, min_ttl_seconds: int | None) -> int | None:
         """A new key's lifetime: the configured one, longer when a caller needs it for
-        ``min_ttl_seconds``. Renewal starts at ``min_ttl + margin`` left, so such a key gets one
-        margin more, to be handed out again for that long instead of renewed on every ask.
-        Keys that never expire stay so."""
+        ``min_ttl_seconds``: two margins more, so calls opening in the next ~20 minutes reuse it
+        instead of each renewing the user's key. Keys that never expire stay so."""
         if self._key_duration is None or not min_ttl_seconds:
             return self._key_duration
         return max(self._key_duration, min_ttl_seconds + 2 * int(self._renew_before.total_seconds()))
