@@ -292,3 +292,13 @@ async def granted_roles_for_user(
                 best[target] = granted
     return best
 
+
+def audited_resource_grants() -> ResourceGrantRepository:
+    """A :class:`ResourceGrantRepository` with its audit service, for a service that deletes a
+    principal's or a resource's grants as part of its own change (a group, an agent)."""
+    from ..services.audit_service import AuditService
+
+    repository = ResourceGrantRepository()
+    repository.set_audit_service(AuditService())
+    return repository
+

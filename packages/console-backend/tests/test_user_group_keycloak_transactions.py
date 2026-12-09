@@ -207,6 +207,35 @@ class TestDeleteGroupWithKeycloakTransaction:
         assert row["deleted_at"] is not None
 
     @pytest.mark.asyncio
+    async def test_deleting_a_group_deletes_its_resource_grants_audited(
+        self, pg_session, user_group_service_with_keycloak, test_user_db
+    ):
+        """A soft delete leaves the members: a grant left on the group would keep admitting them
+        (ADR-0019). Each grant's deletion is audited."""
+        await pg_session.execute(
+            text("""
+                INSERT INTO user_groups (id, name, description, keycloak_group_id, created_at, updated_at)
+                VALUES (2, 'Granted', 'Desc', 'kc-2', NOW(), NOW())
+            """)
+        )
+        await pg_session.execute(
+            text(
+                "INSERT INTO resource_grants (principal_type, principal_id, role, resource_type, resource_id, created_by) "
+                "VALUES ('group', '2', 'owner', 'mcp_server', 'crm', :c)"
+            ),
+            {"c": test_user_db.id},
+        )
+        await pg_session.commit()
+        assert await user_group_service_with_keycloak.delete_group(db=pg_session, actor=test_user_db, group_id=2)
+        await pg_session.commit()
+        left = await pg_session.execute(text("SELECT COUNT(*) FROM resource_grants WHERE principal_id = '2'"))
+        assert left.scalar_one() == 0
+        audited = await pg_session.execute(
+            text("SELECT COUNT(*) FROM audit_logs WHERE entity_type = 'resource_grant' AND action = 'delete'")
+        )
+        assert audited.scalar_one() == 1
+
+    @pytest.mark.asyncio
     async def test_delete_group_keycloak_failure_rolls_back_db(
         self, pg_session, user_group_service_with_keycloak, mock_keycloak_service, test_user
     ):
