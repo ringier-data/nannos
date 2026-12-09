@@ -92,13 +92,16 @@ def _refused(e: McpServerAdminError) -> HTTPException:
 
 @router.get("", response_model=GatewayMcpServerList, operation_id="list_mcp_servers", tags=PUBLIC)
 async def list_mcp_servers(
-    request: Request, db: DbSession, lister: tuple[User, set[str] | None] = Depends(mcp_server_lister)
+    request: Request, db: DbSession, visible: set[str] | None = Depends(mcp_server_lister)
 ) -> GatewayMcpServerList:
     """Every server the admin-capable gateways serve, with its sign-in and who may use it. A
     caller that is no administrator sees the servers it holds a role on."""
-    _, visible = lister
+    service = _service(request)
+    if visible is not None and not visible:
+        # No role on any server: nothing to show, so no gateway is read for it.
+        return GatewayMcpServerList(gateways=service.gateways(), servers=[])
     try:
-        listing = await _service(request).list(db)
+        listing = await service.list(db)
     except McpServerAdminError as e:
         raise _refused(e) from None
     if visible is not None:

@@ -104,6 +104,9 @@ class GatewayServerRecord:
     description: str | None
     from_config: bool
     updated_at: datetime | None = None
+    #: The gateway's own name for how the server authenticates (LiteLLM's ``auth_type``), kept
+    #: as reported: Nannos's three-way ``auth`` view cannot tell every credential apart.
+    auth_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +196,7 @@ class LiteLLMServerAdmin:
             description=row.get("description") if isinstance(row.get("description"), str) else None,
             from_config=bool(row.get("is_config")),
             updated_at=updated_at,
+            auth_type=row.get("auth_type") if isinstance(row.get("auth_type"), str) else None,
         )
 
     async def list(self) -> list[GatewayServerRecord]:
@@ -274,6 +278,34 @@ def _auth_of(record: GatewayServerRecord, login: ConnectionServer | None) -> Mcp
     return "shared_key" if record.shared_header_names else "none"
 
 
+def _login_changes(sent: GatewayMcpServerLogin, stored: ConnectionServer | None) -> bool:
+    """Whether a ``login`` in an update changes the stored one (ADR-0019: a value equal to the
+    stored one is not a change). A client secret is write-only, so sending one is a change;
+    the redirect URI's ``callback_id`` is read only on creation."""
+    if stored is None or sent.client_secret is not None:
+        return True
+    for field in (
+        "auth_mode",
+        "resource_url",
+        "client_id",
+        "authorize_url",
+        "token_url",
+        "revocation_url",
+        "token_endpoint_auth_method",
+    ):
+        value = getattr(sent, field)
+        if value is not None and value != getattr(stored, field):
+            return True
+    return sent.scopes is not None and list(sent.scopes) != list(stored.scopes)
+
+
+def _sends_credential(record: GatewayServerRecord, login: ConnectionServer | None) -> bool:
+    """Whether the gateway sends a credential to the server's URL. Fails closed: any auth type
+    the gateway reports other than none counts (a bearer token, an API key, basic auth set up
+    at the gateway itself read as ``none`` in Nannos's ``auth`` view)."""
+    return _auth_of(record, login) != "none" or (record.auth_type or "none").lower() != "none"
+
+
 def _login_view(server: ConnectionServer) -> GatewayMcpServerLoginView:
     return GatewayMcpServerLoginView(
         connection_server_id=server.id,
@@ -324,7 +356,7 @@ def _check_maintainer_change(
         for field, changed in (
             ("auth", body.auth is not None and body.auth != _auth_of(record, login)),
             ("shared_headers", body.shared_headers is not None),
-            ("login", body.login is not None),
+            ("login", body.login is not None and _login_changes(body.login, login)),
             ("confirm_reconnect", body.confirm_reconnect),
         )
         if changed
@@ -333,7 +365,7 @@ def _check_maintainer_change(
         raise McpServerAdminError(
             403, f"{', '.join(refused)}: changing how a server signs in needs the owner role on it"
         )
-    if body.url is not None and body.url != record.url and _auth_of(record, login) != "none":
+    if body.url is not None and body.url != record.url and _sends_credential(record, login):
         raise McpServerAdminError(
             403,
             "url: this server sends a credential (a shared key or users' own sign-ins); "
@@ -684,6 +716,11 @@ class McpServerAdminService:
         try:
             if login_body is not None:
                 await self._connections.create_server(db, actor, login_body)
+            # Roles left on this name by a server that left its gateway some other way than a
+            # console removal (refused there and finished at the gateway, a config-file server
+            # dropped): a new server of the same name does not inherit who managed that one.
+            if self._resource_grants is not None:
+                await self._resource_grants.delete_for_resource(db, actor, ResourceType.MCP_SERVER, body.name)
             for grant in body.grants:
                 await self._tool_access.put_grant(db, actor, grant.group_id, body.name, grant.tools)
             await db.commit()
@@ -744,7 +781,9 @@ class McpServerAdminService:
         auth = body.auth or _auth_of(record, current_login)
         if body.auth is not None and body.auth != "user_login" and body.login is not None:
             raise McpServerAdminError(422, "login: only for auth user_login")
-        if auth == "user_login" and current_login is None and body.login is None:
+        # Only when auth *becomes* user_login: a delegated server whose login was removed (or
+        # was registered outside the console) can still have its description edited.
+        if body.auth == "user_login" and current_login is None and body.login is None:
             raise McpServerAdminError(422, "login: required when auth becomes user_login")
         if auth == "user_login":
             self._check_login(auth, body.login or GatewayMcpServerLogin(auth_mode=current_login.auth_mode))  # type: ignore[union-attr]
@@ -908,8 +947,7 @@ class McpServerAdminService:
         owner whose removal the gateway refused can still retry."""
         if self._resource_grants is None:
             return
-        for grant in await self._resource_grants.list(db, resource_type=ResourceType.MCP_SERVER, resource_id=name):
-            await self._resource_grants.delete_grant(db, actor, grant.id)
+        await self._resource_grants.delete_for_resource(db, actor, ResourceType.MCP_SERVER, name)
         await db.commit()
 
     # ------------------------------------------------------------------ who may use it
@@ -927,7 +965,10 @@ class McpServerAdminService:
             raise McpServerAdminError(409, str(e)) from None
         await db.commit()
         await self._tool_access.after_commit()
-        return next(g for g in (await self._grants(db)).get(name, []) if g.group_id == group_id)
+        granted = next((g for g in (await self._grants(db)).get(name, []) if g.group_id == group_id), None)
+        if granted is None:  # withdrawn between the commit and this read
+            raise McpServerAdminError(409, f"the grant of group {group_id} on '{name}' was changed meanwhile; read it again")
+        return granted
 
     async def withdraw_access(self, db: AsyncSession, actor: User, name: str, group_id: int) -> None:
         """Withdraw ``group_id``'s use of the server; 404 when it had none."""

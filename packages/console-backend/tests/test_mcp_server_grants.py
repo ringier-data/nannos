@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
+import jwt
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI, HTTPException, Request
@@ -470,7 +471,7 @@ async def test_a_plain_cli_login_acts_by_its_persons_grants_on_the_cli_channel(
     request = _bearer_request(_cli_claims(), person)
 
     caller = await require_mcp_server_role(GrantRole.MAINTAINER)("crm", request, pg_session)
-    assert caller.user is person and caller.role is GrantRole.MAINTAINER and not caller.admin
+    assert caller.user is person and caller.role is GrantRole.MAINTAINER
     assert request.state.cli_user is person and request.state.admin_channel == "cli"  # audited
 
 
@@ -513,3 +514,75 @@ async def test_a_stale_cli_admin_elevation_falls_back_to_grants_or_says_how_to_r
     request.state.cli_admin_auth_time = 1
     caller = await require_mcp_server_role(GrantRole.VIEWER)("crm", request, pg_session)
     assert caller.role is GrantRole.VIEWER and request.state.admin_channel == "cli"
+
+
+@pytest.mark.asyncio
+async def test_a_maintainer_may_not_re_point_a_server_whose_gateway_holds_a_credential(
+    http, pg_session, creator, connector
+):
+    """A server registered at the gateway itself with a bearer token reads as auth "none" in
+    Nannos's view; the URL guard must still refuse to send that token elsewhere."""
+    who, call = http
+    connector.records["vault"] = _record("vault", auth_type="bearer_token")
+    who.account = await _account(pg_session, creator, "ci-vault")
+    await _grant(pg_session, creator, "service_account", str(who.account[1].id), "maintainer", "vault")
+    refused = await call("PATCH", "/vault", json={"url": "http://elsewhere/mcp"})
+    assert refused.status_code == 403 and refused.json()["detail"].startswith("url")
+    assert connector.records["vault"].url == "http://vault/mcp"
+
+
+def test_a_login_sent_back_unchanged_is_not_a_change():
+    """ADR-0019: a value equal to the stored one is not a change (an API client PATCHing the
+    full state it read back)."""
+    from types import SimpleNamespace
+
+    from console_backend.models.mcp_server_admin import GatewayMcpServerLogin
+    from console_backend.services.mcp_server_admin import _login_changes
+
+    stored = SimpleNamespace(
+        auth_mode="preregistered",
+        resource_url=None,
+        client_id="nannos",
+        authorize_url="https://as/authorize",
+        token_url="https://as/token",
+        revocation_url=None,
+        token_endpoint_auth_method="client_secret_post",
+        scopes=["repo"],
+    )
+    same = GatewayMcpServerLogin(
+        auth_mode="preregistered", client_id="nannos", token_url="https://as/token", scopes=["repo"]
+    )
+    assert _login_changes(same, stored) is False
+    assert _login_changes(same.model_copy(update={"scopes": ["repo", "org"]}), stored) is True
+    assert _login_changes(same.model_copy(update={"client_secret": "s"}), stored) is True
+    assert _login_changes(same, None) is True
+
+
+@pytest.mark.asyncio
+async def test_a_new_server_does_not_inherit_the_roles_left_on_its_name(service, pg_session, creator, grants_repo):
+    """A server that left its gateway some other way than a console removal left its roles;
+    one registered under the same name starts without them."""
+    from console_backend.models.mcp_server_admin import GatewayMcpServerCreate
+    from console_backend.models.service_account import ResourceType
+
+    await _grant(pg_session, creator, "user", "someone", "owner", "reborn")
+    await _grant(pg_session, creator, "user", "someone", "viewer", "*")
+    await service.create(
+        pg_session, creator, GatewayMcpServerCreate(name="reborn", display_name="Reborn", url="http://reborn/mcp")
+    )
+    assert await grants_repo.list(pg_session, resource_type=ResourceType.MCP_SERVER, resource_id="reborn") == []
+    assert len(await grants_repo.list(pg_session, resource_type=ResourceType.MCP_SERVER, resource_id="*")) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_administrator_on_a_plain_cli_login_is_told_to_elevate_not_shown_nothing(
+    monkeypatch, cli_config, pg_session
+):
+    """Without grants, an administrator's plain CLI login used to get 200 {servers: []}."""
+    admin = await _user(pg_session, "cli-admin", admin=True)
+    monkeypatch.setattr(deps, "get_token_claims_from_request", AsyncMock(return_value=_cli_claims()))
+    request = _bearer_request(_cli_claims(), admin)
+    request.headers = {"Authorization": f"Bearer {jwt.encode(_cli_claims(), 'k' * 32, algorithm='HS256')}"}
+    with pytest.raises(HTTPException) as exc:
+        await mcp_server_lister(request, pg_session)
+    assert exc.value.status_code == 403 and "--admin" in exc.value.detail

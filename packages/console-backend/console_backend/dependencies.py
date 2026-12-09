@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import jwt
@@ -664,16 +665,12 @@ def require_admin(request: Request) -> User:
 @dataclass(frozen=True)
 class ResourceCaller:
     """The caller of a resource-scoped admin route (ADR-0019): a platform administrator
-    (``platform_role`` set, as ``require_admin`` admits one), or a principal that may act on a
-    resource only by its grants (``platform_role`` None; ``refusal`` is why it is no admin)."""
+    (``is_admin``, as ``require_admin`` admits one), or a principal that may act on a resource
+    only by its grants (``refusal`` is why it is no admin)."""
 
     user: User
-    platform_role: PlatformRole | None
+    is_admin: bool
     refusal: HTTPException | None = None
-
-    @property
-    def is_admin(self) -> bool:
-        return self.platform_role is not None
 
 
 async def _grant_principal(request: Request, db: AsyncSession) -> User | None:
@@ -708,19 +705,20 @@ async def resource_caller(request: Request, db: AsyncSession) -> ResourceCaller:
     """A platform administrator as ``require_admin`` admits one, else the principal that acts by
     its grants (``_grant_principal``); with neither, ``require_admin``'s refusal stands."""
     try:
-        user, role = _admin_principal(request)
-        return ResourceCaller(user=user, platform_role=role)
+        user, _ = _admin_principal(request)
+        return ResourceCaller(user=user, is_admin=True)
     except HTTPException as refused:
         user = await _grant_principal(request, db)
         if user is None:
             raise
         _ensure_active(user)
-        return ResourceCaller(user=user, platform_role=None, refusal=refused)
+        return ResourceCaller(user=user, is_admin=False, refusal=refused)
 
 
 def _grant_refusal(caller: ResourceCaller, needed: str, resource: str, held: GrantRole | None) -> HTTPException:
-    if held is None and caller.refusal is not None and caller.refusal.status_code == 401:
-        return caller.refusal  # e.g. a CLI admin elevation that ran out: say how to renew it
+    if caller.refusal is not None and caller.refusal.status_code == 401:
+        # e.g. a CLI admin elevation that ran out: say how to renew it, whatever grant is held
+        return caller.refusal
     detail = f"{resource} needs the {needed} role or a platform administrator"
     if held is not None:
         detail += f" (you hold {held.value})"
@@ -741,14 +739,15 @@ def _admitted_by_grant(request: Request, user: User) -> None:
 @dataclass(frozen=True)
 class McpServerCaller:
     """The caller of a route on one MCP server and the role it acts with there: a platform
-    administrator acts as ``owner`` (``admin`` True); anyone else with its best grant."""
+    administrator acts as ``owner``; anyone else with its best grant."""
 
     user: User
     role: GrantRole
-    admin: bool
 
 
-def require_mcp_server_role(needed: GrantRole):
+def require_mcp_server_role(
+    needed: GrantRole,
+) -> Callable[[str, Request, AsyncSession], Awaitable[McpServerCaller]]:
     """A route on MCP server ``{name}`` (ADR-0019 resource grants): a platform administrator
     passes (browser admin mode, an ``editor``/``owner`` service account, a CLI admin), as does a
     principal holding *needed* or a higher role on the server or on ``*``, granted to it, to one
@@ -758,27 +757,31 @@ def require_mcp_server_role(needed: GrantRole):
     async def dependency(name: str, request: Request, db: DbSession) -> McpServerCaller:
         caller = await resource_caller(request, db)
         if caller.is_admin:
-            return McpServerCaller(user=caller.user, role=GrantRole.OWNER, admin=True)
+            return McpServerCaller(user=caller.user, role=GrantRole.OWNER)
         held = await granted_role_for_user(db, caller.user.id, ResourceType.MCP_SERVER, name)
         if held is None or ROLE_RANK[held] < ROLE_RANK[needed]:
             raise _grant_refusal(caller, needed.value, f"MCP server '{name}'", held)
         _admitted_by_grant(request, caller.user)
-        return McpServerCaller(user=caller.user, role=held, admin=False)
+        return McpServerCaller(user=caller.user, role=held)
 
     return dependency
 
 
-async def mcp_server_lister(request: Request, db: DbSession) -> tuple[User, set[str] | None]:
-    """The caller of the MCP server listing and what it may see: every server (``None``) for a
-    platform administrator, else the names it holds any role on (``*`` among them: all)."""
+async def mcp_server_lister(request: Request, db: DbSession) -> set[str] | None:
+    """What the caller of the MCP server listing may see: every server (``None``) for a platform
+    administrator, else the names it holds any role on (``*`` among them: all)."""
     caller = await resource_caller(request, db)
     if caller.is_admin:
-        return caller.user, None
+        return None
     names = await granted_resource_ids_for_user(db, caller.user.id, ResourceType.MCP_SERVER)
-    if not names and caller.refusal is not None and caller.refusal.status_code == 401:
+    # No grant: an expired elevation (401) or a platform administrator on a plain CLI login
+    # (403 "run `nannos auth login --admin`") is told so, not shown an empty list.
+    if not names and caller.refusal is not None and (
+        caller.refusal.status_code == 401 or caller.user.is_administrator
+    ):
         raise caller.refusal
     _admitted_by_grant(request, caller.user)
-    return caller.user, (None if "*" in names else names)
+    return None if "*" in names else names
 
 
 async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User:

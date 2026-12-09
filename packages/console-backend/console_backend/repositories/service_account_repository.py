@@ -233,6 +233,13 @@ class ResourceGrantRepository(AuditedRepository):
         for grant in await self.list(db, principal_type=principal_type, principal_id=principal_id):
             await self.delete_grant(db, actor, grant.id)
 
+    async def delete_for_resource(
+        self, db: AsyncSession, actor: User, resource_type: ResourceType, resource_id: str
+    ) -> None:
+        """Every grant on one resource (not those on ``*``), each deletion audited."""
+        for grant in await self.list(db, resource_type=resource_type, resource_id=resource_id):
+            await self.delete_grant(db, actor, grant.id)
+
 
 #: The grants that reach user ``:uid``: theirs, their live groups' (a group delete is soft and
 #: leaves its members), and those of the enabled service account whose user row they are.
