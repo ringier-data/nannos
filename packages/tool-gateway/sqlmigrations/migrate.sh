@@ -34,25 +34,35 @@ while ! psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -qtAc "SELE
   sleep 2
 done
 
-# Create the schema only when it is missing: a deployed database role usually may not create
-# schemas (the infrastructure creates it for the role), and PostgreSQL checks that privilege
-# even for CREATE SCHEMA IF NOT EXISTS on an existing schema.
-EXISTS=$(psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 -qtAc \
-  "SELECT 1 FROM pg_namespace WHERE nspname = '$SCHEMA'")
-if [ "$EXISTS" != "1" ]; then
-  psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 -qtAc \
-    "CREATE SCHEMA \"$SCHEMA\""
-fi
-echo "Database is ready, schema $SCHEMA exists. Starting migration..."
+export RAMBLER_HOST=$PGHOST
+export RAMBLER_PORT=$PGPORT
+export RAMBLER_DRIVER=postgresql
+export RAMBLER_USER=$PGUSER
+export RAMBLER_PASSWORD=$PGPASSWORD
+export RAMBLER_DATABASE=$PGDATABASE
+export RAMBLER_SCHEMA=$SCHEMA
+export RAMBLER_TABLE="${RAMBLER_TABLE:-migrations}"
+export RAMBLER_SSLMODE="$PGSSLMODE"
+export RAMBLER_DIRECTORY="${RAMBLER_DIRECTORY:-/migrations}"
 
-RAMBLER_HOST=$PGHOST \
-RAMBLER_PORT=$PGPORT \
-RAMBLER_DRIVER=postgresql \
-RAMBLER_USER=$PGUSER \
-RAMBLER_PASSWORD=$PGPASSWORD \
-RAMBLER_DATABASE=$PGDATABASE \
-RAMBLER_SCHEMA=$SCHEMA \
-RAMBLER_TABLE="${RAMBLER_TABLE:-migrations}" \
-RAMBLER_SSLMODE="$PGSSLMODE" \
-RAMBLER_DIRECTORY="${RAMBLER_DIRECTORY:-/migrations}" \
-rambler apply -a
+# More than one replica starts at once (a first deploy, a scale-up): rambler takes no lock of its
+# own, so two pods would create the schema and apply the same migration side by side. A session
+# advisory lock, held by this psql while rambler runs (\!), lets one pod migrate and the others
+# wait, then find nothing left to apply. The lock ends with the session, even when rambler fails.
+# The schema is created only when it is missing: a deployed database role usually may not create
+# schemas (the infrastructure creates it for the role), and PostgreSQL checks that privilege even
+# for CREATE SCHEMA IF NOT EXISTS on an existing schema.
+MIGRATE_STATUS=$(mktemp)
+export MIGRATE_STATUS
+echo "Database is ready. Migrating schema $SCHEMA (one replica at a time)..."
+psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 -v schema="$SCHEMA" -qtA <<'SQL'
+SELECT pg_advisory_lock(hashtext('nannos:tool_gateway:migrations')) \g /dev/null
+SELECT format('CREATE SCHEMA %I', :'schema') WHERE NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = :'schema') \gexec
+\! rambler apply -a; echo $? > "$MIGRATE_STATUS"
+SQL
+STATUS=$(cat "$MIGRATE_STATUS" 2>/dev/null)
+rm -f "$MIGRATE_STATUS"
+if [ "$STATUS" != "0" ]; then
+  echo "Migration failed (rambler exit ${STATUS:-not run})" >&2
+  exit 1
+fi
