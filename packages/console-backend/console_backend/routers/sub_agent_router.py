@@ -730,7 +730,7 @@ async def get_sub_agent_permissions(
     response: Response,
     sub_agent_id: int,
     db: DbSession,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_session_or_service_account),
     search: str | None = Query(None, description="Search by group name"),
     page: int = Query(1, ge=1, description="Page number"),
     limit: int | None = Query(None, ge=1, le=100, description="Items per page"),

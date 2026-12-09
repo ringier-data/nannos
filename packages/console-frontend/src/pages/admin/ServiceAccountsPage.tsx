@@ -198,8 +198,11 @@ function GrantsDialog({ account, onClose }: { account: ServiceAccount | null; on
     ...consoleListSubAgentsOptions({ query: { limit: 50, search: agentSearch || undefined } }),
     enabled: !!account && resourceType === 'sub_agent',
   });
+  // "Every sub-agent" is pinned above the results, not one of them: shown only without a search,
+  // and counted in the total so the empty state and "Showing N of M" stay true.
+  const pinned: SearchableSelectOption[] = agentSearch ? [] : [{ value: '*', label: 'Every sub-agent (*)' }];
   const agentOptions: SearchableSelectOption[] = [
-    { value: '*', label: 'Every sub-agent (*)' },
+    ...pinned,
     ...(agentsData?.items ?? []).map((agent) => ({
       value: String(agent.id),
       label: agent.name,
@@ -290,7 +293,7 @@ function GrantsDialog({ account, onClose }: { account: ServiceAccount | null; on
                 onChange={setResourceId}
                 options={agentOptions}
                 onSearchChange={setAgentSearch}
-                total={agentsData?.total}
+                total={agentsData ? agentsData.total + pinned.length : undefined}
                 isLoading={agentsLoading}
                 placeholder="Select a sub-agent…"
                 searchPlaceholder="Search agents..."
