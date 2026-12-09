@@ -189,3 +189,39 @@ async def test_search_lists_public_skills_for_a_bearer_caller(client_with_db):
     listed = await client_with_db.get("/api/v1/skills/registry/search", params={"q": "*"})
     assert listed.status_code == 200, listed.text
     assert {"data", "total", "has_more"} <= set(listed.json())
+
+
+@pytest.mark.asyncio
+async def test_a_binary_skill_file_keeps_its_encoding(
+    client_with_db, wired, pg_session, test_admin_user_db, test_user_model
+):
+    """A binary file is base64 text marked `encoding: base64` (as the GitHub import makes it):
+    the registry keeps the marker, serves it, and counts it in the content hash, so agents
+    decode the file instead of writing its base64 text."""
+    svc, _, _ = wired
+    agent_id = await _agent(svc, pg_session, test_admin_user_db, "binary-owner")
+    await pg_session.commit()
+    await _grant(pg_session, test_user_model.id, agent_id, test_admin_user_db.id, "maintainer")
+    png = "iVBORw0KGgo="  # a PNG signature, base64
+
+    async def save(encoding: str | None) -> dict:
+        skill = _own("kb-binary", "Use the logo.")
+        skill["files"] = [{"path": "assets/logo.png", "content": png, "encoding": encoding}]
+        saved = await client_with_db.patch(f"/api/v1/sub-agents/{agent_id}", json={"skills": [skill]})
+        assert saved.status_code == 200, saved.text
+        return (await client_with_db.get(f"/api/v1/sub-agents/{agent_id}")).json()["config_version"]["skills"][0]
+
+    as_binary = await save("base64")
+    assert as_binary["files"] == [{"path": "assets/logo.png", "content": png, "encoding": "base64"}]
+    detail = (await client_with_db.get(f"/api/v1/skills/registry/detail/{as_binary['registry_id']}")).json()
+    assert {f["path"]: f["encoding"] for f in detail["files"]} == {"SKILL.md": None, "assets/logo.png": "base64"}
+
+    as_text = await save(None)  # the same characters as a text file: other content
+    assert as_text["content_hash"] != as_binary["content_hash"]
+    assert as_text["files"][0].get("encoding") is None
+
+    refused = await client_with_db.patch(
+        f"/api/v1/sub-agents/{agent_id}",
+        json={"skills": [{**_own("kb-binary", "x"), "files": [{"path": "a.bin", "content": png, "encoding": "rot13"}]}]},
+    )
+    assert refused.status_code == 422

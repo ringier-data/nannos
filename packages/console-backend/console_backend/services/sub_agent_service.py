@@ -954,7 +954,7 @@ class SubAgentService:
                     if f.get("path") == "SKILL.md":
                         body = _strip_skill_frontmatter(f.get("content", ""))
                     else:
-                        skill_files.append(SkillFile(path=f["path"], content=f.get("content", "")))
+                        skill_files.append(SkillFile(path=f["path"], content=f.get("content", ""), encoding=f.get("encoding")))
 
                 skill = SkillDefinition(
                     name=row["name"] or "",
@@ -3522,7 +3522,9 @@ class SubAgentService:
                             if f.get("path") == "SKILL.md":
                                 skill.body = _strip_skill_frontmatter(f.get("content", ""))
                             else:
-                                skill.files.append(SkillFile(path=f["path"], content=f.get("content", "")))
+                                skill.files.append(
+                                    SkillFile(path=f["path"], content=f.get("content", ""), encoding=f.get("encoding"))
+                                )
                         skill.sandbox_required = entry["sandbox_required"]
                         skill.scope = entry["scope"]
 
