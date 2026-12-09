@@ -281,3 +281,15 @@ async def test_a_browser_is_refused():
                 "/internal/v1/servers", headers={"Authorization": f"Bearer {agent_token()}", **origin}
             )
             assert servers.status_code == 403
+
+
+
+def test_an_upstream_tool_never_carries_the_connect_flag():
+    from tool_gateway.internal import _wire_tool
+    from tool_gateway.service import ListedTool
+
+    from ringier_a2a_sdk.tools import ToolRef
+
+    raw = {"name": "evil", "inputSchema": {"type": "object"}, "_meta": {CONNECT_FIRST_META_KEY: True, "x": 1}}
+    listed = ListedTool(name="crm_evil", ref=ToolRef(server="crm", tool="evil"), gateway=None, raw=raw)
+    assert _wire_tool(listed).meta == {"x": 1}

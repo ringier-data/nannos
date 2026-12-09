@@ -191,6 +191,7 @@ class ToolAccessService:
         session_factory: Callable[[], Any] | None = None,
         key_duration_seconds: int | None = None,
         key_renew_before_seconds: int = 600,
+        max_min_ttl_seconds: int = 7200,
     ) -> None:
         self._grants = grants
         self._keys = keys
@@ -205,6 +206,8 @@ class ToolAccessService:
         self._key_duration = key_duration_seconds
         #: A key with less than this left is renewed before it is handed out.
         self._renew_before = timedelta(seconds=key_renew_before_seconds)
+        #: The longest lifetime a caller may ask a key to keep (``min_ttl_seconds``).
+        self._max_min_ttl = max_min_ttl_seconds
 
     # ------------------------------------------------------------------ policy
 
@@ -332,6 +335,8 @@ class ToolAccessService:
         projection = await self._projection(await self._grants.union_for_user(db, user.id))
         row = await self._keys.get_active(db, user.id)
         now = datetime.now(UTC)
+        if min_ttl_seconds:
+            min_ttl_seconds = min(min_ttl_seconds, self._max_min_ttl)
         duration = self._duration_for(min_ttl_seconds)
         if row is None:
             key, expires_at = await self._mint(db, user, user.id, projection, why="first_use", duration=duration)

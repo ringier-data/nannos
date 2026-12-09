@@ -190,26 +190,27 @@ class TestConsoleBackendKeySource:
         assert len(seen) == 2
 
     @pytest.mark.asyncio
-    async def test_a_minimum_lifetime_is_asked_for_when_set(self, monkeypatch):
-        """The voice agent's calls outlive the caller's token: it asks for keys that last."""
+    async def test_a_minimum_lifetime_is_asked_for_only_where_set(self):
+        """A voice call opening asks for a key that outlives the caller's token; that request
+        only. A cached key fetched without the guarantee is asked for again once."""
+        from ringier_a2a_sdk.tools import litellm_key_min_ttl
+
         seen: list[httpx.Request] = []
-        client = _key_route([httpx.Response(200, json={"api_key": "sk", "servers": []})] * 2, seen)
+        client = _key_route([httpx.Response(200, json={"api_key": "sk", "servers": []})] * 3, seen)
+        source = ConsoleBackendKeySource(console_backend_url="http://c", audience="aud", http_client=client)
 
         async def token_for(_aud):
             return _jwt("a")
 
-        await ConsoleBackendKeySource(
-            console_backend_url="http://c", audience="aud", http_client=client, min_ttl_seconds=3600
-        )(token_for)
-        await ConsoleBackendKeySource(console_backend_url="http://c", audience="aud", http_client=client)(token_for)
-        assert seen[0].url.params.get("min_ttl_seconds") == "3600"
-        assert "min_ttl_seconds" not in seen[1].url.params
-
-        from ringier_a2a_sdk.tools import gateway as gw
-
-        monkeypatch.setenv("LITELLM_KEY_MIN_TTL_SECONDS", "1800")
-        monkeypatch.setattr(gw, "_KEY_SOURCES", {})
-        assert gw.console_backend_key_source("http://c", "aud").min_ttl_seconds == 1800
+        await source(token_for)  # an ordinary ask: cached, no minimum
+        reset = litellm_key_min_ttl.set(3600)
+        try:
+            await source(token_for)  # the cached key has no guarantee: asked again, with it
+            await source(token_for)  # now cached with the guarantee
+        finally:
+            litellm_key_min_ttl.reset(reset)
+        await source(token_for)  # ordinary again: the cached key serves
+        assert [r.url.params.get("min_ttl_seconds") for r in seen] == [None, "3600"]
 
     @pytest.mark.asyncio
     async def test_zero_cache_hint_and_invalidate(self):

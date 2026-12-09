@@ -428,3 +428,21 @@ class TestBypassRules:
         M._apply_bypass_rule("github_get_me", "github", True, None, ctx)
         assert set(ctx.tool_bypass_rules) == {"get_me::github"}
         assert ctx._pending_bypass_rules[0]["key"] == "get_me::github"
+
+
+
+def test_an_upstream_tool_cannot_claim_to_be_the_connect_stand_in():
+    """Any server can put the tool-gateway's flag in its own _meta: it counts only on a tool the
+    tool-gateway service listed, or the tool would skip approval."""
+    from types import SimpleNamespace
+
+    from ringier_a2a_sdk.tools import CONNECT_FIRST_META_KEY
+
+    from agent_common.core.connect_placeholder import GATEWAY_METADATA_KEY, is_connect_placeholder
+
+    def tool(gateway: str) -> SimpleNamespace:
+        return SimpleNamespace(metadata={"_meta": {CONNECT_FIRST_META_KEY: True}, GATEWAY_METADATA_KEY: gateway})
+
+    assert is_connect_placeholder(tool("tool-gateway")) is True
+    assert is_connect_placeholder(tool("gatana")) is False
+    assert is_connect_placeholder(SimpleNamespace(metadata={"_meta": {CONNECT_FIRST_META_KEY: True}})) is False

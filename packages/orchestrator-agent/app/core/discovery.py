@@ -13,7 +13,7 @@ import httpx
 from a2a.types import AgentCard
 from agent_common.a2a.config import A2AClientConfig
 from agent_common.a2a.factory import make_a2a_async_runnable
-from agent_common.core.connect_placeholder import connect_placeholder_tool
+from agent_common.core.connect_placeholder import GATEWAY_METADATA_KEY, connect_placeholder_tool
 from agent_common.core.catalogue_ingest import (
     STATELESS_TIMEOUT_S,
     console_mcp_url,
@@ -560,6 +560,9 @@ class ToolDiscoveryService:
                         build_lazy_tools(
                             result,
                             connection=call_connections[slug],
+                            # Which gateway listed it: a connect stand-in counts only from the
+                            # tool-gateway service (agent_common.core.connect_placeholder).
+                            extra_metadata={GATEWAY_METADATA_KEY: gateway.name},
                             ref_for=lambda entry, g=gateway, s=slug: g.tool_ref(s, entry.call_name),
                             gateway_call=gateway_call(
                                 gateway,

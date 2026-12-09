@@ -683,6 +683,10 @@ class TestKeyLifetime:
         # Long enough now: handed out again, not renewed again.
         again = (await expiring.access_for(pg_session, alice, min_ttl_seconds=3600)).api_key
         assert again == kept and len(proxy.of("generate")) == 2
+        # A larger ask is clamped to the configured ceiling (7200 by default): no 24 h keys.
+        await _set_expiry(pg_session, alice.id, 300)
+        await expiring.access_for(pg_session, alice, min_ttl_seconds=24 * 3600)
+        assert proxy.of("generate")[2]["duration"] == 7200 + 2 * 600
 
     @pytest.mark.asyncio
     async def test_a_failed_renewal_hands_out_the_still_valid_key_uncached(self, expiring, proxy, pg_session, alice):

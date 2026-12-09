@@ -49,6 +49,7 @@ from ringier_a2a_sdk.oauth import OidcOAuth2Client
 from ringier_a2a_sdk.tools import (
     CONSOLE_TOOL_PREFIXES,
     GatewayRegistry,
+    NannosToolGateway,
     ToolGateway,
     ToolRef,
     UpstreamHeaders,
@@ -115,7 +116,7 @@ from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalog import TOOL_CATALOG_PROMPT_ADDENDUM, ToolCatalogMiddleware
 from agent_common.core.tool_catalogue import make_lazy_tool
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentials
-from agent_common.core.connect_placeholder import connect_placeholder_tool
+from agent_common.core.connect_placeholder import GATEWAY_METADATA_KEY, connect_placeholder_tool
 from agent_common.core.tool_gateways import (
     default_gateways,
     default_upstream_headers,
@@ -1186,7 +1187,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                         if target.gateway is not None and target.server is not None
                         else None
                     )
-                    if ref is not None and _connect_stand_in(entry):
+                    if ref is not None and isinstance(target.gateway, NannosToolGateway) and _connect_stand_in(entry):
                         # The tool-gateway's connect stand-in for a server this whitelist names:
                         # kept whatever the entries say, and with no stored identity (Amendment 11).
                         ref = None
@@ -1202,6 +1203,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                             connection=call_connection,
                             tool_ref=ref,
                             gateway_call=call,
+                            extra_metadata={GATEWAY_METADATA_KEY: target.gateway.name} if target.gateway is not None else None,
                         )
                     )
         wanted = sum(len(t.entries) for t in targets)

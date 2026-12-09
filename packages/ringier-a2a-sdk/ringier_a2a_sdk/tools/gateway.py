@@ -323,6 +323,10 @@ class LiteLLMUserAccess:
 #: Resolves the user behind ``token_for`` to their LiteLLM access (key + servers).
 LiteLLMKeySource = Callable[[TokenSource], Awaitable[LiteLLMUserAccess]]
 
+#: Seconds the LiteLLM key asked for in this context must stay valid (set around one request,
+#: e.g. a voice call opening its sessions); None: console-backend's usual key.
+litellm_key_min_ttl: contextvars.ContextVar[int | None] = contextvars.ContextVar("nannos_litellm_key_min_ttl", default=None)
+
 #: console-backend's route handing a Nannos service the user's LiteLLM key.
 LITELLM_KEY_ROUTE = "/api/v1/tool-gateway/litellm/key"
 
@@ -375,24 +379,27 @@ class ConsoleBackendKeySource:
         self._timeout = timeout_seconds
         self._client = http_client
         self._cache_size = cache_size
-        self._cache: OrderedDict[str, tuple[float, LiteLLMUserAccess]] = OrderedDict()
+        self._cache: OrderedDict[str, tuple[float, LiteLLMUserAccess, int]] = OrderedDict()
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def __call__(self, token_for: TokenSource) -> LiteLLMUserAccess:
         bearer = await token_for(self.audience)
+        # A caller that must keep the key past its token (a voice call opening) says how long,
+        # for this request only (``litellm_key_min_ttl``); every other ask takes the usual key.
+        min_ttl = litellm_key_min_ttl.get() or self.min_ttl_seconds
         sub = _unverified_sub(bearer)
         if sub is None:
-            access, _ = await self._fetch(bearer)
+            access, _ = await self._fetch(bearer, min_ttl)
             return access
-        if (hit := self._fresh(sub)) is not None:
+        if (hit := self._fresh(sub, min_ttl)) is not None:
             return hit
         lock = self._locks.setdefault(sub, asyncio.Lock())
         async with lock:
-            if (hit := self._fresh(sub)) is not None:
+            if (hit := self._fresh(sub, min_ttl)) is not None:
                 return hit
-            access, ttl = await self._fetch(bearer)
+            access, ttl = await self._fetch(bearer, min_ttl)
             if ttl > 0:
-                self._cache[sub] = (time.monotonic() + ttl, access)
+                self._cache[sub] = (time.monotonic() + ttl, access, min_ttl or 0)
                 self._cache.move_to_end(sub)
                 while len(self._cache) > self._cache_size:
                     old, _ = self._cache.popitem(last=False)
@@ -406,19 +413,21 @@ class ConsoleBackendKeySource:
         else:
             self._cache.pop(sub, None)
 
-    def _fresh(self, sub: str) -> LiteLLMUserAccess | None:
+    def _fresh(self, sub: str, min_ttl: int | None = None) -> LiteLLMUserAccess | None:
         entry = self._cache.get(sub)
         if entry is None:
             return None
         if entry[0] <= time.monotonic():
             self._cache.pop(sub, None)
             return None
+        if min_ttl and entry[2] < min_ttl:
+            return None  # fetched without that guarantee: ask console-backend once
         self._cache.move_to_end(sub)
         return entry[1]
 
-    async def _fetch(self, bearer: str) -> tuple[LiteLLMUserAccess, float]:
+    async def _fetch(self, bearer: str, min_ttl: int | None = None) -> tuple[LiteLLMUserAccess, float]:
         headers = {"Authorization": f"Bearer {bearer}"}
-        params = {"min_ttl_seconds": self.min_ttl_seconds} if self.min_ttl_seconds else None
+        params = {"min_ttl_seconds": min_ttl} if min_ttl else None
         try:
             if self._client is not None:
                 response = await self._client.post(self._url, headers=headers, params=params, timeout=self._timeout)
@@ -454,22 +463,8 @@ def console_backend_key_source(console_backend_url: str, audience: str) -> Conso
     key = (console_backend_url.rstrip("/"), audience)
     source = _KEY_SOURCES.get(key)
     if source is None:
-        source = _KEY_SOURCES[key] = ConsoleBackendKeySource(
-            console_backend_url=key[0], audience=audience, min_ttl_seconds=_key_min_ttl_from_env()
-        )
+        source = _KEY_SOURCES[key] = ConsoleBackendKeySource(console_backend_url=key[0], audience=audience)
     return source
-
-
-def _key_min_ttl_from_env() -> int | None:
-    """``LITELLM_KEY_MIN_TTL_SECONDS``: how long a LiteLLM key handed to this process must last
-    (the voice agent sets its longest call). Unset or invalid: console-backend's own margin."""
-    raw = os.getenv("LITELLM_KEY_MIN_TTL_SECONDS", "").strip()
-    try:
-        value = int(raw) if raw else 0
-    except ValueError:
-        logger.warning("LITELLM_KEY_MIN_TTL_SECONDS=%r is not a number of seconds; ignored", raw)
-        return None
-    return value if value > 0 else None
 
 
 class LiteLLMGateway(ToolGateway):

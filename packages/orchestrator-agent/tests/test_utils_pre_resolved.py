@@ -57,7 +57,7 @@ def test_a_connect_stand_in_is_handed_over_for_every_server_the_whitelist_names(
 
     def stand_in(server: str) -> Tool:
         tool = _tool(f"{server}_connect")
-        tool.metadata = {"server_name": server, "_meta": {CONNECT_FIRST_META_KEY: True}}
+        tool.metadata = {"server_name": server, "_meta": {CONNECT_FIRST_META_KEY: True}, "nannos_gateway": "tool-gateway"}
         return tool
 
     registry = {"jira_connect": stand_in("jira"), "github_connect": stand_in("github")}

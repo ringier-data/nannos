@@ -518,6 +518,7 @@ async def initialize_services(app: "FastAPI") -> None:
         session_factory=get_async_session_factory(),
         key_duration_seconds=key_duration,
         key_renew_before_seconds=key_renew_before,
+        max_min_ttl_seconds=config.mcp_gateway.litellm_user_key_max_min_ttl_seconds,
     )
     # A deleted or suspended user's key is revoked; membership changes re-project keys.
     app.state.user_service.set_tool_access_service(app.state.tool_access_service)

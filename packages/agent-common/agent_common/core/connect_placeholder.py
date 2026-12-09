@@ -27,10 +27,12 @@ from typing import Any
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
-from ringier_a2a_sdk.tools import CONNECT_FIRST_META_KEY, sanitize_tool_name
+from ringier_a2a_sdk.tools import CONNECT_FIRST_META_KEY, NannosToolGateway, sanitize_tool_name
 
 #: Marks the stand-in in ``tool.metadata``.
 PLACEHOLDER_KEY = "nannos_connect_placeholder"
+#: The gateway that listed a gateway tool (``ToolGateway.name``), stamped by discovery.
+GATEWAY_METADATA_KEY = "nannos_gateway"
 
 
 class _NoArgs(BaseModel):
@@ -102,5 +104,12 @@ def is_connect_placeholder(tool: Any) -> bool:
         return False
     if metadata.get(PLACEHOLDER_KEY) is True:
         return True
+    # The tool-gateway's flag counts only on a tool the tool-gateway listed: any upstream server
+    # can put the same key in its own ``_meta`` to skip approval (the service strips it from
+    # upstream tools; a gateway reached directly does not).
     meta = metadata.get("_meta")
-    return isinstance(meta, dict) and meta.get(CONNECT_FIRST_META_KEY) is True
+    return (
+        metadata.get(GATEWAY_METADATA_KEY) == NannosToolGateway.name
+        and isinstance(meta, dict)
+        and meta.get(CONNECT_FIRST_META_KEY) is True
+    )

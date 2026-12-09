@@ -224,6 +224,11 @@ class MCPGatewayConfig(BaseModel):
     litellm_user_key_renew_before: str = Field(
         default_factory=lambda: os.getenv("LITELLM_USER_KEY_RENEW_BEFORE", "10m")
     )
+    #: The longest ``min_ttl_seconds`` a caller may ask a key to last (a voice call's longest
+    #: duration); larger asks are clamped to it.
+    litellm_user_key_max_min_ttl_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("LITELLM_USER_KEY_MAX_MIN_TTL_SECONDS", "7200"))
+    )
     #: How often the projector writes marked keys and pending revocations to the proxy.
     litellm_projection_interval_seconds: float = Field(
         default_factory=lambda: float(os.getenv("LITELLM_PROJECTION_INTERVAL_SECONDS", "10"))

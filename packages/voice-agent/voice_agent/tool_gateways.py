@@ -72,10 +72,6 @@ def voice_registry() -> GatewayRegistry:
     be read leaves the voice agent on the aggregate endpoint alone, as before the seam."""
     global _registry
     if _registry is None:
-        # A call can outlive the caller's token, after which its LiteLLM key cannot be renewed:
-        # ask for keys that last the longest call (CALL_DURATION_TIMEOUT_SECONDS) unless the
-        # deployment says otherwise.
-        os.environ.setdefault("LITELLM_KEY_MIN_TTL_SECONDS", os.getenv("CALL_DURATION_TIMEOUT_SECONDS", "3600"))
         try:
             _registry = build_gateways_from_env()
         except GatewayConfigError:
@@ -150,6 +146,14 @@ def plan_call(
         else:
             aggregate = True
     return CallPlan(aggregate=aggregate, servers=tuple((g, s) for s, g in servers.items()))
+
+
+def call_key_min_ttl() -> int:
+    """How long the LiteLLM key a call opens with must last: its longest duration."""
+    try:
+        return max(int(os.getenv("CALL_DURATION_TIMEOUT_SECONDS", "3600")), 0)
+    except ValueError:
+        return 3600
 
 
 def without_user_token(plan: CallPlan, *, has_user_token: bool, prebuilt_headers: bool) -> CallPlan:

@@ -45,7 +45,12 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import Tool, ToolResult
 from mcp.shared.exceptions import MCPError
 from ringier_a2a_sdk.auth import JWTValidationError
-from ringier_a2a_sdk.tools import CONVERSATION_HEADER, ENTITLEMENT_HEADER, TOOL_GATEWAY_SERVER_PARAM
+from ringier_a2a_sdk.tools import (
+    CONNECT_FIRST_META_KEY,
+    CONVERSATION_HEADER,
+    ENTITLEMENT_HEADER,
+    TOOL_GATEWAY_SERVER_PARAM,
+)
 from starlette.middleware import Middleware as AsgiMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -238,6 +243,10 @@ def _http_request() -> Request | None:
 def _wire_tool(listed: ListedTool) -> Tool:
     wire = listed.as_mcp()
     meta = listed.raw.get("_meta")
+    if isinstance(meta, dict) and listed.connect_first is None and CONNECT_FIRST_META_KEY in meta:
+        # Only this service's own connect stand-in carries the flag: an upstream tool setting
+        # it would be treated as one by the agents (no approval, kept outside whitelists).
+        meta = {k: v for k, v in meta.items() if k != CONNECT_FIRST_META_KEY}
     return Tool(
         name=wire.name,
         title=wire.title,

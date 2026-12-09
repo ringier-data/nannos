@@ -63,7 +63,10 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   (Amendment 10).
 > - **Out of scope.** Code mode for agents (they keep their PTC sandbox; `/mcp/code` stays the
 >   front door's); console tools through the service; per-request ids from agents; the voice
->   agent's tool names stored before keys existed (still Gatana's aggregate endpoint); a
+>   agent's tool names stored before keys existed (still Gatana's aggregate endpoint); inbound
+>   voice calls, which carry no user token, only a gateway bearer minted from the offline
+>   token: they stay on Gatana's aggregate endpoint directly, are not logged by tool-gateway,
+>   and lose their LiteLLM tools (a tool-gateway token minted for them is the later fix); a
 >   NetworkPolicy admitting only the agents' pods (the token check is the gate today).
 
 > **Amendment 10 (2026-12-07) — the front door is its own service, `tool-gateway`.**
@@ -522,9 +525,11 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   flight never meets a deleted key (an admin rotation, a revocation or a change to the user's
 >   grants still deletes it at once: it would keep working, with the grant it was minted with).
 >   Every holder asks per call through its short cache. The voice agent asks per request of its
->   sessions, but a call can outlive the caller's token, after which it cannot ask: it asks for
->   keys that last its longest call (`min_ttl_seconds` on the key route, from
->   `LITELLM_KEY_MIN_TTL_SECONDS`, by default its `CALL_DURATION_TIMEOUT_SECONDS`). A renewal is
+>   sessions, but a call can outlive the caller's token, after which it cannot ask: while a call
+>   opens, and only then, it asks for a key that lasts its longest call (`min_ttl_seconds` on the
+>   key route, its `CALL_DURATION_TIMEOUT_SECONDS`, clamped by console-backend to
+>   `LITELLM_USER_KEY_MAX_MIN_TTL_SECONDS`, default 2 h). Every other ask takes the usual key, so
+>   the user's key is renewed at a call's start, not every few minutes. A renewal is
 >   logged, not audited (a routine hand-out); the reconcile deletes keys that expired unused.
 >
 >   **Rolling back** console-backend to a release before key lifetimes: that release neither
