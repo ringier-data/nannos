@@ -249,6 +249,10 @@ async def activate_skill(
         # The embed host's sync owns a bound agent's skills (ADR-0006/0011): a reference added
         # here would be silently undone by its next sync.
         await _reject_if_embed_bound(request, db, body.sub_agent_id, _SKILLS_CHANGE)
+        # Another agent's sub-agent skill is referenceable only once published (ADR 0006/0011):
+        # reachability of the parent agent lets you READ it, publishing lets you USE it.
+        if entry.scope == "sub-agent" and entry.sub_agent_id != body.sub_agent_id and entry.visibility != "public":
+            raise HTTPException(status_code=404, detail="Registry skill not found")
     else:
         # A personal or group activation is on an agent the caller may use, and a group one on
         # a group the caller is in: its snapshot is served to every member of that group.
@@ -257,10 +261,6 @@ async def activate_skill(
             raise HTTPException(status_code=404, detail="Sub-agent not found")
         if body.scope == "group" and body.group_id not in await _get_user_group_ids(request, db, user):
             raise HTTPException(status_code=404, detail="Group not found")
-        # Another agent's sub-agent skill is referenceable only once published (ADR 0006/0011):
-        # reachability of the parent agent lets you READ it, publishing lets you USE it.
-        if entry.scope == "sub-agent" and entry.sub_agent_id != body.sub_agent_id and entry.visibility != "public":
-            raise HTTPException(status_code=404, detail="Registry skill not found")
 
     # Get agent name for docstore key
     from sqlalchemy import text as sa_text

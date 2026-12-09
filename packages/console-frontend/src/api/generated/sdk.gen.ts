@@ -1361,13 +1361,16 @@ export const getSubAgent = <ThrowOnError extends boolean = false>(options: Optio
  *
  * Use this tool ONLY for: system_prompt, model, name, mcp_tools, is_public.
  *
- * Requires write or owner permission: the caller owns the agent, or a group they have
- * write access in can reach it, or they hold a maintainer or owner resource grant on it
- * (ADR-0019), or they are an admin in admin mode. Changing is_public needs the owner role
- * (the agent's owner, or an owner grant). Anything else — a system agent, another user's
- * agent, admin mode off — is refused with 403, so do not propose this call for an agent
- * the user can only read (its page offers no edit): tell them they lack write access here
- * and who has it. Configuration changes create a new version that may require approval.
+ * Requires write permission: the caller owns the agent, or a group they have write access
+ * in can reach it, or they are an admin in admin mode. Anything else — a system agent,
+ * another user's agent, admin mode off — is refused with 403, so do not propose this call
+ * for an agent the user can only read (its page offers no edit): tell them they lack write
+ * access here and who has it. Configuration changes create a new version that may require
+ * approval.
+ *
+ * (A maintainer or owner resource grant, ADR-0019, also allows it, but only on the holder's
+ * own session, service-account token or CLI login, never through the assistant. Through a
+ * grant, changing is_public needs the owner role.)
  */
 export const consoleUpdateSubAgent = <ThrowOnError extends boolean = false>(options: Options<ConsoleUpdateSubAgentData, ThrowOnError>) => (options.client ?? client).patch<ConsoleUpdateSubAgentResponses, ConsoleUpdateSubAgentErrors, ThrowOnError>({
     url: '/api/v1/sub-agents/{sub_agent_id}',

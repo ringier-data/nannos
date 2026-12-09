@@ -12783,7 +12783,7 @@ export type LitellmKeyApiV1ToolGatewayLitellmKeyPostData = {
         /**
          * Min Ttl Seconds
          *
-         * Seconds the caller keeps the key without asking again (e.g. a voice call's longest duration): a key with less left is renewed into one that lasts that long.
+         * Seconds the caller keeps the key without asking again (e.g. a voice call's longest duration): a key with less left is renewed into one that lasts that long, up to LITELLM_USER_KEY_MAX_MIN_TTL_SECONDS.
          */
         min_ttl_seconds?: number | null;
     };

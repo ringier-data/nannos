@@ -255,7 +255,11 @@ write path, the config save, with all its rules (ADR-0011 to ADR-0013).
      groups, deleting it.
    - A grant admits its own principal only (a session, a service account, a CLI person), and
      ends with the agent: deleting an agent deletes its grants, and a deleted agent is not
-     found through one.
+     found through one. The assistant (the console's MCP tools, the playground) calls with a
+     token the orchestrator holds for the user, so a grant does not count there: grants are
+     for managing an agent from the console, the API and the CLI, not for using it.
+   - `is_public`: through a grant, only `owner` changes it; an agent's owner and a group that
+     may write it keep changing it as before.
    - An agent's own skill follows its agent alone: whoever saved it (`owner_id`) gains
      nothing from that once their access to the agent is gone.
    - A standalone registry skill keeps its rule (its owner, or public); the public subset

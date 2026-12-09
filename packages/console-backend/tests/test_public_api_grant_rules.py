@@ -143,3 +143,27 @@ async def test_a_group_activation_needs_the_group_and_a_personal_one_the_agent(
         json={"registry_id": registry_id, "sub_agent_id": agent_id, "scope": "group", "group_id": gid},
     )
     assert group.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_another_agents_private_skill_cannot_be_referenced(
+    client_with_db, wired, pg_session, test_admin_user_db, test_user_model
+):
+    """Reading another agent's own skill (a viewer grant) is not using it: a reference needs it
+    published (ADR-0006/0011), whatever access the caller has to read it."""
+    svc, _, _ = wired
+    owner_agent = await _agent(svc, pg_session, test_admin_user_db, "private-owner")
+    saved = await svc.update_sub_agent(
+        pg_session,
+        owner_agent,
+        SubAgentUpdate(skills=[SkillDefinition(name="secret", description="d", body="b")]),
+        test_admin_user_db,
+    )
+    registry_id = saved.config_version.skills[0].registry_id
+    mine = await _agent(svc, pg_session, test_user_model, "my-agent")
+    await _grant(pg_session, test_user_model.id, owner_agent, test_admin_user_db.id, "viewer")
+    reference = await client_with_db.post(
+        "/api/v1/skills/activations",
+        json={"registry_id": registry_id, "sub_agent_id": mine, "scope": "sub-agent"},
+    )
+    assert reference.status_code == 404
