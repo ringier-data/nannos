@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Check, Copy, Eye, EyeOff, KeyRound, Plus, RotateCw, Trash2 } from 'lucide-react';
+import { Bot, Check, Copy, Eye, EyeOff, KeyRound, Plus, RotateCw, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   consoleListSubAgentsOptions,
@@ -23,6 +24,8 @@ import type {
   ServiceAccountSecret,
 } from '@/api/generated/types.gen';
 import { cn, getErrorMessage } from '@/lib/utils';
+import { urlFilters } from '@/lib/urlFilters';
+import { matchServiceAccounts } from '@/lib/serviceAccounts';
 import { Button } from '@/components/ui/button';
 import { config } from '@/config';
 import { Input } from '@/components/ui/input';
@@ -351,8 +354,14 @@ function GrantsDialog({ account, onClose }: { account: ServiceAccount | null; on
   );
 }
 
+// `?q=` narrows the list (name, client ID, description), so a page can link one account: the
+// audit log's API-request rows link `?q=<client ID>`.
+const FILTERS = urlFilters(['q'] as const);
+
 export function ServiceAccountsPage() {
   const queryClient = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const query = FILTERS.filtersFromParams(params).q ?? '';
   const [createOpen, setCreateOpen] = useState(false);
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
@@ -422,7 +431,8 @@ export function ServiceAccountsPage() {
     }
   };
 
-  const accounts = data?.service_accounts ?? [];
+  const allAccounts = data?.service_accounts ?? [];
+  const accounts = matchServiceAccounts(allAccounts, query);
 
   return (
     <div className="space-y-6 p-4">
@@ -437,6 +447,27 @@ export function ServiceAccountsPage() {
           <Plus className="h-4 w-4 mr-2" />
           Create service account
         </Button>
+      </div>
+
+      <div className="flex items-center gap-4">
+        <div className="relative flex-1 max-w-sm">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            placeholder="Search name, client ID or description..."
+            aria-label="Search service accounts"
+            value={query}
+            onChange={(e) => setParams(FILTERS.withFilter(params, 'q', e.target.value), { replace: true })}
+            className="pl-9"
+          />
+        </div>
+        {query.trim() && !isLoading && (
+          <p className="text-sm text-muted-foreground">
+            {accounts.length} of {allAccounts.length} match{' '}
+            <Button variant="link" className="h-auto p-0" onClick={() => setParams(FILTERS.withoutFilters(params))}>
+              Show all
+            </Button>
+          </p>
+        )}
       </div>
 
       <div className="border rounded-lg">
@@ -455,8 +486,14 @@ export function ServiceAccountsPage() {
           <TableBody>
             {isLoading ? (
               <TableRowsSkeleton columns={7} />
-            ) : accounts.length === 0 ? (
+            ) : allAccounts.length === 0 ? (
               <TableEmptyRow colSpan={7} title="No service accounts yet" />
+            ) : accounts.length === 0 ? (
+              <TableEmptyRow
+                colSpan={7}
+                title="No service account matches"
+                description={`Nothing matches “${query.trim()}”.`}
+              />
             ) : (
               accounts.map((account) => (
                 <TableRow key={account.id}>

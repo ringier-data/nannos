@@ -195,7 +195,10 @@ function EntryDetails({
           <IdField
             label="Service account (client ID)"
             value={serviceAccount}
-            action={linkButton(SERVICE_ACCOUNTS_PAGE, 'Open service accounts')}
+            action={linkButton(
+              `${SERVICE_ACCOUNTS_PAGE}?q=${encodeURIComponent(serviceAccount)}`,
+              'Open service account',
+            )}
           />
         )}
         <IdField label="Entry ID" value={String(log.id)} />
