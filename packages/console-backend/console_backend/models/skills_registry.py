@@ -45,7 +45,7 @@ class SkillFile(BaseModel):
 
     path: str = Field(description="Relative file path within the skill directory")
     content: str = Field(description="Full text content of the file")
-    encoding: str | None = Field(
+    encoding: Literal["base64"] | None = Field(
         default=None, description="Content encoding: None for UTF-8 text, 'base64' for binary files"
     )
 
