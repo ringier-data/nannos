@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from ..config import config
@@ -68,11 +68,18 @@ async def litellm_key(
     request: Request,
     db: DbSession,
     caller: ConnectionCaller = Depends(require_connection_caller),
+    min_ttl_seconds: int | None = Query(
+        None,
+        ge=0,
+        le=24 * 3600,
+        description="Seconds the caller keeps the key without asking again (e.g. a voice call's "
+        "longest duration): a key with less left is renewed into one that lasts that long.",
+    ),
 ) -> JSONResponse:
     """The user's LiteLLM key (confined to the MCP routes, no models) and their servers."""
     service = _service(request)
     try:
-        result = await service.access_for(db, caller.user)
+        result = await service.access_for(db, caller.user, min_ttl_seconds=min_ttl_seconds)
     except ToolAccessError as e:
         await db.rollback()
         raise HTTPException(status_code=e.status_code, detail=str(e)) from e

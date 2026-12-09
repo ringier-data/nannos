@@ -60,7 +60,12 @@ class LocalLiteLLMKeySource:
     ``ConsoleBackendKeySource``.
     """
 
-    def __init__(self, *, resolve: Callable[[str], Awaitable[LiteLLMUserAccess]], cache_seconds: float) -> None:
+    def __init__(
+        self,
+        *,
+        resolve: Callable[[str], Awaitable[LiteLLMUserAccess | tuple[LiteLLMUserAccess, float]]],
+        cache_seconds: float,
+    ) -> None:
         self._resolve = resolve
         self._ttl = cache_seconds
         self._cache: dict[str, tuple[float, LiteLLMUserAccess]] = {}
@@ -84,8 +89,13 @@ class LocalLiteLLMKeySource:
             hit = self._cache.get(sub)
             if hit is not None and hit[0] > time.monotonic():
                 return hit[1]
-            access = await self._resolve(sub)
-            self._cache[sub] = (time.monotonic() + self._ttl, access)
+            resolved = await self._resolve(sub)
+            # A resolver may also say how long the key may be kept (the renewal margin's
+            # ``cache_seconds``): never longer than that, or an expired key is sent.
+            access, ttl = resolved if isinstance(resolved, tuple) else (resolved, self._ttl)
+            ttl = min(self._ttl, ttl)
+            if ttl > 0:
+                self._cache[sub] = (time.monotonic() + ttl, access)
             return access
 
     def invalidate(self, sub: str | None = None) -> None:

@@ -97,6 +97,18 @@ async def test_a_call_through_the_service_names_the_runs_conversation():
     await call(send, listed_name="crm_list_accounts")  # outside a run: no id
     assert sent == [{"X-Nannos-Conversation-Id": "ctx-1"}, {"X-Nannos-Conversation-Id": "thread-2"}, {}]
 
+    # A scheduled sub-agent run: its metadata may lack conversation_id (agent-runner's store
+    # metadata) and its thread is a checkpoint id; the run's attribution names the conversation.
+    from ringier_a2a_sdk.cost_tracking.attribution import current_conversation_id
+
+    sent.clear()
+    reset = current_conversation_id.set("ctx-9")
+    try:
+        await RunnableLambda(in_run).ainvoke(None, config={"configurable": {"thread_id": "ctx-9::dynamic-g"}})
+    finally:
+        current_conversation_id.reset(reset)
+    assert sent == [{"X-Nannos-Conversation-Id": "ctx-9"}]
+
 
 @pytest.mark.asyncio
 async def test_other_gateways_are_told_nothing():

@@ -7,13 +7,18 @@ console-backend (``/api/v1/auth/me``, connections, ``/mcp``) and the gateways ar
 
 from __future__ import annotations
 
+import httpx
 import respx
 from ringier_a2a_sdk.auth.need_credentials import detect_need_credentials
-from ringier_a2a_sdk.tools import NannosToolGateway
+from ringier_a2a_sdk.tools import CONNECT_FIRST_META_KEY, ENTITLEMENT_HEADER, NannosToolGateway
 
 from tests.harness import (
     CHATGPT,
     CONSOLE,
+    CONSOLE_MCP,
+    ME_URL,
+    TOOLS_URL,
+    TRADE_URL,
     INTERNAL_ORIGIN,
     MCP_ORIGIN,
     Connections,
@@ -69,6 +74,82 @@ async def test_an_agents_listing_is_the_users_gateway_tools_without_console_tool
     # The agents' gateway splits every listed name back into the same identity.
     gateway = NannosToolGateway(url=INTERNAL_ORIGIN)
     assert gateway.tool_ref_from_aggregate("crm_getReport", ["crm", "held"]).key == "crm/getReport"
+
+
+def _listings(router: respx.MockRouter, url: str) -> int:
+    return sum(1 for c in router.calls if str(c.request.url) == url and b'"tools/list"' in c.request.content)
+
+
+async def test_a_new_entitlement_stamp_lists_afresh_and_agents_never_list_console_tools():
+    """Connecting a server moves the orchestrator's stamp: the next turn's listing must not be
+    the cached one that still offered <server>_connect. Console tools are not an agent's, so
+    they are not listed for one at all."""
+    harness = Harness()
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users())
+        mock_tools(router, [])
+        async with harness.client(base_url=INTERNAL_ORIGIN) as http:
+            for stamp in ("v1", "v1", "v2"):
+                await rpc(
+                    http, "tools/list", token=agent_token(), path=MCP, headers={ENTITLEMENT_HEADER: stamp}
+                )
+            gateway_listings = _listings(router, TOOLS_URL)
+            console_listings = _listings(router, CONSOLE_MCP)
+    assert gateway_listings == 2  # v1 once (the second v1 is cached), v2 again
+    assert console_listings == 0
+
+
+async def test_a_call_after_the_listing_expired_resolves_in_it_and_does_not_wait_for_a_relisting():
+    """The expired listing (same stamp) names the tool; the call goes out even while listing
+    the gateway fails, instead of waiting for a full relisting or answering "try again"."""
+    import json as _json
+    import time
+
+    harness = Harness()
+    calls: list[dict] = []
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users())
+        mock_tools(router, calls)
+        async with harness.client(base_url=INTERNAL_ORIGIN) as http:
+            await rpc(http, "tools/list", token=agent_token(), path=MCP, headers={ENTITLEMENT_HEADER: "v1"})
+            # The listing expires; from now on the gateway's tools/list fails.
+            for entry in harness.service._listings._entries.values():
+                entry.expires = time.monotonic() - 1
+
+            def listing_down(request: httpx.Request) -> httpx.Response:
+                if _json.loads(request.content)["method"] == "tools/list":
+                    raise httpx.ReadTimeout("slow", request=request)
+                calls.append({"url": str(request.url)})
+                return httpx.Response(
+                    200,
+                    json={"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "done"}]}},
+                )
+
+            router.post(TOOLS_URL).mock(side_effect=listing_down)
+            _, called = await rpc(
+                http,
+                "tools/call",
+                {"name": "crm_list_accounts", "arguments": {}},
+                agent_token(),
+                path=MCP,
+                headers={ENTITLEMENT_HEADER: "v1"},
+            )
+    assert called["result"]["isError"] is False
+    assert calls, "the call reached the gateway"
+
+
+async def test_an_identity_outage_is_a_failure_not_an_empty_listing():
+    """console-backend unreachable: a 503 the agent records as a failed listing (and does not
+    cache as complete), not 200 {"servers": []}."""
+    harness = Harness()
+    with respx.mock(assert_all_called=False) as router:
+        router.post(TRADE_URL).mock(return_value=httpx.Response(503))
+        router.get(ME_URL).mock(return_value=httpx.Response(503))
+        async with harness.client(base_url=INTERNAL_ORIGIN) as http:
+            servers = await http.get("/internal/v1/servers", headers={"Authorization": f"Bearer {agent_token()}"})
+            _, listed = await rpc(http, "tools/list", token=agent_token(), path=MCP)
+    assert servers.status_code == 503
+    assert "error" in listed and "result" not in listed
 
 
 async def test_an_agents_call_is_forwarded_as_the_user_and_recorded_on_the_agent_channel():
@@ -129,6 +210,9 @@ async def test_a_server_to_connect_answers_the_need_credentials_envelope_the_age
             )
     names = [t["name"] for t in listed["result"]["tools"]]
     assert "held_connect" in names and "held_search_issues" not in names
+    # Flagged, so agents treat it as their connect placeholder, not as a tool of the server.
+    stand_in = next(t for t in listed["result"]["tools"] if t["name"] == "held_connect")
+    assert stand_in["_meta"][CONNECT_FIRST_META_KEY] is True
     result = called["result"]
     assert result["isError"] is True and calls == []
     need = detect_need_credentials(result["content"][0]["text"], is_error=True, providers=("nannos",))

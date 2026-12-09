@@ -190,6 +190,28 @@ class TestConsoleBackendKeySource:
         assert len(seen) == 2
 
     @pytest.mark.asyncio
+    async def test_a_minimum_lifetime_is_asked_for_when_set(self, monkeypatch):
+        """The voice agent's calls outlive the caller's token: it asks for keys that last."""
+        seen: list[httpx.Request] = []
+        client = _key_route([httpx.Response(200, json={"api_key": "sk", "servers": []})] * 2, seen)
+
+        async def token_for(_aud):
+            return _jwt("a")
+
+        await ConsoleBackendKeySource(
+            console_backend_url="http://c", audience="aud", http_client=client, min_ttl_seconds=3600
+        )(token_for)
+        await ConsoleBackendKeySource(console_backend_url="http://c", audience="aud", http_client=client)(token_for)
+        assert seen[0].url.params.get("min_ttl_seconds") == "3600"
+        assert "min_ttl_seconds" not in seen[1].url.params
+
+        from ringier_a2a_sdk.tools import gateway as gw
+
+        monkeypatch.setenv("LITELLM_KEY_MIN_TTL_SECONDS", "1800")
+        monkeypatch.setattr(gw, "_KEY_SOURCES", {})
+        assert gw.console_backend_key_source("http://c", "aud").min_ttl_seconds == 1800
+
+    @pytest.mark.asyncio
     async def test_zero_cache_hint_and_invalidate(self):
         seen: list[httpx.Request] = []
         client = _key_route([httpx.Response(200, json={"api_key": "sk", "cache_seconds": 0})], seen)

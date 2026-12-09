@@ -495,10 +495,16 @@ async def initialize_services(app: "FastAPI") -> None:
     app.state.group_tool_grant_repository = GroupToolGrantRepository()
     app.state.group_tool_grant_repository.set_audit_service(app.state.audit_service)
     app.state.litellm_key_client = LiteLLMKeyClient()
-    key_duration, key_renew_before = key_lifetime(
-        config.mcp_gateway.litellm_user_key_duration,
-        config.mcp_gateway.litellm_user_key_renew_before,
-        config.mcp_gateway.litellm_key_cache_seconds,
+    # Parsed only where keys exist: a stray LITELLM_USER_KEY_DURATION must not stop a deployment
+    # without LiteLLM from starting (where it does exist, a bad value stops it, by design).
+    key_duration, key_renew_before = (
+        key_lifetime(
+            config.mcp_gateway.litellm_user_key_duration,
+            config.mcp_gateway.litellm_user_key_renew_before,
+            config.mcp_gateway.litellm_key_cache_seconds,
+        )
+        if config.mcp_gateway.litellm_enabled
+        else (None, 0)
     )
     app.state.tool_access_service = ToolAccessService(
         grants=app.state.group_tool_grant_repository,

@@ -519,10 +519,21 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   (default `10m`, at least the callers' cache plus a minute) is left, and says to cache it no
 >   longer than until then. A key with less left is replaced on its next hand-out; the old one
 >   is deleted at the proxy only once it has expired by itself, so a cached copy or a call in
->   flight never meets a deleted key (an admin rotation or a revocation still deletes at once).
->   Every holder asks per call through its short cache; the voice agent, whose calls last up to
->   an hour, asks per request of its sessions. A renewal is logged, not audited (a routine
->   hand-out); the reconcile deletes keys that expired unused.
+>   flight never meets a deleted key (an admin rotation, a revocation or a change to the user's
+>   grants still deletes it at once: it would keep working, with the grant it was minted with).
+>   Every holder asks per call through its short cache. The voice agent asks per request of its
+>   sessions, but a call can outlive the caller's token, after which it cannot ask: it asks for
+>   keys that last its longest call (`min_ttl_seconds` on the key route, from
+>   `LITELLM_KEY_MIN_TTL_SECONDS`, by default its `CALL_DURATION_TIMEOUT_SECONDS`). A renewal is
+>   logged, not audited (a routine hand-out); the reconcile deletes keys that expired unused.
+>
+>   **Rolling back** console-backend to a release before key lifetimes: that release neither
+>   renews nor replaces a key that expired, so every user's LiteLLM tools would stop within the
+>   hour and stay stopped. Before rolling back, set `LITELLM_USER_KEY_DURATION=never` and wait one
+>   key lifetime: keys in use are renewed, as they near their expiry, into ones that never
+>   expire, and unused ones expire and are deleted by the reconcile. If already rolled back,
+>   delete the `user_gateway_keys` rows that have `expires_at` set; each user is minted a fresh
+>   key on their next tool call.
 > - **Function runtime isolation.** The proxy forwards the user's upstream token to Nannos's
 >   function runtime (point 6) as `Authorization`. What makes that header trustworthy is that only
 >   the proxy can reach the runtime: a Kubernetes NetworkPolicy admits ingress from the proxy alone

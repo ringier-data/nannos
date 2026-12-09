@@ -201,16 +201,37 @@ class UserGatewayKeyRepository:
             {"id": key_id, "not_before": not_before},
         )
 
+    async def retire_renewed_now(self, db: AsyncSession, user_ids: list[str]) -> int:
+        """Delete at once (on the next revocation pass) the users' keys that renewal retired but
+        left to run out their margin (``revoke_not_before``). A rotation, a revocation or a
+        grant change must reach them too: such a key still works and still carries the grant
+        it was minted with. Holders that follow ``cache_seconds`` have already moved on."""
+        if not user_ids:
+            return 0
+        stmt = text("""
+            UPDATE user_gateway_keys SET revoke_not_before = NULL, updated_at = NOW()
+            WHERE user_id = ANY(:ids) AND state = 'revoking' AND revoke_not_before IS NOT NULL
+        """).bindparams(bindparam("ids", type_=ARRAY(TEXT)))
+        result = await db.execute(stmt, {"ids": list(user_ids)})
+        return result.rowcount or 0
+
+    async def retire_group_renewed_now(self, db: AsyncSession, group_id: int) -> int:
+        """:meth:`retire_renewed_now` for a group's members."""
+        result = await db.execute(
+            text("""
+                UPDATE user_gateway_keys k SET revoke_not_before = NULL, updated_at = NOW()
+                FROM user_group_members m
+                WHERE m.user_group_id = :group_id AND k.user_id = m.user_id
+                  AND k.state = 'revoking' AND k.revoke_not_before IS NOT NULL
+            """),
+            {"group_id": group_id},
+        )
+        return result.rowcount or 0
+
     async def revoke_user(self, db: AsyncSession, user_id: str) -> list[int]:
         """Mark every active key of a user for revocation, and delete a renewed key still left to
         expire at once too. Returns the ids of the keys that were active."""
-        await db.execute(
-            text("""
-                UPDATE user_gateway_keys SET revoke_not_before = NULL, updated_at = NOW()
-                WHERE user_id = :user_id AND state = 'revoking' AND revoke_not_before IS NOT NULL
-            """),
-            {"user_id": user_id},
-        )
+        await self.retire_renewed_now(db, [user_id])
         result = await db.execute(
             text("""
                 UPDATE user_gateway_keys

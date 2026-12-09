@@ -106,3 +106,21 @@ def test_only_the_service_audience_asks_for_its_scope(monkeypatch):
     monkeypatch.setenv("TOOL_GATEWAY_SCOPE", "custom-scope")
     assert exchange_scopes_for("tg") == ["custom-scope"]
     assert exchange_scopes_for("tool-gateway") == []
+
+
+@pytest.mark.asyncio
+async def test_the_turns_entitlement_stamp_is_named_on_every_request():
+    """The tool-gateway caches a user's listing per stamp; without it a server connected since
+    the last turn would stay hidden behind the cached connect stand-in."""
+    from ringier_a2a_sdk.tools import ENTITLEMENT_HEADER, current_entitlement_version
+
+    async def token_for(audience: str) -> str:
+        return "tok"
+
+    gateway = NannosToolGateway(url="http://tool-gateway")
+    assert ENTITLEMENT_HEADER not in await gateway.auth_headers(None, token_for)
+    reset = current_entitlement_version.set("stamp-7")
+    try:
+        assert (await gateway.auth_headers("crm", token_for))[ENTITLEMENT_HEADER] == "stamp-7"
+    finally:
+        current_entitlement_version.reset(reset)

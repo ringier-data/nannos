@@ -670,6 +670,58 @@ class TestKeyLifetime:
         await pg_session.commit()
         assert await expiring.flush_revocations() == 1 and old not in proxy.keys
 
+    @pytest.mark.asyncio
+    async def test_a_caller_that_must_keep_the_key_gets_one_that_lasts(self, expiring, proxy, pg_session, alice):
+        """A voice call cannot renew once the caller's token has expired: with min_ttl_seconds,
+        a key with less left is renewed into one that lasts it (plus headroom to be reused)."""
+        first = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        assert proxy.of("generate")[0]["duration"] == 3600
+        kept = (await expiring.access_for(pg_session, alice, min_ttl_seconds=3600)).api_key
+        await pg_session.commit()
+        assert kept != first and proxy.of("generate")[1]["duration"] == 3600 + 2 * 600
+        # Long enough now: handed out again, not renewed again.
+        again = (await expiring.access_for(pg_session, alice, min_ttl_seconds=3600)).api_key
+        assert again == kept and len(proxy.of("generate")) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_failed_renewal_hands_out_the_still_valid_key_uncached(self, expiring, proxy, pg_session, alice):
+        current = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await _set_expiry(pg_session, alice.id, 300)  # inside the margin, still valid
+        proxy.fail.add("generate")
+        handed = await expiring.access_for(pg_session, alice)
+        await pg_session.commit()
+        assert handed.api_key == current and handed.cache_seconds == 0
+        [row] = await _rows(pg_session, alice.id)
+        assert row["state"] == "active"  # not left half-renewed
+
+    @pytest.mark.asyncio
+    async def test_a_rotation_also_deletes_the_key_renewal_retired_moments_ago(
+        self, expiring, proxy, pg_session, test_admin_user_db, alice
+    ):
+        """The leaked key may be the one renewal just retired: it must not run out its margin."""
+        retired = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await _set_expiry(pg_session, alice.id, 300)
+        current = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        assert await expiring.rotate(pg_session, test_admin_user_db, alice.id)
+        await pg_session.commit()
+        assert await expiring.flush_revocations() == 2
+        assert retired not in proxy.keys and current not in proxy.keys
+
+    @pytest.mark.asyncio
+    async def test_a_grant_change_deletes_a_retired_key_carrying_the_old_grant(self, expiring, proxy, pg_session, alice):
+        retired = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await _set_expiry(pg_session, alice.id, 300)
+        await expiring.access_for(pg_session, alice)
+        await pg_session.commit()
+        await expiring.memberships_changed(pg_session, [alice.id])
+        await pg_session.commit()
+        assert await expiring.flush_revocations() == 1 and retired not in proxy.keys
+
 
 # ----------------------------------------------------------------------------- deletion cascade
 

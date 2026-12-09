@@ -2,7 +2,9 @@
 
 from .gateway import (
     AGENT_TOOLS_VIA_TOOL_GATEWAY_ENV,
+    CONNECT_FIRST_META_KEY,
     CONVERSATION_HEADER,
+    ENTITLEMENT_HEADER,
     DEFAULT_CONNECTIONS_HOLDER,
     LITELLM_KEY_ROUTE,
     ConsoleBackendKeySource,
@@ -21,6 +23,7 @@ from .gateway import (
     TokenSource,
     ToolGateway,
     TOOL_GATEWAY_SERVER_PARAM,
+    current_entitlement_version,
     UpstreamHeaders,
     agent_gateways_from_env,
     agent_tools_via_tool_gateway,
@@ -55,7 +58,10 @@ from .upstream_retry import Rejection, call_with_upstream_retry, may_rerun, reje
 __all__ = [
     "AGENT_TOOLS_VIA_TOOL_GATEWAY_ENV",
     "CONSOLE_SERVER",
+    "CONNECT_FIRST_META_KEY",
     "CONVERSATION_HEADER",
+    "ENTITLEMENT_HEADER",
+    "current_entitlement_version",
     "CONSOLE_TOOL_PREFIXES",
     "DEFAULT_CONNECTIONS_HOLDER",
     "LITELLM_KEY_ROUTE",

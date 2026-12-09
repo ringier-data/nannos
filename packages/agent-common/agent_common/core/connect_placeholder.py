@@ -27,7 +27,7 @@ from typing import Any
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
-from ringier_a2a_sdk.tools import sanitize_tool_name
+from ringier_a2a_sdk.tools import CONNECT_FIRST_META_KEY, sanitize_tool_name
 
 #: Marks the stand-in in ``tool.metadata``.
 PLACEHOLDER_KEY = "nannos_connect_placeholder"
@@ -95,6 +95,12 @@ def connect_placeholder_tool(
 
 
 def is_connect_placeholder(tool: Any) -> bool:
-    """Whether ``tool`` is a connect stand-in (risk-free, never a stored tool)."""
+    """Whether ``tool`` is a connect stand-in (risk-free, never a stored tool): this module's
+    own, or the tool-gateway service's (``_meta`` :data:`CONNECT_FIRST_META_KEY`, Amendment 11)."""
     metadata = getattr(tool, "metadata", None)
-    return isinstance(metadata, dict) and metadata.get(PLACEHOLDER_KEY) is True
+    if not isinstance(metadata, dict):
+        return False
+    if metadata.get(PLACEHOLDER_KEY) is True:
+        return True
+    meta = metadata.get("_meta")
+    return isinstance(meta, dict) and meta.get(CONNECT_FIRST_META_KEY) is True

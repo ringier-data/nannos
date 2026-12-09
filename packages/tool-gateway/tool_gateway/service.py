@@ -43,6 +43,7 @@ from ringier_a2a_sdk.auth.need_credentials import (
     detect_need_credentials,
 )
 from ringier_a2a_sdk.tools import (
+    CONNECT_FIRST_META_KEY,
     GatewayRegistry,
     ToolGateway,
     ToolRef,
@@ -68,6 +69,9 @@ from .tool_calls import ToolCallLog, ToolCallRecord
 logger = logging.getLogger(__name__)
 #: Seconds a listing that missed a gateway is reused: the next request tries that gateway again.
 PARTIAL_LISTING_TTL_S = 5.0
+#: How long after a user's listing expired an agent's call may still resolve its tool name in it
+#: (same entitlement stamp), while a fresh listing is made in the background.
+STALE_NAME_RESOLUTION_S = 600.0
 
 #: Longest tool name served (the MCP specification's limit; the shortest is one character).
 _MAX_TOOL_NAME = 128
@@ -107,6 +111,8 @@ class Caller:
     conversation: str | None = None
     client_request: str | None = None
     channel: str = CHANNEL_FRONT_DOOR
+    #: An agent's per-turn entitlement stamp (Amendment 11), part of its listing's cache key.
+    entitlement: str | None = None
 
     @property
     def agent(self) -> bool:
@@ -184,10 +190,14 @@ class _TtlCache:
 
     def get(self, key: Any) -> Any:
         hit = self._entries.get(key)
-        if hit is None:
-            return None
-        if hit.expires <= time.monotonic():
-            self._entries.pop(key, None)
+        if hit is None or hit.expires <= time.monotonic():
+            return None  # an expired entry stays (until evicted) for :meth:`stale`
+        return hit.value
+
+    def stale(self, key: Any, max_age: float) -> Any:
+        """The entry even if expired, while it expired less than ``max_age`` seconds ago."""
+        hit = self._entries.get(key)
+        if hit is None or hit.expires + max_age <= time.monotonic():
             return None
         return hit.value
 
@@ -252,7 +262,8 @@ class FrontDoorService:
         self._log = log
         self._http = http_client
         self._listings = _TtlCache()
-        self._listing_locks: dict[str, asyncio.Lock] = {}
+        self._listing_locks: dict[tuple[str, bool, str | None], asyncio.Lock] = {}
+        self._background: set[asyncio.Task[Any]] = set()
 
     def need_credentials_message(self, need: NeedCredentials) -> str:
         """What the user is told when a server needs them to connect (no sign-in card here)."""
@@ -281,16 +292,46 @@ class FrontDoorService:
 
     # ---------------------------------------------------------------------- tools/list
 
-    async def channel_tools(self, caller: Caller, server: str | None = None) -> list[ListedTool]:
+    @staticmethod
+    def _listing_key(caller: Caller) -> tuple[str, bool, str | None]:
+        return (caller.user_id, caller.agent, caller.entitlement)
+
+    async def _call_listing(self, caller: Caller, name: str, server: str | None) -> list[ListedTool]:
+        """The listing a call resolves ``name`` in. An agent's call does not wait for a full
+        listing of every gateway when its cached one has just expired: the expired one (same
+        user, same entitlement stamp, so no grant changed since) resolves the name while a
+        fresh listing is made in the background. The gateway still checks the user's access
+        on the call itself. Anything else lists as usual."""
+        key = self._listing_key(caller)
+        if caller.agent and self._listings.get(key) is None:
+            stale = self._listings.stale(key, STALE_NAME_RESOLUTION_S)
+            if stale is not None:
+                listed = await self.channel_tools(caller, server, listing=stale)
+                if any(t.name == name for t in listed):
+                    self._refresh_in_background(caller)
+                    return listed
+        return await self.channel_tools(caller, server)
+
+    def _refresh_in_background(self, caller: Caller) -> None:
+        task = asyncio.create_task(self.list_tools(caller))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def channel_tools(
+        self, caller: Caller, server: str | None = None, *, listing: list[ListedTool] | None = None
+    ) -> list[ListedTool]:
         """The tools served on ``caller``'s channel, optionally one server's.
 
         The front door: every listed tool, by its front-door name. An agent: the gateway tools
         and connect stand-ins (no console tools), named by :func:`agent_tool_name`; a name two
         servers would share in one listing is served once (the per-server endpoint has both).
         """
-        listed = await self.list_tools(caller)
+        listed = listing if listing is not None else await self.list_tools(caller)
+        # A filtered list keeps the gateways the listing missed: a tool absent from it may be
+        # served by one of them (call_tool answers "try again", not "unknown").
+        failed = listed.failed if isinstance(listed, _Listing) else ()
         if not caller.agent:
-            return [t for t in listed if server is None or t.ref.server == server]
+            return _Listing((t for t in listed if server is None or t.ref.server == server), failed=failed)
         served: list[ListedTool] = []
         seen: set[str] = set()
         for tool in listed:
@@ -302,7 +343,7 @@ class FrontDoorService:
                 continue
             seen.add(name)
             served.append(dataclasses.replace(tool, name=name))
-        return sorted(served, key=lambda t: t.name)
+        return _Listing(sorted(served, key=lambda t: t.name), failed=failed)
 
     async def list_tools(self, caller: Caller) -> list[ListedTool]:
         """The tools ``caller`` may see, ordered by name; cached per user for the listing TTL.
@@ -311,8 +352,12 @@ class FrontDoorService:
         wait for it instead of listing every gateway again. A listing that missed a gateway (a
         timeout, an error) is kept only briefly, so the next request tries that gateway again
         instead of serving the partial list for the whole TTL.
+
+        Keyed by the user, the channel (an agent's listing leaves console-backend's tools out, so
+        it is neither listed nor slowed by them) and an agent's per-turn entitlement stamp: a
+        server connected or a grant changed moves the stamp, so the next turn lists afresh.
         """
-        key = caller.user_id
+        key = self._listing_key(caller)
         cached = self._listings.get(key)
         if cached is not None:
             return cached
@@ -322,7 +367,7 @@ class FrontDoorService:
                 cached = self._listings.get(key)
                 if cached is not None:
                     return cached
-                listed, complete = await self._list_uncached(caller.identity)
+                listed, complete = await self._list_uncached(caller.identity, include_console=not caller.agent)
                 ttl = (
                     self._config.listing_ttl_seconds
                     if complete
@@ -334,18 +379,21 @@ class FrontDoorService:
             if not lock.locked():
                 self._listing_locks.pop(key, None)
 
-    async def _list_uncached(self, user: UserIdentity) -> tuple[list[ListedTool], bool]:
+    async def _list_uncached(
+        self, user: UserIdentity, *, include_console: bool = True
+    ) -> tuple[list[ListedTool], bool]:
         registry = self._registry()
         gateways = list(registry)
         needs: NeedsConnection = {}
         listers = [list_gateway_raw_tools(self._http, g, user, upstream=self._upstream, needs=needs) for g in gateways]
-        if self._console is not None:
-            listers.append(list_gateway_raw_tools(self._http, self._console, user, "console"))
+        console = self._console if include_console else None
+        if console is not None:
+            listers.append(list_gateway_raw_tools(self._http, console, user, "console"))
         results = await asyncio.gather(*listers, return_exceptions=True)
         answered: list[tuple[ToolGateway, list[tuple[dict[str, Any], ToolRef | None]]]] = []
         console_tools: list[tuple[dict[str, Any], ToolRef | None]] = []
         failed: list[str] = []
-        for gateway, result in zip([*gateways, self._console], results):
+        for gateway, result in zip([*gateways, console], results):
             if isinstance(result, BaseException):
                 # One gateway down leaves the others' tools.
                 if isinstance(result, GatewayIdentityRefused):
@@ -436,7 +484,7 @@ class FrontDoorService:
             await self.record(record)
             return result
 
-        listed = await self.channel_tools(caller, server)
+        listed = await self._call_listing(caller, name, server)
         tool = next((t for t in listed if t.name == name), None)
         if tool is None and isinstance(listed, _Listing) and listed.failed:
             # The listing missed a gateway, which may serve this tool: a retryable failure,
@@ -584,6 +632,8 @@ def _connect_first_raw(server: str, need: NeedCredentials) -> dict[str, Any]:
         ),
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": {"readOnlyHint": True, "idempotentHint": True, "destructiveHint": False},
+        # Agents recognise their connect placeholder by this, not by name (Amendment 11).
+        "_meta": {CONNECT_FIRST_META_KEY: True},
     }
 
 

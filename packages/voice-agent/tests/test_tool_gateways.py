@@ -28,7 +28,9 @@ from voice_agent.tool_gateways import (
     ServerEndpoint,
     UpstreamCredentialsAuth,
     VoiceUserTokens,
+    CallPlan,
     plan_call,
+    without_user_token,
     server_endpoints,
 )
 
@@ -452,3 +454,16 @@ class TestLiteLLM:
         assert (endpoint.server, endpoint.url) == ("crm-api", "http://proxy:4000/mcp/crm_api")
         assert endpoint.headers == {"x-litellm-api-key": "Bearer sk-user"}
         assert isinstance(kwargs["upstream_headers"], NannosConnectionsProvider)
+
+
+def test_an_inbound_call_without_a_user_token_keeps_its_tools_on_the_aggregate_endpoint():
+    """With the switch on, every key is planned onto the tool-gateway service, which needs the
+    user's token; an inbound call has only its pre-built Gatana bearer. It used to run with no
+    tools at all."""
+    from ringier_a2a_sdk.tools import NannosToolGateway
+
+    service = NannosToolGateway(url="http://tool-gateway")
+    plan = CallPlan(aggregate=False, servers=((service, "crm"),))
+    assert without_user_token(plan, has_user_token=False, prebuilt_headers=True) == CallPlan(aggregate=True)
+    assert without_user_token(plan, has_user_token=True, prebuilt_headers=True) is plan
+    assert without_user_token(plan, has_user_token=False, prebuilt_headers=False) is plan

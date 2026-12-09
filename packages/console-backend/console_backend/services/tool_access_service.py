@@ -53,7 +53,7 @@ import secrets
 import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from ringier_a2a_sdk.tools import LiteLLMKeyError, LiteLLMServerNames, LiteLLMUserAccess
 from sqlalchemy import text
@@ -270,12 +270,17 @@ class ToolAccessService:
     # ------------------------------------------------------------------ hooks (in the caller's transaction)
 
     async def memberships_changed(self, db: AsyncSession, user_ids: Iterable[str]) -> None:
-        """Users joined or left a group: their keys are re-projected after commit."""
-        await self._keys.mark_dirty(db, list(dict.fromkeys(user_ids)))
+        """Users joined or left a group: their keys are re-projected after commit, and a key
+        renewal retired (still carrying the old grant) is deleted instead of running out."""
+        users = list(dict.fromkeys(user_ids))
+        await self._keys.mark_dirty(db, users)
+        await self._keys.retire_renewed_now(db, users)
 
     async def group_changed(self, db: AsyncSession, group_id: int) -> None:
-        """A group was deleted (or its grants changed): its members' keys are re-projected."""
+        """A group was deleted (or its grants changed): its members' keys are re-projected, and
+        their renewal-retired keys deleted (see :meth:`memberships_changed`)."""
         await self._keys.mark_group_dirty(db, group_id)
+        await self._keys.retire_group_renewed_now(db, group_id)
 
     async def revoke_user(self, db: AsyncSession, actor: User, user_id: str, why: str) -> int:
         """Mark a user's key for revocation in the caller's transaction; the proxy delete follows
@@ -307,8 +312,14 @@ class ToolAccessService:
             logger.error("Tool access cannot be projected onto LiteLLM: %s", e)
             raise ToolAccessError("the tool gateway's server names are misconfigured", 500) from None
 
-    async def access_for(self, db: AsyncSession, user: User) -> LiteLLMKeyResponse:
+    async def access_for(
+        self, db: AsyncSession, user: User, *, min_ttl_seconds: int | None = None
+    ) -> LiteLLMKeyResponse:
         """The user's key and servers: minted on first need, re-projected when stale.
+
+        ``min_ttl_seconds``: the caller keeps the key that long without asking again (a voice
+        call cannot renew once the caller's token has expired), so a key with less left is
+        renewed, and the new one lasts at least that long past the renewal margin.
 
         Holds a per-user advisory lock until the caller's transaction ends, so two replicas
         never mint two keys for one user. The caller commits.
@@ -321,14 +332,27 @@ class ToolAccessService:
         projection = await self._projection(await self._grants.union_for_user(db, user.id))
         row = await self._keys.get_active(db, user.id)
         now = datetime.now(UTC)
+        duration = self._duration_for(min_ttl_seconds)
         if row is None:
-            key, expires_at = await self._mint(db, user, user.id, projection, why="first_use")
-        elif self._due_for_renewal(row, now):
+            key, expires_at = await self._mint(db, user, user.id, projection, why="first_use", duration=duration)
+        elif self._due_for_renewal(row, now, min_ttl_seconds):
             # The old key stays valid for whoever holds it until it expires by itself; only
             # then is it deleted at the proxy. A key without expiry is given the margin.
             old_expiry = row["expires_at"] or now + self._renew_before
-            await self._keys.mark_revoking(db, row["id"], not_before=old_expiry)
-            key, expires_at = await self._mint(db, user, user.id, projection, why="renewal", audit=False)
+            try:
+                async with db.begin_nested():
+                    await self._keys.mark_revoking(db, row["id"], not_before=old_expiry)
+                    key, expires_at = await self._mint(
+                        db, user, user.id, projection, why="renewal", audit=False, duration=duration
+                    )
+            except ToolAccessError:
+                if row["expires_at"] is not None and row["expires_at"] <= now:
+                    raise
+                # The proxy would not mint a new key, but the current one is still valid: hand
+                # it out, to be asked for again at once (cache 0), instead of failing the call.
+                logger.warning("Renewing the LiteLLM tool key of user %s failed; the current key is kept", user.id)
+                key = await self._crypto.unseal(bytes(row["key_encrypted"]))
+                return LiteLLMKeyResponse(api_key=key, servers=projection.servers, cache_seconds=0)
         else:
             key, expires_at = await self._crypto.unseal(bytes(row["key_encrypted"])), row["expires_at"]
             if row["grant_digest"] != projection.digest:
@@ -341,13 +365,22 @@ class ToolAccessService:
             api_key=key, servers=projection.servers, cache_seconds=self._cache_for(expires_at, now)
         )
 
-    def _due_for_renewal(self, row: Mapping[str, Any], now: datetime) -> bool:
-        """Whether a key must be replaced before it is handed out: less than the margin left,
-        or no expiry while keys are configured to have one."""
+    def _due_for_renewal(self, row: Mapping[str, Any], now: datetime, min_ttl_seconds: int | None = None) -> bool:
+        """Whether a key must be replaced before it is handed out: less than the margin (plus the
+        caller's minimum) left, or no expiry while keys are configured to have one."""
         expires_at = row.get("expires_at")
         if expires_at is None:
             return self._key_duration is not None
-        return expires_at - now <= self._renew_before
+        return expires_at - now <= self._renew_before + timedelta(seconds=min_ttl_seconds or 0)
+
+    def _duration_for(self, min_ttl_seconds: int | None) -> int | None:
+        """A new key's lifetime: the configured one, longer when a caller needs it for
+        ``min_ttl_seconds``. Renewal starts at ``min_ttl + margin`` left, so such a key gets one
+        margin more, to be handed out again for that long instead of renewed on every ask.
+        Keys that never expire stay so."""
+        if self._key_duration is None or not min_ttl_seconds:
+            return self._key_duration
+        return max(self._key_duration, min_ttl_seconds + 2 * int(self._renew_before.total_seconds()))
 
     def _cache_for(self, expires_at: datetime | None, now: datetime) -> int:
         """How long a caller may keep this key: never into the renewal margin."""
@@ -378,9 +411,10 @@ class ToolAccessService:
             raise LiteLLMKeyError(str(e)) from None
         return tuple(projection.servers)
 
-    async def access_by_sub(self, sub: str) -> LiteLLMUserAccess:
+    async def access_by_sub(self, sub: str) -> tuple[LiteLLMUserAccess, float]:
         """:meth:`access_for` in a session of its own, for console-backend's own tool calls
-        (watch checks, the console's tool listing), whose user is named by a validated token."""
+        (watch checks, the console's tool listing), whose user is named by a validated token.
+        With how long the key may be cached (never into the renewal margin)."""
         async with self._session() as db:
             row = (
                 await db.execute(
@@ -397,23 +431,30 @@ class ToolAccessService:
                 await db.rollback()
                 raise LiteLLMKeyError(str(e)) from None
             await db.commit()
-        return LiteLLMUserAccess(api_key=result.api_key, servers=tuple(result.servers))
+        return LiteLLMUserAccess(api_key=result.api_key, servers=tuple(result.servers)), float(result.cache_seconds)
 
     async def _mint(
-        self, db: AsyncSession, actor: User, user_id: str, projection: Projection, *, why: str, audit: bool = True
+        self,
+        db: AsyncSession,
+        actor: User,
+        user_id: str,
+        projection: Projection,
+        *,
+        why: str,
+        audit: bool = True,
+        duration: int | None | Literal["configured"] = "configured",
     ) -> tuple[str, datetime | None]:
         """A new key at the proxy and its row: ``(key, expires_at)``. ``expires_at`` is taken
         before the proxy is asked, so it is never later than the proxy's own expiry."""
+        seconds = self._key_duration if duration == "configured" else duration
         alias = f"nannos-tools-{user_id}-{secrets.token_hex(4)}"
-        expires_at = (
-            datetime.now(UTC) + timedelta(seconds=self._key_duration) if self._key_duration is not None else None
-        )
+        expires_at = datetime.now(UTC) + timedelta(seconds=seconds) if seconds is not None else None
         try:
             key = await self._proxy.generate(
                 user_id=user_id,
                 key_alias=alias,
                 object_permission=projection.object_permission,
-                duration_seconds=self._key_duration,
+                duration_seconds=seconds,
             )
         except LiteLLMProxyError as e:
             raise ToolAccessError("the tool gateway could not mint a key") from e
@@ -443,7 +484,7 @@ class ToolAccessService:
             except LiteLLMProxyError:
                 logger.error("A key minted for user %s could not be stored nor deleted (alias %s)", user_id, alias)
             raise
-        logger.info("Minted a LiteLLM tool key for user %s (%s)", user_id, why)
+        logger.info("Minted a LiteLLM tool key %s for user %s (%s)", alias, user_id, why)
         return key, expires_at
 
     async def rotate(self, db: AsyncSession, actor: User, user_id: str) -> bool:
@@ -455,6 +496,8 @@ class ToolAccessService:
             return False
         projection = await self._projection(await self._grants.union_for_user(db, user_id))
         await self._keys.mark_revoking(db, row["id"])
+        # A key renewal retired a moment ago may be the leaked one: it goes now, not at expiry.
+        await self._keys.retire_renewed_now(db, [user_id])
         await self._mint(db, actor, user_id, projection, why="rotation")
         await self._audit.log_action(
             db=db,

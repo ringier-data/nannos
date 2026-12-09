@@ -72,6 +72,10 @@ def voice_registry() -> GatewayRegistry:
     be read leaves the voice agent on the aggregate endpoint alone, as before the seam."""
     global _registry
     if _registry is None:
+        # A call can outlive the caller's token, after which its LiteLLM key cannot be renewed:
+        # ask for keys that last the longest call (CALL_DURATION_TIMEOUT_SECONDS) unless the
+        # deployment says otherwise.
+        os.environ.setdefault("LITELLM_KEY_MIN_TTL_SECONDS", os.getenv("CALL_DURATION_TIMEOUT_SECONDS", "3600"))
         try:
             _registry = build_gateways_from_env()
         except GatewayConfigError:
@@ -146,6 +150,18 @@ def plan_call(
         else:
             aggregate = True
     return CallPlan(aggregate=aggregate, servers=tuple((g, s) for s, g in servers.items()))
+
+
+def without_user_token(plan: CallPlan, *, has_user_token: bool, prebuilt_headers: bool) -> CallPlan:
+    """The plan of a call that has no user token but a pre-built gateway bearer (an inbound
+    call): no gateway that identifies the user per request (the tool-gateway service, LiteLLM
+    on a per-user key) can be reached, so every tool goes through the aggregate endpoint with
+    those headers, as before the gateways were split (ADR-0018 Amendment 11). Otherwise the
+    plan as it is."""
+    if has_user_token or not prebuilt_headers or not plan.servers:
+        return plan
+    logger.info("No user token for this call: its tools go through the aggregate endpoint")
+    return CallPlan(aggregate=True)
 
 
 async def litellm_owners(registry: GatewayRegistry, mcp_tools: Iterable[str], token_for: Any) -> dict[str, ToolGateway]:

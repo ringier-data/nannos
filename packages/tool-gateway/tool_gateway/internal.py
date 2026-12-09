@@ -45,7 +45,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import Tool, ToolResult
 from mcp.shared.exceptions import MCPError
 from ringier_a2a_sdk.auth import JWTValidationError
-from ringier_a2a_sdk.tools import CONVERSATION_HEADER, TOOL_GATEWAY_SERVER_PARAM
+from ringier_a2a_sdk.tools import CONVERSATION_HEADER, ENTITLEMENT_HEADER, TOOL_GATEWAY_SERVER_PARAM
 from starlette.middleware import Middleware as AsgiMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -79,6 +79,22 @@ _NO_STORE = {"Cache-Control": "no-store"}
 _UNKNOWN_USER = "Nannos does not know this user, or the account is not active."
 _UNREACHABLE = "Nannos could not reach its console to identify the user; try again shortly."
 
+
+
+_USER_REFUSED = "user_refused"
+
+
+def _refused(refusal: IdentityRefusal) -> bool:
+    """Whether Nannos refuses this user (an answer: no tools), rather than could not reach the
+    console or the identity provider to tell (a failure, to retry)."""
+    return refusal.code == _USER_REFUSED
+
+
+def _entitlement(request: Request | None) -> str | None:
+    """The orchestrator's per-turn entitlement stamp (ADR-0018 Amendment 11): a user's listing is
+    cached per stamp, so connecting a server (which moves it) is seen on the next turn."""
+    value = request.headers.get(ENTITLEMENT_HEADER, "").strip() if request is not None else ""
+    return value[:200] or None
 
 class AgentTokenVerifier(TokenVerifier):
     """An agent's bearer: a person's access token from ``issuer`` whose audience names this
@@ -184,9 +200,6 @@ class AgentIdentities:
             raise IdentityRefusal(_UNREACHABLE)
         return user_id
 
-    def clear(self) -> None:
-        self._user_ids.clear()
-
 
 class _RefuseBrowsers:
     """403 for any request carrying an ``Origin``: the internal endpoint serves services only."""
@@ -280,20 +293,21 @@ class InternalMcp:
         async with self._endpoint.lifespan(self._endpoint):
             yield
 
-    async def caller(self, token: AccessToken | None, request: Request | None) -> Caller | str:
-        """The verified token's caller, or why Nannos cannot serve this user."""
+    async def caller(self, token: AccessToken | None, request: Request | None) -> Caller | IdentityRefusal:
+        """The verified token's caller, or why Nannos cannot serve this user (see :func:`_refused`)."""
         if token is None or not token.subject:  # not reached: the verifier requires both
-            return "The access token must name a person."
+            return IdentityRefusal("The access token must name a person.", _USER_REFUSED)
         try:
             identity = await self.identities.identity(token.token, token.subject)
         except IdentityRefusal as e:
             logger.info("Internal endpoint: user via %s cannot be served (%s)", token.client_id, e.code or "refused")
-            return e.message
+            return e
         return Caller(
             identity=identity,
             oauth_client_id=token.client_id,
             conversation=_correlation(request),
             channel=CHANNEL_AGENT,
+            entitlement=_entitlement(request),
         )
 
     async def refuse(self, message: str, token: AccessToken | None, name: str, arguments: dict[str, Any]) -> ToolResult:
@@ -325,8 +339,14 @@ class InternalMcp:
                 headers={**_NO_STORE, "WWW-Authenticate": 'Bearer error="invalid_token"'},
             )
         caller = await self.caller(token, request)
-        if isinstance(caller, str):
-            return JSONResponse({"servers": []}, headers=_NO_STORE)
+        if isinstance(caller, IdentityRefusal):
+            if _refused(caller):
+                return JSONResponse({"servers": []}, headers=_NO_STORE)
+            # Not reached right now (the console or the identity provider): a failure the agent
+            # records as such, never an empty listing it would cache as complete.
+            return JSONResponse(
+                {"code": caller.code or "unavailable", "message": caller.message}, status_code=503, headers=_NO_STORE
+            )
         tools = await self.service.channel_tools(caller)
         servers = sorted({t.ref.server for t in tools})
         return JSONResponse({"servers": [{"slug": s} for s in servers]}, headers=_NO_STORE)
@@ -345,8 +365,10 @@ class _AgentMiddleware(Middleware):
     ) -> Sequence[Tool]:
         request = _http_request()
         caller = await self._internal.caller(get_access_token(), request)
-        if isinstance(caller, str):
-            return []
+        if isinstance(caller, IdentityRefusal):
+            if _refused(caller):
+                return []
+            raise MCPError(mcp_types.INTERNAL_ERROR, caller.message)
         server = _server_param(request)
         tools = await self._internal.service.channel_tools(caller, server)
         logger.info(
@@ -368,8 +390,8 @@ class _AgentMiddleware(Middleware):
         request = _http_request()
         token = get_access_token()
         caller = await self._internal.caller(token, request)
-        if isinstance(caller, str):
-            return await self._internal.refuse(caller, token, name, arguments)
+        if isinstance(caller, IdentityRefusal):
+            return await self._internal.refuse(caller.message, token, name, arguments)
         call = self._internal.service.call_tool(caller, name, arguments, server=_server_param(request))
         try:
             result = await with_progress_keepalive(call, fastmcp_ping(context))

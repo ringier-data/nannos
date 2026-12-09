@@ -256,6 +256,14 @@ def _validate_tool_schema(tool: BaseTool) -> BaseTool:
     return tool
 
 
+
+def _connect_stand_in(entry: Any) -> bool:
+    """Whether a listed tool is the tool-gateway service's connect stand-in (``_meta`` flag)."""
+    from ringier_a2a_sdk.tools import CONNECT_FIRST_META_KEY
+
+    meta = getattr(entry, "meta", None)
+    return isinstance(meta, dict) and meta.get(CONNECT_FIRST_META_KEY) is True
+
 class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
     """A dynamically configured local sub-agent with full LangGraph capabilities.
 
@@ -1178,7 +1186,11 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                         if target.gateway is not None and target.server is not None
                         else None
                     )
-                    if ref is not None:
+                    if ref is not None and _connect_stand_in(entry):
+                        # The tool-gateway's connect stand-in for a server this whitelist names:
+                        # kept whatever the entries say, and with no stored identity (Amendment 11).
+                        ref = None
+                    elif ref is not None:
                         if not any(entry_matches(e, key=ref.key, model_name=entry.name) for e in target.entries):
                             continue
                     elif entry.name not in normalized:

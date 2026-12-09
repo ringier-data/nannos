@@ -137,9 +137,16 @@ async def listing_upstream_headers(
 def run_conversation_id() -> str | None:
     """The conversation of the LangGraph run this call belongs to, or ``None`` outside one.
 
-    The executors put it in the run's metadata (``conversation_id``, the A2A context id);
-    a run without it falls back to its checkpoint thread. An opaque id, never content.
+    The run's attribution ContextVar first (``current_conversation_id``, set by every executor,
+    the same id console-backend's MCP sees); then the run's metadata (``conversation_id``, the
+    A2A context id); a run without either falls back to its checkpoint thread. An opaque id,
+    never content.
     """
+    from ringier_a2a_sdk.cost_tracking.attribution import current_conversation_id
+
+    attributed = current_conversation_id.get()
+    if isinstance(attributed, str) and attributed.strip():
+        return attributed[:200]
     try:
         from langchain_core.runnables.config import ensure_config
 

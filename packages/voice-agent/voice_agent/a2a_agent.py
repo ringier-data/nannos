@@ -90,6 +90,7 @@ from voice_agent.tool_gateways import (
     server_endpoints,
     upstream_provider,
     voice_registry,
+    without_user_token,
 )
 from voice_agent.call_bridge import (
     _CALL_ANSWERED,
@@ -345,6 +346,7 @@ class VoiceAgent(BaseAgent):
         user_ctx = VoiceUserTokens(access_token, self._oauth2_client) if access_token else None
         owners = await litellm_owners(registry, mcp_tools, user_ctx.get if user_ctx is not None else None)
         plan = plan_call(registry, mcp_tools, owners)
+        plan = without_user_token(plan, has_user_token=user_ctx is not None, prebuilt_headers=bool(mcp_headers))
         endpoints: list[ServerEndpoint] = []
         if plan.servers:
             try:

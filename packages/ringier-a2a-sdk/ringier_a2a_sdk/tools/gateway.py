@@ -49,6 +49,7 @@ tool interceptors on top of it, console-backend and the voice agent use it direc
 
 from __future__ import annotations
 
+import contextvars
 import asyncio
 import base64
 import json
@@ -361,10 +362,14 @@ class ConsoleBackendKeySource:
         timeout_seconds: float = 10.0,
         http_client: httpx.AsyncClient | None = None,
         cache_size: int = 4096,
+        min_ttl_seconds: int | None = None,
     ) -> None:
         if not console_backend_url:
             raise GatewayConfigError("the litellm gateway needs CONSOLE_BACKEND_URL to fetch users' keys")
         self._url = console_backend_url.rstrip("/") + LITELLM_KEY_ROUTE
+        #: How long a key handed out must last without this process asking again (a voice call
+        #: that outlives the caller's token cannot renew): console-backend renews shorter ones.
+        self.min_ttl_seconds = min_ttl_seconds
         self.audience = audience
         self._ttl = cache_seconds
         self._timeout = timeout_seconds
@@ -413,12 +418,13 @@ class ConsoleBackendKeySource:
 
     async def _fetch(self, bearer: str) -> tuple[LiteLLMUserAccess, float]:
         headers = {"Authorization": f"Bearer {bearer}"}
+        params = {"min_ttl_seconds": self.min_ttl_seconds} if self.min_ttl_seconds else None
         try:
             if self._client is not None:
-                response = await self._client.post(self._url, headers=headers, timeout=self._timeout)
+                response = await self._client.post(self._url, headers=headers, params=params, timeout=self._timeout)
             else:
                 async with httpx.AsyncClient(timeout=self._timeout) as client:
-                    response = await client.post(self._url, headers=headers)
+                    response = await client.post(self._url, headers=headers, params=params)
         except httpx.HTTPError as e:
             raise LiteLLMKeyError(f"console-backend unreachable for the LiteLLM key ({type(e).__name__})") from None
         if response.status_code != 200:
@@ -448,8 +454,22 @@ def console_backend_key_source(console_backend_url: str, audience: str) -> Conso
     key = (console_backend_url.rstrip("/"), audience)
     source = _KEY_SOURCES.get(key)
     if source is None:
-        source = _KEY_SOURCES[key] = ConsoleBackendKeySource(console_backend_url=key[0], audience=audience)
+        source = _KEY_SOURCES[key] = ConsoleBackendKeySource(
+            console_backend_url=key[0], audience=audience, min_ttl_seconds=_key_min_ttl_from_env()
+        )
     return source
+
+
+def _key_min_ttl_from_env() -> int | None:
+    """``LITELLM_KEY_MIN_TTL_SECONDS``: how long a LiteLLM key handed to this process must last
+    (the voice agent sets its longest call). Unset or invalid: console-backend's own margin."""
+    raw = os.getenv("LITELLM_KEY_MIN_TTL_SECONDS", "").strip()
+    try:
+        value = int(raw) if raw else 0
+    except ValueError:
+        logger.warning("LITELLM_KEY_MIN_TTL_SECONDS=%r is not a number of seconds; ignored", raw)
+        return None
+    return value if value > 0 else None
 
 
 class LiteLLMGateway(ToolGateway):
@@ -973,6 +993,23 @@ TOOL_GATEWAY_SERVER_PARAM = "server"
 #: The request header an agent names the conversation of a call by (the tool-call log's
 #: ``conversation``). An opaque id, never content.
 CONVERSATION_HEADER = "X-Nannos-Conversation-Id"
+#: The ``_meta`` key the tool-gateway marks its connect stand-in with (``<server>_connect`` on
+#: the agent channel): agents treat that tool as their own connect placeholder (no stored
+#: identity, risk-free, kept for any whitelist naming its server).
+CONNECT_FIRST_META_KEY = "nannos/connect_first"
+#: The request header an agent names the user's entitlement stamp of this turn by. The
+#: tool-gateway caches a user's listing per stamp, so a change that moves it (a server
+#: connected, a grant changed) is seen on the user's next turn, as with the agent's own cache.
+ENTITLEMENT_HEADER = "X-Nannos-Entitlement-Version"
+#: The entitlement stamp of the turn being served, set by the orchestrator once per turn.
+current_entitlement_version: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "nannos_entitlement_version", default=None
+)
+
+
+def _entitlement_headers() -> dict[str, str]:
+    version = current_entitlement_version.get()
+    return {ENTITLEMENT_HEADER: version} if version else {}
 
 
 class NannosToolGateway(ToolGateway):
@@ -1026,7 +1063,9 @@ class NannosToolGateway(ToolGateway):
     async def list_servers(self, token_for: TokenSource) -> list[GatewayServer]:
         token = await token_for(self.audience)
         async with httpx.AsyncClient(timeout=self.list_timeout) as client:
-            response = await client.get(self.servers_url, headers={"Authorization": f"Bearer {token}"})
+            response = await client.get(
+                self.servers_url, headers={"Authorization": f"Bearer {token}", **_entitlement_headers()}
+            )
             response.raise_for_status()
             data = response.json()
         servers: list[GatewayServer] = []
@@ -1041,7 +1080,7 @@ class NannosToolGateway(ToolGateway):
         return McpEndpoint(url=f"{self.mcp_url}?{TOOL_GATEWAY_SERVER_PARAM}={server}")
 
     async def auth_headers(self, server: str | None, token_for: TokenSource) -> dict[str, str]:
-        return {"Authorization": f"Bearer {await token_for(self.audience)}"}
+        return {"Authorization": f"Bearer {await token_for(self.audience)}", **_entitlement_headers()}
 
     def tool_ref(self, server: str, listed_name: str) -> ToolRef:
         prefix = f"{server}_"
