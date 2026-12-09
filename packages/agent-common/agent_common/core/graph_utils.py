@@ -1568,6 +1568,7 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
                         bypass_all=bool(decision.get("bypass_all", False)),
                         bypass_pattern=decision.get("bypass_pattern"),
                         context=context,
+                        tool=p.tool,
                     )
             else:
                 # reject / edit / unknown all block here, for different reasons worth

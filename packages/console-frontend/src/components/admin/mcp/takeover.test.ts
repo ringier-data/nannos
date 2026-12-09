@@ -118,8 +118,10 @@ describe('removing a server', () => {
   });
 
   it('does not claim either outcome when Gatana could not be read', () => {
-    const text = removeServerDescription(granted, false, false);
+    const text = removeServerDescription(granted, false, 'unreadable');
+    expect(text).toContain("Gatana's servers could not be read");
     expect(text).toContain('not known whether Gatana serves github too');
+    expect(removeServerDescription(granted, false, 'loading')).toContain("Gatana's servers are still being read");
     expect(text).not.toContain('loses access at once');
     expect(text).not.toContain("goes back to Gatana's copy of github in this environment");
   });
@@ -129,5 +131,18 @@ describe('removing a server', () => {
       'No group has access. Agents and scheduled jobs that use its tools stop working.'
     );
     expect(removeServerDescription(granted, false)).toContain('loses access at once');
+  });
+});
+
+
+describe('a grant change while Gatana is not read', () => {
+  it('asks first instead of writing without a word', () => {
+    const srv = server([{ group_id: 1, group_name: 'sales' }], 'user_login');
+    const current = { 1: { name: 'sales', tools: null, memberCount: 3 } };
+    const removed = movingConfirmation(srv, false, current, {}, 'loading');
+    expect(removed?.description).toContain('still being read');
+    expect(movingConfirmation(srv, false, current, {}, 'known')).toBeNull();
+    const added = movingConfirmation(srv, false, {}, current, 'unreadable');
+    expect(added?.description).toContain('sign in again');
   });
 });

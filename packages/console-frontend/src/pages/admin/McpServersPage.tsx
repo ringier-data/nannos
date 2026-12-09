@@ -131,7 +131,7 @@ export function McpServersPage() {
   // Gatana's servers, read-only, with the synced Nannos groups that may use each (loaded after
   // the console's own servers, never holding them up). A name both serve is one moving row.
   const gatanaConfigured = (data?.gateways ?? []).some((g) => g.name === 'gatana');
-  const gatana = useGatanaServers(gatanaConfigured, { access: true });
+  const gatana = useGatanaServers(data ? gatanaConfigured : undefined, { access: true });
   const rows = useMemo(() => buildServerRows(servers, gatana.data), [servers, gatana.data]);
   const gatanaRows = rows.filter((r) => r.kind === 'gatana').length;
   // A gateway badge is shown only when there is something to tell apart.
@@ -671,6 +671,7 @@ export function McpServersPage() {
           key={accessOf.name}
           server={accessOf}
           moving={moving(accessOf)}
+          gatana={gatana.state}
           onClose={() => setAccessOf(null)}
           onSaved={refreshList}
         />
@@ -681,7 +682,7 @@ export function McpServersPage() {
           key={deleting.name}
           server={deleting}
           moving={moving(deleting)}
-          gatanaKnown={gatana.known}
+          gatana={gatana.state}
           onClose={() => setDeleting(null)}
           onRemoved={refreshList}
         />

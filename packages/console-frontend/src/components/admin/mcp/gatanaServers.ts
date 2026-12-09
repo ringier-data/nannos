@@ -15,15 +15,23 @@ import {
  * when Gatana could not be listed — read `data.available` before treating an empty list as
  * "Gatana serves nothing". `refresh()` reads Gatana again, past the backend's cache.
  */
+/** What is known about Gatana's servers: not configured (`none`), still being read (`loading`,
+ * also while the caller's own gateway list is unresolved), read (`known`), or not readable. */
+export type GatanaState = 'none' | 'loading' | 'known' | 'unreadable';
+
+/** Whether a state settles which names Gatana serves. */
+export const gatanaSettled = (state: GatanaState): boolean => state === 'none' || state === 'known';
+
 export function useGatanaServers(
-  enabled: boolean,
+  /** Whether Gatana is configured; `undefined` while the caller's gateway list is unresolved. */
+  enabled: boolean | undefined,
   { access = false }: { access?: boolean } = {}
 ): {
   data: GatanaServerList | undefined;
   names: string[];
-  /** Whether `names` is Gatana's real answer. False while loading or when it could not be
-   * read: then a name missing from `names` may still be a server Gatana serves. */
-  known: boolean;
+  /** Whether `names` is Gatana's real answer; see {@link GatanaState}. Until it is settled, a
+   * name missing from `names` may still be a server Gatana serves. */
+  state: GatanaState;
   isLoading: boolean;
   refreshing: boolean;
   refresh: () => Promise<void>;
@@ -32,7 +40,7 @@ export function useGatanaServers(
   const options = { query: { access } };
   const query = useQuery({
     ...listGatanaServersApiV1AdminMcpServersGatanaServersGetOptions(options),
-    enabled,
+    enabled: enabled === true,
     staleTime: 60_000,
   });
   const [refreshing, setRefreshing] = useState(false);
@@ -52,6 +60,13 @@ export function useGatanaServers(
       setRefreshing(false);
     }
   };
-  const known = !enabled || query.data?.available === true;
-  return { data: query.data, names, known, isLoading: enabled && query.isLoading, refreshing, refresh };
+  const state: GatanaState =
+    enabled === false
+      ? 'none'
+      : enabled === undefined || query.isPending
+        ? 'loading'
+        : query.data?.available
+          ? 'known'
+          : 'unreadable';
+  return { data: query.data, names, state, isLoading: enabled === true && query.isLoading, refreshing, refresh };
 }

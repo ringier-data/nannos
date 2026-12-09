@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/dialog';
 import { count, serverLabelWithSlug } from './access';
 import { removeServerDescription } from './takeover';
+import type { GatanaState } from './gatanaServers';
 
 interface Line {
   state: 'running' | 'ok' | 'failed' | 'warn';
@@ -30,7 +31,7 @@ interface Line {
 export function RemoveServerWindow({
   server,
   moving = false,
-  gatanaKnown = true,
+  gatana = 'known',
   onClose,
   onRemoved,
 }: {
@@ -38,8 +39,8 @@ export function RemoveServerWindow({
   server: GatewayMcpServer;
   /** Gatana serves the name too: removing this copy sends its groups back to Gatana's. */
   moving?: boolean;
-  /** False when Gatana's servers could not be read, so `moving` may be wrong. */
-  gatanaKnown?: boolean;
+  /** What is known about Gatana's servers: until settled, `moving` may be wrong. */
+  gatana?: GatanaState;
   onClose: () => void;
   /** True when the server is gone; false when something is left (retry). */
   onRemoved: (gone: boolean) => void;
@@ -103,7 +104,7 @@ export function RemoveServerWindow({
           <DialogTitle>
             {lines ? `Removing ${name}` : moving ? `Remove this copy of ${name}?` : `Remove ${name}?`}
           </DialogTitle>
-          {!lines && <DialogDescription>{removeServerDescription(server, moving, gatanaKnown)}</DialogDescription>}
+          {!lines && <DialogDescription>{removeServerDescription(server, moving, gatana)}</DialogDescription>}
         </DialogHeader>
         {lines && (
           <ul className="space-y-1.5 text-sm" data-testid="remove-run">

@@ -202,6 +202,7 @@ class TestReturnTo:
             ("/app/scheduler/5?tab=runs", f"{CONSOLE}/app/scheduler/5?tab=runs"),
             (f"{CONSOLE}/app/connections#top", f"{CONSOLE}/app/connections#top"),
             ("https://CONSOLE.example.test/app", f"{CONSOLE}/app"),
+            ("/app/skills/my%20skill", f"{CONSOLE}/app/skills/my%20skill"),  # a harmless escape
         ],
     )
     def test_a_page_of_this_console_is_accepted(self, given, expected):
@@ -223,6 +224,8 @@ class TestReturnTo:
             "/app/../api/v1/auth/logout",  # the browser resolves dot segments
             "/./api/v1/auth/logout",
             "/app/%2e%2e/api/v1/auth/logout",
+            "/app/%252e%252e/api/v1/auth/logout",  # double-encoded
+            "/app%2F..%2Fapi/v1/auth/logout",
             "/app\n/x",
             "app/relative",
             "/" + "a" * 3000,
@@ -314,8 +317,14 @@ class TestServerAdmin:
             ConnectionServerUpdate(display_name="GitHub (work)", description="Repos", enabled=True),
         )
         assert await servers.get_registration(pg_session, github.id) is not None
+        # A secret change flips the auth method automatically: the server's own client reads both
+        # live, so the registration stays (it was the very edit that fixes a wrong secret).
         await service.update_server(
-            pg_session, test_admin_user_db, github.id, ConnectionServerUpdate(scopes=["repo", "read:org"])
+            pg_session, test_admin_user_db, github.id, ConnectionServerUpdate(client_secret=None)
+        )
+        assert await servers.get_registration(pg_session, github.id) is not None
+        await service.update_server(
+            pg_session, test_admin_user_db, github.id, ConnectionServerUpdate(token_url=f"{AS}/token2")
         )
         assert await servers.get_registration(pg_session, github.id) is None
 
@@ -792,6 +801,34 @@ class TestAccessToken:
                 await service.access_token(pg_session, connected, "github", AccessTokenRequest(), "orchestrator")
             assert not mock.calls
         assert again.value.body.reason == NeedCredentialsReason.EXPIRED
+
+    @pytest.mark.asyncio
+    async def test_a_dead_registered_client_is_dropped_and_the_user_asked_to_connect_again(
+        self, service, pg_session, connected
+    ):
+        """A dynamically registered client the authorization server forgot: no admin can fix it,
+        so the registration goes (the next connect registers anew) and the user reconnects."""
+        server = await service._servers.get_by_slug(pg_session, "github")
+        await pg_session.execute(
+            text(
+                "UPDATE connection_servers SET auth_mode = 'mcp_oauth', resource_url = :mcp, client_id = NULL, "
+                "client_secret_encrypted = NULL, token_endpoint_auth_method = 'none' WHERE id = :id"
+            ),
+            {"mcp": MCP, "id": server["id"]},
+        )
+        await service._servers.save_registration(
+            pg_session,
+            server["id"],
+            {"authorize_url": f"{AS}/authorize", "token_url": f"{AS}/token", "client_id": "nannos-client", "redirect_uri": CALLBACK},
+        )
+        await pg_session.commit()
+        await self._expire_access(pg_session)
+        with respx.mock(assert_all_called=False) as mock:
+            mock.post(f"{AS}/token").respond(401, json={"error": "invalid_client"})
+            with pytest.raises(NeedCredentialsRefusal) as exc:
+                await service.access_token(pg_session, connected, "github", AccessTokenRequest(), "orchestrator")
+        assert exc.value.body.reason == NeedCredentialsReason.EXPIRED
+        assert await service._servers.get_registration(pg_session, server["id"]) is None
 
     @pytest.mark.asyncio
     async def test_a_refused_client_is_a_502_and_keeps_the_users_grant(self, service, pg_session, connected):

@@ -936,3 +936,20 @@ def test_annotate_names_the_upstream_tool_from_the_inner_tool_ref(monkeypatch):
     nc = detect_need_credentials(str(annotated), tool="eval")
     assert (nc.server, nc.tool) == ("alloy-riad", "getHealth")
     assert nc.connect_url == "https://console.example/api/v1/connections/alloy-riad/authorize"
+
+
+def test_an_always_allow_inside_the_code_interpreter_is_keyed_by_the_tools_ref():
+    """The reader keys a LiteLLM tool (``github-get_me``) by its ToolRef; the writer must too, or
+    "always allow" is saved under a key nothing ever looks up."""
+    from agent_common.core.graph_utils import _PTCToleranceCodeInterpreterMiddleware
+    from agent_common.core.tool_gateways import TOOL_REF_METADATA_KEY
+
+    tool = types.SimpleNamespace(name="github-get_me", metadata={TOOL_REF_METADATA_KEY: "github/get_me"})
+    key = ptc_guard._call_key("github-get_me", {})
+    pending = [types.SimpleNamespace(call_key=key, tool_name="github-get_me", server_slug="github", tool=tool)]
+    context = types.SimpleNamespace(tool_bypass_rules={}, _pending_bypass_rules=[])
+    turn = types.SimpleNamespace(decisions={})
+    _PTCToleranceCodeInterpreterMiddleware._apply_ptc_decisions(
+        turn, pending, [{"id": key, "type": "approve", "bypass": True, "bypass_all": True}], context=context
+    )
+    assert "get_me::github" in context.tool_bypass_rules

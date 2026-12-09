@@ -28,7 +28,7 @@ import { ToolGrantEditor, type GrantRow } from '@/components/admin/mcp/ToolGrant
 import { ToolPickerDialog } from '@/components/admin/mcp/ToolPickerDialog';
 import { serverLabel, toolsLabel } from '@/components/admin/mcp/access';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
-import { useGatanaServers } from '@/components/admin/mcp/gatanaServers';
+import { gatanaSettled, useGatanaServers } from '@/components/admin/mcp/gatanaServers';
 import { grantMovingNotice, isMoving, revokeMovingNotice, revokeUnknownNotice } from '@/components/admin/mcp/takeover';
 
 const SIGN_IN = { none: 'No sign-in', shared_key: 'One shared key', user_login: 'Each user signs in' } as const;
@@ -58,7 +58,10 @@ export function GroupToolGrantsCard({
   const servers = useMemo(() => serversQuery.data?.servers ?? [], [serversQuery.data]);
   const byName = useMemo(() => new Map(servers.map((s) => [s.name, s])), [servers]);
   const who = groupName || 'this group';
-  const gatana = useGatanaServers((serversQuery.data?.gateways ?? []).some((g) => g.name === 'gatana'));
+  const gatana = useGatanaServers(
+    serversQuery.data ? serversQuery.data.gateways.some((g) => g.name === 'gatana') : undefined
+  );
+  const gatanaKnown = gatanaSettled(gatana.state);
   const [confirmRemove, setConfirmRemove] = useState<string[] | null>(null);
 
   const [error, setError] = useState<string | null>(null);
@@ -97,7 +100,7 @@ export function GroupToolGrantsCard({
   const remove = (names: string[]) => each(names, (server) => del.mutateAsync({ path: { group_id: groupId, server } }));
   /** Removing a moving server's grant asks first: its members fall back to Gatana's copy. */
   const askRemove = (names: string[]) => {
-    if (!gatana.known || names.some((n) => isMoving({ name: n }, gatana.names))) setConfirmRemove(names);
+    if (!gatanaKnown || names.some((n) => isMoving({ name: n }, gatana.names))) setConfirmRemove(names);
     else void remove(names);
   };
 
@@ -260,7 +263,7 @@ export function GroupToolGrantsCard({
                 </Button>
               </div>
             </div>
-            {chosenServer && chosenMoving && chosenServer.auth === 'user_login' && (
+            {chosenServer && (chosenMoving || !gatanaKnown) && chosenServer.auth === 'user_login' && (
               <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="grant-moving-notice">
                 <AlertDescription className="text-xs">
                   {grantMovingNotice(chosenServer.name, memberCount ?? null)}
@@ -304,12 +307,12 @@ export function GroupToolGrantsCard({
           onOpenChange={(o) => !o && setConfirmRemove(null)}
           title={`Remove ${confirmRemove.length === 1 ? 'this server' : `${confirmRemove.length} servers`} from ${who}?`}
           description={
-            gatana.known
+            gatanaKnown
               ? confirmRemove
                   .filter((n) => isMoving({ name: n }, gatana.names))
                   .map((n) => revokeMovingNotice(who, n))
                   .join(' ')
-              : confirmRemove.map((n) => revokeUnknownNotice(who, n)).join(' ')
+              : confirmRemove.map((n) => revokeUnknownNotice(who, n, gatana.state)).join(' ')
           }
           confirmLabel="Remove access"
           onConfirm={() => {

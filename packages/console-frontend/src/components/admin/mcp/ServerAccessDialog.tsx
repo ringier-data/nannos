@@ -16,6 +16,7 @@ import { applyGrantChanges, draftsOf, type GrantChangeResult, type GrantDrafts }
 import { serverLabel, serverLabelWithSlug } from './access';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
 import { movingConfirmation, type MovingConfirmation } from './takeover';
+import type { GatanaState } from './gatanaServers';
 
 /**
  * Manage who may use one server, config-file servers included (grants live in Nannos).
@@ -25,6 +26,7 @@ import { movingConfirmation, type MovingConfirmation } from './takeover';
 export function ServerAccessDialog({
   server,
   moving = false,
+  gatana = 'known',
   onClose,
   onSaved,
 }: {
@@ -32,6 +34,8 @@ export function ServerAccessDialog({
   server: GatewayMcpServer;
   /** Gatana serves the name too (the takeover rule): removing and granting are confirmed. */
   moving?: boolean;
+  /** What is known about Gatana's servers: until settled, changes are confirmed with a hedge. */
+  gatana?: GatanaState;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -43,7 +47,7 @@ export function ServerAccessDialog({
   const failed = (results ?? []).filter((r) => r.error);
 
   const save = async (confirmed = false) => {
-    const ask = confirmed ? null : movingConfirmation(server, moving, draftsOf(server), drafts);
+    const ask = confirmed ? null : movingConfirmation(server, moving, draftsOf(server), drafts, gatana);
     if (ask) {
       setConfirm(ask);
       return;

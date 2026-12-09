@@ -86,7 +86,7 @@ export function McpServerDetailPage() {
   const [logError, setLogError] = useState<string | null>(null);
   const [toolQuery, setToolQuery] = useState('');
   const [confirmAccess, setConfirmAccess] = useState<{ ask: MovingConfirmation; next: GrantDrafts } | null>(null);
-  const gatana = useGatanaServers((listQuery.data?.gateways ?? []).some((g) => g.name === 'gatana'));
+  const gatana = useGatanaServers(listQuery.data ? listQuery.data.gateways.some((g) => g.name === 'gatana') : undefined);
 
   const test = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
   const enable = useMutation(enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation());
@@ -140,7 +140,7 @@ export function McpServerDetailPage() {
   // a removal (members fall back to Gatana's copy) and a grant of per-user sign-in (members
   // sign in again here) are confirmed first.
   const changeAccess = async (next: GrantDrafts, confirmed = false) => {
-    const ask = confirmed ? null : movingConfirmation(server, moving, draftsOf(server), next);
+    const ask = confirmed ? null : movingConfirmation(server, moving, draftsOf(server), next, gatana.state);
     if (ask) {
       setConfirmAccess({ ask, next });
       return;
@@ -393,7 +393,7 @@ export function McpServerDetailPage() {
           key={server.name}
           server={server as GatewayMcpServer}
           moving={moving}
-          gatanaKnown={gatana.known}
+          gatana={gatana.state}
           onClose={() => {
             setRemoving(false);
             if (removed) navigate('/app/admin/mcp-servers');

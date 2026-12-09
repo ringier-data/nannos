@@ -1,6 +1,7 @@
 import type { GatewayMcpServer } from '@/api/generated';
 import { count, groupsAndPeople } from './access';
 import type { GrantDrafts } from './grants';
+import { gatanaSettled, type GatanaState } from './gatanaServers';
 
 /**
  * Taking a Gatana server over by name (ADR-0018, the takeover rule). Registering a server
@@ -74,7 +75,16 @@ export function grantMovingNotice(gatanaServer: string, people: number | null): 
  * removed, not the server: the groups granted it go back to Gatana's copy in this environment
  * and their agents and jobs keep working through Gatana.
  */
-export function removeServerDescription(server: GatewayMcpServer, moving: boolean, gatanaKnown = true): string {
+/** Why it is not known whether Gatana serves a name too. */
+function unknownWhy(state: GatanaState): string {
+  return state === 'loading' ? "Gatana's servers are still being read" : "Gatana's servers could not be read";
+}
+
+export function removeServerDescription(
+  server: GatewayMcpServer,
+  moving: boolean,
+  gatana: GatanaState = 'known'
+): string {
   const grants = server.grants ?? [];
   const people = grants.reduce((n, g) => n + (g.member_count ?? 0), 0);
   const holders = (server.login?.connected_users ?? 0) + (server.login?.expired_users ?? 0);
@@ -88,14 +98,14 @@ export function removeServerDescription(server: GatewayMcpServer, moving: boolea
       : `No group is granted this copy; everyone here already uses Gatana's copy of ${server.name}. `;
     return `${groups}${signIns}Agents and scheduled jobs that use ${server.name}/… keep working through Gatana.`;
   }
-  if (!gatanaKnown) {
-    // Gatana's servers could not be read: it may serve this name too, and then members fall
+  if (!gatanaSettled(gatana)) {
+    // Gatana's servers are not read (yet): it may serve this name too, and then members fall
     // back to its copy instead of losing access. Say what is known, not a guess.
     const groups = grants.length
       ? `${groupsAndPeople(grants.length, people)} granted here ${grants.length === 1 ? 'loses' : 'lose'} this copy. `
       : 'No group is granted this copy. ';
     return (
-      `${groups}${signIns}Gatana's servers could not be read, so it is not known whether Gatana serves ` +
+      `${groups}${signIns}${unknownWhy(gatana)}, so it is not known whether Gatana serves ` +
       `${server.name} too: if it does, they go back to Gatana's copy; if not, agents and scheduled jobs ` +
       'that use its tools stop working.'
     );
@@ -106,10 +116,10 @@ export function removeServerDescription(server: GatewayMcpServer, moving: boolea
   return `${groups}${signIns}Agents and scheduled jobs that use its tools stop working.`;
 }
 
-/** The confirm text for removing a group's grant when Gatana's servers could not be read. */
-export function revokeUnknownNotice(groupName: string, server: string): string {
+/** The confirm text for removing a group's grant while Gatana's servers are not read. */
+export function revokeUnknownNotice(groupName: string, server: string, gatana: GatanaState = 'unreadable'): string {
   return (
-    `Gatana's servers could not be read, so it is not known whether Gatana serves ${server} too: if it does, ` +
+    `${unknownWhy(gatana)}, so it is not known whether Gatana serves ${server} too: if it does, ` +
     `${groupName} goes back to Gatana's copy; if not, its members lose access to ${server}.`
   );
 }
@@ -131,10 +141,29 @@ export function movingConfirmation(
   server: Pick<GatewayMcpServer, 'name' | 'display_name' | 'auth'>,
   moving: boolean,
   current: GrantDrafts,
-  next: GrantDrafts
+  next: GrantDrafts,
+  gatana: GatanaState = 'known'
 ): MovingConfirmation | null {
-  if (!moving) return null;
   const label = server.display_name || server.name;
+  if (!moving && !gatanaSettled(gatana)) {
+    // Not known whether Gatana serves it too: say so instead of writing without a word.
+    const removed = Object.keys(current).filter((id) => !(id in next));
+    const added = Object.keys(next).filter((id) => !(id in current));
+    const parts = removed.map((id) => revokeUnknownNotice(current[Number(id)].name, server.name, gatana));
+    if (added.length && server.auth === 'user_login') {
+      parts.push(
+        `${unknownWhy(gatana)}: if Gatana serves ${server.name} too, the members granted here switch to this ` +
+          'copy and must sign in again here.'
+      );
+    }
+    if (!parts.length) return null;
+    return {
+      title: removed.length ? `Remove access to ${label}?` : `Grant ${label}?`,
+      description: parts.join(' '),
+      confirmLabel: removed.length ? 'Remove access' : 'Grant',
+    };
+  }
+  if (!moving) return null;
   // Gatana's copy goes by the name both copies share, never this copy's display name.
   const gatanaServer = server.name;
   const removed = Object.keys(current).filter((id) => !(id in next));

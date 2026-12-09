@@ -737,7 +737,10 @@ async def _risk_rows(risk_service: Any, db: Any, tool_name: str) -> list[dict[st
     # prefixed name under the gateway's slug (``crm_list_accounts`` / ``gatana``), which 118
     # could not split. It is the same tool: take those rows too, the caller weighs the worst.
     legacy = await risk_service.get_scores_by_tool(db, sanitize_tool_name(f"{ref.server}_{ref.tool}"))
-    return keyed + legacy
+    # Only rows a gateway's catalogue recorded (slug = the gateway's name): another server's
+    # tool that happens to be called `<server>_<tool>` is not this tool.
+    gateways = {g.name for g in registry()}
+    return keyed + [r for r in legacy if r.get("server_slug") in gateways]
 
 
 async def _describes_a_read(request: Request, user: User, tool_name: str) -> bool:

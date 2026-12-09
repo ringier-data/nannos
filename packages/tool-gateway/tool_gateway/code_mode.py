@@ -196,13 +196,22 @@ class CodeModeService:
 
     async def search(self, caller: Caller, query: str, limit: int | None) -> mcp_types.CallToolResult:
         listed = await self._service.list_tools(caller)
+        # A listing that missed a gateway says so: its tools are not "missing", just not listed now.
+        unavailable = list(getattr(listed, "failed", ()))
+        missing = (
+            f" {', '.join(unavailable)} did not answer: its tools are missing from this result; try again shortly."
+            if unavailable
+            else ""
+        )
+        extra: dict[str, Any] = {"unavailable": unavailable} if unavailable else {}
         query = (query or "").strip()
         if not query:
             counts = Counter(t.ref.server for t in listed)
             services = [{"service": s, "tools": n} for s, n in sorted(counts.items())]
             logger.info("Front door search by user %s: services (%d)", caller.user_id, len(services))
             return _result(
-                {"services": services, "total": len(listed)}, f"{len(services)} services, {len(listed)} tools."
+                {"services": services, "total": len(listed), **extra},
+                f"{len(services)} services, {len(listed)} tools.{missing}",
             )
         top_k = max(1, min(int(limit or DEFAULT_SEARCH_RESULTS), MAX_SEARCH_RESULTS))
         by_name = {t.name: t for t in listed}
@@ -227,8 +236,9 @@ class CodeModeService:
             "Front door search by user %s: %d word(s), %d hit(s)", caller.user_id, len(query.split()), len(hits)
         )
         return _result(
-            {"tools": [self._describe(t) for t in hits], "total": len(listed)},
-            f"{len(hits)} matching tool(s) of {len(listed)}." if hits else "No matching tools; try other words.",
+            {"tools": [self._describe(t) for t in hits], "total": len(listed), **extra},
+            (f"{len(hits)} matching tool(s) of {len(listed)}." if hits else "No matching tools; try other words.")
+            + missing,
         )
 
     @staticmethod

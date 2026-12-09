@@ -40,7 +40,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote, parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ringier_a2a_sdk.auth.need_credentials import (
     HOLDER_NANNOS,
@@ -93,16 +93,10 @@ _PURGE_GRACE = timedelta(hours=1)
 _FORCE_REFRESH_GRACE = timedelta(seconds=10)
 _RETURN_TO_MAX_LENGTH = 2048
 # The server fields discovery and dynamic registration are built from; a change to any of
-# them makes the stored registration wrong.
-_REGISTRATION_INPUTS = (
-    "auth_mode",
-    "resource_url",
-    "client_id",
-    "authorize_url",
-    "token_url",
-    "token_endpoint_auth_method",
-    "scopes",
-)
+# them makes the stored registration wrong. Not the token endpoint's auth method (a registered
+# client carries its own; the server's own client reads it live from the server row), and
+# not the scopes of a server with its own client (also read live).
+_REGISTRATION_INPUTS = ("auth_mode", "resource_url", "client_id", "authorize_url", "token_url")
 
 
 #: The refusal code for a server with no enabled connection server: Nannos does not hold
@@ -296,8 +290,19 @@ class ConnectionService:
         base_path = console.path.rstrip("/")
         path = candidate.path or "/"
         # The browser resolves dot segments (and may decode escapes) before it requests the
-        # path, so /app/../api/... would pass the checks below and land on an API route.
-        if "%" in path or any(segment in (".", "..") for segment in path.split("/")):
+        # path, so /app/../api/... would pass the checks below and land on an API route. The
+        # checks run on the fully decoded path; a harmless escape (%20) passes.
+        decoded = path
+        for _ in range(3):
+            unquoted = unquote(decoded)
+            if unquoted == decoded:
+                break
+            decoded = unquoted
+        else:
+            raise refusal  # still encoded after three passes: nothing a page link produces
+        if "\\" in decoded or any(segment in (".", "..") for segment in decoded.split("/")):
+            raise refusal
+        if decoded[len(base_path) :].startswith("/api/"):
             raise refusal
         if not path.startswith(f"{base_path}/") and path != base_path:
             raise refusal
@@ -429,9 +434,9 @@ class ConnectionService:
         # Discovery and dynamic registration depend on these alone. A label, description,
         # the enabled flag or the client secret (the registration carries its own client)
         # leave the stored registration valid, and dropping it would expire every user.
-        reaches_differently = any(
-            attr in fields and fields[attr] != row[attr] for attr in _REGISTRATION_INPUTS
-        )
+        own_client = bool(fields.get("client_id", row["client_id"]))
+        inputs = _REGISTRATION_INPUTS if own_client else (*_REGISTRATION_INPUTS, "scopes")
+        reaches_differently = any(attr in fields and fields[attr] != row[attr] for attr in inputs)
         fields["updated_at"] = datetime.now(timezone.utc)
         try:
             async with db.begin_nested():
@@ -1010,6 +1015,13 @@ class ConnectionService:
         except UpstreamOAuthError as e:
             if e.invalid_grant:
                 await self._expire(db, user, slug, server["id"], now, e.error)
+                raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool, server["display_name"]) from None
+            if e.error == "invalid_client" and not server["client_id"]:
+                # A dynamically registered client the authorization server no longer knows: no
+                # admin can fix it, so drop it (the next connect registers anew) and ask the user
+                # to connect again, instead of failing every call with two token requests.
+                await self._servers.drop_registration(db, server["id"])
+                await self._expire(db, user, slug, server["id"], now, "client_replaced")
                 raise self._need(slug, NeedCredentialsReason.EXPIRED, body.tool, server["display_name"]) from None
             # Anything else, invalid_client included, is the client's configuration or the
             # authorization server, not the user's grant: keep the refresh token, so the

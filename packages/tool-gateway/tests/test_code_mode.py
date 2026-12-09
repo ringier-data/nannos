@@ -216,3 +216,26 @@ def test_client_correlation_takes_opaque_ids_only():
     assert client_correlation({"openai/session": {"nested": 1}}) == (None, None)
     assert client_correlation(None) == (None, None)
     assert client_correlation({"openai/session": "y" * 500})[0] == "y" * 200
+
+
+async def test_search_says_which_gateway_did_not_answer_instead_of_no_such_tool():
+    """A partial listing is not "no matching tools": the model would conclude the capability is gone."""
+    import httpx
+
+    from tests.harness import TOOLS_URL
+
+    harness = Harness()
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users())
+        mock_tools(router, [])
+        router.post(TOOLS_URL).mock(side_effect=down)
+        async with harness.client() as http:
+            _, found = await rpc(
+                http, "tools/call", {"name": "search", "arguments": {"query": "accounts"}}, front_door_token(), path=CODE
+            )
+    assert "did not answer" in found["result"]["content"][0]["text"]
+    assert _structured(found)["unavailable"]

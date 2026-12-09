@@ -284,6 +284,9 @@ class _PendingApproval:
     score: float
     threshold: float
     matched_pattern: str | None
+    #: The tool itself: a bypass rule is keyed by its ToolRef (``bypass_rule_key``), which the
+    #: name alone cannot give for a LiteLLM tool (``<server>-<tool>``).
+    tool: Any = None
 
 
 @dataclass
@@ -836,6 +839,7 @@ def wrap_tool_for_ptc(
                     score=score,
                     threshold=threshold,
                     matched_pattern=matched,
+                    tool=inner,
                 )
             )
         return approval_required_payload(tool_name)
