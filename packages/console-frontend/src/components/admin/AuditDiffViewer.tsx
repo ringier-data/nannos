@@ -1,35 +1,21 @@
-import { useState } from 'react';
-import { ChevronDown, ChevronRight, FileText } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible';
-import { changeSummary } from '@/lib/auditLog';
+import { isPlainObject } from '@/lib/auditLog';
 
 interface AuditDiffViewerProps {
   changes: Record<string, unknown>;
-  /** Start with the diff shown (e.g. inside an already expanded row). */
-  defaultOpen?: boolean;
 }
 
-export function AuditDiffViewer({ changes, defaultOpen = false }: AuditDiffViewerProps) {
-  const [isOpen, setIsOpen] = useState(defaultOpen);
-
+/** An audit entry's changes, in full: shown inside an expanded row (the row itself carries the
+ * compact summary). */
+export function AuditDiffViewer({ changes }: AuditDiffViewerProps) {
   if (!changes || Object.keys(changes).length === 0) {
     return <span className="text-muted-foreground">-</span>;
   }
-
-  const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' && value !== null && !Array.isArray(value);
 
   const hasBeforeAfter = 'before' in changes || 'after' in changes;
   // before/after may be plain objects (per-field diff) or scalar values (e.g. "gpt-4o").
   const scalarBeforeAfter =
     hasBeforeAfter && !isPlainObject(changes.before) && !isPlainObject(changes.after);
-  const { count: changeCount, labels: changeLabels } = changeSummary(changes);
 
   const renderValue = (value: unknown): string => {
     if (value === null) return 'null';
@@ -140,40 +126,5 @@ export function AuditDiffViewer({ changes, defaultOpen = false }: AuditDiffViewe
     );
   };
 
-  return (
-    <Collapsible open={isOpen} onOpenChange={setIsOpen}>
-      <div className="flex items-center gap-2">
-        <CollapsibleTrigger asChild>
-          <Button variant="ghost" size="sm" className="h-7 px-2">
-            {isOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-            <FileText className="h-3.5 w-3.5 ml-1" />
-            <span className="ml-1.5 text-xs">
-              {changeCount} {changeCount === 1 ? 'field' : 'fields'}
-            </span>
-          </Button>
-        </CollapsibleTrigger>
-        {!isOpen && (
-          <div className="flex gap-1 flex-wrap">
-            {changeLabels.slice(0, 3).map((label) => (
-              <Badge key={label} variant="secondary" className="text-xs">
-                {label}
-              </Badge>
-            ))}
-            {changeCount > 3 && (
-              <span className="text-xs text-muted-foreground">
-                +{changeCount - 3} more
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-      <CollapsibleContent className="mt-3">
-        {renderDiff()}
-      </CollapsibleContent>
-    </Collapsible>
-  );
+  return renderDiff();
 }

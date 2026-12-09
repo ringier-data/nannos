@@ -52,7 +52,9 @@ export function isoToLocalInput(iso: string | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // The year padded to four digits: while a year is being typed (Chrome reports "0002"), an
+  // unpadded "2-12-01" is no `datetime-local` value and the input would go blank.
+  return `${String(d.getFullYear()).padStart(4, '0')}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /** A `datetime-local` input value (browser time zone) as an ISO 8601 instant; '' when empty or invalid. */

@@ -42,8 +42,6 @@ export interface FilterDimension<K extends string> {
   mono?: boolean;
   /** Width class of the bar control. */
   width?: string;
-  /** Accessible label of a user control's clear button (default: "Any <label>"). */
-  clearLabel?: string;
 }
 
 export interface FilterOption {

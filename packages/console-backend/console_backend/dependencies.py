@@ -498,13 +498,7 @@ def _refuse_plain_cli_token(request: Request) -> None:
     except jwt.PyJWTError:
         return
     cli_client_id = config.oidc.cli_client_id
-    scopes = str(claims.get("scope") or "").split() if isinstance(claims, dict) else []
-    if (
-        isinstance(claims, dict)
-        and cli_client_id
-        and claims.get("azp") == cli_client_id
-        and CLI_ADMIN_SCOPE not in scopes
-    ):
+    if cli_client_id and claims.get("azp") == cli_client_id and CLI_ADMIN_SCOPE not in token_scopes(claims):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin routes need the admin elevation: run `nannos auth login --admin` (platform administrators)",

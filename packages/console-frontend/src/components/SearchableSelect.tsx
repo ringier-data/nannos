@@ -44,6 +44,8 @@ interface SearchableSelectProps {
   emptyLabel?: string;
   className?: string;
   id?: string;
+  /** Told when the list opens or closes (e.g. to load options only while it is open). */
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function SearchableSelect({
@@ -59,6 +61,7 @@ export function SearchableSelect({
   emptyLabel = 'No matches',
   className,
   id,
+  onOpenChange,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -87,6 +90,7 @@ export function SearchableSelect({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
+        onOpenChange?.(next);
         if (!next) {
           clearTimeout(debounceTimer.current);
           setSearch('');

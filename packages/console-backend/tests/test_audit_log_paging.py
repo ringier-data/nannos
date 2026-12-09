@@ -121,9 +121,26 @@ class TestKeysetPaging:
     async def test_cursor_round_trip_and_garbage(self, pg_session: AsyncSession):
         at = datetime(2026, 12, 1, 12, 0, 0, 123456, tzinfo=UTC)
         assert decode_cursor(encode_cursor(at, 42)) == (at, 42)
-        for bad in ("nope", "e30", encode_cursor(at, 1)[:-3] + "!!!", "eyJhdCI6IjIwMjYtMTItMDEiLCJpZCI6MX0"):
+        # The last: an id past audit_logs.id's int4 range (asyncpg refused it with a 500).
+        for bad in (
+            "nope",
+            "e30",
+            encode_cursor(at, 1)[:-3] + "!!!",
+            "eyJhdCI6IjIwMjYtMTItMDEiLCJpZCI6MX0",
+            encode_cursor(at, 2**31),
+        ):
             with pytest.raises(InvalidCursor):
                 await AuditService().list_logs(pg_session, cursor=bad)
+
+
+    async def test_a_retired_type_matches_nothing_instead_of_failing(self, pg_session: AsyncSession):
+        """front_door_profile is still in the model (old dev rows read) but no longer in the
+        database enum of a fresh database: filtering on it is an empty page, not a 500."""
+        filters = AuditLogFilters(entity_type=AuditEntityType.FRONT_DOOR_PROFILE)
+        logs, _ = await AuditService().list_logs(pg_session, filters)
+        assert logs == []
+        facets = await AuditService().facets(pg_session, filters)
+        assert facets.total == 0
 
 
 @pytest.mark.asyncio

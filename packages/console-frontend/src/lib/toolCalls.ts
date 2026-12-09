@@ -6,7 +6,6 @@
  */
 import type { ToolCall } from '@/api/generated';
 import { defineFilters, type FilterKeyOf } from '@/lib/filterBar';
-import type { UrlFilters } from '@/lib/urlFilters';
 
 /**
  * The filters the page keeps in its URL; each is a query parameter of the list API. The
@@ -28,11 +27,9 @@ export const TOOL_CALL_FILTERS = defineFilters([
   { key: 'script_id', label: 'Script', kind: 'id', placement: 'chip', mono: true, placeholder: 'A code-mode script ID' },
 ]);
 
-export const FILTER_KEYS = TOOL_CALL_FILTERS.keys;
 export type FilterKey = FilterKeyOf<typeof TOOL_CALL_FILTERS>;
-export type ToolCallFilters = UrlFilters<FilterKey>;
 
-export const { filtersFromParams, withFilter, withoutFilters, withEdits } = TOOL_CALL_FILTERS;
+export const { filtersFromParams, withFilter, withoutFilters } = TOOL_CALL_FILTERS;
 
 /** The code-mode script itself: one row per `execute`, its calls carry the same `script_id`. */
 export function isScriptRun(call: Pick<ToolCall, 'server' | 'tool'>): boolean {

@@ -45,6 +45,9 @@ class AuditLogFilters:
     search: str | None = None
 
 
+_MAX_ROW_ID = 2**31 - 1
+
+
 class InvalidCursor(ValueError):
     """The cursor is not one this service handed out."""
 
@@ -64,6 +67,8 @@ def decode_cursor(cursor: str) -> tuple[datetime, int]:
     except (binascii.Error, ValueError, KeyError, TypeError):
         raise InvalidCursor("cursor is not valid") from None
     if created_at.tzinfo is None:
+        raise InvalidCursor("cursor is not valid")
+    if not 0 < row_id <= _MAX_ROW_ID:  # audit_logs.id is SERIAL; a bigger id fails the query
         raise InvalidCursor("cursor is not valid")
     return created_at, row_id
 
@@ -294,10 +299,12 @@ def _filter_sql(filters: AuditLogFilters) -> tuple[dict[str, str], list[str], di
     params: dict[str, Any] = {}
 
     if filters.entity_type:
-        dimensions["entity_type"] = "entity_type = :entity_type"
+        # Compared as text: a value the model knows but the database enum does not (a retired
+        # type, front_door_profile) then matches nothing instead of failing the query.
+        dimensions["entity_type"] = "entity_type::text = :entity_type"
         params["entity_type"] = filters.entity_type.value
     if filters.action:
-        dimensions["action"] = "action = :action"
+        dimensions["action"] = "action::text = :action"
         params["action"] = filters.action.value
     if filters.actor:
         dimensions["actor"] = "actor_sub = :actor"

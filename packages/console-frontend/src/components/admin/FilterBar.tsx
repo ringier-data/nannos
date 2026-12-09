@@ -116,7 +116,7 @@ function FilterUser<K extends string>({
       selectedLabel={source?.user?.selectedLabel}
       suggestions={source?.user?.suggestions}
       placeholder={dimension.placeholder}
-      clearLabel={dimension.clearLabel ?? `Any ${dimension.label.toLowerCase()}`}
+      clearLabel={`Any ${dimension.label.toLowerCase()}`}
       className={className}
     />
   );

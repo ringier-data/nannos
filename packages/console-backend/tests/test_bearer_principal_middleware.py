@@ -296,12 +296,18 @@ def test_a_cli_admin_token_on_a_plain_route_is_not_an_admin_call(monkeypatch):
     app.state.audit_service.log_action.assert_not_awaited()
 
 
-def test_a_plain_cli_login_on_an_admin_route_is_told_how_to_elevate(monkeypatch):
-    """Signed in, just not elevated: 403 with the command, not the session check's 401."""
+@pytest.mark.parametrize(
+    ("method", "path"), [("GET", "/api/v1/admin/users"), ("POST", "/api/v1/admin/service-accounts")]
+)
+@pytest.mark.parametrize("admin_mode", [False, True])
+@pytest.mark.parametrize("mode", ["enforce", "report"])
+def test_a_plain_cli_login_on_an_admin_route_is_told_how_to_elevate(monkeypatch, mode, admin_mode, method, path):
+    """Signed in, just not elevated: 403 with the command, not the session check's 401, in
+    either audience mode, with or without X-Admin-Mode, on an admin and an owner-only route."""
     claims = _cli_claims(scope="openid profile email")
-    app = _cli_app(monkeypatch, claims, ADMIN)
+    app = _cli_app(monkeypatch, claims, ADMIN, mode)
     with TestClient(app) as c:
-        r = c.get("/api/v1/admin/users", headers=_auth(claims))
+        r = c.request(method, path, headers=_headers(claims, admin_mode))
     assert r.status_code == 403
     assert "nannos auth login --admin" in r.json()["detail"]
     app.state.audit_service.log_action.assert_not_awaited()

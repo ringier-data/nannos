@@ -40,6 +40,12 @@ describe('time and id formatting', () => {
     expect(isoToLocalInput(undefined)).toBe('');
   });
 
+  it('pads the year while one is being typed, so the input keeps its value', () => {
+    // Chrome reports the year "2" typed into a set date as 0002; "2-12-01" would blank the input.
+    const iso = localInputToIso('0002-12-01T10:00');
+    expect(isoToLocalInput(iso)).toBe('0002-12-01T10:00');
+  });
+
   it('short ids', () => {
     expect(shortId('abcdefghijkl')).toBe('abcdefgh…');
     expect(shortId('abcdefghi')).toBe('abcdefghi');

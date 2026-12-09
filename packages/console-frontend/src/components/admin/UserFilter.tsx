@@ -42,10 +42,14 @@ export function UserFilter({
   className?: string;
 }) {
   const [search, setSearch] = useState('');
+  const [open, setOpen] = useState(false);
   const lookedUpName = useUserName(by === 'id' ? value || null : null);
+  // The users page (a list and a count) only while the list is open: a closed filter on every
+  // page load needs none of it.
   const { data, isFetching } = useQuery({
     ...listUsersApiV1AdminUsersGetOptions({ query: { page: 1, limit: 20, search: search || undefined } }),
     placeholderData: keepPreviousData,
+    enabled: open || !!search,
   });
   const options: SearchableSelectOption[] = suggestions.filter((o) => matches(o, search));
   const listed = new Set(options.map((o) => o.value));
@@ -70,6 +74,7 @@ export function UserFilter({
         onChange={onChange}
         options={options}
         onSearchChange={setSearch}
+        onOpenChange={setOpen}
         total={suggestions.length ? undefined : data?.meta.total}
         isLoading={isFetching}
         placeholder={placeholder}

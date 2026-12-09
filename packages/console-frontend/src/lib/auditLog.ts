@@ -4,7 +4,7 @@
  */
 import type { AuditAction, AuditEntityType, AuditLog } from '@/api/generated';
 import { defineFilters, type FilterKeyOf } from '@/lib/filterBar';
-import { shortId, type UrlFilters } from '@/lib/urlFilters';
+import { shortId } from '@/lib/urlFilters';
 
 /**
  * The filters the page keeps in its URL; each is a query parameter of the list API. The entity
@@ -30,9 +30,7 @@ export const AUDIT_FILTERS = defineFilters([
   },
 ]);
 
-export const AUDIT_FILTER_KEYS = AUDIT_FILTERS.keys;
 export type AuditFilterKey = FilterKeyOf<typeof AUDIT_FILTERS>;
-export type AuditFilters = UrlFilters<AuditFilterKey>;
 
 export const { filtersFromParams, withFilter, withoutFilters, withEdits } = AUDIT_FILTERS;
 
@@ -114,9 +112,14 @@ export function entityTypeLabel(type: string): string {
 // Every value the API knows, from the maps above (typed against the generated enums, so a new
 // type or action is a compile error until it has a label), sorted by label: the filter lists
 // when the facets are unavailable.
+// A retired type keeps its label (old rows still read) but is not offered: the database enum
+// no longer has it, so a filter on it could only come back empty.
+const RETIRED_ENTITY_TYPES: ReadonlySet<string> = new Set(['front_door_profile']);
 export const ENTITY_TYPE_OPTIONS: ReadonlyArray<readonly [AuditEntityType, string]> = (
   Object.entries(entityTypeLabels) as [AuditEntityType, string][]
-).sort((a, b) => a[1].localeCompare(b[1]));
+)
+  .filter(([type]) => !RETIRED_ENTITY_TYPES.has(type))
+  .sort((a, b) => a[1].localeCompare(b[1]));
 export const ACTION_OPTIONS: ReadonlyArray<readonly [AuditAction, string]> = (Object.keys(actionColors) as AuditAction[])
   .map((a) => [a, actionLabel(a)] as const)
   .sort((a, b) => a[1].localeCompare(b[1]));
@@ -175,7 +178,7 @@ export function entityLink(type: AuditEntityType, id: string): EntityLink | null
   }
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 

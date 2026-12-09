@@ -1,6 +1,6 @@
 import { Fragment, useState, type MouseEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, CloudOff, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import { listAuditLogsApiV1AdminAuditLogsGet } from '@/api/generated/sdk.gen';
 import {
@@ -32,7 +32,6 @@ import {
   changeSummary,
   entityLink,
   entityTypeLabel,
-  entityTypeLabels,
   filtersFromParams,
   parseApiRequest,
   withFilter,
@@ -41,7 +40,6 @@ import {
   type AuditFilterKey,
 } from '@/lib/auditLog';
 import type { FilterOption, FilterSources } from '@/lib/filterBar';
-import { shortId } from '@/lib/urlFilters';
 
 const PAGE_SIZE = 50;
 const COLUMNS = 7;
@@ -49,14 +47,6 @@ const SERVICE_ACCOUNTS_PAGE = '/app/admin/service-accounts';
 
 type AuditQuery = NonNullable<ListAuditLogsApiV1AdminAuditLogsGetData['query']>;
 type OnFilter = (key: AuditFilterKey, value: string) => void;
-
-function isEntityType(value: string | undefined): value is AuditEntityType {
-  return !!value && Object.hasOwn(entityTypeLabels, value);
-}
-
-function isAction(value: string | undefined): value is AuditAction {
-  return !!value && Object.hasOwn(actionColors, value);
-}
 
 function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -212,7 +202,7 @@ function EntryDetails({
       </div>
       <Field label="Changes">
         <div className="w-full">
-          <AuditDiffViewer changes={log.changes ?? {}} defaultOpen />
+          <AuditDiffViewer changes={log.changes ?? {}} />
         </div>
       </Field>
     </div>
@@ -224,10 +214,15 @@ export function AuditPage() {
   const filters = filtersFromParams(searchParams);
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
 
-  // Typed filters reach the server debounced; the rest (selects, clicks) at once.
+  // Typed filters reach the server debounced (dates too: each keyboard step on a set date is
+  // a valid value); the rest (selects, clicks) at once.
   const search = useDebouncedValue((filters.search ?? '').trim());
-  const entityType = isEntityType(filters.entity_type) ? filters.entity_type : undefined;
-  const action = isAction(filters.action) ? filters.action : undefined;
+  const fromDate = useDebouncedValue(filters.from_date);
+  const toDate = useDebouncedValue(filters.to_date);
+  // Sent as given, even a value this build has no label for (a newer backend's type): the
+  // backend filters on it, or refuses an unknown one with a 422 the page shows.
+  const entityType = filters.entity_type as AuditEntityType | undefined;
+  const action = filters.action as AuditAction | undefined;
 
   const filterQuery = {
     search: search || undefined,
@@ -235,18 +230,27 @@ export function AuditPage() {
     entity_id: filters.entity_id,
     action,
     actor: filters.actor,
-    from_date: filters.from_date,
-    to_date: filters.to_date,
+    from_date: fromDate,
+    to_date: toDate,
   };
   const query: AuditQuery = { ...filterQuery, limit: PAGE_SIZE };
 
   // What the filters can switch to, with counts, and the total; the page works without them.
-  const { data: facets } = useQuery({
+  // While the counts for new filters load, the previous ones are kept for the layout but not
+  // shown: a total or count of the old filters next to the new rows would be wrong.
+  const {
+    data: facetsData,
+    isPlaceholderData: facetsStale,
+    refetch: refetchFacets,
+  } = useQuery({
     ...auditLogFacetsApiV1AdminAuditLogsFacetsGetOptions({ query: filterQuery }),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
     retry: false,
   });
+  const facets = facetsStale ? undefined : facetsData;
+  const queryClient = useQueryClient();
+  const listKey = [...listAuditLogsApiV1AdminAuditLogsGetQueryKey({ query }), 'infinite'] as const;
 
   const {
     data,
@@ -261,7 +265,7 @@ export function AuditPage() {
     fetchNextPage,
     refetch,
   } = useInfiniteQuery({
-    queryKey: [...listAuditLogsApiV1AdminAuditLogsGetQueryKey({ query }), 'infinite'] as const,
+    queryKey: listKey,
     queryFn: async ({ pageParam, signal }) => {
       const { data: page } = await listAuditLogsApiV1AdminAuditLogsGet({
         query: { ...query, cursor: pageParam ?? undefined },
@@ -273,6 +277,8 @@ export function AuditPage() {
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     placeholderData: keepPreviousData,
+    // A refetch walks every loaded page in turn; refocusing the window should not do that.
+    refetchOnWindowFocus: false,
     // A refused filter or cursor (4xx) does not change on a retry.
     retry: (failures, err) => {
       const status = httpStatusOf(err);
@@ -280,7 +286,19 @@ export function AuditPage() {
     },
   });
 
-  const items = data?.pages.flatMap((p) => p.items) ?? [];
+  // An older backend answers another shape (no `items`): show nothing rather than crash.
+  const outOfStep = !!data?.pages.some((p) => !Array.isArray(p.items));
+  const items = data?.pages.flatMap((p) => p.items ?? []) ?? [];
+
+  /** Refresh from the newest entries: drop the older pages first, so only one is fetched again,
+   * and recount (new entries change the total). */
+  const refresh = () => {
+    queryClient.setQueryData<InfiniteData<unknown, string | null>>(listKey, (current) =>
+      current ? { pages: current.pages.slice(0, 1), pageParams: current.pageParams.slice(0, 1) } : current
+    );
+    void refetch();
+    void refetchFacets();
+  };
   const anyFilter = Object.keys(filters).length > 0;
 
   const update = (next: URLSearchParams, replace = false) => setSearchParams(next, { replace });
@@ -320,7 +338,7 @@ export function AuditPage() {
 
   const actorSuggestions = (facets?.actors ?? []).map((a) => ({
     value: a.sub,
-    label: a.name || a.email || shortId(a.sub, 20),
+    label: actorLabel({ actor_sub: a.sub, actor_name: a.name, actor_email: a.email }),
     hint: [a.email || a.sub, plural(a.count, 'entry', 'entries'), a.is_service_account ? 'service account' : null]
       .filter(Boolean)
       .join(' · '),
@@ -349,7 +367,7 @@ export function AuditPage() {
           <h1 className="text-2xl font-bold tracking-tight">Audit Logs</h1>
           <p className="text-muted-foreground">Changes and actions across the console, newest first.</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
+        <Button variant="outline" size="sm" onClick={refresh} disabled={isFetching}>
           <RefreshCw className={cn('mr-2 h-4 w-4', isFetching && 'animate-spin')} />
           Refresh
         </Button>
@@ -404,7 +422,13 @@ export function AuditPage() {
               ) : items.length === 0 ? (
                 <TableEmptyRow
                   colSpan={COLUMNS}
-                  title={anyFilter ? 'No audit log entries match these filters' : 'No audit log entries yet'}
+                  title={
+                    outOfStep
+                      ? 'The console backend is older than this page: update it to see the audit log'
+                      : anyFilter
+                        ? 'No audit log entries match these filters'
+                        : 'No audit log entries yet'
+                  }
                   action={
                     anyFilter ? (
                       <Button variant="outline" size="sm" onClick={() => update(withoutFilters(searchParams))}>
