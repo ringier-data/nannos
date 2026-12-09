@@ -32,6 +32,7 @@ CLI_OPERATIONS = {
     "list_skill_activations",
     "create_skill_activation",
     "delete_skill_activation",
+    "console_list_models",
 }
 
 

@@ -237,8 +237,9 @@ write path, the config save, with all its rules (ADR-0011 to ADR-0013).
    | `list_skill_activations` | `GET /api/v1/skills/activations/{sub_agent_id}` |
    | `create_skill_activation` | `POST /api/v1/skills/activations` (a reference's mode) |
    | `delete_skill_activation` | `DELETE /api/v1/skills/activations/{activation_id}` |
+   | `console_list_models` | `GET /api/v1/models` (which models take thinking, checked before a save) |
 
-   Two keep their `console_` ids: they are also the console's own MCP tools, which are named
+   Three keep their `console_` ids: they are also the console's own MCP tools, which are named
    after the operation id, and a route has one. `get_skill` and `create_skill_activation` now
    declare their responses (`SkillRegistryDetail`, `SkillActivationCreated`), which were
    untyped.
