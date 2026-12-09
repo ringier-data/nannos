@@ -217,8 +217,11 @@ export function AuditPage() {
   // Typed filters reach the server debounced (dates too: each keyboard step on a set date is
   // a valid value); the rest (selects, clicks) at once.
   const search = useDebouncedValue((filters.search ?? '').trim());
-  const fromDate = useDebouncedValue(filters.from_date);
-  const toDate = useDebouncedValue(filters.to_date);
+  // Only while a value is being typed: clearing a date applies at once.
+  const typedFrom = useDebouncedValue(filters.from_date);
+  const typedTo = useDebouncedValue(filters.to_date);
+  const fromDate = filters.from_date ? typedFrom : undefined;
+  const toDate = filters.to_date ? typedTo : undefined;
   // Sent as given, even a value this build has no label for (a newer backend's type): the
   // backend filters on it, or refuses an unknown one with a 422 the page shows.
   const entityType = filters.entity_type as AuditEntityType | undefined;
@@ -248,7 +251,10 @@ export function AuditPage() {
     staleTime: 30_000,
     retry: false,
   });
-  const facets = facetsStale ? undefined : facetsData;
+  // The previous facets keep their values and actor names (what the filters can switch to);
+  // only their counts and total belong to the previous filters, so only those are hidden.
+  const facets = facetsData;
+  const counted = facets && !facetsStale ? facets : undefined;
   const queryClient = useQueryClient();
   const listKey = [...listAuditLogsApiV1AdminAuditLogsGetQueryKey({ query }), 'infinite'] as const;
 
@@ -278,7 +284,10 @@ export function AuditPage() {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     placeholderData: keepPreviousData,
     // A refetch walks every loaded page in turn; refocusing the window should not do that.
+    // A refetch walks every loaded page in turn: only Refresh (one page) or new filters fetch.
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: false,
     // A refused filter or cursor (4xx) does not change on a retry.
     retry: (failures, err) => {
       const status = httpStatusOf(err);
@@ -319,18 +328,18 @@ export function AuditPage() {
 
   // Options: the facets (with counts) when loaded, else every known value; always the current one.
   const typeOptions: FilterOption[] = facets
-    ? facets.entity_types.map((f) => ({ value: f.value, label: entityTypeLabel(f.value), count: f.count }))
+    ? facets.entity_types.map((f) => ({ value: f.value, label: entityTypeLabel(f.value), count: counted && f.count }))
     : ENTITY_TYPE_OPTIONS.map(([value, label]) => ({ value, label }));
   if (entityType && !typeOptions.some((o) => o.value === entityType)) {
-    typeOptions.push({ value: entityType, label: entityTypeLabel(entityType), count: facets ? 0 : undefined });
+    typeOptions.push({ value: entityType, label: entityTypeLabel(entityType), count: counted ? 0 : undefined });
   }
   typeOptions.sort((a, b) => a.label.localeCompare(b.label));
 
   const actionOptions: FilterOption[] = facets
-    ? facets.actions.map((f) => ({ value: f.value, label: actionLabel(f.value), count: f.count }))
+    ? facets.actions.map((f) => ({ value: f.value, label: actionLabel(f.value), count: counted && f.count }))
     : ACTION_OPTIONS.map(([value, label]) => ({ value, label }));
   if (action && !actionOptions.some((o) => o.value === action)) {
-    actionOptions.push({ value: action, label: actionLabel(action), count: facets ? 0 : undefined });
+    actionOptions.push({ value: action, label: actionLabel(action), count: counted ? 0 : undefined });
   }
   actionOptions.sort((a, b) => a.label.localeCompare(b.label));
 
@@ -350,11 +359,11 @@ export function AuditPage() {
   const filterSources: FilterSources<AuditFilterKey> = {
     entity_type: {
       options: typeOptions,
-      total: facets ? sum(typeOptions) : undefined,
+      total: counted ? sum(typeOptions) : undefined,
       // The entity id editor sets the type too, whatever the current id narrows the facets to.
       choices: ENTITY_TYPE_OPTIONS.map(([value, label]) => ({ value, label })),
     },
-    action: { options: actionOptions, total: facets ? sum(actionOptions) : undefined },
+    action: { options: actionOptions, total: counted ? sum(actionOptions) : undefined },
     actor: { user: { by: 'sub', suggestions: actorSuggestions, selectedLabel: actorName } },
   };
 
@@ -379,10 +388,10 @@ export function AuditPage() {
         onParams={update}
         sources={filterSources}
         summary={
-          facets && (
+          counted && (
             <span className="text-sm text-muted-foreground">
-              {plural(facets.total, 'entry', 'entries')}{' '}
-              {anyFilter ? (facets.total === 1 ? 'matches' : 'match') : 'in total'}
+              {plural(counted.total, 'entry', 'entries')}{' '}
+              {anyFilter ? (counted.total === 1 ? 'matches' : 'match') : 'in total'}
             </span>
           )
         }
@@ -513,8 +522,8 @@ export function AuditPage() {
       {items.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
           <span>
-            {facets
-              ? `${items.length.toLocaleString()} of ${plural(facets.total, 'entry', 'entries')} shown`
+            {counted
+              ? `${items.length.toLocaleString()} of ${plural(counted.total, 'entry', 'entries')} shown`
               : `${plural(items.length, 'entry', 'entries')} shown${hasNextPage ? ', more are older' : ''}`}
           </span>
           <div className="flex items-center gap-3">

@@ -45,6 +45,8 @@ class AuditLogFilters:
     search: str | None = None
 
 
+#: Entity types the model keeps for old rows but the database enum no longer has.
+_RETIRED_ENTITY_TYPES = frozenset({AuditEntityType.FRONT_DOOR_PROFILE})
 _MAX_ROW_ID = 2**31 - 1
 
 
@@ -298,13 +300,16 @@ def _filter_sql(filters: AuditLogFilters) -> tuple[dict[str, str], list[str], di
     common: list[str] = []
     params: dict[str, Any] = {}
 
-    if filters.entity_type:
-        # Compared as text: a value the model knows but the database enum does not (a retired
-        # type, front_door_profile) then matches nothing instead of failing the query.
-        dimensions["entity_type"] = "entity_type::text = :entity_type"
+    if filters.entity_type in _RETIRED_ENTITY_TYPES:
+        # The model still knows it (old rows read) but a fresh database enum does not: binding it
+        # would fail the query, and no row of a fresh database can have it.
+        dimensions["entity_type"] = "FALSE"
+    elif filters.entity_type:
+        # Compared as the enum, so idx_audit_entity(entity_type, entity_id) serves "only this entity".
+        dimensions["entity_type"] = "entity_type = :entity_type"
         params["entity_type"] = filters.entity_type.value
     if filters.action:
-        dimensions["action"] = "action::text = :action"
+        dimensions["action"] = "action = :action"
         params["action"] = filters.action.value
     if filters.actor:
         dimensions["actor"] = "actor_sub = :actor"
