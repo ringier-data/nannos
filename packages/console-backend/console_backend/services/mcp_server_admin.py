@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
+from ringier_a2a_sdk.tools import CONSOLE_SERVER
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -373,6 +374,12 @@ def _check_maintainer_change(
         )
 
 
+
+#: Names no server may take: ``console`` names console-backend's own tools (every agent drops a
+#: gateway server of that name), and the fixed path segments under ``/api/v1/admin/mcp-servers``
+#: would shadow, or be shadowed by, ``/{name}`` (``GET /gatana-servers`` is declared first).
+RESERVED_SERVER_NAMES = frozenset({CONSOLE_SERVER, "gatana-servers", "discover", "redirect-uri"})
+
 class McpServerAdminService:
     def __init__(
         self,
@@ -672,6 +679,10 @@ class McpServerAdminService:
             )
 
     async def create(self, db: AsyncSession, actor: User, body: GatewayMcpServerCreate) -> GatewayMcpServer:
+        if body.name in RESERVED_SERVER_NAMES:
+            raise McpServerAdminError(
+                422, f"name: '{body.name}' is reserved by Nannos (its own tools or a path of this API); choose another"
+            )
         connector = self._connector(body.gateway)
         self._check_login(body.auth, body.login)
         _check_shared_headers(body.shared_headers, required=body.auth == "shared_key")

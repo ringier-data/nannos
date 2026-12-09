@@ -586,3 +586,19 @@ async def test_an_administrator_on_a_plain_cli_login_is_told_to_elevate_not_show
     with pytest.raises(HTTPException) as exc:
         await mcp_server_lister(request, pg_session)
     assert exc.value.status_code == 403 and "--admin" in exc.value.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["gatana-servers", "console", "discover", "redirect-uri"])
+async def test_a_reserved_name_is_refused(service, pg_session, creator, connector, name):
+    """GET /mcp-servers/gatana-servers is the Gatana list, declared before /{name}: a server of that
+    name would never be read. A server named console would be dropped by every agent."""
+    from console_backend.models.mcp_server_admin import GatewayMcpServerCreate
+    from console_backend.services.mcp_server_admin import McpServerAdminError
+
+    with pytest.raises(McpServerAdminError) as exc:
+        await service.create(
+            pg_session, creator, GatewayMcpServerCreate(name=name, display_name="X", url="http://x/mcp")
+        )
+    assert exc.value.status_code == 422 and "reserved" in exc.value.detail
+    assert name not in connector.records
