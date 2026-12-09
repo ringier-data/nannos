@@ -164,8 +164,8 @@ class SkillRegistryService:
         """Check if a user has write access to a registry entry.
 
         Authorization model:
-        - Owner (owner_id == user_id) always has write access.
-        - Sub-agent scoped entries inherit from the sub-agent's permissions:
+        - The owner (owner_id == user_id) of a standalone entry has write access.
+        - Sub-agent scoped entries follow the sub-agent's permissions alone (not owner_id):
           if the user has write access on the sub-agent, they can write its skills.
           Uses SubAgentService.check_user_permission internally.
         - Standalone/public entries not owned by the user: no write access.
@@ -178,8 +178,10 @@ class SkillRegistryService:
         Returns:
             True if the user has write access to this registry entry.
         """
-        # Owner always has full access
-        if entry.owner_id == user_id:
+        # A sub-agent's own skill follows its agent, and nothing else (ADR-0019 amendment: "its
+        # agent's grants decide"): its owner_id is whoever saved it, possibly through a grant
+        # since revoked, so it gives nothing here.
+        if entry.scope != "sub-agent" and entry.owner_id == user_id:
             return True
 
         # Sub-agent scoped skills inherit permissions from the sub-agent

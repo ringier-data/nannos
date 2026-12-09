@@ -15,11 +15,11 @@ import os
 os.environ.setdefault("ECS_CONTAINER_METADATA_URI", "true")
 
 import pytest
-from sqlalchemy import text
 
 from console_backend.config import config
 from console_backend.models.sub_agent import SkillDefinition, SubAgentUpdate
 from tests.test_skill_reference_modes import _agent
+from tests.test_sub_agent_grant_read import _grant
 
 CLI_OPERATIONS = {
     "console_list_sub_agents",
@@ -33,17 +33,6 @@ CLI_OPERATIONS = {
     "create_skill_activation",
     "delete_skill_activation",
 }
-
-
-async def _grant(db, principal_id: str, agent_id: int, created_by: str, role: str) -> None:
-    await db.execute(
-        text(
-            "INSERT INTO resource_grants (principal_type, principal_id, role, resource_type, resource_id, created_by) "
-            "VALUES ('user', :p, :r, 'sub_agent', :a, :c)"
-        ),
-        {"p": principal_id, "r": role, "a": str(agent_id), "c": created_by},
-    )
-    await db.commit()
 
 
 def _own(name: str, body: str, *, registry_id: str | None = None, visibility: str | None = None) -> dict:
@@ -107,7 +96,6 @@ async def test_a_maintainer_applies_an_owner_and_a_following_referrer(
         "switched": False,
         "inline": None,
         "pending_approval": False,
-        "activated": True,
     }
     # The reference was already in the config at the publisher's hash: no new version.
     assert len((await client_with_db.get(f"/api/v1/sub-agents/{referrer}/versions")).json()) == len(versions_before)

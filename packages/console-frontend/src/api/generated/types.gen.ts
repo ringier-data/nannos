@@ -7516,10 +7516,6 @@ export type SkillActivationCreated = {
      * Pending Approval
      */
     pending_approval: boolean;
-    /**
-     * Activated
-     */
-    activated?: boolean;
 };
 
 /**
@@ -8185,14 +8181,11 @@ export type SkillRegistryDetail = {
      * Source Ref
      */
     source_ref?: string | null;
-    /**
-     * Visibility
-     */
-    visibility: string;
+    visibility: VisibilityEnum;
     /**
      * Scope
      */
-    scope?: string | null;
+    scope?: _0Enum6 | null;
     /**
      * Sub Agent Id
      */
@@ -12786,7 +12779,14 @@ export type ResetConnectionServerRegistrationApiV1AdminConnectionServersServerPk
 export type LitellmKeyApiV1ToolGatewayLitellmKeyPostData = {
     body?: never;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Min Ttl Seconds
+         *
+         * Seconds the caller keeps the key without asking again (e.g. a voice call's longest duration): a key with less left is renewed into one that lasts that long.
+         */
+        min_ttl_seconds?: number | null;
+    };
     url: '/api/v1/tool-gateway/litellm/key';
 };
 
@@ -12800,10 +12800,16 @@ export type LitellmKeyApiV1ToolGatewayLitellmKeyPostErrors = {
      */
     404: unknown;
     /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+    /**
      * The proxy could not be reached; try again.
      */
     503: unknown;
 };
+
+export type LitellmKeyApiV1ToolGatewayLitellmKeyPostError = LitellmKeyApiV1ToolGatewayLitellmKeyPostErrors[keyof LitellmKeyApiV1ToolGatewayLitellmKeyPostErrors];
 
 export type LitellmKeyApiV1ToolGatewayLitellmKeyPostResponses = {
     /**

@@ -388,7 +388,7 @@ function SubAgentDetail() {
   // through a plain config save.
   const setSkillModeMutation = useMutation({
     ...createSkillActivationMutation(),
-    onSuccess: (data: any) => {
+    onSuccess: (data) => {
       invalidateSubAgentQuery();
       invalidateActivations();
       toast.success(

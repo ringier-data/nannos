@@ -73,8 +73,7 @@ export function SkillDiffDialog({
           path: { skill_id: registryId },
           throwOnError: true,
         });
-        const latestData = latestRes.data as any;
-        const latestFiles: SkillFile[] = latestData?.files ?? [];
+        const latestFiles: SkillFile[] = latestRes.data?.files ?? [];
 
         if (cancelled) return;
 

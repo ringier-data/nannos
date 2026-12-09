@@ -251,6 +251,13 @@ write path, the config save, with all its rules (ADR-0011 to ADR-0013).
      rows).
    - `maintainer` and `owner` also save its config (own skills, references, prompt, tools),
      set its references' modes and drop them, and submit a draft for approval.
+   - Only `owner` also decides who may use it: making it public or private, sharing it with
+     groups, deleting it.
+   - A grant admits its own principal only (a session, a service account, a CLI person), and
+     ends with the agent: deleting an agent deletes its grants, and a deleted agent is not
+     found through one.
+   - An agent's own skill follows its agent alone: whoever saved it (`owner_id`) gains
+     nothing from that once their access to the agent is gone.
    - A standalone registry skill keeps its rule (its owner, or public); the public subset
      offers no write of it.
    - Referencing another agent's skill still needs that skill published (ADR-0006/0011). The

@@ -22,7 +22,9 @@ from console_backend.models.skills_registry import (
     SkillActivationListResponse,
     SkillActivationRequest,
 )
+from console_backend.models.sub_agent import SubAgentUpdate
 from console_backend.models.user import User
+from console_backend.routers.sub_agent_router import _reject_if_embed_bound
 from console_backend.public_api import PUBLIC_TAG
 from console_backend.services.skill_activation_service import SkillActivationService
 from console_backend.services.skill_registry_service import SkillRegistryService
@@ -117,7 +119,6 @@ class SkillActivationCreated(BaseModel):
     switched: bool
     inline: bool | None = None
     pending_approval: bool
-    activated: bool = True
 
 
 class BulkUpdateRequest(BaseModel):
@@ -135,6 +136,10 @@ class BulkUpdateResponse(BaseModel):
 
 # --- Endpoints ---
 
+
+
+#: An activation on an agent changes its skills: what an embed binding's host publishes.
+_SKILLS_CHANGE = SubAgentUpdate(skills=[])
 
 @router.get(
     "/{sub_agent_id}",
@@ -237,10 +242,21 @@ async def activate_skill(
 
     await _check_registry_read_access(request, db, entry, user)
 
+    sub_agent_service = _get_sub_agent_service(request)
     if body.scope == "sub-agent":
-        sub_agent_service = _get_sub_agent_service(request)
         if not await sub_agent_service.check_user_permission(db, body.sub_agent_id, user.id, "write"):
             raise HTTPException(status_code=403, detail="You need write access on the sub-agent to activate skills on it")
+        # The embed host's sync owns a bound agent's skills (ADR-0006/0011): a reference added
+        # here would be silently undone by its next sync.
+        await _reject_if_embed_bound(request, db, body.sub_agent_id, _SKILLS_CHANGE)
+    else:
+        # A personal or group activation is on an agent the caller may use, and a group one on
+        # a group the caller is in: its snapshot is served to every member of that group.
+        agent = await sub_agent_service.get_sub_agent_by_id(db, body.sub_agent_id)
+        if agent is None or not await sub_agent_service.can_read(db, agent, user.id):
+            raise HTTPException(status_code=404, detail="Sub-agent not found")
+        if body.scope == "group" and body.group_id not in await _get_user_group_ids(request, db, user):
+            raise HTTPException(status_code=404, detail="Group not found")
         # Another agent's sub-agent skill is referenceable only once published (ADR 0006/0011):
         # reachability of the parent agent lets you READ it, publishing lets you USE it.
         if entry.scope == "sub-agent" and entry.sub_agent_id != body.sub_agent_id and entry.visibility != "public":
@@ -343,6 +359,8 @@ async def deactivate_skill(
         group_id=row["group_id"],
         sub_agent_id=row["sub_agent_id"],
     )
+    if row["scope"] == "sub-agent":
+        await _reject_if_embed_bound(request, db, row["sub_agent_id"], _SKILLS_CHANGE)
 
     try:
         deactivated = await activation_service.deactivate(

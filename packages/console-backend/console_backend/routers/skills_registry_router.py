@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from console_backend.db.session import DbSession, get_db_session
-from console_backend.dependencies import require_auth, require_auth_or_bearer_token
+from console_backend.dependencies import is_admin_mode, require_auth, require_auth_or_bearer_token
 from console_backend.models.skills_registry import (
     ActivationMode,
     ActivationScope,
@@ -29,6 +29,8 @@ from console_backend.models.skills_registry import (
     McpSkillResponse,
     McpSkillUpdate,
     McpSkillWriteFile,
+    RegistryScope,
+    RegistryVisibility,
     SkillFile,
     SkillImportRequest,
     SkillImportResponse,
@@ -36,10 +38,8 @@ from console_backend.models.skills_registry import (
     SkillSearchResponse,
     SkillSourceInfo,
 )
-from console_backend.models.service_account import ResourceType
 from console_backend.models.user import User
 from console_backend.public_api import PUBLIC_TAG
-from console_backend.repositories.service_account_repository import granted_role_for_user
 from console_backend.services.skill_registry_service import OwnerVersion, SkillReferencedError, SkillRegistryService
 from console_backend.services.skills_registry_service import skills_registry_service
 from console_backend.services.sub_agent_service import PromptLimitError
@@ -108,8 +108,8 @@ class SkillRegistryDetail(BaseModel):
     source_type: str
     source_repo: str | None = None
     source_ref: str | None = None
-    visibility: str
-    scope: str | None = None
+    visibility: RegistryVisibility
+    scope: RegistryScope | None = None
     sub_agent_id: int | None = None
     sandbox_required: bool = False
     content_hash: str
@@ -179,6 +179,18 @@ async def _check_sub_agent_skill_access(
         return
     if read_only and entry.visibility == "public":
         return
+    if read_only:
+        # The agent's one read rule (SubAgentService.can_read): whoever may read the agent
+        # reads its own skills (ADR-0019: "viewer on an agent reads it ... and its own skills").
+        agents = request.app.state.sub_agent_service
+        agent = await agents.get_sub_agent_by_id(db, entry.sub_agent_id)
+        # can_read refuses a deleted agent: a grant left on it does not keep its skills readable.
+        if agent is not None and (is_admin_mode(request, user) or await agents.can_read(db, agent, user.id)):
+            return
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Skill '{entry.id}' not found in registry",
+        )
 
     from sqlalchemy import text as sa_text
 
@@ -200,10 +212,6 @@ async def _check_sub_agent_skill_access(
         {"agent_id": entry.sub_agent_id, "user_id": user.id},
     )
     if result.scalar_one_or_none() is not None:
-        return
-    # A resource grant on the parent agent (ADR-0019) lets its holder read the agent's skills,
-    # as it lets them read the agent: every grant role includes viewer. Writes never pass here.
-    if read_only and await granted_role_for_user(db, user.id, ResourceType.SUB_AGENT, str(entry.sub_agent_id)):
         return
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
@@ -1210,15 +1218,19 @@ async def _check_registry_read_access(
     docstore, so it discloses the full body — it needs the same gate as a GET, not
     merely an authenticated session.
 
-    Readable when: the entry is public, the caller owns it, or it is sub-agent scoped
-    and the caller can reach the parent agent. Anything else 404s, matching
+    Readable when: the entry is public, it is sub-agent scoped and the caller can read the
+    parent agent, or it is standalone and the caller owns it. Anything else 404s, matching
     ``_check_sub_agent_skill_access`` so a probe cannot distinguish "exists but is
     private" from "does not exist".
     """
-    if entry.visibility == "public" or entry.owner_id == user.id:
+    if entry.visibility == "public":
         return
+    # A sub-agent's own skill is read by whoever may read its agent, not by owner_id (the one
+    # who saved it, possibly through a grant since revoked).
     if entry.scope == "sub-agent" and entry.sub_agent_id:
         await _check_sub_agent_skill_access(entry, user, db, request, read_only=True)
+        return
+    if entry.owner_id == user.id:
         return
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,

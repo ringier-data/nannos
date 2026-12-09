@@ -69,20 +69,16 @@ _HOST_MANAGED_FIELDS = ("description", "system_prompt", "skills")
 async def _ensure_readable(
     request: Request, db: AsyncSession, service: SubAgentService, sub_agent: SubAgent, user: User
 ) -> None:
-    """403 unless *user* may read *sub_agent*: an administrator in admin mode, its owner, anyone
-    the console lists it for, or the holder of a resource grant on it (ADR-0019; every grant role
-    includes viewer). Grants are for managing an agent, so they stay out of the listing, which is
-    also what a user may call."""
+    """403 unless *user* may read *sub_agent*: an administrator in admin mode, else
+    ``SubAgentService.can_read`` (anyone the console lists it for, or the principal holding a
+    resource grant on it; ADR-0019, every grant role includes viewer). A deleted agent is 404
+    outside admin mode: a grant left on it must not keep it readable."""
     if is_admin_mode(request, user):
         return
-    # The one read rule (owner, public, group access, a resource grant), then what the user's
-    # accessible listing holds (an agent activated for them, e.g. through an embed).
-    if await service.check_user_permission(db, sub_agent.id, user.id, "read", sub_agent=sub_agent):
-        return
-    accessible, _ = await service.get_accessible_sub_agents(db, user.id)
-    if any(sa.id == sub_agent.id for sa in accessible):
-        return
-    raise HTTPException(status_code=403, detail="Access denied")
+    if sub_agent.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Sub-agent not found")
+    if not await service.can_read(db, sub_agent, user.id):
+        raise HTTPException(status_code=403, detail="Access denied")
 
 
 async def _reject_if_embed_bound(
@@ -551,11 +547,12 @@ async def update_sub_agent(
     Use this tool ONLY for: system_prompt, model, name, mcp_tools, is_public.
 
     Requires write or owner permission: the caller owns the agent, or a group they have
-    write access in can reach it, or they are an admin in admin mode. Anything else — a
-    system agent, another user's agent, admin mode off — is refused with 403, so do not
-    propose this call for an agent the user can only read (its page offers no edit):
-    tell them they lack write access here and who has it. Configuration changes create a
-    new version that may require approval.
+    write access in can reach it, or they hold a maintainer or owner resource grant on it
+    (ADR-0019), or they are an admin in admin mode. Changing is_public needs the owner role
+    (the agent's owner, or an owner grant). Anything else — a system agent, another user's
+    agent, admin mode off — is refused with 403, so do not propose this call for an agent
+    the user can only read (its page offers no edit): tell them they lack write access here
+    and who has it. Configuration changes create a new version that may require approval.
     """
     sub_agent_service = get_sub_agent_service(request)
     try:

@@ -278,7 +278,7 @@ export function SkillRegistryPage() {
     }),
     enabled: !!selectedSkillId,
   });
-  const detail = skillDetail as any;
+  const detail = skillDetail;
   const files: Array<{ path: string; content: string }> = detail?.files ?? [];
 
   // Reset editor state when switching skills
@@ -290,7 +290,7 @@ export function SkillRegistryPage() {
   }, [selectedSkillId]);
 
   // Imported skill = read-only
-  const isImported = detail?.source_type && detail.source_type !== 'nannos';
+  const isImported = !!detail?.source_type && detail.source_type !== 'nannos';
 
   const invalidateSearch = () => {
     // Don't clear accumulatedSkills: a refetch that returns the same results keeps the
