@@ -110,11 +110,14 @@ INSTRUCTIONS = (
 )
 
 
-def code_mode_tools(services: list[str]) -> list[mcp_types.Tool]:
+def code_mode_tools(services: list[str], unavailable: tuple[str, ...] = ()) -> list[mcp_types.Tool]:
     """The two tools. ``search`` names the user's services (alphabetical, no counts: the
-    definitions stay the same while the services do, so a client's prompt cache keeps them)."""
+    definitions stay the same while the services do, so a client's prompt cache keeps them),
+    and the gateways that did not answer this listing (their services are missing from it)."""
     shown = ", ".join(services[:60]) + (f", and {len(services) - 60} more" if len(services) > 60 else "")
     catalogue = f" Services: {shown}." if services else ""
+    if unavailable:
+        catalogue += f" {', '.join(unavailable)} is not answering now: its services are missing; search again later."
     return [
         mcp_types.Tool(
             name=SEARCH,
@@ -190,7 +193,7 @@ class CodeModeService:
 
     async def tools(self, caller: Caller) -> list[mcp_types.Tool]:
         listed = await self._service.list_tools(caller)
-        return code_mode_tools(sorted({t.ref.server for t in listed}))
+        return code_mode_tools(sorted({t.ref.server for t in listed}), tuple(getattr(listed, "failed", ())))
 
     # ----------------------------------------------------------------------- search
 

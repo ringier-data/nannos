@@ -239,3 +239,8 @@ async def test_search_says_which_gateway_did_not_answer_instead_of_no_such_tool(
             )
     assert "did not answer" in found["result"]["content"][0]["text"]
     assert _structured(found)["unavailable"]
+
+
+def test_the_service_catalogue_names_a_gateway_that_did_not_answer():
+    search = code_mode.code_mode_tools(["crm"], ("litellm",))[0]
+    assert "litellm is not answering now" in search.description

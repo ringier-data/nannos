@@ -323,6 +323,10 @@ class TestServerAdmin:
             pg_session, test_admin_user_db, github.id, ConnectionServerUpdate(client_secret=None)
         )
         assert await servers.get_registration(pg_session, github.id) is not None
+        # Clearing the scopes ("what the server advertises") must not keep the frozen ones.
+        await service.update_server(pg_session, test_admin_user_db, github.id, ConnectionServerUpdate(scopes=[]))
+        assert await servers.get_registration(pg_session, github.id) is None
+        await servers.save_registration(pg_session, github.id, registration)
         await service.update_server(
             pg_session, test_admin_user_db, github.id, ConnectionServerUpdate(token_url=f"{AS}/token2")
         )
@@ -828,6 +832,34 @@ class TestAccessToken:
             with pytest.raises(NeedCredentialsRefusal) as exc:
                 await service.access_token(pg_session, connected, "github", AccessTokenRequest(), "orchestrator")
         assert exc.value.body.reason == NeedCredentialsReason.EXPIRED
+        assert await service._servers.get_registration(pg_session, server["id"]) is None
+
+    @pytest.mark.asyncio
+    async def test_a_dead_registered_client_is_reset_when_a_user_connects(self, service, pg_session, github, user):
+        """The authorization server forgot the registered client before any refresh: the
+        connect that hits it resets the registration, so starting again registers anew."""
+        server = await service._servers.get_by_slug(pg_session, "github")
+        await pg_session.execute(
+            text(
+                "UPDATE connection_servers SET auth_mode = 'mcp_oauth', resource_url = :mcp, client_id = NULL, "
+                "client_secret_encrypted = NULL, token_endpoint_auth_method = 'none' WHERE id = :id"
+            ),
+            {"mcp": MCP, "id": server["id"]},
+        )
+        await service._servers.save_registration(
+            pg_session,
+            server["id"],
+            {"authorize_url": f"{AS}/authorize", "token_url": f"{AS}/token", "client_id": "gone", "redirect_uri": CALLBACK},
+        )
+        await pg_session.commit()
+        _, params = await _start(service, pg_session, user)
+        with respx.mock(assert_all_called=False) as mock:
+            mock.post(f"{AS}/token").respond(401, json={"error": "invalid_client"})
+            outcome = await service.complete_connect(
+                pg_session, callback_id=await _cb(pg_session, "github"), session_user=user,
+                state=params["state"][0], code="c", error=None,
+            )  # fmt: skip
+        assert not outcome.connected
         assert await service._servers.get_registration(pg_session, server["id"]) is None
 
     @pytest.mark.asyncio

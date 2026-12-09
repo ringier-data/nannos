@@ -29,7 +29,13 @@ import { ToolPickerDialog } from '@/components/admin/mcp/ToolPickerDialog';
 import { serverLabel, toolsLabel } from '@/components/admin/mcp/access';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
 import { gatanaSettled, useGatanaServers } from '@/components/admin/mcp/gatanaServers';
-import { grantMovingNotice, isMoving, revokeMovingNotice, revokeUnknownNotice } from '@/components/admin/mcp/takeover';
+import {
+  grantMovingNotice,
+  grantUnknownNotice,
+  isMoving,
+  revokeMovingNotice,
+  revokeUnknownNotice,
+} from '@/components/admin/mcp/takeover';
 
 const SIGN_IN = { none: 'No sign-in', shared_key: 'One shared key', user_login: 'Each user signs in' } as const;
 
@@ -266,7 +272,9 @@ export function GroupToolGrantsCard({
             {chosenServer && (chosenMoving || !gatanaKnown) && chosenServer.auth === 'user_login' && (
               <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="grant-moving-notice">
                 <AlertDescription className="text-xs">
-                  {grantMovingNotice(chosenServer.name, memberCount ?? null)}
+                  {chosenMoving
+                    ? grantMovingNotice(chosenServer.name, memberCount ?? null)
+                    : grantUnknownNotice(chosenServer.name, gatana.state)}
                 </AlertDescription>
               </Alert>
             )}

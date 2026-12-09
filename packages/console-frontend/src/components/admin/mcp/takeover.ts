@@ -124,6 +124,14 @@ export function revokeUnknownNotice(groupName: string, server: string, gatana: G
   );
 }
 
+/** Granting a `user_login` server while Gatana's servers are not read: what may happen. */
+export function grantUnknownNotice(server: string, gatana: GatanaState): string {
+  return (
+    `${unknownWhy(gatana)}: if Gatana serves ${server} too, the members granted here switch to this ` +
+    'copy and must sign in again here.'
+  );
+}
+
 /** What a grant change on a moving server must confirm first, or null when nothing. */
 export interface MovingConfirmation {
   title: string;
@@ -150,12 +158,7 @@ export function movingConfirmation(
     const removed = Object.keys(current).filter((id) => !(id in next));
     const added = Object.keys(next).filter((id) => !(id in current));
     const parts = removed.map((id) => revokeUnknownNotice(current[Number(id)].name, server.name, gatana));
-    if (added.length && server.auth === 'user_login') {
-      parts.push(
-        `${unknownWhy(gatana)}: if Gatana serves ${server.name} too, the members granted here switch to this ` +
-          'copy and must sign in again here.'
-      );
-    }
+    if (added.length && server.auth === 'user_login') parts.push(grantUnknownNotice(server.name, gatana));
     if (!parts.length) return null;
     return {
       title: removed.length ? `Remove access to ${label}?` : `Grant ${label}?`,

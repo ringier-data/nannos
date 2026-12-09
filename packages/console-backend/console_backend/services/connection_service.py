@@ -437,6 +437,10 @@ class ConnectionService:
         own_client = bool(fields.get("client_id", row["client_id"]))
         inputs = _REGISTRATION_INPUTS if own_client else (*_REGISTRATION_INPUTS, "scopes")
         reaches_differently = any(attr in fields and fields[attr] != row[attr] for attr in inputs)
+        if own_client and "scopes" in fields and bool(fields["scopes"]) != bool(row["scopes"]):
+            # Clearing the scopes means "what the server advertises": the registration holds the
+            # scopes it was made with, which would otherwise keep being asked for.
+            reaches_differently = True
         fields["updated_at"] = datetime.now(timezone.utc)
         try:
             async with db.begin_nested():
@@ -777,6 +781,12 @@ class ConnectionService:
                 e.status,
                 e.error,
             )
+            if e.error == "invalid_client" and not server["client_id"]:
+                # The dynamically registered client is gone at the authorization server: drop it,
+                # so starting the connect again registers a new one instead of reusing it.
+                await self._servers.drop_registration(db, server["id"])
+                await db.commit()
+                return failed("registration_expired")
             return failed("exchange_failed")
 
         await self._store_connection(db, session_user, server, cfg, tokens, now)
