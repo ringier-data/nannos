@@ -556,6 +556,9 @@ def test_a_login_sent_back_unchanged_is_not_a_change():
     assert _login_changes(same.model_copy(update={"scopes": ["repo", "org"]}), stored) is True
     assert _login_changes(same.model_copy(update={"client_secret": "s"}), stored) is True
     assert _login_changes(same, None) is True
+    # Clearing a field is a change: a maintainer must not drop the revocation URL with a null.
+    stored.revocation_url = "https://as/revoke"
+    assert _login_changes(GatewayMcpServerLogin.model_validate({**same.model_dump(exclude_unset=True), "revocation_url": None}), stored) is True
 
 
 @pytest.mark.asyncio
@@ -602,3 +605,13 @@ async def test_a_reserved_name_is_refused(service, pg_session, creator, connecto
         )
     assert exc.value.status_code == 422 and "reserved" in exc.value.detail
     assert name not in connector.records
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_server_without_a_login_here_takes_a_description_edit(service, pg_session, creator):
+    """Its login was removed (or it was registered outside the console): editing its
+    description must work, not crash on the missing login."""
+    from console_backend.models.mcp_server_admin import GatewayMcpServerUpdate
+
+    updated = await service.update(pg_session, creator, "notes", GatewayMcpServerUpdate(description="Notes"))
+    assert updated.name == "notes" and updated.auth == "user_login"  # saved, no 500

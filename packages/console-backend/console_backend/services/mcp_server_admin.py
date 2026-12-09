@@ -285,6 +285,8 @@ def _login_changes(sent: GatewayMcpServerLogin, stored: ConnectionServer | None)
     the redirect URI's ``callback_id`` is read only on creation."""
     if stored is None or sent.client_secret is not None:
         return True
+    # Every field the body names counts, an explicit null included: clearing the revocation URL
+    # (or any other) is a change, not an omission.
     for field in (
         "auth_mode",
         "resource_url",
@@ -294,10 +296,9 @@ def _login_changes(sent: GatewayMcpServerLogin, stored: ConnectionServer | None)
         "revocation_url",
         "token_endpoint_auth_method",
     ):
-        value = getattr(sent, field)
-        if value is not None and value != getattr(stored, field):
+        if field in sent.model_fields_set and getattr(sent, field) != getattr(stored, field):
             return True
-    return sent.scopes is not None and list(sent.scopes) != list(stored.scopes)
+    return "scopes" in sent.model_fields_set and list(sent.scopes or []) != list(stored.scopes)
 
 
 def _sends_credential(record: GatewayServerRecord, login: ConnectionServer | None) -> bool:
@@ -796,7 +797,9 @@ class McpServerAdminService:
         # was registered outside the console) can still have its description edited.
         if body.auth == "user_login" and current_login is None and body.login is None:
             raise McpServerAdminError(422, "login: required when auth becomes user_login")
-        if auth == "user_login":
+        # A delegated server with no login held here (removed, or registered outside the
+        # console) has nothing to check until a login is sent.
+        if auth == "user_login" and (body.login is not None or current_login is not None):
             self._check_login(auth, body.login or GatewayMcpServerLogin(auth_mode=current_login.auth_mode))  # type: ignore[union-attr]
         if body.shared_headers is not None:
             _check_shared_headers(body.shared_headers, required=auth == "shared_key")
@@ -874,7 +877,8 @@ class McpServerAdminService:
                 await self._connections.delete_server(db, actor, current.id)
             return
         if current is None:
-            assert body.login is not None
+            if body.login is None:
+                return  # no login held here and none sent: nothing to change
             display = body.display_name or name
             await self._connections.create_server(
                 db,
