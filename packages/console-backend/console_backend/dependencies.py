@@ -63,6 +63,19 @@ def _admin_mode_allowed(request: Request) -> bool:
     return not isinstance(getattr(request.state, "bearer_azp", None), str)
 
 
+def require_session_or_service_account(request: Request) -> User:
+    """A browser session's user, or a managed service account acting with its own token (as
+    BearerPrincipalMiddleware resolved it), and nobody else: for the routes an ``owner`` grant
+    opens (deleting an agent, sharing it) that no other client's token may reach (ADR-0019)."""
+    user = getattr(request.state, "user", None)
+    if isinstance(user, User):
+        return user
+    account_user = getattr(request.state, "bearer_user", None)
+    if isinstance(getattr(request.state, "service_account", None), ServiceAccount) and isinstance(account_user, User):
+        return account_user
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+
 def require_auth(request: Request) -> User:
     """Dependency to require authentication.
 

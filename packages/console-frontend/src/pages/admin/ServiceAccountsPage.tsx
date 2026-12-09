@@ -55,6 +55,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
+import { SearchableSelect, type SearchableSelectOption } from '@/components/SearchableSelect';
 
 /** A service account's platform role (ADR-0019): what it may do on the admin routes. */
 const PLATFORM_ROLES: { value: PlatformRole; label: string; help: string }[] = [
@@ -190,12 +191,21 @@ function GrantsDialog({ account, onClose }: { account: ServiceAccount | null; on
     onError: (error) => toast.error(getErrorMessage(error)),
   });
   const grants = data?.grants ?? [];
-  // A sub-agent grant names an agent by id (the API refuses anything else): pick it, never type it.
-  const { data: agentsData } = useQuery({
-    ...consoleListSubAgentsOptions({ query: { limit: 100 } }),
+  // A sub-agent grant names an agent by id (the API refuses anything else): pick it, searched
+  // server-side, so every agent is reachable, not only the newest page.
+  const [agentSearch, setAgentSearch] = useState('');
+  const { data: agentsData, isFetching: agentsLoading } = useQuery({
+    ...consoleListSubAgentsOptions({ query: { limit: 50, search: agentSearch || undefined } }),
     enabled: !!account && resourceType === 'sub_agent',
   });
-  const agents = agentsData?.items ?? [];
+  const agentOptions: SearchableSelectOption[] = [
+    { value: '*', label: 'Every sub-agent (*)' },
+    ...(agentsData?.items ?? []).map((agent) => ({
+      value: String(agent.id),
+      label: agent.name,
+      hint: `#${agent.id}${agent.owner?.name ? ` · ${agent.owner.name}` : ''}`,
+    })),
+  ];
   return (
     <Dialog open={!!account} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-2xl">
@@ -274,19 +284,18 @@ function GrantsDialog({ account, onClose }: { account: ServiceAccount | null; on
           <div className="flex-1 space-y-1.5">
             <Label htmlFor="grant-resource">Resource</Label>
             {resourceType === 'sub_agent' ? (
-              <Select value={resourceId} onValueChange={setResourceId}>
-                <SelectTrigger id="grant-resource">
-                  <SelectValue placeholder="Select a sub-agent…" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="*">Every sub-agent (*)</SelectItem>
-                  {agents.map((agent) => (
-                    <SelectItem key={agent.id} value={String(agent.id)}>
-                      {agent.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                id="grant-resource"
+                value={resourceId}
+                onChange={setResourceId}
+                options={agentOptions}
+                onSearchChange={setAgentSearch}
+                total={agentsData?.total}
+                isLoading={agentsLoading}
+                placeholder="Select a sub-agent…"
+                searchPlaceholder="Search agents..."
+                emptyLabel="No agents match"
+              />
             ) : (
               <Input
                 id="grant-resource"

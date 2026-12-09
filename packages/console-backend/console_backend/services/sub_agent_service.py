@@ -1448,17 +1448,19 @@ class SubAgentService:
         db: AsyncSession,
         sub_agent_id: int,
         actor: User,
+        *,
+        is_admin: bool = False,
     ) -> bool:
-        """Delete a sub-agent."""
+        """Delete a sub-agent: its owner, a group that may write it, an ``owner`` grant, or an
+        administrator in admin mode (``is_admin``; nobody else could delete a departed user's
+        agent). False when it does not exist."""
         existing = await self.get_sub_agent_by_id(db, sub_agent_id)
-        can_delete = await self.check_user_permission(
-            db, sub_agent_id, actor.id, required_permission="manage", sub_agent=existing
-        )
-        if not can_delete:
-            raise PermissionError("You don't have permission to delete this sub-agent")
-
-        if not existing:
+        if not existing or existing.deleted_at is not None:
             return False
+        if not is_admin and not await self.check_user_permission(
+            db, sub_agent_id, actor.id, required_permission="manage", sub_agent=existing
+        ):
+            raise PermissionError("You don't have permission to delete this sub-agent")
 
         # Soft delete with automatic audit
         await self.repo.delete(db=db, actor=actor, entity_id=sub_agent_id, soft=True)
@@ -2886,6 +2888,10 @@ class SubAgentService:
 
         if sub_agent.owner_user_id == user_id:
             return True
+        # A deleted agent is its owner's alone: its public flag, group rows and grants stay
+        # behind a soft delete, and must not keep it readable or writable to anyone else.
+        if sub_agent.deleted_at is not None:
+            return False
 
         # Check if public and requesting read permission
         if sub_agent.is_public and required_permission == "read":

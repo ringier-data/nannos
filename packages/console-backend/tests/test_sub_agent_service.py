@@ -700,6 +700,15 @@ class TestDeletePermission:
             await sub_agent_service.delete_sub_agent(pg_session, agent.id, actor=test_user_db)
         assert await sub_agent_service.get_sub_agent_by_id(pg_session, agent.id) is not None
 
+    @pytest.mark.asyncio
+    async def test_an_administrator_deletes_anyones_agent_and_a_missing_one_is_not_found(
+        self, pg_session: AsyncSession, sub_agent_service: SubAgentService, test_user_db: User, test_admin_user_db: User
+    ):
+        """The departed user's agent: only an administrator in admin mode can remove it."""
+        agent = await _create_sub_agent(pg_session, test_user_db, "Departed", sub_agent_service)
+        assert await sub_agent_service.delete_sub_agent(pg_session, agent.id, actor=test_admin_user_db, is_admin=True)
+        assert await sub_agent_service.delete_sub_agent(pg_session, 987654, actor=test_user_db) is False
+
 
 class TestVersionSubmissionWorkflow:
     """Test version submission for approval workflow."""

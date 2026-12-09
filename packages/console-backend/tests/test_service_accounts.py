@@ -353,7 +353,7 @@ class TestGrants:
             ),
         )
         agents = SubAgentService()
-        agent = SimpleNamespace(owner_user_id="someone-else", is_public=False)
+        agent = SimpleNamespace(owner_user_id="someone-else", is_public=False, deleted_at=None)
 
         async def can(permission: str, **kw) -> bool:
             return await agents.check_user_permission(
@@ -362,6 +362,9 @@ class TestGrants:
 
         assert (await can("read"), await can("write"), await can("manage")) == (read, write, manage)
         assert await can("read", include_grants=False) is False
+        # A soft-deleted agent keeps its grant rows, which then give nothing.
+        agent.deleted_at = datetime.now(timezone.utc)
+        assert (await can("read"), await can("write"), await can("manage")) == (False, False, False)
 
     @pytest.mark.asyncio
     async def test_an_accounts_grant_reaches_its_user_row_only_while_enabled(
@@ -860,3 +863,19 @@ class TestNoCrossover:
             await svc.create(pg_session, test_admin_user_db, ServiceAccountCreate(slug="voice", name="x"))
         assert exc.value.status_code == 409
         svc.keycloak.create_service_client.assert_not_awaited()
+
+
+class TestSessionOrServiceAccount:
+    """Deleting and sharing an agent: what an owner grant opens. A session or a service
+    account's own token reaches them; any other client's token for a person does not."""
+
+    def test_a_session_and_an_account_pass_another_bearer_does_not(self):
+        from console_backend.dependencies import require_session_or_service_account
+
+        person = _user(id="p-1")
+        assert require_session_or_service_account(_session_request(person)) is person
+        row = _user(id="sa-row", is_service_account=True)
+        assert require_session_or_service_account(_bearer_request(row, _account())) is row
+        with pytest.raises(HTTPException) as exc:
+            require_session_or_service_account(_bearer_request(person))  # e.g. the orchestrator's token
+        assert exc.value.status_code == 401

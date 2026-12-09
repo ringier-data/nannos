@@ -615,7 +615,9 @@ function SubAgentDetail() {
   const hostOwnsTools = isEmbedBound && embedBinding?.agent?.tools != null;
   const hostOwnsModel = isEmbedBound && embedBinding?.agent?.model_tier != null;
   const hostOwnsThinking = isEmbedBound && embedBinding?.agent?.thinking_level != null;
-  const canDelete = isOwner || canApprove;
+  // Who the delete route admits: the owner, a group that may write it, an administrator in admin
+  // mode. Approving is not deleting.
+  const canDelete = isOwner || (isAdministrator && adminMode) || hasGroupWriteAccess;
   // Can submit if owner or has write access through groups, and current version is draft
   const canSubmitForApproval = (isOwner || hasGroupWriteAccess) && currentVersionStatus === 'draft';
   // Offered on whichever registration is mounted (view-mode actions or the edit form).

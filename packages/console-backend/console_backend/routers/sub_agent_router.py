@@ -14,6 +14,7 @@ from ..dependencies import (
     require_approver,
     require_auth,
     require_auth_or_bearer_token,
+    require_session_or_service_account,
 )
 from ..models.listing import ActivationFilter, OwnershipFilter
 from ..models.tool_entries import ToolEntryError, check_tool_entries
@@ -583,13 +584,15 @@ async def delete_sub_agent(
     request: Request,
     sub_agent_id: int,
     db: DbSession,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_session_or_service_account),
 ) -> None:
     """Delete a sub-agent. Refused (409) while an embed binding exists (ADR-0006)."""
     sub_agent_service = get_sub_agent_service(request)
     try:
         await _reject_if_embed_bound(request, db, sub_agent_id, deleting=True)
-        deleted = await sub_agent_service.delete_sub_agent(db, sub_agent_id, actor=user)
+        deleted = await sub_agent_service.delete_sub_agent(
+            db, sub_agent_id, actor=user, is_admin=is_admin_mode(request, user)
+        )
         if not deleted:
             raise HTTPException(status_code=404, detail="Sub-agent not found")
     except PermissionError as e:
@@ -811,7 +814,7 @@ async def update_sub_agent_permissions(
     sub_agent_id: int,
     data: SubAgentPermissionsUpdate,
     db: DbSession,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_session_or_service_account),
 ) -> None:
     """Update group permissions (read/write) for this sub-agent.
 
