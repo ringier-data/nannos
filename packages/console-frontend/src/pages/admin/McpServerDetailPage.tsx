@@ -11,6 +11,7 @@ import {
   getMcpServerToolsApiV1AdminMcpServersNameToolsGetQueryKey,
   listMcpServersApiV1AdminMcpServersGetOptions,
   listMcpServersApiV1AdminMcpServersGetQueryKey,
+  resetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostMutation,
   testMcpServerApiV1AdminMcpServersNameTestPostMutation,
 } from '@/api/generated/@tanstack/react-query.gen';
 import type { GatewayMcpServer, GatewayMcpServerTestResult } from '@/api/generated';
@@ -89,6 +90,10 @@ export function McpServerDetailPage() {
   const gatana = useGatanaServers(listQuery.data ? listQuery.data.gateways.some((g) => g.name === 'gatana') : undefined);
 
   const test = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
+  const reset = useMutation(resetConnectionServerRegistrationApiV1AdminConnectionServersServerPkResetRegistrationPostMutation());
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetDone, setResetDone] = useState<string | null>(null);
   const enable = useMutation(enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation());
   const disable = useMutation(disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation());
 
@@ -287,6 +292,16 @@ export function McpServerDetailPage() {
                 when you remove the server.
               </p>
             )}
+            {server.login.auth_mode === 'mcp_oauth' && !server.login.client_id && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button variant="outline" size="sm" disabled={fromFile} onClick={() => setResetting(true)}>
+                  Reset registration
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  {resetDone ?? 'Registers Nannos with the server again on the next connect.'}
+                </span>
+              </div>
+            )}
           </CardContent>
         )}
       </Card>
@@ -402,6 +417,38 @@ export function McpServerDetailPage() {
             void queryClient.invalidateQueries({ queryKey: listMcpServersApiV1AdminMcpServersGetQueryKey() });
             if (gone) setRemoved(true);
             else void refresh();
+          }}
+        />
+      )}
+      {resetting && server.login && (
+        <ConfirmDialog
+          open
+          onOpenChange={(o) => !o && !reset.isPending && setResetting(false)}
+          title={`Reset ${label}'s registration?`}
+          description={
+            'Nannos forgets the client it registered with this server and registers a new one on the next connect. ' +
+            `The ${server.login.connected_users} connected user(s) may have to connect again. Use it when connecting ` +
+            'fails although the server is set up correctly, or the registered client may have leaked.'
+          }
+          confirmLabel="Reset registration"
+          isLoading={reset.isPending}
+          error={resetError}
+          onConfirm={() => {
+            setResetError(null);
+            void reset
+              .mutateAsync({ path: { server_pk: server.login!.connection_server_id } })
+              .then(
+                (result) => {
+                  setResetting(false);
+                  setResetDone(
+                    result.had_registration
+                      ? 'Registration reset: the next connect registers again.'
+                      : 'There was no registration to reset.'
+                  );
+                },
+                (e) => setResetError(formatApiError(e))
+              )
+              .finally(() => void refresh());
           }}
         />
       )}
