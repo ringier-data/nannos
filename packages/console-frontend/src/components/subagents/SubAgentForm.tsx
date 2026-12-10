@@ -27,7 +27,7 @@ import { toast } from 'sonner';
 import { useAvailableModels, modelSupportsThinking, getAvailableThinkingLevels, modelSelectOptions, MODEL_TIER_OPTIONS } from '@/config/models';
 import type { SubAgent, SubAgentType, SubAgentFormData, SkillDefinition } from './types';
 import { AgentTypeCards, type AgentTypeChoice } from './AgentTypeCards';
-import type { OrchestratorThinkingLevel, SkillSearchResult } from '@/api/generated/types.gen';
+import type { OrchestratorThinkingLevel, SkillFile, SkillSearchResult } from '@/api/generated/types.gen';
 import { SkillEditorModal } from '@/components/skills/SkillEditorModal';
 import { SkillRegistryBrowseDialog } from '@/components/skills/SkillRegistryBrowseDialog';
 import { MCPToolToggleList } from '@/components/settings/MCPToolToggleList';
@@ -119,12 +119,12 @@ export function SubAgentForm({
   const [isPricingOpen, setIsPricingOpen] = useState(false);
 
   // Skills configuration (local agents only)
-  const [skills, setSkills] = useState<Array<{ name: string; description: string; body: string; files?: Array<{ path: string; content: string }>; source?: string | null; source_hash?: string | null }>>(
+  const [skills, setSkills] = useState<Array<{ name: string; description: string; body: string; files?: SkillFile[]; source?: string | null; source_hash?: string | null }>>(
     (config?.skills as SkillDefinition[] | undefined)?.map((s) => ({
       name: s.name ?? '',
       description: s.description ?? '',
       body: s.body ?? '',
-      files: s.files?.map((f: { path: string; content: string }) => ({ path: f.path, content: f.content })),
+      files: s.files?.map((f: SkillFile) => ({ path: f.path, content: f.content, encoding: f.encoding })),
       source: s.source ?? null,
       source_hash: s.content_hash ?? null,
     })) ?? []
@@ -177,12 +177,12 @@ export function SubAgentForm({
         toast.error('Failed to fetch skill details');
         return;
       }
-      const detail = data as { name?: string; description?: string; content_hash?: string; files?: Array<{ path: string; content: string }> };
+      const detail = data as { name?: string; description?: string; content_hash?: string; files?: SkillFile[] };
       const skillMdFile = detail.files?.find((f) => f.path === 'SKILL.md');
       const body = skillMdFile?.content ?? '';
       const otherFiles = (detail.files ?? [])
         .filter((f) => f.path !== 'SKILL.md')
-        .map((f) => ({ path: f.path, content: f.content }));
+        .map((f) => ({ path: f.path, content: f.content, encoding: f.encoding }));
       const newSkill = {
         name: detail.name ?? skill.name,
         description: detail.description ?? '',

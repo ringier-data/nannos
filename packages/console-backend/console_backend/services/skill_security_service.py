@@ -160,7 +160,7 @@ class SkillSecurityService:
         # the final artifact text (the assessor's JSON verdict).
         file_summary = ", ".join(f.path for f in files[:10])
         parts: list[dict[str, Any]] = [
-            {"kind": "data", "data": {"files": [{"path": f.path, "content": f.content} for f in files]}},
+            {"kind": "data", "data": {"files": [f.model_dump(exclude_none=True) for f in files]}},
             {
                 "kind": "text",
                 "text": (

@@ -225,3 +225,26 @@ async def test_a_binary_skill_file_keeps_its_encoding(
         json={"skills": [{**_own("kb-binary", "x"), "files": [{"path": "a.bin", "content": png, "encoding": "rot13"}]}]},
     )
     assert refused.status_code == 422
+
+
+def test_the_agent_skill_tools_carry_a_binary_files_encoding():
+    """The agent tools (console_create_skill / console_update_skill) take files as McpSkillFile:
+    without the marker there, a whole-set update would store a PNG's base64 as a text file."""
+    from console_backend.models.skills_registry import McpSkillUpdate
+    from console_backend.services.sub_agent_service import _skill_file_from_row
+
+    update = McpSkillUpdate.model_validate(
+        {
+            "scope": "personal",
+            "skill_name": "kb",
+            "files": [{"path": "a.png", "content": "iVBORw0KGgo=", "encoding": "base64"}],
+        }
+    )
+    assert update.files[0].encoding == "base64"
+    with pytest.raises(ValueError):
+        McpSkillUpdate.model_validate(
+            {"scope": "personal", "skill_name": "kb", "files": [{"path": "a.png", "content": "x", "encoding": "rot13"}]}
+        )
+    # a stored row reads back with its marker, and a row without content reads as empty
+    assert _skill_file_from_row({"path": "a.png", "content": "iVBORw0KGgo=", "encoding": "base64"}).encoding == "base64"
+    assert _skill_file_from_row({"path": "notes.md"}).content == ""
