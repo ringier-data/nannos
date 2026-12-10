@@ -2085,7 +2085,7 @@ async def mcp_create_skill(
     registry_files = [SkillFile(path="SKILL.md", content=skill_content)]
     if body.files:
         for f in body.files:
-            registry_files.append(SkillFile(path=f.path, content=f.content))
+            registry_files.append(SkillFile(path=f.path, content=f.content, encoding=f.encoding))
 
     # Create in registry
     registry_service = get_skill_registry_service(request)
@@ -2234,7 +2234,7 @@ async def mcp_update_skill(
     registry_files: list[SkillFile] | None = None
     keep_other_files: Callable[[list[SkillFile]], list[SkillFile]] | None = None
     if body.files is not None:
-        registry_files = [skill_md, *(SkillFile(path=f.path, content=f.content) for f in body.files)]
+        registry_files = [skill_md, *(SkillFile(path=f.path, content=f.content, encoding=f.encoding) for f in body.files)]
     else:
         keep_other_files = lambda files: [skill_md, *(f for f in files if f.path != "SKILL.md")]  # noqa: E731
 

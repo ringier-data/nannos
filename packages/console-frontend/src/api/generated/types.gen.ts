@@ -4624,9 +4624,15 @@ export type McpSkillFile = {
     /**
      * Content
      *
-     * File content (text)
+     * File content: text, or base64 when encoding is 'base64'
      */
     content: string;
+    /**
+     * Encoding
+     *
+     * Content encoding: None for UTF-8 text, 'base64' for binary files
+     */
+    encoding?: 'base64' | null;
 };
 
 /**

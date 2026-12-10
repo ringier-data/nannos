@@ -1019,12 +1019,10 @@ def _detect_sandbox_required(files: list[SkillFile]) -> bool:
     return False
 
 
-def _files_json(files: list[SkillFile]) -> list[dict[str, str]]:
+def _files_json(files: list[SkillFile]) -> list[dict[str, Any]]:
     """Files as a row stores them. ``encoding`` is kept when set: a binary file (a PNG an import
     brought in) is base64 text, and only the marker tells it from a text file."""
-    return [
-        {"path": f.path, "content": f.content, **({"encoding": f.encoding} if f.encoding else {})} for f in files
-    ]
+    return [f.model_dump(exclude_none=True) for f in files]
 
 
 def _compute_content_hash(files: list[SkillFile]) -> str:
