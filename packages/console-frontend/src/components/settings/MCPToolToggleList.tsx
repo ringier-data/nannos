@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Search, Wrench, AlertCircle, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
 import { consoleListMcpToolsOptions } from '@/api/generated/@tanstack/react-query.gen';
@@ -17,9 +17,10 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useAuth } from '@/contexts/AuthContext';
+import { normalizeToolEntries, toolServer, toolShortName } from '@/lib/mcpTools';
 
 interface MCPToolToggleListProps {
-  /** Currently enabled tool names */
+  /** Currently enabled tools: `<server>/<tool>` keys and console tool names */
   value: string[];
   /** Callback when tool selection changes */
   onChange: (toolNames: string[]) => void;
@@ -78,7 +79,21 @@ export function MCPToolToggleList({ value = [], onChange, disabled = false }: MC
   });
 
   const allTools = ((mcpToolsData as McpToolsResponse)?.tools ?? []) as McpTool[];
+  // Servers whose logins Nannos holds and this user has not connected: their tools show
+  // once the user connects (a server that wants the login even to list shows none before).
+  const needsConnection = (mcpToolsData as McpToolsResponse)?.needs_connection ?? [];
   const enabledSet = useMemo(() => new Set(value), [value]);
+
+  // An entry stored under the gateway's old name (one the backend migration could not
+  // split) is rewritten to the key of the tool it names once the catalogue is known, so
+  // the next save stores the key.
+  useEffect(() => {
+    if (allTools.length === 0 || value.length === 0) return;
+    const normalized = normalizeToolEntries(value, allTools);
+    if (normalized.length !== value.length || normalized.some((entry, i) => entry !== value[i])) {
+      onChange(normalized);
+    }
+  }, [allTools, value, onChange]);
 
   // Filter and search tools
   const filteredTools = useMemo(() => {
@@ -103,6 +118,7 @@ export function MCPToolToggleList({ value = [], onChange, disabled = false }: MC
       result = result.filter(
         (tool: McpTool) =>
           tool.name.toLowerCase().includes(query) ||
+          toolServer(tool).toLowerCase().includes(query) ||
           (tool.description?.toLowerCase() || '').includes(query)
       );
     }
@@ -215,6 +231,28 @@ export function MCPToolToggleList({ value = [], onChange, disabled = false }: MC
         />
       </div>
 
+      {needsConnection.length > 0 && (
+        <Alert variant="default" data-testid="mcp-needs-connection">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle>Connect to see their tools</AlertTitle>
+          <AlertDescription>
+            <ul className="space-y-1">
+              {needsConnection.map((need) => (
+                <li key={need.server}>
+                  <span className="font-medium">{need.server}</span>
+                  {need.message ? ` — ${need.message}` : null}{' '}
+                  {need.connect_url && (
+                    <a href={need.connect_url} className="underline">
+                      Connect
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Tools table */}
       {isLoading ? (
         <div className="text-center py-12 text-muted-foreground">
@@ -310,7 +348,10 @@ export function MCPToolToggleList({ value = [], onChange, disabled = false }: MC
                         <div className="flex flex-col gap-1 min-w-0">
                           <div className="flex items-center gap-2 min-w-0">
                             <Wrench className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-                            <code className="text-sm font-mono break-all">{tool.name}</code>
+                            <code className="text-sm font-mono break-all">{toolShortName(tool)}</code>
+                            <Badge variant="outline" className="text-xs font-normal flex-shrink-0">
+                              {toolServer(tool)}
+                            </Badge>
                           </div>
                           {hasParams && (
                             <code className="text-xs text-muted-foreground font-mono break-all whitespace-normal">

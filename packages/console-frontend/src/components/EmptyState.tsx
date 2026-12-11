@@ -40,14 +40,15 @@ export function EmptyState({
   );
 }
 
-/** An `<EmptyState>` rendered as a full-width row inside a shadcn `<TableBody>`. */
+/** An `<EmptyState>` rendered as a full-width row inside a shadcn `<TableBody>`. Its text
+ * wraps within the table (table cells default to `whitespace-nowrap`). */
 export function TableEmptyRow({
   colSpan,
   ...props
 }: EmptyStateProps & { colSpan: number }) {
   return (
     <TableRow className="hover:bg-transparent">
-      <TableCell colSpan={colSpan}>
+      <TableCell colSpan={colSpan} className="whitespace-normal">
         <EmptyState {...props} />
       </TableCell>
     </TableRow>

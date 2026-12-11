@@ -5,20 +5,45 @@ including caching and error handling.
 """
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 import httpx
 from a2a.types import AgentCard
-from google.protobuf.json_format import ParseDict
 from agent_common.a2a.config import A2AClientConfig
 from agent_common.a2a.factory import make_a2a_async_runnable
+from agent_common.core.connect_placeholder import connect_placeholder_tool
+from agent_common.core.catalogue_ingest import (
+    STATELESS_TIMEOUT_S,
+    console_mcp_url,
+    fetch_catalogue,
+    fetch_with_retry,
+)
+from agent_common.core.token_provider import UserTokenProvider, bearer_auth
+from agent_common.core.tool_catalogue import ServerCatalogue, build_lazy_tools
+from agent_common.core.tool_gateways import (
+    default_upstream_headers,
+    gateway_call,
+    gateway_connection,
+    listing_upstream_headers,
+    select_by_entries,
+)
 from deepagents import CompiledSubAgent
+from google.protobuf.json_format import ParseDict
 from langchain_core.tools import BaseTool
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentials
 from ringier_a2a_sdk.cost_tracking.attribution import context_header
 from ringier_a2a_sdk.oauth import OidcOAuth2Client
+from ringier_a2a_sdk.tools import (
+    CONSOLE_SERVER,
+    GatewayConfigError,
+    GatewayRegistry,
+    GatewayServer,
+    ToolGateway,
+    UpstreamHeaders,
+    build_gateways,
+)
 from ringier_a2a_sdk.utils.mcp_errors import (
     format_mcp_error,
     get_mcp_http_status_error,
@@ -27,10 +52,6 @@ from ringier_a2a_sdk.utils.mcp_errors import (
 from ringier_a2a_sdk.utils.mcp_client import StreamableHttpConnection, mcp_client
 
 from ..models.config import AgentSettings
-from agent_common.core.catalogue_ingest import STATELESS_TIMEOUT_S, console_mcp_url, fetch_catalogue
-from agent_common.core.token_provider import UserTokenProvider, bearer_auth
-from agent_common.core.catalogue_ingest import fetch_with_retry
-from agent_common.core.tool_catalogue import ServerCatalogue, build_lazy_tools
 
 logger = logging.getLogger(__name__)
 
@@ -199,70 +220,88 @@ class AgentDiscoveryService:
             logger.debug(f"Traceback: {traceback.format_exc()}")
 
 
+def _setting(config: Any, name: str, default: str = "") -> str:
+    value = getattr(config, name, default)
+    return value if isinstance(value, str) else default
+
+
+def gateways_from_settings(config: Any) -> GatewayRegistry:
+    """The deployment's tool gateways from ``AgentSettings`` (TOOL_GATEWAYS, MCP_GATEWAY_URL,
+    MCP_GATEWAY_CLIENT_ID)."""
+    return build_gateways(
+        names=_setting(config, "TOOL_GATEWAYS") or None,
+        gatana_url=_setting(config, "MCP_GATEWAY_URL"),
+        gatana_audience=_setting(config, "MCP_GATEWAY_CLIENT_ID", "gatana") or "gatana",
+    )
+
+
 class ToolDiscoveryService:
     """Service for discovering available MCP tools.
 
-    Handles connecting to MCP servers and retrieving available tools.
+    Tools come from the deployment's tool gateways (ADR-0018: Gatana, LiteLLM, or both —
+    ``ringier_a2a_sdk.tools``), merged, plus console-backend's own MCP mount. Each gateway
+    server is listed on its own connection, so every tool knows its server and carries its
+    stored ``(server, tool)`` identity as ``metadata["tool_ref"]``.
     """
 
-    def __init__(self, config: AgentSettings, oauth2_client: OidcOAuth2Client | None = None):
+    def __init__(
+        self,
+        config: AgentSettings,
+        oauth2_client: OidcOAuth2Client | None = None,
+        *,
+        gateways: GatewayRegistry | None = None,
+        upstream_headers: UpstreamHeaders | None = None,
+    ):
         """Initialize the tool discovery service.
 
         Args:
             config: AgentSettings instance containing configuration
-            oauth2_client: OAuth2 client for MCP gateway auth (None in local dev mode)
+            oauth2_client: OAuth2 client for the per-user token exchange (None in local dev mode)
+            gateways: The deployment's tool gateways (default: built from ``config``)
+            upstream_headers: Contract-4 hook adding a user's upstream credential headers per
+                call (default: the process-wide provider, ``set_default_upstream_headers``;
+                none installed means none — the gateway holds the user's upstream accounts)
         """
         self.config = config
         self.oauth2_client = oauth2_client
+        self.gateways = gateways if gateways is not None else gateways_from_settings(config)
+        # Resolved per discovery (not here) so a provider installed at startup after this
+        # service was built still applies.
+        self._upstream_headers: UpstreamHeaders | None = upstream_headers
 
-    def _gateway_base_url(self) -> str:
-        # Strip the trailing slash first: removesuffix("/mcp") is a no-op on ".../mcp/".
-        return self.config.MCP_GATEWAY_URL.rstrip("/").removesuffix("/mcp")
+    @property
+    def upstream_headers(self) -> UpstreamHeaders:
+        return self._upstream_headers or default_upstream_headers()
 
-    async def fetch_available_servers(self, token: str, report: "DiscoveryReport | None" = None) -> List[Dict[str, Any]]:
-        """Fetch list of available MCP servers from the gateway.
+    async def fetch_available_servers(
+        self, token_for: Any, report: "DiscoveryReport | None" = None
+    ) -> List[tuple[ToolGateway, GatewayServer]]:
+        """The servers this user may see, across every gateway, merged.
+
+        A gateway that cannot be listed is logged and marks ``report`` incomplete; the
+        others still count (a missing gateway must not take console tools down with it).
+        A slug two gateways serve is listed once, on the copy the takeover rule picks
+        (``GatewayRegistry.resolve``: the Nannos-administered gateway's for a user granted
+        it there); the tools built from it are called through that gateway.
 
         Args:
-            token: User's access token for authentication
-
-        Returns:
-            List of server metadata dicts (slug, description,
-            isOutputCompressionEnabled, isOutputCompressionTransformEnabled, etc.)
-
-        Raises:
-            httpx.HTTPError: If API request fails
+            token_for: Mints a token for an OAuth audience as this user (the provider's ``get``)
+            report: Marked incomplete when a gateway could not be listed
         """
-        logger.debug("Fetching available MCP servers from gateway")
-        try:
-            # Call the MCP gateway API to get server list
-            servers_url = f"{self._gateway_base_url()}/api/v1/mcp-servers"
-
-            logger.debug(f"Fetching servers from: {servers_url}")
-
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.get(
-                    servers_url,
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                response.raise_for_status()
-                data = response.json()
-
-                servers = data.get("servers", [])
-                logger.debug(f"Discovered {len(servers)} MCP servers")
-                return servers
-
-        except Exception as e:
-            # A traceback (exc_info) and the gateway response body are both
-            # only logged once between them: the body line already restates
-            # the status/URL that exc_info's own str(e) would repeat, so pick
-            # whichever one actually adds information for this error.
-            if get_mcp_http_status_error(e) is not None:
-                log_mcp_gateway_error(logger, e, context="Failed to fetch MCP servers ")
+        listing = await self.gateways.list_servers(token_for)
+        for name, error in listing.failures.items():
+            # A traceback (exc_info) and the gateway response body are both only logged
+            # once between them: the body line already restates the status/URL that
+            # exc_info's own str(e) would repeat, so pick whichever adds information.
+            if get_mcp_http_status_error(error) is not None:
+                log_mcp_gateway_error(logger, error, context=f"Failed to fetch MCP servers from {name} ")
             else:
-                logger.error(f"Failed to fetch MCP servers: {e}", exc_info=True)
+                logger.error(f"Failed to fetch MCP servers from {name}: {error}", exc_info=error)
             if report is not None:
-                report.mark_incomplete(f"gateway servers could not be listed ({type(e).__name__})")
-            return []
+                report.mark_incomplete(f"gateway servers could not be listed ({type(error).__name__})")
+        servers = list(listing.servers.values())
+        logger.debug(f"Discovered {len(servers)} MCP servers across {len(self.gateways.gateways)} gateway(s)")
+        return servers
 
     async def _ingest_server(
         self,
@@ -342,40 +381,6 @@ class ToolDiscoveryService:
             token, self.oauth2_client.exchange_token, leeway_seconds=self.config.MCP_TOKEN_LEEWAY_SECONDS
         )
 
-    def _audience_for_server(self, server_name: str) -> str:
-        """OAuth audience a server's calls must carry: console-backend's client id for the
-        console MCP server, the gateway client for everything else."""
-        return self.config.CONSOLE_BACKEND_CLIENT_ID if server_name == "console" else "gatana"
-
-    def _direct_servers(self) -> List[Dict[str, Any]]:
-        """Parse MCP_DIRECT_SERVERS (JSON array of {slug, url, headers?}).
-
-        Invalid JSON or malformed entries are logged and skipped — a broken
-        direct-server config must never take down gateway/console discovery.
-        """
-        raw = getattr(self.config, "MCP_DIRECT_SERVERS", "") or ""
-        if not raw.strip():
-            return []
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError as e:
-            logger.error(f"MCP_DIRECT_SERVERS is not valid JSON ({e}); ignoring")
-            return []
-        if not isinstance(parsed, list):
-            logger.error("MCP_DIRECT_SERVERS must be a JSON array; ignoring")
-            return []
-        servers = []
-        for entry in parsed:
-            if not isinstance(entry, dict) or not entry.get("slug") or not entry.get("url"):
-                logger.error(f"Skipping malformed MCP_DIRECT_SERVERS entry: {entry!r}")
-                continue
-            headers = entry.get("headers")
-            if headers is not None and not isinstance(headers, dict):
-                logger.error(f"Skipping MCP_DIRECT_SERVERS entry with non-object headers: {entry.get('slug')}")
-                continue
-            servers.append({"slug": str(entry["slug"]), "url": str(entry["url"]), "headers": headers})
-        return servers
-
     async def discover_tools(
         self,
         token: str,
@@ -386,16 +391,19 @@ class ToolDiscoveryService:
     ) -> List[BaseTool]:
         """Discover available MCP tools with optional server filtering.
 
-        Tokens: the user's token is exchanged for the gateway / console audiences through a
-        per-user :class:`UserTokenProvider`. The exchanged token is used to *list* tools now;
-        the tools themselves are built on token-free connections and mint a fresh bearer on
-        every request via the auth slot, so a tool's credential is never older than the
-        provider's leeway — however long the tool object lives (discovery cache, sub-agent
-        hand-over).
+        Tokens: the user's token is exchanged per audience through a per-user
+        :class:`UserTokenProvider`. The exchanged token is used to *list* tools now; the
+        tools themselves are built on token-free connections: a gateway that identifies the
+        user by a bearer (Gatana) and console-backend mint one on every request through the
+        connection's auth slot, and every gateway call adds the rest of the user's identity
+        and upstream credential per call (``agent_common.core.tool_gateways.gateway_call``).
+        So a tool's credential is never older than the provider's leeway — however long the
+        tool object lives (discovery cache, sub-agent hand-over).
 
         Args:
             token: User's access token from the orchestrator
-            white_list: Optional list of tool names to filter to (post-discovery filtering)
+            white_list: Optional stored whitelist entries (``"<server>/<tool>"`` keys or
+                console tool names) to filter to (post-discovery filtering)
             include_server_slugs: Optional list of server slugs to include tools from
             token_provider: The user's provider (created here when not given; the executor
                 passes the one it keeps across turns)
@@ -403,123 +411,95 @@ class ToolDiscoveryService:
                 does not cache a partial toolset as if it were the user's whole catalogue
 
         Returns:
-            List of discovered tools with server_name in metadata
+            List of discovered tools with server_name (and, for gateway tools, tool_ref) in metadata
+
+        Raises:
+            GatewayConfigError: The deployment's gateway list cannot be built.
         """
         logger.debug("Discovering tools for orchestrator deep agent")
         try:
             provider = token_provider or self.make_token_provider(token)
+            upstream_headers = self.upstream_headers
+            # One McpAuth per audience for this user, shared by every connection: a run keeps
+            # one client per (server, auth), so per-server auths would still be one client each.
+            auths: dict[str, Any] = {}
+
+            def bearer_auth_for(audience: str) -> Any:
+                return auths.setdefault(audience, bearer_auth(provider, audience))
+
             # `connections` carry the credential for *listing* (this request);
-            # `call_connections` are what the built tools keep — token-free for
-            # gateway/console (a bearer is minted per request via the auth slot),
-            # the static headers for direct servers.
+            # `call_connections` are what the built tools keep — token-free (see above) but
+            # with the endpoint's static headers.
             connections: dict[str, Any] = {}
             call_connections: dict[str, Any] = {}
-            compression_server_slugs: set[str] = set()
+            gateway_of: dict[str, ToolGateway] = {}
+            # Servers the user may use but must connect first: a stand-in each, no listing.
+            to_connect: dict[str, NeedCredentials] = {}
 
-            # --- Gateway (Gatana) servers via per-user token exchange. Non-fatal:
-            # console + direct servers below must survive a missing/unreachable
-            # gateway (e.g. local dev without Gatana).
-            try:
-                # Exchange user token for gatana token
-                # The target client is 'gatana' in the same Keycloak realm
-                mcp_gateway_token = await provider.get("gatana")
-                logger.info("Successfully exchanged token for gatana")
-
-                # Fetch available servers to create per-server connections
-                servers = await self.fetch_available_servers(mcp_gateway_token, report)
-
-                # Identify compression-enabled servers (Gatana-specific, always active).
-                # Gateway returns isOutputCompressionEnabled and isOutputCompressionTransformEnabled
-                # per server; we consider a server compression-enabled when both flags are true.
-                compression_server_slugs = {
-                    s["slug"]
-                    for s in servers
-                    if s.get("slug")
-                    and s.get("isOutputCompressionEnabled")
-                }
-                if compression_server_slugs:
-                    logger.info(f"Compression-enabled servers: {compression_server_slugs}")
-
-                # Filter servers if include_server_slugs is provided
-                if include_server_slugs:
-                    servers = [s for s in servers if s.get("slug") in include_server_slugs]
-                    logger.debug(f"Filtered to {len(servers)} servers: {[s.get('slug') for s in servers]}")
-
-                # Create one connection per MCP server
-                # This keeps track of which tools come from which server.
-                # `connections` carry the bearer for *listing* (this request); `call_connections` are the
-                # same URLs without credentials — the tools built on them mint a bearer per call.
-                for server in servers:
-                    server_slug = server.get("slug")
-                    if not server_slug:
-                        continue
-
-                    # Each connection uses the gateway URL but filtered to one server
-                    url = f"{self.config.MCP_GATEWAY_URL}?includeOnlyServerSlugs={server_slug}"
-                    connections[server_slug] = StreamableHttpConnection(
-                        transport="streamable_http",
-                        url=url,
-                        headers={"Authorization": f"Bearer {mcp_gateway_token}"},
+            # --- Gateway servers. A gateway that cannot be listed degrades to the others
+            # and console (the report keeps the partial result out of the long-lived cache).
+            servers = await self.fetch_available_servers(provider.get, report)
+            if include_server_slugs:
+                servers = [(g, s) for g, s in servers if s.slug in include_server_slugs]
+                logger.debug(f"Filtered to {len(servers)} servers: {[s.slug for _, s in servers]}")
+            for gateway, server in servers:
+                endpoint = gateway.endpoint(server.slug)
+                listing = {**endpoint.headers, **(await gateway.auth_headers(server.slug, provider.get))}
+                # The user's upstream credential too, where the gateway needs it to list.
+                listing.update(
+                    await listing_upstream_headers(
+                        [server.slug], upstream_headers, provider, taken=listing, needs=to_connect
                     )
-                    gateway_auth = bearer_auth(provider, self._audience_for_server(server_slug))
-                    call_connections[server_slug] = StreamableHttpConnection(
-                        transport="streamable_http", url=url, auth=gateway_auth
-                    )
-            except Exception as gateway_error:
-                if report is not None:
-                    report.mark_incomplete(f"gateway unavailable ({type(gateway_error).__name__})")
-                # Only tolerable in the dev shape (direct servers configured, no
-                # Gatana). In production a swallowed gateway failure would return a
-                # console-only toolset that the executor caches for the discovery
-                # TTL — every turn in that window silently loses its gateway tools.
-                # Re-raise there so the outer handler returns [] loudly, as before.
-                if not self._direct_servers():
-                    raise
-                logger.warning(
-                    f"MCP gateway discovery unavailable ({gateway_error}); continuing with direct/console servers only"
                 )
-
-            # --- Direct MCP servers (no gateway, static headers) from config.
-            # Local dev + Embedded Nannos hosts not fronted by Gatana. The static
-            # bearer is a service identity — per-user exchange is the production
-            # path (ADR-0002), so keep these to dev/spike scopes.
-            direct_slugs: set[str] = set()
-            for direct in self._direct_servers():
-                slug = direct["slug"]
-                if include_server_slugs and slug not in include_server_slugs:
+                if server.slug in to_connect:
+                    # Not listed: it would refuse (or show tools that cannot run). The user
+                    # gets ``connect_<server>`` instead, which raises the connect card.
                     continue
-                direct_connection = StreamableHttpConnection(
-                    transport="streamable_http",
-                    url=direct["url"],
-                    headers=direct.get("headers") or {},
+                # One connection per MCP server, so every tool knows which server it is from.
+                connections[server.slug] = StreamableHttpConnection(url=endpoint.url, headers=listing)
+                call_connections[server.slug] = gateway_connection(
+                    gateway,
+                    server.slug,
+                    bearer_auth_for=bearer_auth_for,
+                    upstream_headers=upstream_headers,
+                    user_ctx=provider,
                 )
-                connections[slug] = direct_connection
-                # The static header IS the credential: the built tools keep it (no auth slot).
-                call_connections[slug] = direct_connection
-                direct_slugs.add(slug)
-                logger.info(f"Added direct MCP connection '{slug}': {direct['url']}")
+                gateway_of[server.slug] = gateway
 
             # Add agent-console backend as an additional MCP server
-            # Exchange token for agent-console audience (separate from gatana)
+            # Exchange token for agent-console audience (separate from the gateways)
             if self.config.CONSOLE_BACKEND_URL:
                 console_url = console_mcp_url(self.config.CONSOLE_BACKEND_URL)
                 console_token = await provider.get(self.config.CONSOLE_BACKEND_CLIENT_ID)
-                connections["console"] = StreamableHttpConnection(
-                    transport="streamable_http",
+                connections[CONSOLE_SERVER] = StreamableHttpConnection(
                     url=console_url,
                     headers={"Authorization": f"Bearer {console_token}"},
                 )
                 # ``call_headers``: the cost attribution (conversation, sub-agent) of the calling task,
                 # read per call because these tools outlive the conversation that discovered them.
-                call_connections["console"] = StreamableHttpConnection(
-                    transport="streamable_http",
+                call_connections[CONSOLE_SERVER] = StreamableHttpConnection(
                     url=console_url,
-                    auth=bearer_auth(provider, self._audience_for_server("console")),
+                    auth=bearer_auth_for(self.config.CONSOLE_BACKEND_CLIENT_ID),
                     call_headers=context_header,
                 )
                 logger.debug(f"Added agent-console MCP connection: {console_url}")
 
+            # One stand-in per server to connect first. A whitelist keeps those of the servers
+            # it names (a key is "<server>/<tool>"): the stand-in is never a whitelist entry.
+            wanted_servers = {entry.partition("/")[0] for entry in white_list or [] if "/" in entry}
+            stand_ins = [
+                connect_placeholder_tool(
+                    slug, need, recheck=lambda slug=slug: upstream_headers(slug, provider)
+                )
+                for slug, need in to_connect.items()
+                if not white_list or slug in wanted_servers
+            ]
+            if to_connect:
+                logger.info("Servers to connect first (stand-ins): %s", sorted(to_connect))
+
             if not connections:
+                if stand_ins:
+                    return stand_ins
                 logger.warning("No MCP server connections available, returning empty tool list")
                 return []
 
@@ -529,7 +509,7 @@ class ToolDiscoveryService:
             # Use asyncio.gather with return_exceptions=True to handle partial failures gracefully.
             #
             # Each fetch takes a slot from a process-wide semaphore (see
-            # _get_tools_with_retry), so the number of MCP sessions and response
+            # _get_catalogue_with_retry), so the number of MCP sessions and response
             # bodies held open AT ONCE no longer scales with the size of the
             # gateway catalogue. On prod an unbounded fan-out reached ~31
             # concurrent fetches and OOMKilled the pod (2026-08-15).
@@ -557,8 +537,8 @@ class ToolDiscoveryService:
 
             # Process results - filter out exceptions and log failures. Each catalogue
             # is wrapped into per-user LazyMcpTools bound to this user's connection
-            # (token-free: a bearer is minted per request via the auth slot); the catalogue bytes themselves are
-            # shared across users via the store.
+            # (token-free: identity is added per request and per call, see above); the
+            # catalogue bytes themselves are shared across users via the store.
             tools: list[BaseTool] = []
             failed_servers = []
             source_by_server: dict[str, str] = {}
@@ -569,18 +549,22 @@ class ToolDiscoveryService:
                     failed_servers.append(slug)
                 elif isinstance(result, ServerCatalogue):
                     source_by_server[slug] = result.source
-                    extra_metadata: dict[str, Any] = {}
-                    if compression_server_slugs and slug in compression_server_slugs:
-                        extra_metadata["compression_enabled"] = True
-                    # Tag direct-server tools: they have no per-user registry entry,
-                    # so the orchestrator auto-whitelists them (see build_runtime_context).
-                    if slug in direct_slugs:
-                        extra_metadata["direct_server"] = True
+                    gateway = gateway_of.get(slug)
+                    if gateway is None:  # console-backend's own tools: no ToolRef, names are keys
+                        tools.extend(build_lazy_tools(result, connection=call_connections[slug]))
+                        continue
                     tools.extend(
                         build_lazy_tools(
                             result,
                             connection=call_connections[slug],
-                            extra_metadata=extra_metadata or None,
+                            ref_for=lambda entry, g=gateway, s=slug: g.tool_ref(s, entry.call_name),
+                            gateway_call=gateway_call(
+                                gateway,
+                                slug,
+                                provider.get,
+                                upstream_headers=upstream_headers,
+                                user_ctx=provider,
+                            ),
                         )
                     )
 
@@ -607,35 +591,21 @@ class ToolDiscoveryService:
                 f"Discovered {len(tools)} MCP tools from {len(connections) - len(failed_servers)}/{len(connections)} servers"
             )
 
-            # Apply whitelist filtering if provided
+            # Apply whitelist filtering if provided (stored keys, see agent_common.core.tool_gateways)
             if white_list:
-                white_list_set = set(white_list)
-                # Auto-include all tools from the compression server when whitelisted
-                # tools come from compression-enabled servers
-                if compression_server_slugs:
-                    compression_slug = self.config.GATANA_COMPRESSION_SERVER_SLUG
-                    whitelisted_has_compression = any(
-                        t.metadata and t.metadata.get("compression_enabled") for t in tools if t.name in white_list_set
-                    )
-                    if whitelisted_has_compression:
-                        compression_tool_names = {
-                            t.name for t in tools if t.metadata and t.metadata.get("server_name") == compression_slug
-                        }
-                        if compression_tool_names:
-                            white_list_set |= compression_tool_names
-                            logger.debug(
-                                f"Auto-including compression server tools {compression_tool_names} "
-                                f"for whitelisted tools from compression-enabled servers"
-                            )
-                tools = [tool for tool in tools if tool.name in white_list_set]
+                selected, _unmatched = select_by_entries(white_list, tools)
+                tools = list(selected.values())
                 logger.debug(f"Filtered tools based on white list: {len(tools)} tools remain")
 
-            return tools
+            return tools + stand_ins
 
+        except GatewayConfigError:
+            # A misconfigured deployment (a gateway list that cannot be built) is not a
+            # transient outage to degrade around: say so loudly.
+            logger.error("Tool gateway configuration error", exc_info=True)
+            raise
         except Exception as e:
             logger.error(f"Failed to discover tools with token exchange: {e}", exc_info=True)
             if report is not None:
                 report.mark_incomplete(f"discovery failed ({type(e).__name__})")
             return []
-        # finally:
-        #     await self.oauth2_client.close()

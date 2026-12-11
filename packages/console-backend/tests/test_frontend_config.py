@@ -36,3 +36,25 @@ async def test_frontend_config_no_auth_required(client):
     # The `client` fixture has no auth headers — a 200 proves the endpoint is public.
     response = await client.get("/api/v1/config")
     assert response.status_code == 200
+
+
+def test_gatana_ui_url_follows_the_gateway_in_use(monkeypatch):
+    from console_backend.config import FrontendConfig, MCPGatewayConfig
+
+    gatana = "https://nannos.gatana.example.test/mcp"
+    assert (
+        MCPGatewayConfig(url=gatana, gateways='["gatana", "litellm"]').gatana_ui_url
+        == "https://nannos.gatana.example.test"
+    )
+    assert MCPGatewayConfig(url=gatana, gateways="").gatana_ui_url == "https://nannos.gatana.example.test"
+    assert MCPGatewayConfig(url=gatana, gateways="litellm").gatana_ui_url == ""
+    assert (
+        MCPGatewayConfig(url=gatana, gateways="gatana", ui_url_override="https://ui.example.test").gatana_ui_url
+        == "https://ui.example.test"
+    )
+    response = FrontendConfig().build_response(
+        oidc_issuer="https://idp.example.test/realms/r",
+        orchestrator_base_domain="orch.example.test",
+        gatana_ui_url="https://nannos.gatana.example.test",
+    )
+    assert response["gatanaUiUrl"] == "https://nannos.gatana.example.test"

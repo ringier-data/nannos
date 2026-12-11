@@ -1,4 +1,4 @@
-"""Every path out of gatana_auth exchanges the subject token for a target audience.
+"""Every path to a tool exchanges the subject token for a target audience.
 
 Gatana validates the audience and answers 401 for a token minted for any other client,
 so the exchange is the whole point of this module — and it had no test. It was added by
@@ -18,9 +18,10 @@ import pytest
 from fastapi import HTTPException
 
 from console_backend.config import config
-from console_backend.services.mcp_tool_client import token_for
-from console_backend.utils import gatana_auth
-from console_backend.utils.gatana_auth import get_gatana_token, get_user_subject_token
+from console_backend.services.mcp_tool_client import prepare_call
+from console_backend.utils import user_token
+from console_backend.utils.gatana_auth import get_gatana_token
+from console_backend.utils.user_token import get_user_subject_token
 
 
 def gateway_audience() -> str:
@@ -77,7 +78,7 @@ class TestGatanaTokenAlwaysExchanges:
     @pytest.mark.asyncio
     async def test_the_bearer_path_exchanges_for_the_gateway_audience(self, user):
         spy, client_cls = _exchange_spy()
-        with patch.object(gatana_auth, "OidcOAuth2Client", client_cls):
+        with patch.object(user_token, "OidcOAuth2Client", client_cls):
             token = await get_gatana_token(_request(bearer="incoming-agent-console-token"), user)
 
         assert token == "exchanged-token"
@@ -88,7 +89,7 @@ class TestGatanaTokenAlwaysExchanges:
     @pytest.mark.asyncio
     async def test_the_session_path_exchanges_for_the_gateway_audience(self, user):
         spy, client_cls = _exchange_spy()
-        with patch.object(gatana_auth, "OidcOAuth2Client", client_cls):
+        with patch.object(user_token, "OidcOAuth2Client", client_cls):
             token = await get_gatana_token(_request(session_token="session-user-token"), user)
 
         assert token == "exchanged-token"
@@ -100,7 +101,7 @@ class TestGatanaTokenAlwaysExchanges:
     async def test_a_refused_exchange_is_a_401_not_a_leaked_subject_token(self, user):
         client = MagicMock()
         client.exchange_token = AsyncMock(side_effect=RuntimeError("audience not permitted"))
-        with patch.object(gatana_auth, "OidcOAuth2Client", MagicMock(return_value=client)):
+        with patch.object(user_token, "OidcOAuth2Client", MagicMock(return_value=client)):
             with pytest.raises(HTTPException) as exc:
                 await get_gatana_token(_request(bearer="incoming"), user)
         assert exc.value.status_code == 401
@@ -112,15 +113,30 @@ class TestTheAudienceFollowsTheTool:
     @pytest.mark.asyncio
     async def test_a_gateway_tool_gets_the_gateway_audience(self):
         spy, client_cls = _exchange_spy()
-        with patch.object(gatana_auth, "OidcOAuth2Client", client_cls):
-            await token_for("naonous_get_campaign", "subject")
+        with patch.object(user_token, "OidcOAuth2Client", client_cls):
+            await prepare_call("naonous/get_campaign", "subject")
         assert spy.await_args.kwargs["target_client_id"] == gateway_audience()
+
+    @pytest.mark.asyncio
+    async def test_a_legacy_name_still_goes_to_the_gateway(self):
+        # A name migration 118 could not split keeps working, by name, on the gateway.
+        spy, client_cls = _exchange_spy()
+        with patch.object(user_token, "OidcOAuth2Client", client_cls):
+            await prepare_call("naonous_get_campaign", "subject")
+        assert spy.await_args.kwargs["target_client_id"] == gateway_audience()
+
+    @pytest.mark.asyncio
+    async def test_a_scheduler_tool_is_this_backend_s_too(self):
+        spy, client_cls = _exchange_spy()
+        with patch.object(user_token, "OidcOAuth2Client", client_cls):
+            await prepare_call("scheduler_list_jobs", "subject")
+        assert spy.await_args.kwargs["target_client_id"] == console_audience()
 
     @pytest.mark.asyncio
     async def test_a_console_tool_gets_this_backend_s_audience(self):
         # This backend serves console_* itself and rejects a gateway token, which is why
         # one blanket "exchange for gatana" could not stay.
         spy, client_cls = _exchange_spy()
-        with patch.object(gatana_auth, "OidcOAuth2Client", client_cls):
-            await token_for("console_list_mcp_servers", "subject")
+        with patch.object(user_token, "OidcOAuth2Client", client_cls):
+            await prepare_call("console_list_mcp_servers", "subject")
         assert spy.await_args.kwargs["target_client_id"] == console_audience()

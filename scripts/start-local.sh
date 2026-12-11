@@ -27,6 +27,21 @@ set -euo pipefail
 #   --local-idp  Use the local Keycloak even when .env names a remote OIDC_ISSUER.
 #   --yes        Start without asking to confirm the plan (`just start-local` passes it).
 #
+# A provider per gateway feature (ADR-0018). Each flag left out keeps today's behaviour: what
+# .env configures. See "Provider per feature" in AGENTS.md.
+#   --tools=gatana|litellm|mixed          the tool gateway(s); mixed = gatana,litellm. litellm also
+#                starts the local test servers (the function runtime, a server needing an OAuth
+#                token), registered at the slot's LiteLLM, and the fake OAuth authorization server.
+#   --connections=gateway|nannos          who holds users' upstream logins on the litellm gateway
+#                (default nannos: exactly the servers with a connection server; Gatana always
+#                holds its own).
+#   --search=off|litellm-searxng          web search through the slot's Model Gateway, backed by
+#                a shared SearXNG (development only).
+#   --front-door=off|on                   the MCP front door for outside chat clients: the tool-gateway
+#                                         service (ADR-0018 Amendment 10), at FRONT_DOOR_RESOURCE_URL
+#                                         (default http://mcp.localhost:<tool-gateway port>/mcp).
+#   --sandbox=off|gatana                  the sub-agent code sandbox.
+#
 # The base URL should point to the root of your LLM server — /v1 is appended
 # automatically if absent (works with LM Studio, Ollama, vLLM, etc.).
 #
@@ -85,9 +100,15 @@ _SLOT=0
 _HEADLESS=""
 _FORCE_LOCAL_IDP=""
 _ASSUME_YES=""
+_P_TOOLS="" _P_CONNECTIONS="" _P_SEARCH="" _P_FRONT_DOOR="" _P_SANDBOX=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --debug) _DEBUG_MODE=1; shift ;;
+    --tools=*) _P_TOOLS="${1#*=}"; shift ;;
+    --connections=*) _P_CONNECTIONS="${1#*=}"; shift ;;
+    --search=*) _P_SEARCH="${1#*=}"; shift ;;
+    --front-door=*) _P_FRONT_DOOR="${1#*=}"; shift ;;
+    --sandbox=*) _P_SANDBOX="${1#*=}"; shift ;;
     --slot) _SLOT="${2:-}"; shift 2 ;;
     --headless) _HEADLESS=1; shift ;;
     --local-idp) _FORCE_LOCAL_IDP=1; shift ;;
@@ -138,7 +159,7 @@ export CONSOLE_BACKEND_PORT="$(slot_port "$_SLOT" backend)"
 LLM_GATEWAY_PORT="$(slot_port "$_SLOT" gateway)"
 _P_FRONTEND="$(slot_port "$_SLOT" frontend)"; _P_ORCHESTRATOR="$(slot_port "$_SLOT" orchestrator)"
 _P_RUNNER="$(slot_port "$_SLOT" runner)"; _P_VOICE="$(slot_port "$_SLOT" voice)"
-_P_SOFFICE="$(slot_port "$_SLOT" soffice)"
+_P_SOFFICE="$(slot_port "$_SLOT" soffice)"; _P_TOOL_GATEWAY="$(slot_port "$_SLOT" tool_gateway)"
 _P_DBG_BACKEND="$(slot_port "$_SLOT" dbg_backend)"; _P_DBG_ORCHESTRATOR="$(slot_port "$_SLOT" dbg_orchestrator)"
 _P_DBG_RUNNER="$(slot_port "$_SLOT" dbg_runner)"; _P_DBG_VOICE="$(slot_port "$_SLOT" dbg_voice)"
 if [[ "$_SLOT" == 0 ]]; then
@@ -210,6 +231,54 @@ log()  { printf "${CYAN}▸ %s${RESET}\n" "$*"; }
 ok()   { printf "${GREEN}✓ %s${RESET}\n" "$*"; }
 warn() { printf "${YELLOW}⚠ %s${RESET}\n" "$*"; }
 err()  { printf "${RED}✗ %s${RESET}\n" "$*"; exit 1; }
+
+# ─── 0c. Provider per feature (ADR-0018) ───────────────────────────
+# Each flag left out keeps what .env configures, exactly as before the flags existed.
+_P_TOOLS="${_P_TOOLS//mixed/gatana,litellm}"
+_TOOLS_LIST=""
+if [[ -n "$_P_TOOLS" ]]; then
+  for _gw in ${_P_TOOLS//,/ }; do
+    case "$_gw" in
+      gatana|litellm) [[ " $_TOOLS_LIST " == *" $_gw "* ]] || _TOOLS_LIST="${_TOOLS_LIST:+$_TOOLS_LIST }$_gw" ;;
+      direct) err "--tools=direct was removed: the test servers are registered at the slot's LiteLLM (--tools=litellm or mixed)" ;;
+      *) err "--tools takes gatana, litellm or mixed (or gatana,litellm), not '$_gw'" ;;
+    esac
+  done
+fi
+_has_tools() { [[ " $_TOOLS_LIST " == *" $1 "* ]]; }
+if _has_tools gatana && [[ -z "${MCP_GATEWAY_URL:-}" ]]; then
+  err "--tools names gatana, but MCP_GATEWAY_URL is not set (.env)"
+fi
+case "$_P_CONNECTIONS" in
+  ""|gateway) ;;
+  nannos)
+    _has_tools litellm \
+      || err "--connections=nannos needs --tools naming litellm: Gatana keeps its own users' logins" ;;
+  *) err "--connections takes gateway or nannos, not '$_P_CONNECTIONS'" ;;
+esac
+case "$_P_SEARCH" in ""|off|litellm-searxng) ;; *) err "--search takes off or litellm-searxng, not '$_P_SEARCH'" ;; esac
+case "$_P_FRONT_DOOR" in ""|off|on) ;; *) err "--front-door takes off or on, not '$_P_FRONT_DOOR'" ;; esac
+case "$_P_SANDBOX" in
+  ""|off) ;;
+  gatana) [[ -n "${GATANA_API_KEY:-}" && -n "${GATANA_ORG_ID:-}" ]] \
+            || err "--sandbox=gatana needs GATANA_API_KEY and GATANA_ORG_ID (.env)" ;;
+  *) err "--sandbox takes off or gatana, not '$_P_SANDBOX'" ;;
+esac
+
+# The local test servers, registered at the slot's LiteLLM when it is a tool gateway: `hello` (the
+# function runtime serving examples/hello, or NANNOS_FUNCTION_MODULE) and `demo-oauth` (its tools
+# need a token from the fake OAuth server, so it is the Nannos-held connection to test).
+_P_FUNCTIONS="$(slot_port "$_SLOT" functions)"; _P_DEMO_OAUTH="$(slot_port "$_SLOT" demo_oauth)"
+_SRV_HELLO="" _SRV_DEMO=""
+if _has_tools litellm; then
+  _SRV_HELLO=litellm _SRV_DEMO=litellm
+fi
+_TEST_SERVERS=""; [[ -z "$_SRV_HELLO$_SRV_DEMO" ]] || _TEST_SERVERS=1
+# Who holds demo-oauth's logins: Nannos (a connection server, seeded by `just seed`) or nobody.
+_HOLDER_DEMO=""
+[[ "$_SRV_DEMO" != litellm ]] || _HOLDER_DEMO="${_P_CONNECTIONS:-nannos}"
+_FUNCTION_MODULE="${NANNOS_FUNCTION_MODULE:-$ROOT_DIR/packages/mcp-function-runtime/examples/hello}"
+[[ -z "$_TEST_SERVERS" || -e "$_FUNCTION_MODULE" ]] || err "NANNOS_FUNCTION_MODULE does not exist: $_FUNCTION_MODULE"
 
 # Read SSM parameters in batches: `_ssm_load VAR=/ssm/name ...` sets each VAR whose parameter SSM
 # returns and leaves the others unset. `get-parameters` takes up to ten names per call; one call
@@ -399,6 +468,10 @@ if [[ "$_HAS_MCP" == true ]]; then
 else
   printf "${CYAN}│${RESET}    ${DIM}✗ MCP Gateway     (set MCP_GATEWAY_URL to enable)${RESET}\n"
 fi
+if [[ -n "$_P_TOOLS$_P_CONNECTIONS$_P_SEARCH$_P_FRONT_DOOR$_P_SANDBOX" ]]; then
+  printf "${CYAN}│${RESET}    ${GREEN}✓${RESET} Providers       ${DIM}(%s)${RESET}\n" \
+    "${_P_TOOLS:+tools=$_P_TOOLS }${_P_CONNECTIONS:+connections=$_P_CONNECTIONS }${_P_SEARCH:+search=$_P_SEARCH }${_P_FRONT_DOOR:+front-door=$_P_FRONT_DOOR }${_P_SANDBOX:+sandbox=$_P_SANDBOX}"
+fi
 if [[ -n "${LANGSMITH_API_KEY:-}" ]]; then
   printf "${CYAN}│${RESET}    ${GREEN}✓${RESET} LangSmith       ${DIM}(key set)${RESET}\n"
 elif [[ "$_HAS_AWS" == true ]]; then
@@ -542,6 +615,7 @@ if [[ "$_HAS_AWS" == true ]]; then
       _SSM_KC_ORCHESTRATOR=/nannos/keycloak/orchestrator-secret
       _SSM_KC_ADMIN=/nannos/keycloak/nannos-admin-secret
       _SSM_KC_RUNNER=/nannos/keycloak/agent-runner-secret
+      _SSM_KC_TOOL_GATEWAY=/nannos/keycloak/tool-gateway-secret
     )
   fi
   _ssm_load "${_SSM_PAIRS[@]}"
@@ -634,6 +708,7 @@ _OIDC_SECRET_BACKEND="local-secret"
 _OIDC_SECRET_ORCHESTRATOR="local-secret"
 _OIDC_SECRET_ADMIN="local-secret"
 _OIDC_SECRET_AGENT_RUNNER="local-secret"
+_OIDC_SECRET_TOOL_GATEWAY="${TOOL_GATEWAY_CLIENT_SECRET:-local-secret}"
 _KC_BASE_URL="http://localhost:8180"
 _KC_REALM="nannos"
 
@@ -648,8 +723,15 @@ if [[ "$_OIDC_MODE" == "remote-ssm" ]]; then
   _OIDC_SECRET_ORCHESTRATOR="$_SSM_KC_ORCHESTRATOR"
   _OIDC_SECRET_ADMIN="${_SSM_KC_ADMIN:-}"
   [[ -n "$_OIDC_SECRET_ADMIN" ]] || warn "Could not fetch nannos-admin secret — Keycloak group sync disabled"
+  # Groups made in this stack stay in its database: nothing is written to the shared IdP.
+  if [[ "${NANNOS_IDP_GROUP_SYNC:-on}" == off ]]; then
+    _OIDC_SECRET_ADMIN=""
+    ok "IdP group sync off (NANNOS_IDP_GROUP_SYNC=off)"
+  fi
   _OIDC_SECRET_AGENT_RUNNER="${_SSM_KC_RUNNER:-}"
   [[ -n "$_OIDC_SECRET_AGENT_RUNNER" ]] || warn "Could not fetch agent-runner secret — agent runner will use backend secret"
+  # The tool gateway's own client (--front-door=on); a value in .env wins.
+  _OIDC_SECRET_TOOL_GATEWAY="${TOOL_GATEWAY_CLIENT_SECRET:-${_SSM_KC_TOOL_GATEWAY:-}}"
 
   ok "OIDC secrets loaded from SSM"
 
@@ -668,6 +750,7 @@ elif [[ "$_OIDC_MODE" == "remote-manual" ]]; then
   _OIDC_SECRET_ORCHESTRATOR="$_shared_secret"
   _OIDC_SECRET_ADMIN="$_shared_secret"
   _OIDC_SECRET_AGENT_RUNNER="$_shared_secret"
+  _OIDC_SECRET_TOOL_GATEWAY="${TOOL_GATEWAY_CLIENT_SECRET:-$_shared_secret}"
   ok "OIDC configured with shared secret"
 fi
 
@@ -786,6 +869,37 @@ EOF
 fi
 export NANNOS_GW_CONFIG="$_GW_CONFIG"
 
+# The gateway's tools (ADR-0018), chosen by --tools and --search: the local test servers as MCP
+# servers and SearXNG as the `web-search` search tool. An include file of the config, as a
+# deployment mounts its own: the proxy reads it beside config.yaml. MCP servers the gateway
+# reaches on the host, by host.docker.internal. `demo-oauth` (LiteLLM name demo_oauth: LiteLLM
+# refuses `-`) is oauth_delegate: the user's token arrives as x-mcp-demo_oauth-authorization.
+unset NANNOS_GW_TOOLS_CONFIG
+_GW_TOOLS="$(_physical_path "$_STACK_DIR/gateway/tools.yaml")"
+rm -f "$_GW_TOOLS"
+if [[ "$_SRV_HELLO" == litellm || "$_SRV_DEMO" == litellm || "$_P_SEARCH" == litellm-searxng ]]; then
+  {
+    printf '# Assembled by start-local.sh for this start (--tools / --search).\n'
+    if [[ "$_SRV_HELLO" == litellm || "$_SRV_DEMO" == litellm ]]; then
+      printf 'mcp_servers:\n'
+      if [[ "$_SRV_HELLO" == litellm ]]; then
+        printf '  hello:\n    url: http://host.docker.internal:%s/mcp\n    transport: http\n' "$_P_FUNCTIONS"
+      fi
+      if [[ "$_SRV_DEMO" == litellm ]]; then
+        printf '  demo_oauth:\n    url: http://host.docker.internal:%s/mcp\n    transport: http\n' "$_P_DEMO_OAUTH"
+        printf '    auth_type: oauth_delegate\n'
+      fi
+    fi
+    if [[ "$_P_SEARCH" == litellm-searxng ]]; then
+      printf 'search_tools:\n  - search_tool_name: web-search\n    litellm_params:\n'
+      printf '      search_provider: searxng\n      api_base: http://host.docker.internal:%s\n' "$SEARXNG_PORT"
+    fi
+  } > "$_GW_TOOLS"
+  printf '\ninclude:\n  - tools.yaml\n' >> "$_GW_CONFIG"
+  export NANNOS_GW_TOOLS_CONFIG="$_GW_TOOLS"
+  ok "Gateway tools: ${_SRV_HELLO:+hello→$_SRV_HELLO }${_SRV_DEMO:+demo-oauth→$_SRV_DEMO }${_P_SEARCH:+search=$_P_SEARCH}"
+fi
+
 # The profile's (temporary) credentials, for the gateway container to reach Bedrock: the SDK's
 # profile/SSO chain isn't visible inside it. Under their own names, so only the gateway gets them;
 # the services keep resolving the profile, which refreshes.
@@ -840,11 +954,93 @@ export AUTO_APPROVE_MAX_MCP_TOOLS_COUNT="${AUTO_APPROVE_MAX_MCP_TOOLS_COUNT:-3}"
 # bound. Set in the repo-root .env.
 export CODE_INTERPRETER_PTC="${CODE_INTERPRETER_PTC:-0}"
 export PUBLIC_URL="${PUBLIC_URL:-}"
+case "$_P_SANDBOX" in off) SANDBOX_PROVIDER="" ;; gatana) SANDBOX_PROVIDER=gatana ;; esac
 # Optional settings reach the services only when set: an empty one is not "unset" to them
 # (agent-runner's sandbox pool fails on int("") of an empty SANDBOX_POOL_CAPACITY).
 for _var in SANDBOX_PROVIDER SANDBOX_POOL_CAPACITY SANDBOX_WARM_TTL GATANA_ORG_ID GATANA_API_KEY GATANA_ORG_CAPACITY GATANA_BASE_URL; do
   if [[ -n "${!_var:-}" ]]; then export "${_var?}"; else unset "$_var"; fi
 done
+# The Gatana sandbox packages are an optional extra (ADR-0018 point 7): install them into the
+# orchestrator and agent-runner environments only when that provider is chosen. Without this a
+# plain `uv sync` removes them and SANDBOX_PROVIDER=gatana fails at startup.
+if [[ "${SANDBOX_PROVIDER:-}" == "gatana" ]]; then
+  export NANNOS_UV_SANDBOX_EXTRA="--extra gatana"
+else
+  export NANNOS_UV_SANDBOX_EXTRA=""
+fi
+
+# Provider per feature (0c): what each chosen provider needs, over what .env says. Nothing here
+# runs for a flag left out.
+if [[ -n "$_TOOLS_LIST" ]]; then
+  _has_tools gatana || MCP_GATEWAY_URL=""
+  export MCP_GATEWAY_URL
+  # TOOL_GATEWAYS (Contract 4): one entry per gateway, in the order given. On LiteLLM, Nannos holds
+  # a server's logins exactly when a connection server exists for it (demo-oauth, seeded by
+  # `just seed`); hello has none and is called without one.
+  TOOL_GATEWAYS="$(python3 - "$_TOOLS_LIST" "$_P_CONNECTIONS" <<'PYGW'
+import json, sys
+names, connections = sys.argv[1].split(), sys.argv[2]
+print(json.dumps([n if n == "gatana" else {"name": n, "connections_holder": connections or "nannos"} for n in names]))
+PYGW
+)"
+  export TOOL_GATEWAYS
+  unset MCP_DIRECT_SERVERS
+fi
+case "$_P_SEARCH" in
+  off) export WEB_GROUNDING_ENABLED=false ;;
+  litellm-searxng)
+    # docs/web-grounding.md: the gateway's search tool, its backend named so freshness and
+    # language map to SearXNG's parameters.
+    export WEB_GROUNDING_ENABLED=true WEB_SEARCH_PROVIDER=litellm WEB_SEARCH_TOOL=web-search WEB_SEARCH_BACKEND=searxng ;;
+esac
+case "$_P_FRONT_DOOR" in
+  off) export FRONT_DOOR_ENABLED=false ;;
+  on) export FRONT_DOOR_ENABLED=true ;;
+esac
+# The front door is the tool-gateway service (ADR-0018 Amendment 10), a process of the stack
+# when on. It answers only its own host (docs/mcp-front-door.md §2): locally mcp.localhost
+# (resolves to loopback) on the tool gateway's port. A tunnel sets its own URL in .env.
+# console-backend reads the same audience (its bearer paths refuse it) and finds the gateway's
+# query API at TOOL_GATEWAY_URL.
+export FRONT_DOOR_RESOURCE_URL="${FRONT_DOOR_RESOURCE_URL:-http://mcp.localhost:${_P_TOOL_GATEWAY}/mcp}"
+export FRONT_DOOR_AUDIENCE="${FRONT_DOOR_AUDIENCE:-$FRONT_DOOR_RESOURCE_URL}"
+export NANNOS_TOOL_GATEWAY_PORT="$_P_TOOL_GATEWAY"
+if [[ "${FRONT_DOOR_ENABLED:-false}" == true ]]; then
+  export NANNOS_FRONT_DOOR_OFF=false
+  export TOOL_GATEWAY_URL="${TOOL_GATEWAY_URL:-http://localhost:${_P_TOOL_GATEWAY}}"
+  export TOOL_GATEWAY_CLIENT_SECRET="$_OIDC_SECRET_TOOL_GATEWAY"
+  [[ -n "$TOOL_GATEWAY_CLIENT_SECRET" ]] \
+    || warn "No secret for the tool-gateway client (/nannos/keycloak/tool-gateway-secret or TOOL_GATEWAY_CLIENT_SECRET in .env) — the front door cannot identify anyone"
+  [[ "$_OIDC_MODE" != local ]] \
+    || warn "--front-door=on with the local Keycloak: its realm has no tool-gateway client or front-door scope; use the remote IdP"
+else
+  export NANNOS_FRONT_DOOR_OFF=true
+  unset TOOL_GATEWAY_CLIENT_SECRET
+fi
+_INFRA_PROFILES=""
+[[ -z "$_TEST_SERVERS" ]] || _INFRA_PROFILES="fake-oauth"
+[[ "$_P_SEARCH" != litellm-searxng ]] || _INFRA_PROFILES="${_INFRA_PROFILES:+$_INFRA_PROFILES,}search"
+export NANNOS_INFRA_PROFILES="$_INFRA_PROFILES"
+if [[ -n "$_TEST_SERVERS" ]]; then export NANNOS_TEST_SERVERS_OFF=false; else export NANNOS_TEST_SERVERS_OFF=true; fi
+export NANNOS_FUNCTION_MODULE="$_FUNCTION_MODULE" NANNOS_FUNCTIONS_PORT="$_P_FUNCTIONS" NANNOS_DEMO_OAUTH_PORT="$_P_DEMO_OAUTH"
+export NANNOS_FAKE_OAUTH_ISSUER="$FAKE_OAUTH_ISSUER"
+
+# What the stack runs per feature, for stack.json and `just slots`: the flag, else what .env
+# configures.
+if [[ -n "$_P_TOOLS" ]]; then
+  _EFF_TOOLS="${_TOOLS_LIST// /,}"
+elif [[ -n "${TOOL_GATEWAYS:-}" ]]; then
+  _EFF_TOOLS="env"
+elif [[ -n "${MCP_GATEWAY_URL:-}" ]]; then
+  _EFF_TOOLS="gatana"
+else
+  _EFF_TOOLS="off"
+fi
+_EFF_CONNECTIONS="${_P_CONNECTIONS:-default}"
+[[ -n "$_P_CONNECTIONS" || -n "$_TOOLS_LIST" ]] || _EFF_CONNECTIONS="gateway"
+if [[ "${WEB_GROUNDING_ENABLED:-false}" == true ]]; then _EFF_SEARCH="${_P_SEARCH:-env}"; else _EFF_SEARCH=off; fi
+if [[ "${FRONT_DOOR_ENABLED:-false}" == true ]]; then _EFF_FRONT_DOOR=on; else _EFF_FRONT_DOOR=off; fi
+_EFF_SANDBOX="${SANDBOX_PROVIDER:-off}"
 
 export NANNOS_ROOT="$ROOT_DIR" NANNOS_SLOT="$_SLOT" NANNOS_STACK_DIR="$_STACK_DIR" NANNOS_LOG_DIR="$_LOG_DIR"
 export NANNOS_FRONTEND_PORT="$_P_FRONTEND" NANNOS_ORCHESTRATOR_PORT="$_P_ORCHESTRATOR"
@@ -882,13 +1078,28 @@ summary = {
     "orchestrator": "http://localhost:$_P_ORCHESTRATOR",
     "runner": "http://localhost:$_P_RUNNER",
     "voice-agent": "http://localhost:$_P_VOICE",
+    "tool-gateway": "http://localhost:$_P_TOOL_GATEWAY",
     "gateway": "http://localhost:$LLM_GATEWAY_PORT",
     "databases": {"console": "$_DB_CONSOLE", "docstore": "$_DB_DOCSTORE"},
     "postgres": {"console": "localhost:5401", "docstore": "localhost:5402"},
     "idp": "$_OIDC_ISSUER",
     "logs": "$_LOG_DIR",
     "control": "process-compose attach -u $_SOCK",
+    "providers": {"tools": "$_EFF_TOOLS", "connections": "$_EFF_CONNECTIONS", "search": "$_EFF_SEARCH",
+                  "front_door": "$_EFF_FRONT_DOOR", "sandbox": "$_EFF_SANDBOX"},
 }
+servers = {}
+if "$_SRV_HELLO":
+    servers["hello"] = {"gateway": "$_SRV_HELLO", "url": "http://localhost:$_P_FUNCTIONS/mcp", "module": "$_FUNCTION_MODULE"}
+if "$_SRV_DEMO":
+    servers["demo-oauth"] = {"gateway": "$_SRV_DEMO", "url": "http://localhost:$_P_DEMO_OAUTH/mcp",
+                              "holder": "$_HOLDER_DEMO", "oauth_issuer": "$FAKE_OAUTH_ISSUER"}
+if servers:
+    summary["test_servers"] = servers
+if "$_EFF_SEARCH" == "litellm-searxng":
+    summary["searxng"] = "http://localhost:$SEARXNG_PORT"
+if "$_EFF_FRONT_DOOR" == "on":
+    summary["front_door"] = "$FRONT_DOOR_RESOURCE_URL"
 if "$_DEBUG_MODE":
     summary["debugpy"] = {"backend": $_P_DBG_BACKEND, "orchestrator": $_P_DBG_ORCHESTRATOR, "runner": $_P_DBG_RUNNER, "voice-agent": $_P_DBG_VOICE}
 with open(sys.argv[1], "w") as f:
@@ -918,9 +1129,20 @@ fi
   printf '  Agent Runner ...... http://localhost:%s\n' "$_P_RUNNER"
   printf '  Voice Agent ....... http://localhost:%s\n' "$_P_VOICE"
   printf '  soffice-worker .... http://localhost:%s\n' "$_P_SOFFICE"
+  if [[ "$_EFF_FRONT_DOOR" == on ]]; then
+    printf '  Tool gateway ...... http://localhost:%s  (front door: %s)\n' "$_P_TOOL_GATEWAY" "$FRONT_DOOR_RESOURCE_URL"
+  fi
   printf '  Model Gateway ..... %s  (admin UI /ui: %s / %s)\n' "$LLM_GATEWAY_URL" "${LITELLM_UI_USERNAME:-admin}" "${LITELLM_UI_PASSWORD:-sk-nannos-local}"
   printf '  Keycloak .......... %s\n' "$_KC_BASE_URL"
   printf '  PostgreSQL ........ localhost:5401/%s, localhost:5402/%s (also holds checkpoints)\n' "$_DB_CONSOLE" "$_DB_DOCSTORE"
+  printf '\n  Providers: tools=%s connections=%s search=%s front-door=%s sandbox=%s\n' \
+    "$_EFF_TOOLS" "$_EFF_CONNECTIONS" "$_EFF_SEARCH" "$_EFF_FRONT_DOOR" "$_EFF_SANDBOX"
+  if [[ -n "$_SRV_HELLO" ]]; then
+    printf '  Test server hello ......... http://localhost:%s/mcp (%s)\n' "$_P_FUNCTIONS" "$_SRV_HELLO"
+  fi
+  if [[ -n "$_SRV_DEMO" ]]; then
+    printf '  Test server demo-oauth .... http://localhost:%s/mcp (%s; tokens from %s)\n' "$_P_DEMO_OAUTH" "$_SRV_DEMO" "$FAKE_OAUTH_ISSUER"
+  fi
   printf '\n  Authentication: %s\n' "$_AUTH_LINE"
   if [[ -n "$_DEBUG_MODE" ]]; then
     printf '  debugpy: backend=%s orchestrator=%s runner=%s voice-agent=%s\n' \

@@ -25,6 +25,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: tool-gateway
+spec:
+  template:
+    spec:
+      containers:
+      - name: tool-gateway
+        image: ghcr.io/ringier-data/nannos-tool-gateway:latest
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: agent-runner
 spec:
   template:

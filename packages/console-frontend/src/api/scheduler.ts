@@ -319,13 +319,12 @@ export class McpToolRiskError extends Error {
 export async function invokeMcpTool(
   toolName: string,
   args: Record<string, unknown>,
-  opts: { serverSlug?: string | null; acknowledgeRisk?: boolean } = {},
+  opts: { acknowledgeRisk?: boolean } = {},
 ): Promise<McpToolInvokeResponse> {
   const { data, error, response } = await invokeMcpToolApiV1McpToolsInvokePost({
     body: {
       tool_name: toolName,
       arguments: args,
-      server_slug: opts.serverSlug ?? null,
       acknowledge_risk: opts.acknowledgeRisk ?? false,
     },
   });

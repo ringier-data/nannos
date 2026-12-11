@@ -8,10 +8,21 @@ PG_DOCSTORE_CONTAINER="nannos-local-postgres-docstore"
 
 # Slot N owns the port block 4N000-4N999; these are the offsets in it. Slot 0 keeps the ports the
 # stack has always had (adding N×100 to those would collide: slot 4's backend would be :5401).
-SLOT_PORT_OFFSETS="backend=1 voice=2 runner=5 orchestrator=10 soffice=90 frontend=173 gateway=400
-dbg_backend=678 dbg_orchestrator=679 dbg_runner=682 dbg_voice=683"
-SLOT0_PORTS="backend=5001 voice=8002 runner=5005 orchestrator=10001 soffice=8090 frontend=5173 gateway=4000
-dbg_backend=5678 dbg_orchestrator=5679 dbg_runner=5682 dbg_voice=5683"
+# functions / demo_oauth: the local test tool servers (the function runtime serving a module, and
+# one whose tools need a token from the fake authorization server), run when --tools names a
+# gateway that reaches them (litellm, direct). tool_gateway: the MCP front door (--front-door=on).
+SLOT_PORT_OFFSETS="backend=1 voice=2 runner=5 tool_gateway=6 orchestrator=10 soffice=90 frontend=173 gateway=400
+functions=450 demo_oauth=451 dbg_backend=678 dbg_orchestrator=679 dbg_runner=682 dbg_voice=683"
+SLOT0_PORTS="backend=5001 voice=8002 runner=5005 tool_gateway=5006 orchestrator=10001 soffice=8090 frontend=5173 gateway=4000
+functions=8095 demo_oauth=8096 dbg_backend=5678 dbg_orchestrator=5679 dbg_runner=5682 dbg_voice=5683"
+
+# Shared, optional infrastructure (docker-compose profiles, started only by a stack that asks
+# for it, used by every slot that does): SearXNG for --search=litellm-searxng (development only,
+# docs/web-grounding.md) and a fake OAuth authorization server for Nannos-held connections.
+SEARXNG_PORT=5410
+FAKE_OAUTH_PORT=5411
+#: The fake authorization server's issuer: what the test server checks tokens against and the seed registers.
+FAKE_OAUTH_ISSUER="http://localhost:${FAKE_OAUTH_PORT}/nannos"
 
 slot_port() {  # N name
   local pair

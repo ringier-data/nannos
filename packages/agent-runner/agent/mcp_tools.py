@@ -16,6 +16,15 @@ Now a run has the same shape as an orchestrator sub-agent (see ``agent_common``)
 * **Credentials** — a per-run :class:`UserTokenProvider`; tool connections carry no
   ``Authorization`` header, :func:`bearer_auth` mints one per request (memoised until
   ``MCP_TOKEN_LEEWAY_SECONDS`` before ``exp``), so a token expiring mid-run is re-minted.
+  For gateway tools each call adds the rest of the gateway's identification of the user
+  and the Contract-4 upstream headers (ADR-0018, ``agent_common.core.tool_gateways``).
+* **Identity** — every gateway tool carries its ``(server, tool)`` key as
+  ``metadata["tool_ref"]``: listing the full catalogue also lists the gateway's servers to
+  split the aggregate endpoint's ``<slug>_<tool>`` names.
+* **Several gateways** (Gatana next to LiteLLM) — each gateway's aggregate endpoint is
+  listed, and a server name both serve is kept from one gateway only, by the takeover rule
+  (``GatewayRegistry.keep_owned``: LiteLLM's copy for a user granted it there, Gatana's
+  otherwise); its tools are called through the gateway they were listed on.
 
 """
 
@@ -34,8 +43,16 @@ from agent_common.agents.dynamic_agent import is_console_backend_tool
 from agent_common.core.catalogue_ingest import fetch_catalogue, fetch_with_retry
 from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalogue import ServerCatalogue, make_lazy_tool
+from agent_common.core.tool_gateways import (
+    default_upstream_headers,
+    gateway_call,
+    gateway_connection,
+    listing_upstream_headers,
+    select_by_entries,
+)
 from langchain_core.tools import BaseTool
-from ringier_a2a_sdk.utils.mcp_client import StreamableHttpConnection, mcp_client
+from ringier_a2a_sdk.tools import GatewayRegistry, ToolGateway, ToolRef, UpstreamHeaders, is_tool_key
+from ringier_a2a_sdk.utils.mcp_client import McpAuth, StreamableHttpConnection, mcp_client
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +82,13 @@ _DISCOVERY_CONCURRENCY = max(1, int(os.getenv("MCP_DISCOVERY_CONCURRENCY", "5"))
 GATEWAY_SERVER = "gateway"
 CONSOLE_SERVER = "console"
 
+
+def gateway_key(index: int, gateway: ToolGateway) -> str:
+    """The connection key of a run's ``index``-th gateway: ``gateway`` for the first (as
+    before several gateways), ``gateway:<name>`` for the others."""
+    return GATEWAY_SERVER if index == 0 else f"{GATEWAY_SERVER}:{gateway.name}"
+
+
 # Console-backend tools (``console_*``, ``scheduler_*``) go to the console MCP; the rest to the gateway.
 is_console_tool = is_console_backend_tool
 
@@ -76,47 +100,104 @@ is_console_tool = is_console_backend_tool
 class McpToolResolver:
     """Resolve a scheduled run's tool whitelist to token-free :class:`LazyMcpTool` instances.
 
-    One instance per run: it owns that run's :class:`UserTokenProvider` and the two
-    possible connections (gateway, console).
+    One instance per run: it owns that run's :class:`UserTokenProvider` and its
+    connections (each gateway's aggregate endpoint, console).
     """
 
     def __init__(
         self,
         *,
         token_provider: UserTokenProvider,
-        gateway_url: str,
-        gateway_client_id: str,
+        gateway: ToolGateway | None,
         console_mcp_url: str,
         console_client_id: str,
         timeout: timedelta,
         stateless_list: bool = True,
+        upstream_headers: UpstreamHeaders | None = None,
+        more_gateways: Iterable[ToolGateway] = (),
+        registry: GatewayRegistry | None = None,
     ) -> None:
+        """
+        Args:
+            gateway: The deployment's (first) gateway with an aggregate endpoint, or None
+                when the deployment has none — the run then sees console tools only.
+            upstream_headers: Contract-4 hook (default: the process-wide provider).
+            more_gateways: The deployment's other gateways with an aggregate endpoint
+                (LiteLLM next to Gatana), listed too.
+            registry: The deployment's registry, whose order and takeover rule decide which
+                gateway keeps a server name several of them serve (default: these gateways
+                in this order).
+        """
         self.token_provider = token_provider
-        self.gateway_client_id = gateway_client_id
+        self.gateway = gateway
+        listed = [gateway, *more_gateways] if gateway is not None else []
+        #: connection key -> gateway, the first under ``gateway`` (GATEWAY_SERVER).
+        self._gateways: dict[str, ToolGateway] = {gateway_key(i, g): g for i, g in enumerate(listed)}
+        self._registry = registry if registry is not None else GatewayRegistry(listed)
         self.console_client_id = console_client_id
         self.stateless_list = stateless_list
-        self._urls = {GATEWAY_SERVER: gateway_url, CONSOLE_SERVER: console_mcp_url}
+        self._console_url = console_mcp_url
         self._timeout = timeout
+        self._upstream_headers = upstream_headers
         # Discovery statistics for the last resolve(); logged and surfaced for measurements.
         self.stats: dict[str, Any] = {}
+        # The gateway servers the current listing covers, per gateway (for their upstream
+        # credentials).
+        self._listing_slugs: dict[str, list[str]] = {}
+        # One auth slot per audience for the run: a run keeps one MCP client per (server, auth).
+        self._auths: dict[str, McpAuth] = {}
 
-    # -- audiences / connections -------------------------------------------------------
-    def audience_for(self, server_name: str) -> str:
-        return self.console_client_id if server_name == CONSOLE_SERVER else self.gateway_client_id
+    # -- identity / connections ----------------------------------------------------------
+    def _gw(self, server_name: str) -> ToolGateway:
+        return self._gateways[server_name]
 
-    def _connection(self, server_name: str, *, bearer: str | None = None) -> StreamableHttpConnection:
-        """A connection for ``server_name``: the provider in its auth slot, or ``bearer`` (listing only)."""
-        connection = StreamableHttpConnection(
-            transport="streamable_http",
-            url=self._urls[server_name],
-            timeout=self._timeout,
-            sse_read_timeout=self._timeout,
-        )
-        if bearer is not None:
-            connection["headers"] = {"Authorization": f"Bearer {bearer}"}
+    def _url(self, server_name: str) -> str:
+        if server_name == CONSOLE_SERVER:
+            return self._console_url
+        return self._gw(server_name).endpoint(None).url
+
+    async def _identity(self, server_name: str) -> dict[str, str]:
+        """Headers identifying the user on ``server_name``'s endpoint (mints via the provider)."""
+        if server_name == CONSOLE_SERVER:
+            return {"Authorization": f"Bearer {await self.token_provider.get(self.console_client_id)}"}
+        gateway = self._gw(server_name)
+        return {
+            **gateway.endpoint(None).headers,
+            **(await gateway.auth_headers(None, self.token_provider.get)),
+        }
+
+    def _bearer_auth(self, audience: str) -> McpAuth:
+        return self._auths.setdefault(audience, bearer_auth(self.token_provider, audience))
+
+    def _connection(self, server_name: str, *, headers: dict[str, str] | None = None) -> StreamableHttpConnection:
+        """A connection for ``server_name``: token-free with an auth slot, or ``headers`` (listing only)."""
+        if headers is not None:
+            connection = StreamableHttpConnection(url=self._url(server_name), headers=headers)
+        elif server_name == CONSOLE_SERVER:
+            connection = StreamableHttpConnection(
+                url=self._url(server_name), auth=self._bearer_auth(self.console_client_id)
+            )
         else:
-            connection["auth"] = bearer_auth(self.token_provider, self.audience_for(server_name))
+            # The aggregate endpoint: the identity bearer (Gatana) in the auth slot; a
+            # Nannos-held upstream credential is per server, so it is added per call.
+            connection = StreamableHttpConnection(
+                gateway_connection(self._gw(server_name), None, bearer_auth_for=self._bearer_auth)
+            )
+        connection["timeout"] = self._timeout
+        connection["sse_read_timeout"] = self._timeout
         return connection
+
+    def _gateway_call(self, server_name: str, ref: ToolRef | None) -> Any:
+        """What each call of a gateway tool adds around ``tools/call``; console tools: nothing."""
+        if server_name == CONSOLE_SERVER:
+            return None
+        return gateway_call(
+            self._gw(server_name),
+            ref.server if ref is not None else None,
+            self.token_provider.get,
+            upstream_headers=self._upstream_headers or default_upstream_headers(),
+            user_ctx=self.token_provider,
+        )
 
     # -- listing -------------------------------------------------------------------------
     async def _list_server_with_retry(
@@ -151,21 +232,57 @@ class McpToolResolver:
     async def _list_server(self, server_name: str, http_client: httpx.AsyncClient) -> ServerCatalogue:
         """``tools/list`` for one server via ``catalogue_ingest.fetch_catalogue`` (stateless → SDK).
 
-        The listing itself needs a bearer (the gateway filters the catalogue per user), so
-        it asks the provider for one — the only place discovery touches a token.
+        The listing itself needs the user's identity (the gateway filters the catalogue per
+        user), so it asks the provider for it — the only place discovery touches a token.
         """
-        bearer = await self.token_provider.get(self.audience_for(server_name))
-        listing = self._connection(server_name, bearer=bearer)
+        headers = await self._identity(server_name)
+        if self._listing_slugs.get(server_name):
+            # The user's upstream credentials too, where the gateway needs them to list
+            # (LiteLLM lists a delegated server only with the user's token for it).
+            headers.update(
+                await listing_upstream_headers(
+                    self._listing_slugs[server_name],
+                    self._upstream_headers or default_upstream_headers(),
+                    self.token_provider,
+                    taken=headers,
+                )
+            )
+        listing = self._connection(server_name, headers=headers)
         catalogue = await fetch_catalogue(
             server_slug=server_name,
-            url=self._urls[server_name],
-            headers={"Authorization": f"Bearer {bearer}"},
+            url=self._url(server_name),
+            headers=headers,
             http_client=http_client,
             session_factory=lambda: mcp_client(listing),
             stateless=self.stateless_list,
         )
         self.stats["source"][server_name] = catalogue.source
         return catalogue
+
+    def _keep_owned(self, per_gateway: dict[str, list[BaseTool]], slugs: dict[str, list[str] | None]) -> list[BaseTool]:
+        """The gateways' tools, a server name several of them serve kept from one only.
+
+        The takeover rule (``GatewayRegistry.keep_owned``): a server the user is granted on
+        the gateway Nannos administers (LiteLLM) is that gateway's, whatever another lists.
+        With one gateway nothing is dropped.
+        """
+        if len(per_gateway) < 2:
+            return [tool for listed in per_gateway.values() for tool in listed]
+        preferred = {
+            slug: self._gw(key)
+            for key, served in slugs.items()
+            if served and self._gw(key).nannos_administered
+            for slug in served
+        }
+
+        def server_of(tool: BaseTool) -> str | None:
+            ref = ToolRef.try_parse(str((tool.metadata or {}).get("tool_ref") or ""))
+            return ref.server if ref is not None else None
+
+        kept = self._registry.keep_owned(
+            ((self._gw(key), listed) for key, listed in per_gateway.items()), server_of, preferred
+        )
+        return [tool for _gateway, tool in kept]
 
     # -- resolution ----------------------------------------------------------------------
     async def resolve_all(self) -> list[BaseTool]:
@@ -187,31 +304,60 @@ class McpToolResolver:
         return await self._resolve(None)
 
     async def resolve(self, wanted: Iterable[str]) -> list[BaseTool]:
-        """Tools for ``wanted`` names: one ``tools/list`` per server the whitelist needs.
+        """Tools for ``wanted`` entries: one ``tools/list`` per server the whitelist needs.
 
-        Always listed with this run's own token, so the run only ever binds tools this user
-        is offered; names no server lists are logged and skipped (the whitelist filter the
-        runner always applied).
+        Entries are stored keys (``"<server>/<tool>"``) or console tool names. Always listed
+        with this run's own token, so the run only ever binds tools this user is offered;
+        entries no server lists are logged and skipped (the whitelist filter the runner
+        always applied).
         """
         return await self._resolve(set(wanted))
+
+    async def _slugs(self, server_name: str = GATEWAY_SERVER) -> list[str] | None:
+        """A gateway's servers for this user, to split aggregate names; None if unknown."""
+        gateway = self._gw(server_name)
+        try:
+            return [s.slug for s in await gateway.list_servers(self.token_provider.get)]
+        except Exception as exc:  # noqa: BLE001 - identity degrades, the catalogue does not
+            logger.warning(
+                "Could not list the %s gateway's servers (%s); tools keep no (server, tool) identity",
+                gateway.name,
+                exc,
+            )
+            return None
+
+    def _ref_for(
+        self,
+        listed_name: str,
+        slugs: list[str] | None,
+        wanted_refs: dict[str, ToolRef],
+        server_name: str = GATEWAY_SERVER,
+    ) -> ToolRef | None:
+        if listed_name in wanted_refs:
+            return wanted_refs[listed_name]
+        if slugs is not None and server_name in self._gateways:
+            return self._gw(server_name).tool_ref_from_aggregate(listed_name, slugs)
+        return None
 
     async def _resolve(self, wanted: set[str] | None) -> list[BaseTool]:
         """Shared listing. ``wanted is None`` means "everything this user is offered"."""
         started = time.monotonic()
-        names = wanted if wanted is not None else set()
+        entries = wanted if wanted is not None else set()
         list_everything = wanted is None
         self.stats = {"source": {}}
-        connections = {
-            server: self._connection(server)
-            for server, predicate in (
-                (GATEWAY_SERVER, lambda n: not is_console_tool(n)),
-                (CONSOLE_SERVER, is_console_tool),
-            )
-            if list_everything or any(predicate(n) for n in names)
-        }
-
-        def _server_for(name: str) -> str:
-            return CONSOLE_SERVER if is_console_tool(name) else GATEWAY_SERVER
+        gateway_entries = {e for e in entries if is_tool_key(e) or not is_console_tool(e)}
+        servers_needed = [key for key in self._gateways if list_everything or bool(gateway_entries)]
+        if list_everything or any(not is_tool_key(e) and is_console_tool(e) for e in entries):
+            servers_needed.append(CONSOLE_SERVER)
+        connections = {server: self._connection(server) for server in servers_needed}
+        # A key names its server; an aggregate endpoint lists it under its gateway's own name
+        # for it (Gatana: ``<server>_<tool>``), derived here at the edge.
+        wanted_refs: dict[str, dict[str, ToolRef]] = {key: {} for key in self._gateways}
+        for key, gateway in self._gateways.items():
+            for entry in gateway_entries:
+                ref = ToolRef.try_parse(entry)
+                if ref is not None:
+                    wanted_refs[key][gateway.model_name(ref)] = ref
 
         # Exchange up front for every audience the run needs: discovery used to do this, and
         # a user token that is expired or revoked must fail the run here, not surface as a
@@ -221,7 +367,15 @@ class McpToolResolver:
         # below: by then every audience is memoised in the provider, so the gathered listings
         # only ever read it rather than racing to mint the same token twice.
         for server in connections:
-            await self.token_provider.get(self.audience_for(server))
+            await self._identity(server)
+        slugs: dict[str, list[str] | None] = {}
+        for key in self._gateways:
+            if key not in connections:
+                continue
+            slugs[key] = await self._slugs(key) if list_everything else None
+            self._listing_slugs[key] = list(slugs[key] or ()) or sorted(
+                {ref.server for ref in wanted_refs[key].values()}
+            )
 
         tools: list[BaseTool] = []
         # follow_redirects: console-backend's ``/mcp`` mount answers ``307 → /mcp/``.
@@ -256,32 +410,38 @@ class McpToolResolver:
                 if isinstance(result, BaseException):
                     raise result
             catalogues = dict(zip(connections, results, strict=True))
+            per_gateway: dict[str, list[BaseTool]] = {}
             for server, connection in connections.items():
                 catalogue = catalogues[server]
-                server_names = (
-                    sorted(catalogue.tools)
-                    if list_everything
-                    else sorted(n for n in names if _server_for(n) == server)
-                )
-                for name in server_names:
-                    entry = catalogue.tools.get(name)
-                    if entry is None:
-                        continue  # not offered to this user by this server
-                    tools.append(
+                listed: list[BaseTool] = per_gateway.setdefault(server, [])
+                for entry in catalogue.tools.values():
+                    ref = (
+                        self._ref_for(entry.name, slugs.get(server), wanted_refs[server], server)
+                        if server in self._gateways
+                        else None
+                    )
+                    listed.append(
                         make_lazy_tool(
                             entry,
                             server_name=server,
                             connection=connection,
+                            tool_ref=ref,
+                            gateway_call=self._gateway_call(server, ref),
                         )
                     )
+            tools.extend(per_gateway.pop(CONSOLE_SERVER, []))
+            tools[:0] = self._keep_owned(per_gateway, slugs)
 
-        unresolved = set() if list_everything else names - {t.name for t in tools}
+        unresolved: set[str] = set()
+        if not list_everything:
+            selected, unresolved = select_by_entries(entries, tools)
+            tools = list(selected.values())
         self.stats["unresolved"] = sorted(unresolved)
         self.stats["seconds"] = round(time.monotonic() - started, 3)
         logger.info(
             "Resolved %d/%s MCP tools in %.3fs via tools/list (%s)%s",
             len(tools),
-            "all" if list_everything else len(names),
+            "all" if list_everything else len(entries),
             self.stats["seconds"],
             ", ".join(f"{s}={src}" for s, src in self.stats["source"].items()) or "no listing",
             f"; not offered by any server: {sorted(unresolved)}" if unresolved else "",

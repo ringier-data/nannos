@@ -100,6 +100,31 @@ class McpGatewayServerAccessService:
         )
         return row.remote_id
 
+    async def synced_teams(self) -> list[tuple[int, str, str]]:
+        """Every live Nannos group synced to the MCP gateway: ``(group id, group name, team id)``.
+
+        The bulk form of :meth:`resolve_gateway_team_id` (one query, the same rule: the
+        group's remote id at an enabled endpoint flagged ``is_mcp_gateway``, the lowest
+        endpoint id when several).
+        """
+        async with self.db_session_factory() as db:
+            result = await db.execute(
+                text("""
+                    SELECT DISTINCT ON (g.id) g.id AS group_id, g.name AS group_name, ss.remote_id
+                    FROM outbound_scim_sync_state ss
+                    JOIN outbound_scim_endpoints ep ON ep.id = ss.endpoint_id
+                    JOIN user_groups g ON g.id::text = ss.entity_id
+                    WHERE ss.entity_type = 'group'
+                      AND ss.remote_id IS NOT NULL
+                      AND ep.is_mcp_gateway = true
+                      AND ep.enabled = true
+                      AND ep.deleted_at IS NULL
+                      AND g.deleted_at IS NULL
+                    ORDER BY g.id, ss.endpoint_id
+                """)
+            )
+            return [(row.group_id, row.group_name, row.remote_id) for row in result.fetchall()]
+
     async def list_server_access(
         self, gatana_token: str, group_id: int
     ) -> list[McpGatewayServerPermission]:

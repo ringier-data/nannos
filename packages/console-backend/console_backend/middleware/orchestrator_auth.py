@@ -117,7 +117,7 @@ class OrchestratorAuth(httpx.Auth):
             )
             try:
                 # Refresh, write back to the session, and feed the session owner's vault
-                # (one helper, shared with gatana_auth).
+                # (one helper, shared with utils/user_token).
                 refreshed = await refresh_session_tokens(
                     session_id=self.session_id,
                     session=session,
@@ -151,7 +151,7 @@ class OrchestratorAuth(httpx.Auth):
             subject_token = session.access_token
 
         # The session row is authoritative, not the token this instance last saw: another socket
-        # or an MCP request (gatana_auth) may have refreshed the session meanwhile, and the token
+        # or an MCP request (utils/user_token) may have refreshed the session meanwhile, and the token
         # this instance holds may already have expired.
         if subject_token != self.user_access_token:
             self.user_access_token = subject_token

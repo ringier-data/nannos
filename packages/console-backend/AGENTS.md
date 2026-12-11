@@ -67,6 +67,10 @@ The one deliberate exemption is cache bookkeeping that carries no business meani
 
 Sign-in state is the other: `sessions`, `user_offline_tokens`, and the token broker's `broker_login_requests`, `broker_client_users` and `broker_bindings` (`repositories/broker_login_request_repository.py`). They are written directly because they record a sign-in, whose business effect (the user upsert) is audited where it happens. `user_offline_tokens` also takes credential bookkeeping that is not a sign-in and carries no business effect to audit: `mark_expired`, and Keycloak's rotated refresh token replacing the vaulted one (from the vault's own refreshes and the console session's, `SchedulerTokenService`). The broker's client registry (`broker_clients`) is admin data and goes through `BrokerClientRepository` like any other.
 
+Nannos-held connections (ADR-0018 point 4, `services/connection_service.py`) follow the same split: `user_connections` and `connection_login_requests` are sign-in state written directly by `UserConnectionRepository`, and the service audits what they record (`connect`, `disconnect`, one `token_read` per access token handed out, an `update` when a connection expires) without the token columns. `connection_server_registrations` is the upstream's answer to MCP OAuth discovery and dynamic registration, a cache written directly; dropping it is an audited admin action. `connection_servers` is admin data through `ConnectionServerRepository` (client secret KMS-sealed and redacted). Tokens and client secrets are sealed with the vault's KMS envelope (`services/connection_crypto.py`, the `user_offline_tokens` layout); a refresh runs under a `SELECT ... FOR UPDATE` row lock and stores a rotated refresh token in the same transaction. `POST /api/v1/connections/{server}/access-token` accepts only the user's own token exchanged for this backend by a service in `CONNECTIONS_TOKEN_CALLERS` (`azp` names the service, `sub` the user).
+
+The MCP front door for outside chat clients is the tool-gateway service (`packages/tool-gateway`, ADR-0018 Amendment 10), not this backend. console-backend provides it two things: the token trade `POST /api/v1/tool-gateway/front-door/token` (`services/front_door_token_service.py`: the gateway's own client-credentials token with `azp` in `FRONT_DOOR_TOKEN_CALLERS`, plus the app's front-door token, which this backend validates itself; it mints from the user's vaulted offline token a token for `tool-gateway`, one `token_read` audit record per mint on entity `front_door_client`), and the admin read of the gateway's tool-call log, `GET /api/v1/admin/tool-calls` (`services/tool_call_log_client.py`, proxied to `TOOL_GATEWAY_URL` with this backend's own client-credentials token). Existing Keycloak clients keep their tokens: `agent-console` reaches the gateway's audience only through its optional client scope `nannos-tool-gateway` (`TOOL_GATEWAY_SCOPE`), named on exactly those two requests. `utils/jwt_validators.get_jwt_validator` without an expected audience (every bearer path of this backend) refuses a token carrying `FRONT_DOOR_AUDIENCE`.
+
 #### How to Add New Data Operations
 
 1. **Extend or create a repository** in `console_backend/repositories/`:
@@ -759,6 +763,20 @@ The `skill_registry` PostgreSQL table is the single source of truth for all skil
 **Self-update rule**: When an agent edits a skill it owns via MCP tools, only that agent's own activation auto-updates. Other consumers' activations stay pinned.
 
 **Locked activations**: Created by config version approval only. Users cannot remove them. Stored in the same `skill_activations` table with `locked=true`.
+
+### The Console's Own `/mcp` (routers/console_mcp.py)
+
+Every route tagged `MCP` is a tool on `/mcp`, served by FastMCP's OpenAPI provider over this
+app's own OpenAPI document (`ConsoleMcp`); the tool's name is the route's `operation_id`, and
+`tests/test_console_mcp.py` snapshots the names because sub-agents' `mcp_tools` and watches'
+`check_tool` store them. A call runs the route in process over an ASGI transport, carrying only
+`Authorization` and `X-Nannos-Context` from the `/mcp` request, so the route's own auth decides
+(the handshake and `tools/list` need no token). Each tool's annotations come from its route
+(`tool_annotations`): `GET` and the read-through searches (`READ_ONLY_POSTS`) are read-only,
+`DELETE` and `DESTRUCTIVE_TOOLS` destructive, the rest writes; clients (and the tool-gateway,
+which serves these tools to outside apps) confirm calls from them. Behaviour is shaped only through
+FastMCP's public hooks (`mcp_component_fn`, `Middleware`, the client's event hook): no
+monkeypatching or shadowing of library internals.
 
 ### MCP Tool Endpoints (routers/playbook_router.py)
 

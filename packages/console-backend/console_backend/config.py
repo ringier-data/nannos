@@ -3,7 +3,7 @@
 import json
 import logging
 import os
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from pydantic import BaseModel, Field, SecretStr
 
@@ -158,10 +158,68 @@ class KeycloakAdminConfig(BaseModel):
 
 
 class MCPGatewayConfig(BaseModel):
-    """MCP Gateway configuration for tool discovery."""
+    """Tool gateways (ADR-0018): which gateways this deployment routes MCP tools through.
 
-    url: str = Field(default_factory=lambda: os.getenv("MCP_GATEWAY_URL", "https://nannos.gatana.nannos.ringier.ch/mcp"))
+    ``url``/``client_id`` configure the Gatana gateway; ``gateways`` (``TOOL_GATEWAYS``)
+    names the gateways in use (gatana, litellm, or both) and, when unset, is ``gatana`` when
+    its URL is set. See ``ringier_a2a_sdk.tools.build_gateways``.
+    """
+
+    url: str = Field(
+        default_factory=lambda: os.getenv("MCP_GATEWAY_URL", "https://nannos.gatana.nannos.ringier.ch/mcp")
+    )
     client_id: str = Field(default_factory=lambda: os.getenv("MCP_GATEWAY_CLIENT_ID", "gatana"))
+    gateways: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAYS", ""))
+    #: Gatana's web UI, for links from the console (``GATANA_UI_URL``); unset: the origin of
+    #: ``url`` when this deployment uses Gatana.
+    ui_url_override: str = Field(default_factory=lambda: os.getenv("GATANA_UI_URL", "").rstrip("/"))
+
+    @property
+    def gatana_ui_url(self) -> str:
+        """Gatana's web UI, or "" when this deployment routes no tools through Gatana."""
+        uses_gatana = "gatana" in self.gateways if self.gateways.strip() else bool(self.url)
+        if not uses_gatana:
+            return ""
+        if self.ui_url_override:
+            return self.ui_url_override
+        parts = urlsplit(self.url)
+        return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
+
+    # The LiteLLM tool gateway (ADR-0018 Amendment 1): one LiteLLM instance serves models (the
+    # app key) and tools (a virtual key per user, minted with the master key the model gateway
+    # config already holds). Its MCP base URL defaults to the model gateway's.
+    litellm_mcp_url: str = Field(
+        default_factory=lambda: os.getenv("LITELLM_MCP_URL") or os.getenv("LLM_GATEWAY_URL", "")
+    )
+    #: JSON object slug -> LiteLLM server name, for slugs whose default ("-" -> "_") is wrong.
+    litellm_server_names: str = Field(default_factory=lambda: os.getenv("LITELLM_SERVER_NAMES", ""))
+    #: How long a Nannos service may cache a user's key (the route says so with every key).
+    litellm_key_cache_seconds: int = Field(default_factory=lambda: int(os.getenv("LITELLM_KEY_CACHE_SECONDS", "60")))
+    #: How often the projector writes marked keys and pending revocations to the proxy.
+    litellm_projection_interval_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("LITELLM_PROJECTION_INTERVAL_SECONDS", "10"))
+    )
+    #: How often every key is recomputed (catches changes no code path marked).
+    litellm_reconcile_interval_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("LITELLM_RECONCILE_INTERVAL_SECONDS", "900"))
+    )
+    #: Whether this console may change a group's access to Gatana servers. Every environment
+    #: (dev, staging, prod) shares ONE Gatana organization, so such a write changes it for all
+    #: of them: only the environment that owns the outbound SCIM sync to Gatana sets it
+    #: (``GATANA_ACCESS_WRITABLE=true``). Off, the group page shows Gatana access read-only.
+    gatana_access_writable: bool = Field(
+        default_factory=lambda: os.getenv("GATANA_ACCESS_WRITABLE", "false").strip().lower() in ("1", "true", "yes")
+    )
+
+    @property
+    def litellm_enabled(self) -> bool:
+        """Whether ``TOOL_GATEWAYS`` lists the LiteLLM gateway (it is never inferred)."""
+        from ringier_a2a_sdk.tools import GatewayConfigError, parse_tool_gateways
+
+        try:
+            return any(spec.name == "litellm" for spec in parse_tool_gateways(self.gateways))
+        except GatewayConfigError:
+            return False
 
 
 class ModelGatewayConfig(BaseModel):
@@ -206,9 +264,9 @@ class ModelGatewayConfig(BaseModel):
     bedrock_availability_regions: list[str] = Field(
         default_factory=lambda: [
             r.strip()
-            for r in (
-                os.getenv("BEDROCK_AVAILABILITY_REGIONS") or "eu-central-1,eu-west-1,us-east-1,us-west-2"
-            ).split(",")
+            for r in (os.getenv("BEDROCK_AVAILABILITY_REGIONS") or "eu-central-1,eu-west-1,us-east-1,us-west-2").split(
+                ","
+            )
             if r.strip()
         ]
     )
@@ -240,6 +298,8 @@ class AutoApproveConfig(BaseModel):
         default_factory=lambda: int(os.getenv("AUTO_APPROVE_MAX_SYSTEM_PROMPT_LENGTH", "500"))
     )
     max_mcp_tools_count: int = Field(default_factory=lambda: int(os.getenv("AUTO_APPROVE_MAX_MCP_TOOLS_COUNT", "3")))
+
+
 class TwilioVerifyConfig(BaseModel):
     """Twilio Verify configuration for phone number verification."""
 
@@ -270,7 +330,12 @@ class FrontendConfig(BaseModel):
     auto_approve: AutoApproveConfig = Field(default_factory=AutoApproveConfig)
 
     def build_response(
-        self, *, oidc_issuer: str, orchestrator_base_domain: str, external_skill_search: bool = False
+        self,
+        *,
+        oidc_issuer: str,
+        orchestrator_base_domain: str,
+        external_skill_search: bool = False,
+        gatana_ui_url: str = "",
     ) -> dict:
         """Build the JSON response for GET /api/v1/config.
 
@@ -308,6 +373,9 @@ class FrontendConfig(BaseModel):
             "features": {
                 "externalSkillSearch": external_skill_search,
             },
+            # Where the console links a Gatana-served tool call to (the Tool activity page);
+            # empty when this deployment uses no Gatana.
+            "gatanaUiUrl": gatana_ui_url,
         }
 
 
@@ -402,6 +470,131 @@ class BrokerConfig(BaseModel):
     )
 
 
+def _default_connection_token_callers() -> list[str]:
+    """The Nannos services whose calls carry tool credentials: the orchestrator (chat
+    turns), agent-runner (scheduled runs), the voice agent and the tool-gateway (the MCP
+    front door, ADR-0018 Amendment 10)."""
+    raw = os.getenv("CONNECTIONS_TOKEN_CALLERS")
+    if raw is not None:
+        return [c.strip() for c in raw.split(",") if c.strip()]
+    callers = [
+        os.getenv("ORCHESTRATOR_CLIENT_ID", ""),
+        "agent-runner",
+        os.getenv("VOICE_AGENT_CLIENT_ID", "voice-agent"),
+        "tool-gateway",
+    ]
+    return [c for c in dict.fromkeys(callers) if c]
+
+
+class ConnectionsConfig(BaseModel):
+    """Nannos-held connections (``/api/v1/connections``, ADR-0018 point 4): console-backend
+    runs each user's OAuth flow against a tool server's authorization server, keeps the
+    refresh token, and hands Nannos services short-lived access tokens.
+
+    Which servers are Nannos-held is admin data (``/api/v1/admin/connection-servers``).
+    """
+
+    enabled: bool = Field(default_factory=lambda: os.getenv("CONNECTIONS_ENABLED", "true").lower() == "true")
+    #: How long a started connect may take before its callback is refused.
+    login_request_ttl_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("CONNECTIONS_LOGIN_REQUEST_TTL_SECONDS", "600"))
+    )
+    #: Timeout of every call to an upstream authorization server.
+    upstream_timeout_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("CONNECTIONS_UPSTREAM_TIMEOUT_SECONDS", "15"))
+    )
+    #: The ``azp`` of the tokens allowed to call ``POST .../access-token``: the user's own
+    #: token, exchanged for this backend's audience by one of these services. Comma-separated.
+    token_callers: list[str] = Field(default_factory=_default_connection_token_callers)
+    #: The name dynamic client registration gives the upstream for this deployment.
+    client_name: str = Field(default_factory=lambda: os.getenv("CONNECTIONS_CLIENT_NAME", "Nannos"))
+
+
+def _split_words(raw: str) -> list[str]:
+    return [w for w in raw.replace(",", " ").split() if w]
+
+
+class ToolGatewayConfig(BaseModel):
+    """What console-backend does for the tool-gateway service, the MCP front door for outside
+    chat clients (ADR-0018 Amendment 10): it trades an app's front-door token for the user's
+    ``tool-gateway`` token, and reads the gateway's tool-call log for the console.
+
+    Existing Keycloak clients keep their tokens: ``agent-console`` reaches the gateway's
+    audience only through the optional client scope ``scope`` (an audience mapper), which
+    console-backend names on exactly the two requests made for the gateway.
+    """
+
+    #: The gateway's base URL (``http://tool-gateway:8080``). Unset: the tool-call log is not
+    #: served (``/api/v1/admin/tool-calls`` answers 404).
+    url: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_URL", "").rstrip("/"))
+    #: The audience a front-door token carries (``aud``, exactly). Console bearer paths refuse a
+    #: token for it. Unset: ``FRONTEND_URL``'s scheme and port with ``mcp.`` before its host,
+    #: path ``/mcp`` (the front door's resource URL).
+    front_door_audience_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_AUDIENCE", ""))
+    #: The ``azp`` of the client-credentials tokens allowed to trade a front-door token.
+    front_door_token_callers: list[str] = Field(
+        default_factory=lambda: _split_words(os.getenv("FRONT_DOOR_TOKEN_CALLERS", "tool-gateway"))
+    )
+    #: The gateway's own client id: the audience of the user tokens minted for it.
+    audience: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_AUDIENCE", "tool-gateway"))
+    #: The optional client scope of ``agent-console`` that adds :attr:`audience` to a token.
+    scope: str = Field(default_factory=lambda: os.getenv("TOOL_GATEWAY_SCOPE", "nannos-tool-gateway"))
+    #: How long one read of the tool-call log may take.
+    timeout_seconds: float = Field(default_factory=lambda: float(os.getenv("TOOL_GATEWAY_TIMEOUT_SECONDS", "15")))
+
+
+def _env_bool(name: str, default: str) -> bool:
+    return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+class WebGroundingConfig(BaseModel):
+    """Structured web search + question-focused fetch (``console_web_query`` /
+    ``console_web_fetch``, services/web_grounding). Off by default; ``console_web_search``
+    (the grounded-model search) is unaffected unless ``hide_legacy_search`` is set.
+
+    The search provider is chosen per deployment, like the other gateway features
+    (ADR-0018): ``litellm`` = the model gateway's ``/v1/search/{tool}`` (backend and its key
+    in the gateway's ``search_tools`` config), ``searxng`` = a self-hosted SearXNG.
+    """
+
+    enabled: bool = Field(default_factory=lambda: _env_bool("WEB_GROUNDING_ENABLED", "false"))
+    #: Hide ``console_web_search`` from tool listings while the new tools are on, so an agent
+    #: is not offered two search tools. The endpoint keeps answering stored whitelists.
+    hide_legacy_search: bool = Field(default_factory=lambda: _env_bool("WEB_GROUNDING_HIDE_LEGACY_SEARCH", "false"))
+    search_provider: str = Field(default_factory=lambda: os.getenv("WEB_SEARCH_PROVIDER", "litellm").strip().lower())
+    #: ``search_tool_name`` in the gateway's ``search_tools`` config.
+    search_tool: str = Field(default_factory=lambda: os.getenv("WEB_SEARCH_TOOL", "web-search"))
+    #: The backend behind that tool (``brave``, ``perplexity``, ``exa_ai``, ``tavily``,
+    #: ``searxng``, ``you_com``, …), so freshness/language map to the backend's own params.
+    #: Empty = read it from the gateway's ``GET /v1/search/tools``.
+    search_backend: str = Field(default_factory=lambda: os.getenv("WEB_SEARCH_BACKEND", "").strip().lower())
+    searxng_url: str = Field(default_factory=lambda: os.getenv("WEB_SEARCH_SEARXNG_URL", "http://searxng:8080"))
+    max_queries: int = Field(default_factory=lambda: int(os.getenv("WEB_SEARCH_MAX_QUERIES", "5")))
+    max_results_per_query: int = Field(default_factory=lambda: int(os.getenv("WEB_SEARCH_MAX_RESULTS", "8")))
+    #: Search results are cached per (query, filters) this long. 0 disables; set 0 for a
+    #: backend whose terms forbid storing results.
+    search_cache_ttl_seconds: int = Field(default_factory=lambda: int(os.getenv("WEB_SEARCH_CACHE_TTL_SECONDS", "600")))
+
+    fetch_max_urls: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_MAX_URLS", "8")))
+    fetch_timeout_seconds: float = Field(default_factory=lambda: float(os.getenv("WEB_FETCH_TIMEOUT_SECONDS", "8")))
+    fetch_max_bytes: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_MAX_BYTES", "5000000")))
+    fetch_default_chars: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_DEFAULT_CHARS", "2500")))
+    fetch_respect_robots: bool = Field(default_factory=lambda: _env_bool("WEB_FETCH_RESPECT_ROBOTS", "true"))
+    fetch_cache_ttl_seconds: int = Field(default_factory=lambda: int(os.getenv("WEB_FETCH_CACHE_TTL_SECONDS", "900")))
+    fetch_user_agent: str = Field(
+        default_factory=lambda: os.getenv(
+            "WEB_FETCH_USER_AGENT",
+            "Mozilla/5.0 (compatible; Nannos-User/1.0; +https://github.com/ringier-data/nannos)",
+        )
+    )
+    #: Product token matched against robots.txt ``User-agent`` lines.
+    fetch_robots_token: str = Field(default_factory=lambda: os.getenv("WEB_FETCH_ROBOTS_TOKEN", "Nannos-User"))
+    #: ``bm25`` (default, free) or ``embeddings`` (re-rank with the gateway's embedding model).
+    fetch_rerank: str = Field(default_factory=lambda: os.getenv("WEB_FETCH_RERANK", "bm25").strip().lower())
+    #: Embedding alias for the re-rank; empty = the admin's default ``embedding`` model.
+    fetch_embedding_model: str = Field(default_factory=lambda: os.getenv("WEB_FETCH_EMBEDDING_MODEL", ""))
+
+
 class Config(BaseModel):
     """Application configuration."""
 
@@ -431,9 +624,7 @@ class Config(BaseModel):
     # Vite proxy locally), so links to the console's own login are built from it. The
     # default suits local development only; the API server refuses to start without
     # FRONTEND_URL anywhere else (app.lifespan).
-    frontend_url: str = Field(
-        default_factory=lambda: os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
-    )
+    frontend_url: str = Field(default_factory=lambda: os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/"))
 
     # The console's own embedded assistant: console-backend binds the sub-agent the console
     # publishes under FRONTEND_URL/.well-known/agent-skills/ to the console's OIDC client on
@@ -448,13 +639,17 @@ class Config(BaseModel):
     # dev server, so they read FRONTEND_URL. The binding records FRONTEND_URL either way.
     # Set CONSOLE_ASSISTANT_DEFINITION_URL for a deployment laid out differently.
     console_assistant_definition_url: str | None = Field(
-        default_factory=lambda: (os.getenv("CONSOLE_ASSISTANT_DEFINITION_URL") or "").rstrip("/")
-        or (None if os.getenv("ENVIRONMENT", "local").lower() == "local" else "http://localhost:8081")
+        default_factory=lambda: (
+            (os.getenv("CONSOLE_ASSISTANT_DEFINITION_URL") or "").rstrip("/")
+            or (None if os.getenv("ENVIRONMENT", "local").lower() == "local" else "http://localhost:8081")
+        )
     )
 
     oidc: OidcConfig = Field(default_factory=OidcConfig)
     federation: FederationConfig = Field(default_factory=lambda: FederationConfig(idps=FederationConfig._load_idps()))
     broker: BrokerConfig = Field(default_factory=BrokerConfig)
+    connections: ConnectionsConfig = Field(default_factory=ConnectionsConfig)
+    tool_gateway: ToolGatewayConfig = Field(default_factory=ToolGatewayConfig)
     postgres: PostgresConfig = Field(default_factory=PostgresConfig)
     voice_agent: VoiceAgentConfig = Field(default_factory=VoiceAgentConfig)
     docstore: DocstoreConfig = Field(default_factory=DocstoreConfig)
@@ -470,6 +665,7 @@ class Config(BaseModel):
     catalog: CatalogConfig = Field(default_factory=CatalogConfig)
     frontend: FrontendConfig = Field(default_factory=FrontendConfig)
     skills_registry: SkillsRegistryConfig = Field(default_factory=SkillsRegistryConfig)
+    web_grounding: WebGroundingConfig = Field(default_factory=WebGroundingConfig)
 
     def is_local(self) -> bool:
         return self.environment == "local"
@@ -479,6 +675,15 @@ class Config(BaseModel):
 
     def is_production(self) -> bool:
         return self.environment == "prod"
+
+    @property
+    def front_door_audience(self) -> str:
+        """The ``aud`` of a front-door token (``ToolGatewayConfig.front_door_audience_override``,
+        else the front door's default resource URL, ``https://mcp.<console host>/mcp``)."""
+        if self.tool_gateway.front_door_audience_override:
+            return self.tool_gateway.front_door_audience_override
+        console = urlsplit(self.frontend_url)
+        return f"{console.scheme}://mcp.{console.netloc}/mcp"
 
     @property
     def console_sign_in_url(self) -> str:

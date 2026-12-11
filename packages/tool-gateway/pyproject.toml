@@ -1,0 +1,58 @@
+[project]
+name = "tool-gateway"
+version = "0.1.0"
+description = "Nannos tool gateway: the MCP front door for outside chat clients, and the tool-call log (ADR-0018 Amendment 10)"
+requires-python = ">=3.13"
+dependencies = [
+    "ringier-a2a-sdk>=2.0.0",
+    # The front door's MCP server (FastMCP's resource-server auth, streamable HTTP, stateless).
+    "mcp>=2.3.0,<3",
+    "fastmcp>=4.2,<5",
+    # Code mode: model-written JavaScript in QuickJS compiled to WebAssembly (no network, files
+    # or packages), the engine the agents' PTC runs on.
+    "quickjs-rs>=0.3.0,<0.4",
+    "httpx>=0.28.1",
+    "pyjwt>=2.10.1",
+    "starlette>=0.46.1",
+    "uvicorn>=0.34.0",
+    "sqlalchemy[asyncio]>=2.0.51",
+    "asyncpg>=0.30.0",
+    "pyyaml>=6.0.3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=1.2.0",
+    "respx>=0.22.0",
+    "ruff>=0.11.6",
+    "docker>=7.0.0",
+    "cryptography>=43.0.0",
+    "python-multipart>=0.0.34",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+
+[tool.setuptools.packages.find]
+include = ["tool_gateway*"]
+
+[tool.uv.sources]
+ringier-a2a-sdk = { path = "../ringier-a2a-sdk", editable = true }
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.uv]
+# The cluster's OpenTelemetry Python injection (ADOT autoinstrumentation) puts its own
+# typing_extensions 4.15 ahead of ours on PYTHONPATH. anyio 4.15 imports
+# typing_extensions.sentinel (4.16+), so the service would crash at import in the cluster
+# only. Lift this once the injected ADOT image ships typing_extensions >= 4.16.
+constraint-dependencies = ["anyio<4.15"]

@@ -21,6 +21,7 @@ from agent_common.core.tool_catalogue import (
     make_catalogue_tool,
 )
 from app.models.config import AgentSettings
+from ringier_a2a_sdk.tools import GatewayServer
 
 SCHEMA = {
     "type": "object",
@@ -43,7 +44,6 @@ def _settings(stateless: bool) -> Mock:
     config.MCP_DISCOVERY_CONCURRENCY = 5
     config.MCP_CATALOGUE_STATELESS_LIST = stateless
     config.MCP_TOKEN_LEEWAY_SECONDS = 90
-    config.MCP_DIRECT_SERVERS = None
     return config
 
 
@@ -77,7 +77,10 @@ async def _discover(config: Mock, client, servers: list[dict]) -> list[BaseTool]
     oauth2 = AsyncMock()
     oauth2.exchange_token = AsyncMock(return_value="gw_token")
     service = ToolDiscoveryService(config, oauth2)
-    service.fetch_available_servers = AsyncMock(return_value=servers)
+    gatana = service.gateways.get("gatana")
+    service.fetch_available_servers = AsyncMock(
+        return_value=[(gatana, GatewayServer(slug=s["slug"], gateway="gatana")) for s in servers]
+    )
     with patch("app.core.discovery.mcp_client", client):
         return await service.discover_tools("user_token")
 
@@ -194,7 +197,8 @@ class TestDiscoveryIngestPaths:
         oauth2 = AsyncMock()
         oauth2.exchange_token = AsyncMock(side_effect=lambda **kw: f"token-for-{kw['target_client_id']}")
         service = ToolDiscoveryService(config, oauth2)
-        service.fetch_available_servers = AsyncMock(return_value=[{"slug": "s1"}])
+        gatana = service.gateways.get("gatana")
+        service.fetch_available_servers = AsyncMock(return_value=[(gatana, GatewayServer(slug="s1", gateway="gatana"))])
         with patch("app.core.discovery.mcp_client", _mcp_client([])):
             tools = {t.name: t._connection for t in await service.discover_tools("user_token")}
 

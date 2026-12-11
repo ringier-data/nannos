@@ -10,6 +10,10 @@ class McpGatewayStatusResponse(BaseModel):
 
     managed: bool
     team_id: str | None = None
+    #: Whether this console may change the group's Gatana access (``GATANA_ACCESS_WRITABLE``).
+    #: Every environment shares one Gatana organization; only the one that owns the Gatana
+    #: sync writes to it. False: the access is shown read-only.
+    writable: bool = False
 
 
 class McpGatewayServerPermission(BaseModel):

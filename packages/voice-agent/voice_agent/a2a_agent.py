@@ -11,7 +11,7 @@ Callers send a JSON object as the A2A message text::
                                            //   the backend and used for the call.
         "system_prompt": "You are …",     // optional — explicit prompt (only used
                                            //   when sub_agent_id is absent).
-        "mcp_tools": ["gcal_list_events"] // optional — gateway tools the call may
+        "mcp_tools": ["gcal/list_events"] // optional — gateway tools the call may
                                            //   use. Empty / absent = no tools; a
                                            //   sub_agent_id persona's own list (even
                                            //   an empty one) replaces it.
@@ -82,6 +82,15 @@ from ringier_a2a_sdk.utils.a2a_part_conversion import a2a_parts_to_content
 
 from voice_agent.agent import SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT
 from voice_agent.agent import GeminiLiveAgent
+from voice_agent.tool_gateways import (
+    ServerEndpoint,
+    VoiceUserTokens,
+    litellm_owners,
+    plan_call,
+    server_endpoints,
+    upstream_provider,
+    voice_registry,
+)
 from voice_agent.call_bridge import (
     _CALL_ANSWERED,
     _CALL_FUTURES,
@@ -194,7 +203,8 @@ class VoiceCallRequest(BaseModel):
     mcp_tools: list[str] = Field(
         default_factory=list,
         description=(
-            "Exact names of the MCP gateway tools the call may use, e.g. ['gcal_list_events']. "
+            "Exact keys ('<server>/<tool>', as console_grep_mcp_tools returns them) of the gateway tools "
+            "the call may use, e.g. ['gcal/list_events']. "
             "Leave empty when the call needs no tools: the call then gets none."
         ),
     )
@@ -219,6 +229,8 @@ class VoiceAgent(BaseAgent):
             client_secret=os.getenv("OIDC_CLIENT_SECRET", ""),
             issuer=os.getenv("OIDC_ISSUER", ""),
         )
+        # The caller's token exchanged as the voice agent: console-backend's audience for a
+        # Nannos-held connection (ADR-0018) and the usage reports, the gateway's for its identity.
         self._oauth2_client = oauth2_client
 
         # Create credential injection interceptor with token exchange
@@ -326,7 +338,23 @@ class VoiceAgent(BaseAgent):
             mcp_headers = None
             access_token = None
 
-        if mcp_headers:
+        # Where the call's tools are served (ADR-0018, TOOL_GATEWAYS): servers on LiteLLM get
+        # sessions of their own; everything else goes through the aggregate endpoint
+        # (MCP_GATEWAY_URL) exactly as before.
+        registry = voice_registry()
+        user_ctx = VoiceUserTokens(access_token, self._oauth2_client) if access_token else None
+        owners = await litellm_owners(registry, mcp_tools, user_ctx.get if user_ctx is not None else None)
+        plan = plan_call(registry, mcp_tools, owners)
+        endpoints: list[ServerEndpoint] = []
+        if plan.servers:
+            try:
+                endpoints = await server_endpoints(plan, user_ctx.get if user_ctx is not None else None)
+            except Exception as exc:
+                logger.warning("Tool endpoints for %s unavailable (%s)", session_key, type(exc).__name__)
+        if not plan.aggregate:
+            # Nothing for the aggregate endpoint: no gateway token to mint.
+            mcp_headers = None
+        elif mcp_headers:
             logger.info("Using pre-built MCP headers (session=%s)", session_key)
         elif access_token:
             set_request_user_sub(session_key)
@@ -348,6 +376,9 @@ class VoiceAgent(BaseAgent):
             mcp_tool_filter=mcp_tools if mcp_tools else None,
             session_resumption_handle=session_resumption_handle,
             session_id=session_key,
+            mcp_endpoints=endpoints,
+            upstream_headers=upstream_provider() if endpoints else None,
+            user_ctx=user_ctx,
         )
         agent_task = asyncio.create_task(agent.run(audio_in, event_out))
 

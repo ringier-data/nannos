@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from agent_common.core.tool_risk_cache import ToolRiskCache
     from agent_common.middleware.conditional_hitl import RiskScorerFn
 
+from agent_common.core.connect_placeholder import is_connect_placeholder
+from agent_common.core.tool_gateways import select_by_entries
 from agent_common.utils import (  # noqa: F401
     LANGUAGE_NAMES,
     get_language_display_name,
@@ -77,7 +79,10 @@ def _pre_resolved_tools_for(config: Any, tool_registry: dict[str, Any]) -> dict[
     from agent_common.agents.dynamic_agent import DynamicLocalAgentRunnable
 
     wanted = set(config.mcp_tools or []) | set(DynamicLocalAgentRunnable._CONSOLE_SELF_IMPROVEMENT_TOOLS)
-    return {name: tool_registry[name] for name in wanted if isinstance(tool_registry.get(name), BaseTool)}
+    # Entries are stored keys ("<server>/<tool>") or console names; the registry is keyed by
+    # the model-facing name, so match on identity rather than looking names up.
+    selected, _unmatched = select_by_entries(wanted, (t for t in tool_registry.values() if isinstance(t, BaseTool)))
+    return selected
 
 
 def _gp_tool_catalog_enabled() -> bool:
@@ -248,7 +253,9 @@ def build_runtime_context(
 
     # Build whitelisted tool names for orchestrator
     # Start with backend registry (user_config.tool_names)
-    whitelisted_tool_names = set(user_config.tool_names or [])
+    # The stored whitelist holds keys ("<server>/<tool>") and console names; the registry is
+    # keyed by the model-facing name, so resolve the entries against the tools' identity.
+    whitelisted_tool_names = set(select_by_entries(user_config.tool_names or [], tool_registry.values())[0])
 
     # Auto-include scheduler tools and console tools (always available from MCP)
     # These are essential for the orchestrator to delegate to task-scheduler sub-agent
@@ -278,6 +285,10 @@ def build_runtime_context(
         # Web search (console-backend MCP tool). Auto-included so the orchestrator can ground
         # answers; sub-agents opt in via their MCP-tools whitelist.
         "console_web_search",
+        # Structured search + question-focused fetch. Listed by console-backend only when the
+        # deployment enables web grounding, so naming them here adds nothing otherwise.
+        "console_web_query",
+        "console_web_fetch",
     }
     if "voice-agent" in subagent_registry:
         # Exact tool names for a voice-agent call's mcp_tools (see above).
@@ -285,6 +296,10 @@ def build_runtime_context(
     orchestrator_auto_tools = {
         name for name in tool_registry.keys() if name.startswith("scheduler_") or name in allowed_orchestrator_tools
     }
+    # Connect stand-ins (a granted server the user must connect first): the orchestrator
+    # calls one itself to raise the connect card — a sub-agent delegation for that would
+    # only end in the same question. Risk 0, never stored (agent_common.core.connect_placeholder).
+    orchestrator_auto_tools.update(name for name, tool in tool_registry.items() if is_connect_placeholder(tool))
     # Auto-include catalog_search — always available if user has accessible catalogs
     if "catalog_search" in tool_registry:
         orchestrator_auto_tools.add("catalog_search")
@@ -298,13 +313,6 @@ def build_runtime_context(
         "docstore_export",
     }
     orchestrator_auto_tools.update(name for name in _ORCHESTRATOR_DOCSTORE_TOOLS if name in tool_registry)
-    # Direct MCP servers (MCP_DIRECT_SERVERS) have no per-user registry entry to
-    # enable their tools from — auto-whitelist them (dev/spike scope by design).
-    orchestrator_auto_tools.update(
-        name
-        for name, tool in tool_registry.items()
-        if getattr(tool, "metadata", None) and tool.metadata.get("direct_server")
-    )
     whitelisted_tool_names.update(orchestrator_auto_tools)
     logger.debug(
         f"Whitelisted tools for orchestrator: {len(whitelisted_tool_names)} tools (including {len(orchestrator_auto_tools)} auto-included scheduler/console tools)"
@@ -501,7 +509,6 @@ def build_runtime_context(
                                             PTC_CODE_INTERPRETER_TOOL_NAME,
                                         ],
                                         cost_logger=cost_logger,
-                                        compression_server_slug=AgentSettings.GATANA_COMPRESSION_SERVER_SLUG,
                                     )
                                 )
                             _selector_state = "off (PTC runtime discovery)" if code_interpreter_ptc_enabled() else "on"
@@ -509,34 +516,6 @@ def build_runtime_context(
                                 f"Sub-agent '{config.name}': injecting {len(gp_inject_all_tools)} tools from tool_registry "
                                 f"(ToolsetSelectorMiddleware={_selector_state})"
                             )
-
-                    # Auto-expand non-GP sub-agent MCP whitelist with compression
-                    # server tools when any whitelisted tool is from a compression-enabled server
-                    if not full_catalog and config.mcp_tools:
-                        compression_slug = AgentSettings.GATANA_COMPRESSION_SERVER_SLUG
-                        mcp_tool_set = set(config.mcp_tools)
-                        has_compression_tool = any(
-                            tool_name in mcp_tool_set
-                            and hasattr(tool_registry.get(tool_name), "metadata")
-                            and (tool_registry[tool_name].metadata or {}).get("compression_enabled")
-                            for tool_name in mcp_tool_set
-                        )
-                        if has_compression_tool:
-                            # Add all tools from the compression server
-                            compression_tools_in_registry = {
-                                name
-                                for name, tool in tool_registry.items()
-                                if hasattr(tool, "metadata")
-                                and isinstance(tool.metadata, dict)
-                                and tool.metadata.get("server_name") == compression_slug
-                            }
-                            missing = compression_tools_in_registry - mcp_tool_set
-                            if missing:
-                                config.mcp_tools = list(mcp_tool_set | missing)
-                                logger.info(
-                                    f"Sub-agent '{config.name}': auto-added compression server "
-                                    f"tools {missing} to MCP whitelist"
-                                )
 
                     dynamic_subagent = create_dynamic_local_subagent(
                         config=config,

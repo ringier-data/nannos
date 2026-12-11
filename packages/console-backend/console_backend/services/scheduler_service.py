@@ -17,6 +17,7 @@ from console_backend.services.sub_agent_service import SubAgentService
 from console_backend.services.user_settings_service import UserSettingsService
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..models.tool_entries import check_tool_name
 from ..models.scheduled_job import (
     SIGN_IN_HOLD_CODES,
     JobType,
@@ -33,6 +34,7 @@ from ..models.scheduled_job import (
 )
 from ..config import config
 from ..models.user import User
+from .connection_preflight import ConnectionPreflight, ConnectionRequiredError
 from ..repositories.scheduled_job_repository import ScheduledJobRepository, compute_next_run, first_run_at
 from ..utils.timezones import default_timezone_name, resolve_timezone, validate_timezone_name
 
@@ -152,6 +154,12 @@ class SchedulerService:
         #: Answers "can this user receive on this channel?" (#192). Without it everybody
         #: is ``unknown`` there, which refuses nothing.
         self._reachability: "DeliveryReachabilityRepository | None" = None
+        #: Answers "which Nannos-held servers does this job need that the user has not
+        #: connected?" (ADR-0018 point 4). Without it nothing is checked.
+        self._connection_preflight: ConnectionPreflight | None = None
+
+    def set_connection_preflight(self, preflight: ConnectionPreflight) -> None:
+        self._connection_preflight = preflight
 
     def set_repository(self, repository: ScheduledJobRepository) -> None:
         self._repo = repository
@@ -363,6 +371,49 @@ class SchedulerService:
             f"sign-in to Nannos first. Please sign in at {config.console_sign_in_url} and then try again."
         )
 
+    async def _job_tools(
+        self,
+        db: AsyncSession,
+        check_tool: str | None,
+        sub_agent_id: int | None,
+        inline_tools: list[str] | None = None,
+    ) -> list[str]:
+        """The tools a job calls: its watch's check tool and its sub-agent's ``mcp_tools``
+        (``inline_tools`` for a sub-agent that is about to be created with the job)."""
+        tools = [check_tool] if check_tool else []
+        if inline_tools is not None:
+            return tools + list(inline_tools)
+        if sub_agent_id is not None:
+            agent = await self.sub_agents.get_sub_agent_by_id(db, sub_agent_id)
+            cfg = agent.config_version if agent is not None else None
+            tools += list(cfg.mcp_tools or []) if cfg is not None else []
+        return tools
+
+    async def missing_connections(self, db: AsyncSession, job: ScheduledJob) -> list[str]:
+        """The Nannos-held servers *job* uses that its subscriber has not connected (or
+        whose connection expired). The engine holds the subscription on them before a run."""
+        preflight = self._connection_preflight
+        if preflight is None or not preflight.enabled():
+            return []
+        return await preflight.missing(db, job.user_id, await self._job_tools(db, job.check_tool, job.sub_agent_id))
+
+    async def _require_connections(
+        self,
+        db: AsyncSession,
+        user: User,
+        check_tool: str | None,
+        sub_agent_id: int | None,
+        inline_tools: list[str] | None = None,
+    ) -> None:
+        """Refuse to create or switch on a subscription of *user* whose job uses a server
+        whose logins Nannos holds and that *user* has not connected (ADR-0018 point 4):
+        a 400 carrying the connect link, as ``_require_scheduler_ready`` does for a missing
+        offline token (ADR-0011 point 6), which the task-scheduler agent relays."""
+        preflight = self._connection_preflight
+        if preflight is None or not preflight.enabled():
+            return
+        await preflight.require(db, user.id, await self._job_tools(db, check_tool, sub_agent_id, inline_tools))
+
     async def _require_reachable(self, db: AsyncSession, user: User, channel_id: int | None) -> None:
         """Refuse a subscription of *user* on a channel they cannot receive on (#192).
 
@@ -573,6 +624,14 @@ class SchedulerService:
         # cannot run is refused with the sign-in link instead.
         await self._require_scheduler_ready(db, actor)
         await self._require_reachable(db, actor, data.delivery_channel_id)
+        inline = data.sub_agent_parameters if not data.sub_agent_id else None
+        await self._require_connections(
+            db,
+            actor,
+            data.check_tool,
+            data.sub_agent_id,
+            inline_tools=list(inline.mcp_tools or []) if inline is not None else None,
+        )
 
         # Watch jobs can run an agent too — when their condition is met — so an inline
         # sub-agent is created for either job type. What differs between them is the
@@ -806,6 +865,8 @@ class SchedulerService:
         if notification_message is not _UNSET:
             def_fields["notification_message"] = notification_message
         if check_tool is not _UNSET:
+            # A key or a console name; a name already on the job is kept as it is.
+            check_tool_name(check_tool, field="check_tool", already_stored=job.check_tool)
             def_fields["check_tool"] = check_tool
         if check_args_exprs is not _UNSET:
             def_fields["check_args_exprs"] = json.dumps(check_args_exprs) if check_args_exprs is not None else None
@@ -892,6 +953,17 @@ class SchedulerService:
             # the job, and a fresh attempt for an earlier interruption is not it.
             sub_fields["pause_code"] = PauseCode.DISABLED_BY_USER if data.enabled is False else None
             sub_fields["retry_at"] = None
+        # A job that will be on after this edit and either is being switched on or now
+        # calls other tools must be runnable on the caller's Nannos-held connections.
+        switching_on = data.enabled is True and not job.enabled
+        tools_changed = "check_tool" in def_fields or "sub_agent_id" in def_fields
+        if switching_on or (tools_changed and (data.enabled if data.enabled is not None else job.enabled)):
+            await self._require_connections(
+                db,
+                actor,
+                def_fields["check_tool"] if "check_tool" in def_fields else job.check_tool,
+                def_fields["sub_agent_id"] if "sub_agent_id" in def_fields else job.sub_agent_id,
+            )
 
         # --- trigger ---
         # Touched means CHANGED: the console resends every trigger field prefilled from
@@ -1121,6 +1193,7 @@ class SchedulerService:
         await self._require_scheduler_ready(db, actor)
         definition = await self.repo.get_definition(db, definition_id)
         assert definition is not None
+        await self._require_connections(db, actor, definition.get("check_tool"), definition.get("sub_agent_id"))
         # A regular agent must already be reachable; an inline automated one becomes
         # reachable BY subscribing (it travels with the definition), so it is not checked
         # here — the dispatcher re-checks either kind on every run.
@@ -1164,6 +1237,7 @@ class SchedulerService:
         await self._require_scheduler_ready(db, actor)
         src = await self.repo.get_definition(db, definition_id)
         assert src is not None
+        await self._require_connections(db, actor, src.get("check_tool"), src.get("sub_agent_id"))
         # Before anything is written, including a copied inline agent.
         mine = await self.repo.get_subscription_for(db, definition_id, actor.id)
         channel = mine.delivery_channel_id if mine else await self._default_channel_for(db, src)
@@ -1271,6 +1345,7 @@ class SchedulerService:
             return False
         await self._require_scheduler_ready(db, actor)
         await self._require_reachable(db, actor, job.delivery_channel_id)
+        await self._require_connections(db, actor, job.check_tool, job.sub_agent_id)
         # A once-job keeps its past run_at as next_run_at after completing, so
         # re-enabling it would make the engine claim and re-execute it on the
         # next tick — refuse instead of silently re-running a finished job.
@@ -1313,6 +1388,17 @@ class SchedulerService:
         """
         return await self._switch_on_held(db, user, await self.repo.list_held_jobs(db, user.id, _SIGN_IN_HOLDS))
 
+    async def release_connection_holds(self, db: AsyncSession, user: User) -> int:
+        """Switch on *user*'s subscriptions held until they connect a Nannos-held server.
+
+        Called when a connect completed. Each is resumed as ``resume_job`` would, which
+        checks every server the job uses again: one still missing re-holds it, naming
+        that server. Returns how many were switched on.
+        """
+        return await self._switch_on_held(
+            db, user, await self.repo.list_held_jobs(db, user.id, (PauseCode.AWAITING_CONNECTION,))
+        )
+
     async def release_reachability_holds(
         self, db: AsyncSession, user: User, client_id: str, workspace_id: str
     ) -> int:
@@ -1338,6 +1424,8 @@ class SchedulerService:
     def _code_for_refusal(exc: ValueError) -> PauseCode | None:
         """The stop a refused ``resume_job`` leaves true, by the refusal itself; None when
         no code says it better than the one the job has."""
+        if isinstance(exc, ConnectionRequiredError):
+            return PauseCode.AWAITING_CONNECTION
         if isinstance(exc, DeliveryUnreachableError):
             return PauseCode.UNREACHABLE
         if isinstance(exc, SchedulerNotReadyError):
@@ -1370,7 +1458,11 @@ class SchedulerService:
                 # releases (a sign-in from that channel, a sign-in at all). Anything else,
                 # e.g. a stored timezone that no longer resolves, stays held and visible.
                 code = self._code_for_refusal(exc)
-                if code is not None and code != job.pause_code:
+                if isinstance(exc, ConnectionRequiredError):
+                    # The same code, but the server it waits for may be another one now.
+                    if await self.repo.recode_stop(db, user, job.id, code, {"server": exc.server}):
+                        await db.commit()
+                elif code is not None and code != job.pause_code:
                     if await self.repo.recode_stop(db, user, job.id, code):
                         await db.commit()
                 elif code is None:

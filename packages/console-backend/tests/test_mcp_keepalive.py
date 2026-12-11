@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,115 +11,72 @@ os.environ.setdefault("ECS_CONTAINER_METADATA_URI", "true")
 from console_backend.utils.mcp_keepalive import with_progress_keepalive
 
 
-def _make_server(*, progress_token, session):
-    ctx = SimpleNamespace(
-        meta=SimpleNamespace(progressToken=progress_token) if progress_token is not None else None,
-        session=session,
-        request_id="req-1",
-    )
-    return SimpleNamespace(request_context=ctx)
-
-
 @pytest.mark.asyncio
-async def test_keepalive_emits_notifications_during_slow_call_and_returns_result():
-    session = AsyncMock()
+async def test_keepalive_pings_during_slow_call_and_returns_result():
+    ping = AsyncMock()
 
     async def slow():
         await asyncio.sleep(0.25)
         return "done"
 
-    server = _make_server(progress_token="tok-123", session=session)
-    result = await with_progress_keepalive(slow(), server, interval=0.05)
+    result = await with_progress_keepalive(slow(), ping, interval=0.05)
 
     assert result == "done"
-    # With token: both progress + log keepalives fire on each tick.
-    assert session.send_progress_notification.await_count >= 2
-    assert session.send_log_message.await_count >= 2
-    # Progress is monotonic and stays below total (asymptotic curve).
-    progresses = [c.kwargs["progress"] for c in session.send_progress_notification.await_args_list]
-    assert progresses == sorted(progresses)
-    assert all(p < 1.0 for p in progresses)
-
-
-@pytest.mark.asyncio
-async def test_keepalive_log_message_without_token():
-    session = AsyncMock()
-
-    async def slow():
-        await asyncio.sleep(0.15)
-        return 42
-
-    server = _make_server(progress_token=None, session=session)
-    result = await with_progress_keepalive(slow(), server, interval=0.05)
-
-    assert result == 42
-    # No token → no progress notifications, but log keepalives still fire.
-    session.send_progress_notification.assert_not_awaited()
-    assert session.send_log_message.await_count >= 1
+    assert ping.await_count >= 2
+    # Progress is monotonic and stays below 1 (asymptotic curve).
+    fractions = [c.args[0] for c in ping.await_args_list]
+    assert fractions == sorted(fractions)
+    assert all(0 < f < 1.0 for f in fractions)
 
 
 @pytest.mark.asyncio
 async def test_fast_call_sends_no_keepalive():
-    session = AsyncMock()
+    ping = AsyncMock()
 
     async def fast():
         return "quick"
 
-    server = _make_server(progress_token="tok", session=session)
-    result = await with_progress_keepalive(fast(), server, interval=0.05)
+    result = await with_progress_keepalive(fast(), ping, interval=0.05)
 
     assert result == "quick"
-    session.send_progress_notification.assert_not_awaited()
-    session.send_log_message.assert_not_awaited()
+    ping.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_exception_propagates_unchanged():
-    session = AsyncMock()
-
     async def boom():
         await asyncio.sleep(0.12)
         raise ValueError("tool failed")
 
-    server = _make_server(progress_token="tok", session=session)
     with pytest.raises(ValueError, match="tool failed"):
-        await with_progress_keepalive(boom(), server, interval=0.05)
+        await with_progress_keepalive(boom(), AsyncMock(), interval=0.05)
 
 
 @pytest.mark.asyncio
-async def test_no_request_context_awaits_without_keepalive():
-    class _NoCtx:
-        @property
-        def request_context(self):
-            raise LookupError("no context")
-
+async def test_no_ping_awaits_without_keepalive():
     async def work():
+        await asyncio.sleep(0.12)
         return "ok"
 
-    result = await with_progress_keepalive(work(), _NoCtx(), interval=0.05)
-    assert result == "ok"
+    assert await with_progress_keepalive(work(), None, interval=0.05) == "ok"
 
 
 @pytest.mark.asyncio
 async def test_failed_keepalive_does_not_break_tool():
-    session = AsyncMock()
-    session.send_log_message.side_effect = RuntimeError("stream gone")
-    session.send_progress_notification.side_effect = RuntimeError("stream gone")
+    ping = AsyncMock(side_effect=RuntimeError("stream gone"))
 
     async def slow():
         await asyncio.sleep(0.15)
         return "survived"
 
-    server = _make_server(progress_token="tok", session=session)
-    result = await with_progress_keepalive(slow(), server, interval=0.05)
-    assert result == "survived"
+    assert await with_progress_keepalive(slow(), ping, interval=0.05) == "survived"
+    assert ping.await_count >= 1
 
 
 @pytest.mark.asyncio
 async def test_outer_cancellation_cancels_underlying_tool_task():
-    """If the /mcp handler is cancelled mid-call, the shielded tool task must not
+    """If the MCP handler is cancelled mid-call, the shielded tool task must not
     be left running detached — the keepalive cancels it on the way out."""
-    session = AsyncMock()
     cancelled = asyncio.Event()
 
     async def slow():
@@ -131,8 +87,7 @@ async def test_outer_cancellation_cancels_underlying_tool_task():
             cancelled.set()
             raise
 
-    server = _make_server(progress_token="tok", session=session)
-    outer = asyncio.ensure_future(with_progress_keepalive(slow(), server, interval=0.05))
+    outer = asyncio.ensure_future(with_progress_keepalive(slow(), AsyncMock(), interval=0.05))
     # Let the keepalive loop tick at least once, then cancel the outer wrapper.
     await asyncio.sleep(0.12)
     outer.cancel()
@@ -140,3 +95,40 @@ async def test_outer_cancellation_cancels_underlying_tool_task():
         await outer
     # The underlying tool task must have received the cancellation (no orphan leak).
     await asyncio.wait_for(cancelled.wait(), timeout=1.0)
+
+
+# ---------------------------------------------------------------- fastmcp_ping
+
+
+def _context(meta, protocol):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    fastmcp_context = SimpleNamespace(
+        request_context=SimpleNamespace(meta=meta, protocol_version=protocol),
+        report_progress=AsyncMock(),
+        log=AsyncMock(),
+    )
+    return SimpleNamespace(fastmcp_context=fastmcp_context), fastmcp_context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "meta, protocol, progress, logged",
+    [
+        ({"progressToken": 7}, "2026-07-28", True, False),
+        ({"progressToken": 7}, "2025-11-25", True, False),
+        (None, "2025-11-25", False, True),
+        ({}, "2026-07-28", False, False),  # logging is deprecated from 2026-07-28 (SEP-2577)
+    ],
+)
+async def test_fastmcp_ping_sends_progress_with_a_token_and_logs_only_where_logging_exists(
+    meta, protocol, progress, logged
+):
+    from console_backend.utils.mcp_keepalive import fastmcp_ping
+
+    context, fastmcp_context = _context(meta, protocol)
+    ping = fastmcp_ping(context)
+    await ping(0.5)
+    assert fastmcp_context.report_progress.await_count == (1 if progress else 0)
+    assert fastmcp_context.log.await_count == (1 if logged else 0)

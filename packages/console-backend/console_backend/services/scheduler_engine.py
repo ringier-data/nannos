@@ -27,6 +27,7 @@ from ringier_a2a_sdk.message_formatting import DEFAULT_MESSAGE_FORMATTING, forma
 from ..repositories.model_defaults_repository import ModelDefaultsRepository
 from .llm_gateway import gateway_chat
 from .spend_attribution import SERVICE_SCHEDULER, billing_subject
+from .connection_service import ConnectionService
 from .watch_evaluator import WatchEvaluator, WatchOutcome
 from ..models.notification import NotificationType
 from .notification_service import NotificationService
@@ -214,6 +215,9 @@ class SchedulerEngine:
         # Injected rather than imported so the engine keeps no dependency on the
         # sub-agent service; tests pass an explicit allow-all.
         self._agent_access_check = agent_access_check
+        #: (db, job) -> the Nannos-held servers its subscriber has not connected
+        #: (``SchedulerService.missing_connections``). Unset: nothing is checked.
+        self._missing_connections: Callable[[Any, ScheduledJob], Awaitable[list[str]]] | None = None
         self._delivery_channel_repo = delivery_channel_repo
         self._token_service = token_service
         self._agent_runner_url = agent_runner_url.rstrip("/")
@@ -486,6 +490,20 @@ class SchedulerEngine:
         """
         logger.info("Manual run-now triggered for job %d by user request", job.id)
         await self._dispatch_job(job, run_id=run_id, trigger=RunTrigger.MANUAL)
+
+    async def claim_parked_resume(self, db: Any, job: ScheduledJob, parked_run_id: int) -> int | None:
+        """Claim a parked run's ask and write the RESUMED run that continues it, in the
+        caller's transaction (which must commit before ``resume_parked_run`` is started).
+        None when the ask was already answered.
+
+        Both writes in one transaction, so the ask cannot be spent without a run to show
+        for it: a death between them would leave a card nobody can answer and no run.
+        """
+        if not await self._repo.clear_parked_task(db, parked_run_id):
+            return None
+        return await self._repo.create_run(
+            db, job.id, trigger=RunTrigger.RESUMED, delivery_channel_id=job.delivery_channel_id
+        )
 
     async def resume_parked_run(
         self,
@@ -1116,21 +1134,58 @@ class SchedulerEngine:
         )
         return False
 
+    def set_connection_check(self, missing_connections: Callable[[Any, ScheduledJob], Awaitable[list[str]]]) -> None:
+        """Install the pre-flight for Nannos-held connections (see ``_subscriber_connected``)."""
+        self._missing_connections = missing_connections
+
     async def _subscriber_may_run(self, db: Any, job: ScheduledJob, run_id: int, trigger: RunTrigger) -> bool:
         """The per-dispatch access check (ADR-0010), shared by every path that dispatches.
 
         False means the run has been finalised as a pause of this one subscription: a
         durable notice, no failure count, nobody else's subscription touched.
         """
-        if job.sub_agent_id is None or await self._agent_access_check(db, job.user_id, job.sub_agent_id):
+        if job.sub_agent_id is not None and not await self._agent_access_check(db, job.user_id, job.sub_agent_id):
+            await self._finalize(
+                run_id=run_id,
+                job=job,
+                status=JobRunStatus.FAILED,
+                error_message="You no longer have access to the sub-agent this job runs.",
+                delivered=False,
+                pause_code=PauseCode.AGENT_INACCESSIBLE,
+                trigger=trigger,
+                counts_as_failure=False,
+            )
+            return False
+        return await self._subscriber_connected(db, job, run_id, trigger)
+
+    async def _subscriber_connected(self, db: Any, job: ScheduledJob, run_id: int, trigger: RunTrigger) -> bool:
+        """Pre-flight for Nannos-held connections (ADR-0018 point 4).
+
+        A job whose tools are on a server whose logins Nannos holds cannot run for a
+        subscriber who has not connected it (or whose connection expired), and no retry
+        or failure count changes that: only connecting does. So the subscription is held
+        with the server named, like a missing sign-in (ADR-0011 point 6), and the connect
+        releases it (``SchedulerService.release_connection_holds``). False means the run
+        has been finalised that way.
+        """
+        if self._missing_connections is None:
             return True
+        missing = await self._missing_connections(db, job)
+        if not missing:
+            return True
+        server = missing[0]
+        logger.info("Job %d of user %s held: %s is not connected", job.id, job.user_id, server)
         await self._finalize(
             run_id=run_id,
             job=job,
             status=JobRunStatus.FAILED,
-            error_message="You no longer have access to the sub-agent this job runs.",
+            error_message=(
+                f"This job uses {server}, which you have not connected to Nannos. Connect it at "
+                f"{ConnectionService.connect_url(server)} and the job switches back on."
+            ),
             delivered=False,
-            pause_code=PauseCode.AGENT_INACCESSIBLE,
+            pause_code=PauseCode.AWAITING_CONNECTION,
+            pause_detail={"server": server},
             trigger=trigger,
             counts_as_failure=False,
         )

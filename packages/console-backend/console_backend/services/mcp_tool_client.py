@@ -5,10 +5,11 @@ tool here, and the console UI previews the same call so a condition can be writt
 against a real response. If the two unwrapped a tool's output differently, the preview
 would show a payload the job never sees.
 
-Tools come from two places. Most are behind the Gatana gateway. The rest are this
-backend's own routes, exposed on its own /mcp mount and named `console_*` — reaching
-those means calling ourselves over loopback with a token minted for our own audience,
-which is exactly what agent-runner has always done to reach them from outside.
+Tools come from two places. Most are behind a tool gateway (``services/tool_gateways.py``),
+named by their stored key ``"<server>/<tool>"``. The rest are this backend's own routes,
+exposed on its own /mcp mount and named ``console_*``/``scheduler_*`` — reaching those
+means calling ourselves over loopback with a token minted for our own audience, which is
+exactly what agent-runner has always done to reach them from outside.
 
 Both speak JSON-RPC over HTTP and answer in either JSON or SSE depending on the request,
 so both shapes are handled for every method.
@@ -24,24 +25,25 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from ringier_a2a_sdk.tools import (
+    LiteLLMKeyError,
+    UpstreamCredentialsError,
+    UpstreamHeaders,
+    call_with_upstream_retry,
+    no_upstream_headers,
+)
 from ringier_a2a_sdk.utils.http_pool import LazyClient
 
 from ..config import config
-from ..utils.gatana_auth import exchange_for_audience
+from ..utils.user_token import exchange_for_audience
+from .connection_service import ConnectionService
+from .tool_gateways import ToolRoutingError, ToolTarget, resolve_tool
 
 logger = logging.getLogger(__name__)
 
 #: How long a single tool call may take. The scheduler evaluates jobs concurrently, so a
 #: slow tool delays only its own job, but an unbounded wait would hold a run open.
 DEFAULT_TIMEOUT_SECONDS = 60.0
-
-#: Prefix of the tools this backend serves itself.
-CONSOLE_TOOL_PREFIX = "console_"
-
-
-def is_console_tool(tool_name: str) -> bool:
-    """Whether a tool is served by this backend rather than the gateway."""
-    return tool_name.startswith(CONSOLE_TOOL_PREFIX)
 
 
 def _console_mcp_url() -> str:
@@ -57,14 +59,73 @@ def _console_mcp_url() -> str:
     return f"http://127.0.0.1:{port}/mcp/"
 
 
-async def token_for(tool_name: str, user_access_token: str) -> str:
-    """Mint a token the server hosting `tool_name` will accept.
+@dataclass(frozen=True, slots=True)
+class PreparedCall:
+    """Where a stored tool name is called for one user, and the credential to call it with."""
+
+    target: ToolTarget
+    #: The token the server hosting the tool accepts ("" for a gateway that names no
+    #: audience: LiteLLM identifies the user by their key, added per call).
+    token: str
+
+
+async def prepare_call(tool_name: str, user_access_token: str, *, user_id: str | None = None) -> PreparedCall:
+    """Route `tool_name` for the user and mint the credential its server accepts.
 
     Each audience validates its own: the gateway rejects a token minted for this backend
-    and vice versa, so which server a tool lives on decides which exchange to perform.
+    and vice versa, so which server a tool lives on decides which exchange to perform. For
+    a gateway tool the gateway itself names the audience (``auth_headers``); a gateway
+    that names no audience (LiteLLM: the user's key is added per call) asks for none, and
+    the credential is then empty.
+
+    Which gateway serves a key can depend on the user (Gatana next to LiteLLM): the
+    gateways are then listed as the user, with tokens exchanged from the same subject
+    token, and the answer cached per ``user_id`` (``tool_gateways.ServerOwners``).
+
+    Raises:
+        ValueError: the exchange was refused, or no gateway serves the tool.
     """
-    audience = config.oidc.client_id if is_console_tool(tool_name) else config.mcp_gateway.client_id
-    return await exchange_for_audience(user_access_token, audience)
+    exchanged: dict[str, str] = {}
+
+    async def source(audience: str) -> str:
+        if audience not in exchanged:
+            exchanged[audience] = await exchange_for_audience(user_access_token, audience)
+        return exchanged[audience]
+
+    try:
+        target = await resolve_tool(tool_name, user_id=user_id, token_for=source)
+    except ToolRoutingError as exc:
+        raise ValueError(str(exc)) from exc
+    if target.is_console:
+        return PreparedCall(target=target, token=await source(config.oidc.client_id))
+    minted: list[str] = []
+
+    async def identity(audience: str) -> str:
+        token = await source(audience)
+        minted.append(token)
+        return token
+
+    assert target.gateway is not None
+    await target.gateway.auth_headers(target.server, identity)
+    return PreparedCall(target=target, token=minted[-1] if minted else "")
+
+
+async def _headers_for(target: ToolTarget, token: str) -> tuple[str, dict[str, str]]:
+    """The URL and auth headers for one call to `target` with an already-minted `token`."""
+    if target.is_console:
+        return _console_mcp_url(), {"Authorization": f"Bearer {token}"}
+    gateway = target.gateway
+    assert gateway is not None
+    # The aggregate endpoint when there is one: it resolves by name, so a Gatana call goes
+    # to the same URL it always did.
+    endpoint = gateway.endpoint(None if gateway.has_aggregate_endpoint else target.server)
+
+    async def minted(_audience: str) -> str:
+        return token
+
+    headers = dict(endpoint.headers)
+    headers.update(await gateway.auth_headers(target.server, minted))
+    return endpoint.url, headers
 
 
 #: The JSON-RPC id this client sends, so a streamed reply can be told from a
@@ -186,56 +247,139 @@ def extract_result(rpc_result: dict[str, Any]) -> dict[str, Any]:
     return content_to_result(rpc_result)
 
 
+#: Contract 4 for this backend's own calls: the in-process Nannos-held connections
+#: provider (``services/upstream_credentials.py``), installed at startup. Unset, nothing
+#: is forwarded — a gateway that holds its users' logins (Gatana) needs nothing.
+_upstream_headers: UpstreamHeaders = no_upstream_headers
+
+
+def set_upstream_credentials(provider: UpstreamHeaders | None) -> None:
+    """Install the provider every tool call of this process uses (``None``: none)."""
+    global _upstream_headers
+    _upstream_headers = provider or no_upstream_headers
+
+
+def upstream_credentials() -> UpstreamHeaders:
+    return _upstream_headers
+
+
+async def _post(url: str, headers: dict[str, str], body: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """One JSON-RPC POST; raw ``httpx`` errors escape (the retry reads a 401 off them)."""
+    response = await _client.get().post(
+        url,
+        headers={**headers, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+        json=body,
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    return parse_envelope(response, expect_id=body.get("id"))
+
+
+def _with_upstream(headers: dict[str, str], upstream: dict[str, str], server: str | None) -> dict[str, str]:
+    """``headers`` plus the upstream credential; never replacing a header the gateway set."""
+    merged = dict(headers)
+    taken = {k.lower() for k in headers}
+    for key, value in upstream.items():
+        if key.lower() in taken:
+            logger.warning("Upstream header %s for server %s ignored: set by the gateway", key, server)
+            continue
+        merged[key] = value
+    return merged
+
+
+async def _annotations(url: str, headers: dict[str, str], call_name: str, timeout: float) -> dict[str, Any] | None:
+    """The tool's MCP annotations from a ``tools/list`` on the same endpoint. Asked only
+    when a rejected token makes a re-run's safety the question."""
+    data = await _post(url, headers, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, timeout)
+    for tool in (data.get("result") or {}).get("tools") or []:
+        if isinstance(tool, dict) and tool.get("name") == call_name:
+            annotations = tool.get("annotations")
+            return annotations if isinstance(annotations, dict) else None
+    return None
+
+
 async def call_tool(
     token: str,
     tool_name: str,
     arguments: dict[str, Any] | None = None,
     *,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    user_ctx: Any = None,
+    target: ToolTarget | None = None,
 ) -> ToolCallResult:
     """Call one MCP tool and return its response.
 
-    The server is chosen from the tool's name — `console_*` tools are served here, the
-    rest by the gateway — and `token` must be minted for that server's audience; see
-    `token_for`.
+    The server is chosen from the tool's stored name — console tools are served here, a
+    `"<server>/<tool>"` key by the gateway serving that server (see
+    `services/tool_gateways.py`) — and `token` must come from `prepare_call`, whose
+    `target` is passed on. Without a `target` the name is routed again for `user_ctx`
+    without listing (enough wherever one gateway lists dynamically).
 
-    No server filter is applied to gateway calls: tools/call resolves by name, and
-    narrowing to a slug the caller guessed wrong would hide the tool and fail the call
-    outright.
+    `user_ctx` is the user the call runs as (a `User` or a user id). With it, a server
+    whose logins Nannos holds is called with the user's upstream token, refreshed and
+    re-run once when the server rejects it (ADR-0018 point 4).
 
     Raises:
+        NeedCredentialsError: the user must connect the tool's server (again).
         ToolNotFound: the server rejected the tool name.
         GatewayTimeout: the tool did not answer within `timeout`.
-        GatewayError: the server was unreachable or errored.
+        GatewayError: the server was unreachable or errored, or the user's gateway key
+            could not be had.
     """
-    url = _console_mcp_url() if is_console_tool(tool_name) else config.mcp_gateway.url
-    started = time.perf_counter()
+    if target is None:
+        try:
+            target = await resolve_tool(tool_name, user_id=_user_id_of(user_ctx))
+        except ToolRoutingError as exc:
+            raise ToolNotFound(str(exc)) from exc
     try:
-        response = await _client.get().post(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-            },
-            json={
-                "jsonrpc": "2.0",
-                "id": _CALL_ID,
-                "method": "tools/call",
-                "params": {"name": tool_name, "arguments": arguments or {}},
-            },
-            timeout=timeout,
-        )
-        response.raise_for_status()
-        data = parse_envelope(response, expect_id=_CALL_ID)
+        url, auth = await _headers_for(target, token)
+    except LiteLLMKeyError as exc:
+        # The user's gateway key could not be had (key source down, token refused): the
+        # gateway is unavailable for this call, not a server bug.
+        raise GatewayError(f"No gateway key for '{tool_name}': {exc}") from exc
+    body = {
+        "jsonrpc": "2.0",
+        "id": _CALL_ID,
+        "method": "tools/call",
+        "params": {"name": target.call_name, "arguments": arguments or {}},
+    }
+    started = time.perf_counter()
+
+    async def attempt(upstream: dict[str, str]) -> dict[str, Any]:
+        return await _post(url, _with_upstream(auth, upstream, target.server), body, timeout)
+
+    try:
+        if target.server is None or target.is_console or user_ctx is None:
+            data = await attempt({})
+        else:
+            server = target.server
+
+            async def lookup() -> dict[str, Any] | None:
+                return await _annotations(
+                    url,
+                    _with_upstream(auth, await _upstream_headers(server, user_ctx), server),
+                    target.call_name,
+                    timeout,
+                )
+
+            data = await call_with_upstream_retry(
+                attempt,
+                server=server,
+                upstream_headers=_upstream_headers,
+                user_ctx=user_ctx,
+                tool=target.ref.tool if target.ref is not None else None,
+                annotations=lookup,
+                result_of=_rpc_outcome,
+                connect_url=ConnectionService.connect_url(server),
+            )
     except httpx.TimeoutException as exc:
         raise GatewayTimeout(f"'{tool_name}' did not respond within {timeout:.0f}s") from exc
     except httpx.HTTPStatusError as exc:
-        raise GatewayError(
-            f"{url} returned HTTP {exc.response.status_code} for '{tool_name}'"
-        ) from exc
+        raise GatewayError(f"{url} returned HTTP {exc.response.status_code} for '{tool_name}'") from exc
     except httpx.RequestError as exc:
         raise GatewayError(f"Cannot reach {url}: {type(exc).__name__}") from exc
+    except UpstreamCredentialsError as exc:
+        raise GatewayError(str(exc)) from exc
 
     elapsed_ms = int((time.perf_counter() - started) * 1000)
 
@@ -256,3 +400,19 @@ async def call_tool(
         elapsed_ms=elapsed_ms,
         is_error=bool(rpc_result.get("isError")),
     )
+
+
+def _user_id_of(user_ctx: Any) -> str | None:
+    """The user id a call's ``user_ctx`` names (a ``User`` or the id itself)."""
+    if isinstance(user_ctx, str):
+        return user_ctx or None
+    user_id = getattr(user_ctx, "id", None)
+    return user_id if isinstance(user_id, str) and user_id else None
+
+
+def _rpc_outcome(data: dict[str, Any]) -> tuple[Any, bool]:
+    """A JSON-RPC reply as ``(content, is_error)`` for the rejection check."""
+    rpc_result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(rpc_result, dict):
+        return None, False
+    return rpc_result.get("content"), bool(rpc_result.get("isError"))

@@ -31,6 +31,17 @@ class AuditEntityType(str, Enum):
     BUDGET_SETTING = "budget_setting"  # For Budget Guard configuration changes
     VOICE_SESSION = "voice_session"  # For voice call session lifecycle
     BROKER_CLIENT = "broker_client"  # For token-broker client registrations
+    CONNECTION_SERVER = "connection_server"  # A server whose user connections Nannos holds (ADR-0018)
+    USER_CONNECTION = "user_connection"  # One user's upstream connection to such a server
+    TOOL_SERVER_GRANT = "tool_server_grant"  # A group's grant of a tool server (ADR-0018 point 5)
+    GATEWAY_KEY = "gateway_key"  # A user's LiteLLM tool-gateway key (ADR-0018 Amendment 1)
+    MCP_CONTENT_LOGGING = "mcp_content_logging"  # A server's tool-call content-logging session (ADR-0018 Amendment 3)
+    # Retired with ADR-0018 Amendment 8 (per-client profiles); kept so records written before
+    # it still read (a dev database has one; PostgreSQL cannot drop an enum value). Not written.
+    FRONT_DOOR_PROFILE = "front_door_profile"
+    # An outside chat client (its OAuth client id) of the MCP front door: a user token minted
+    # for the tool-gateway on its behalf (Amendment 10); earlier dev records are its tool calls.
+    FRONT_DOOR_CLIENT = "front_door_client"
 
 
 class AuditAction(str, Enum):
@@ -60,6 +71,16 @@ class AuditAction(str, Enum):
     SUBSCRIBE = "subscribe"
     UNSUBSCRIBE = "unsubscribe"
     RESET_OVERRIDES = "reset_overrides"
+    # Nannos-held connections (ADR-0018): a user connected or disconnected an upstream
+    # account, and an upstream access token was handed to a Nannos service.
+    CONNECT = "connect"
+    DISCONNECT = "disconnect"
+    TOKEN_READ = "token_read"
+    # A user's tool-gateway key was replaced by a new one (ADR-0018 Amendment 1).
+    ROTATE = "rotate"
+    # MCP front door (ADR-0018 point 9): one tool call by an outside chat client. No longer
+    # written (the tool-gateway keeps its own tool-call log, Amendment 10); kept for old records.
+    TOOL_CALL = "tool_call"
 
 
 class AuditLog(BaseModel):

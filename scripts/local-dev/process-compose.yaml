@@ -18,6 +18,10 @@
 #   NANNOS_DEBUGPY_{BACKEND,ORCHESTRATOR,RUNNER,VOICE}            "-m debugpy --listen …" or empty
 #   NANNOS_CHANNEL_CLIENTS_OFF                                     true except in slot 0
 #   NANNOS_CATALOG_AUTO_SYNC, NANNOS_FRONTEND_URL
+#   NANNOS_TEST_SERVERS_OFF                                        true unless --tools names litellm
+#   NANNOS_FUNCTION_MODULE, NANNOS_FUNCTIONS_PORT, NANNOS_DEMO_OAUTH_PORT, NANNOS_FAKE_OAUTH_ISSUER
+#   NANNOS_INFRA_PROFILES                                          shared optional services (infra.sh)
+#   NANNOS_FRONT_DOOR_OFF, NANNOS_TOOL_GATEWAY_PORT                 the tool gateway (--front-door=on)
 
 version: "0.5"
 
@@ -87,6 +91,17 @@ processes:
     depends_on:
       infra: {condition: process_completed_successfully}
 
+  # The tool gateway's own schema (tool_gateway) in the console database, as deployed.
+  migrate-tool-gateway:
+    namespace: 1-infra
+    command: "'${NANNOS_ROOT}/scripts/local-dev/migrate.sh' tool-gateway"
+    log_location: ${NANNOS_LOG_DIR}/migrate-tool-gateway.log
+    log_configuration: *log
+    availability: *once
+    disabled: ${NANNOS_FRONT_DOOR_OFF:-true}
+    depends_on:
+      migrate-console: {condition: process_completed_successfully}
+
   keycloak-setup:
     namespace: 1-infra
     command: "'${NANNOS_ROOT}/scripts/local-dev/keycloak-setup.sh'"
@@ -111,14 +126,14 @@ processes:
     namespace: 2-deps
     log_location: ${NANNOS_LOG_DIR}/deps-orchestrator.log
     log_configuration: *log
-    command: "uv sync --quiet"
+    command: "uv sync --quiet ${NANNOS_UV_SANDBOX_EXTRA}"
     working_dir: ${NANNOS_ROOT}/packages/orchestrator-agent
     availability: *once
   deps-runner:
     namespace: 2-deps
     log_location: ${NANNOS_LOG_DIR}/deps-runner.log
     log_configuration: *log
-    command: "uv sync --quiet"
+    command: "uv sync --quiet ${NANNOS_UV_SANDBOX_EXTRA}"
     working_dir: ${NANNOS_ROOT}/packages/agent-runner
     availability: *once
   deps-voice-agent:
@@ -135,6 +150,14 @@ processes:
     command: "uv sync --quiet"
     working_dir: ${NANNOS_ROOT}/packages/soffice-worker
     availability: *once
+  deps-tool-gateway:
+    namespace: 2-deps
+    log_location: ${NANNOS_LOG_DIR}/deps-tool-gateway.log
+    log_configuration: *log
+    command: "uv sync --quiet"
+    working_dir: ${NANNOS_ROOT}/packages/tool-gateway
+    availability: *once
+    disabled: ${NANNOS_FRONT_DOOR_OFF:-true}
   deps-frontend:
     namespace: 2-deps
     log_location: ${NANNOS_LOG_DIR}/deps-frontend.log
@@ -142,6 +165,15 @@ processes:
     command: "npm install --silent --no-save"
     working_dir: ${NANNOS_ROOT}/packages/console-frontend
     availability: *once
+
+  deps-function-runtime:
+    namespace: 2-deps
+    log_location: ${NANNOS_LOG_DIR}/deps-function-runtime.log
+    log_configuration: *log
+    command: "npm install --silent --no-save"
+    working_dir: ${NANNOS_ROOT}/packages/mcp-function-runtime
+    availability: *once
+    disabled: ${NANNOS_TEST_SERVERS_OFF:-true}
 
   # @nannos/embed-sdk is a workspace package whose exports point at dist/. The dev server reads
   # the SDK's SOURCE (serve-only aliases in the console's vite.config.ts), but tsconfig has no paths
@@ -173,6 +205,52 @@ processes:
     shutdown:
       command: "docker stop -t 10 '${NANNOS_GW_CONTAINER}'"
       timeout_seconds: 20
+
+  # ── Local test tool servers (start-local.sh --tools=litellm|mixed, ADR-0018) ────────────────
+  # The function runtime serving a tool module (examples/hello, or NANNOS_FUNCTION_MODULE: a tool
+  # server checked out anywhere) as the `hello` server, and the same runtime serving
+  # examples/oauth-whoami as `demo-oauth`, whose tools check the caller's token at the fake OAuth
+  # server: the Nannos-held connection to test. Registered at, and reached through, the slot's
+  # Model Gateway (LiteLLM). `node --watch` restarts on a change to the module.
+  functions:
+    namespace: 3-backend
+    command: "rm -f '${NANNOS_STACK_DIR}/ready/functions'; exec node --watch src/main.js"
+    working_dir: ${NANNOS_ROOT}/packages/mcp-function-runtime
+    log_location: ${NANNOS_LOG_DIR}/functions.log
+    log_configuration: *log
+    disabled: ${NANNOS_TEST_SERVERS_OFF:-true}
+    environment:
+      - "FUNCTION_MODULE=${NANNOS_FUNCTION_MODULE}"
+      - "FUNCTION_SERVER_NAME=hello"
+      - "PORT=${NANNOS_FUNCTIONS_PORT:-8095}"
+      - "HOST=0.0.0.0"
+    depends_on:
+      deps-function-runtime: {condition: process_completed_successfully}
+    readiness_probe:
+      exec:
+        command: "'${NANNOS_ROOT}/scripts/local-dev/ready.sh' '${NANNOS_STACK_DIR}' functions http://127.0.0.1:${NANNOS_FUNCTIONS_PORT:-8095}/health"
+      <<: *probe
+
+  demo-oauth:
+    namespace: 3-backend
+    command: "rm -f '${NANNOS_STACK_DIR}/ready/demo-oauth'; exec node --watch src/main.js"
+    working_dir: ${NANNOS_ROOT}/packages/mcp-function-runtime
+    log_location: ${NANNOS_LOG_DIR}/demo-oauth.log
+    log_configuration: *log
+    disabled: ${NANNOS_TEST_SERVERS_OFF:-true}
+    environment:
+      - "FUNCTION_MODULE=${NANNOS_ROOT}/packages/mcp-function-runtime/examples/oauth-whoami"
+      - "FUNCTION_SERVER_NAME=demo-oauth"
+      - "FUNCTION_REQUIRE_CREDENTIALS=true"
+      - "OAUTH_USERINFO_URL=${NANNOS_FAKE_OAUTH_ISSUER}/userinfo"
+      - "PORT=${NANNOS_DEMO_OAUTH_PORT:-8096}"
+      - "HOST=0.0.0.0"
+    depends_on:
+      deps-function-runtime: {condition: process_completed_successfully}
+    readiness_probe:
+      exec:
+        command: "'${NANNOS_ROOT}/scripts/local-dev/ready.sh' '${NANNOS_STACK_DIR}' demo-oauth http://127.0.0.1:${NANNOS_DEMO_OAUTH_PORT:-8096}/health"
+      <<: *probe
 
   # ── Services ─────────────────────────────────────────────────────────────────────────────────
   console-backend:
@@ -223,6 +301,38 @@ processes:
     readiness_probe:
       exec:
         command: "'${NANNOS_ROOT}/scripts/local-dev/ready.sh' '${NANNOS_STACK_DIR}' console-backend http://127.0.0.1:${CONSOLE_BACKEND_PORT:-5001}/api/v1/health"
+      <<: *probe
+
+  # The MCP front door for outside chat clients (ADR-0018 Amendment 10), on its own host:
+  # FRONT_DOOR_RESOURCE_URL (default http://mcp.localhost:<tool-gateway port>/mcp). Its secret
+  # (TOOL_GATEWAY_CLIENT_SECRET) and the gateway variables (TOOL_GATEWAYS, MCP_GATEWAY_*,
+  # LLM_GATEWAY_URL, FRONT_DOOR_*) come from the stack's environment.
+  tool-gateway:
+    namespace: 3-backend
+    command: "rm -f '${NANNOS_STACK_DIR}/ready/tool-gateway'; exec uv run uvicorn app:app --host 0.0.0.0 --port ${NANNOS_TOOL_GATEWAY_PORT:-5006} --reload --reload-dir tool_gateway --log-config log_conf.yml --no-access-log"
+    working_dir: ${NANNOS_ROOT}/packages/tool-gateway
+    log_location: ${NANNOS_LOG_DIR}/tool-gateway.log
+    log_configuration: *log
+    disabled: ${NANNOS_FRONT_DOOR_OFF:-true}
+    environment:
+      - "OIDC_ISSUER=${NANNOS_OIDC_ISSUER}"
+      - "TOOL_GATEWAY_CLIENT_ID=tool-gateway"
+      - "CONSOLE_BACKEND_URL=http://localhost:${CONSOLE_BACKEND_PORT:-5001}"
+      - "CONSOLE_FRONTEND_URL=${NANNOS_FRONTEND_URL}"
+      - "POSTGRES_HOST=localhost"
+      - "POSTGRES_PORT=5401"
+      - "POSTGRES_DB=${NANNOS_DB_CONSOLE:-console}"
+      - "POSTGRES_USER=postgres"
+      - "POSTGRES_PASSWORD=password"
+      - "TOOL_GATEWAY_DB_SCHEMA=tool_gateway"
+      - "LOG_LEVEL=INFO"
+    depends_on:
+      deps-tool-gateway: {condition: process_completed_successfully}
+      migrate-tool-gateway: {condition: process_completed_successfully}
+      console-backend: {condition: process_healthy}
+    readiness_probe:
+      exec:
+        command: "'${NANNOS_ROOT}/scripts/local-dev/ready.sh' '${NANNOS_STACK_DIR}' tool-gateway http://127.0.0.1:${NANNOS_TOOL_GATEWAY_PORT:-5006}/health"
       <<: *probe
 
   catalog-worker:

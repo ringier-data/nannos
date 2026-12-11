@@ -81,7 +81,7 @@ def _watch_create(**overrides) -> ScheduledJobCreate:
         job_type=JobType.WATCH,
         schedule_kind=ScheduleKind.CRON,
         cron_expr="0 9 * * 1-5",
-        check_tool="ping_tool",
+        check_tool="srv/ping_tool",
         cel_expr="result != null",
         trigger_policy=TriggerPolicy.OVERRIDABLE,
     )
@@ -500,7 +500,7 @@ class TestDeleteAndCopy:
         copy = await svc.copy_definition(db, job.definition_id, u["member"])
         assert copy.definition_id != job.definition_id
         assert copy.owner_user_id == u["member"].id and copy.effective_permission == "owner"
-        assert copy.cron_expr == "0 9 * * 1-5" and copy.check_tool == "ping_tool"
+        assert copy.cron_expr == "0 9 * * 1-5" and copy.check_tool == "srv/ping_tool"
 
         await svc.update_job(db, job.id, ScheduledJobUpdate(), u["owner"], prompt="changed at the source")
         assert (await svc.get_job(db, copy.id, u["member"].id)).prompt != "changed at the source"  # type: ignore[union-attr]

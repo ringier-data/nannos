@@ -65,7 +65,6 @@ dependencies = [
 all = [
     { name = "aiobotocore" },
     { name = "foundry-platform-sdk" },
-    { name = "gatana-langchain" },
     { name = "google-auth" },
     { name = "langchain-anthropic" },
     { name = "langchain-google-genai" },
@@ -119,7 +118,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = ">=1.1.0,<2.0.0" },
-    { name = "agent-common", extras = ["openai", "google", "anthropic", "foundry", "docstore", "sandbox-gatana"], marker = "extra == 'all'" },
+    { name = "agent-common", extras = ["openai", "google", "anthropic", "foundry", "docstore"], marker = "extra == 'all'" },
     { name = "aiobotocore", marker = "extra == 'docstore'", specifier = ">=2.15.0" },
     { name = "aiobotocore", marker = "extra == 'foundry'", specifier = ">=2.15.0" },
     { name = "boto3", specifier = ">=1.35.0" },

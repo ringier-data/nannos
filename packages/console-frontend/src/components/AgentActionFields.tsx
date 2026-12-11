@@ -38,6 +38,7 @@ import {
 import { config } from '@/config';
 import type { McpTool } from '@/api/generated/types.gen';
 import { SUB_AGENT_NAME_HINT } from '@/lib/subAgentName';
+import { formatToolEntry } from '@/lib/mcpTools';
 
 /** The subset of a job form that describes what to run. */
 export interface AgentAction {
@@ -239,7 +240,7 @@ export function AgentActionFields({
               <div className="flex flex-wrap gap-2">
                 {value.automated_mcp_tools.map((tool) => (
                   <Badge key={tool} variant="secondary" className="gap-1">
-                    {tool}
+                    {formatToolEntry(tool)}
                     <button
                       type="button"
                       className="hover:text-destructive ml-1"

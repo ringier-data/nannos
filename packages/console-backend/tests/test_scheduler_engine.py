@@ -918,7 +918,7 @@ class TestBuildMessageArgs:
     async def test_a_triggered_watch_with_an_agent_carries_instruction_and_result(self):
         engine = _make_engine()
         job = make_job(job_type=JobType.WATCH)
-        job.check_tool = "ping_tool"
+        job.check_tool = "srv/ping_tool"
         job.cel_expr = "result.status != ''"
         job.timezone = "Europe/Zurich"
 
@@ -944,7 +944,7 @@ class TestBuildMessageArgs:
         # response as well would hand the agent the items the author excluded.
         engine = _make_engine()
         job = make_job(job_type=JobType.WATCH)
-        job.check_tool = "ping_tool"
+        job.check_tool = "srv/ping_tool"
         job.cel_expr = "result.items.filter(i, i.status == 'FAILED')"
         parts, _, _ = await engine._build_message_args(
             job,
@@ -967,7 +967,7 @@ class TestBuildMessageArgs:
         engine = _make_engine()
         job = make_job(job_type=JobType.WATCH)
         job.prompt = ""
-        job.check_tool = "ping_tool"
+        job.check_tool = "srv/ping_tool"
 
         parts, _, _ = await engine._build_message_args(
             job,
@@ -982,7 +982,7 @@ class TestBuildMessageArgs:
     async def test_a_notification_only_watch_carries_the_written_message(self):
         engine = _make_engine()
         job = make_job(job_type=JobType.WATCH, sub_agent_id=None)
-        job.check_tool = "ping_tool"
+        job.check_tool = "srv/ping_tool"
         job.notification_message = "Sync broke again."
 
         parts, metadata, _ = await engine._build_message_args(
@@ -1001,7 +1001,7 @@ class TestBuildMessageArgs:
         # notifies needed an agent at all.
         engine = _make_engine()
         job = make_job(job_type=JobType.WATCH, sub_agent_id=None)
-        job.check_tool = "ping_tool"
+        job.check_tool = "srv/ping_tool"
         job.notification_message = ""
 
         with patch.object(engine, "_write_notification", AsyncMock(return_value="Written here.")):
@@ -1970,7 +1970,7 @@ class TestWriteNotification:
     async def test_the_dispatch_hands_the_writer_the_channels_format(self):
         engine = _make_engine()
         job = make_job(job_type=JobType.WATCH, sub_agent_id=None, delivery_channel_id=3)
-        job.check_tool = "ping_tool"
+        job.check_tool = "srv/ping_tool"
         job.notification_message = ""
         engine._delivery_channel_repo.get_channel_for_dispatch.return_value = {
             "webhook_url": "https://hook",

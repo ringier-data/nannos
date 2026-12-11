@@ -68,3 +68,26 @@ def test_plain_sub_agent_without_tools_gets_no_catalog(monkeypatch):
     )
     assert kwargs["tool_catalog"] is None
     assert kwargs["inject_all_tools"] is None
+
+
+def test_the_orchestrator_can_call_a_connect_stand_in_itself():
+    """A granted server the user must connect first: the orchestrator binds its stand-in, so
+    it raises the connect card directly instead of delegating the same question."""
+    from agent_common.core.connect_placeholder import connect_placeholder_tool
+    from ringier_a2a_sdk.auth.need_credentials import NeedCredentials
+
+    stand_in = connect_placeholder_tool(
+        "github", NeedCredentials(server="github", reason="not_connected", holder="nannos")
+    )
+    user_config = UserConfig(
+        user_id="user-123",
+        user_sub="sub-123",
+        name="Test User",
+        email="test@example.com",
+        access_token=SecretStr("test-token"),
+        model="claude-sonnet-4.5",
+        tools=[_tool("list_campaigns"), stand_in],
+    )
+    context = build_runtime_context(user_config, agent_settings=Mock(), checkpointer=Mock())
+    assert "connect_github" in context.whitelisted_tool_names
+    assert "list_campaigns" not in context.whitelisted_tool_names

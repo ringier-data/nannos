@@ -31,6 +31,8 @@ from agent_common.core.tool_catalogue import (
     ToolCard,
 )
 
+from ringier_a2a_sdk.tools import GatanaGateway, GatewayServer
+
 from agent.mcp_tools import McpToolResolver
 
 GATEWAY_URL = "https://gateway.example/mcp"
@@ -96,8 +98,7 @@ def provider(exchanges: list[str]) -> UserTokenProvider:
 def _resolver(provider: UserTokenProvider, **kw: Any) -> McpToolResolver:
     return McpToolResolver(
         token_provider=provider,
-        gateway_url=GATEWAY_URL,
-        gateway_client_id="gatana",
+        gateway=GatanaGateway(url=GATEWAY_URL, audience="gatana"),
         console_mcp_url=CONSOLE_URL,
         console_client_id="agent-console",
         timeout=timedelta(seconds=5),
@@ -560,3 +561,112 @@ class TestAFailedListingLeavesNoOrphan:
         # Not "the console half of the catalogue" — an error.
         with pytest.raises(httpx.HTTPStatusError):
             await _resolver(provider).resolve(["github_search", "console_create_skill"])
+
+
+class _ListedGatana(GatanaGateway):
+    """Gatana with a fixed server list (no HTTP for /api/v1/mcp-servers)."""
+
+    def __init__(self, slugs: list[str], **kw: Any):
+        super().__init__(url=GATEWAY_URL, audience="gatana", **kw)
+        self._slugs = slugs
+
+    async def list_servers(self, token_for):
+        await token_for(self.audience)
+        return [GatewayServer(slug=s, gateway=self.name) for s in self._slugs]
+
+
+class TestToolIdentity:
+    """ADR-0018: gateway tools carry their (server, tool) key; whitelists are keys."""
+
+    @pytest.mark.asyncio
+    async def test_a_key_selects_its_tool_and_stamps_the_ref(self, provider):
+        with _patch_http(_serve({GATEWAY_URL: ["github_search", "jira_list"]}, [])):
+            resolver = _resolver(provider)
+            (tool,) = await resolver.resolve(["github/search"])
+        assert tool.name == "github_search", "the model-facing name is unchanged"
+        assert tool.metadata["tool_ref"] == "github/search"
+        assert tool.metadata["server_name"] == "github"
+        assert resolver.stats["unresolved"] == []
+
+    @pytest.mark.asyncio
+    async def test_full_catalogue_splits_aggregate_names_with_the_listed_servers(self, provider):
+        with _patch_http(
+            _serve({GATEWAY_URL: ["alloy-riad_getHealth", "alloy_getHealth", "stray"], CONSOLE_URL: ["console_x"]}, [])
+        ):
+            resolver = McpToolResolver(
+                token_provider=provider,
+                gateway=_ListedGatana(["alloy", "alloy-riad"]),
+                console_mcp_url=CONSOLE_URL,
+                console_client_id="agent-console",
+                timeout=timedelta(seconds=5),
+            )
+            tools = {t.name: t for t in await resolver.resolve_all()}
+        assert tools["alloy-riad_getHealth"].metadata["tool_ref"] == "alloy-riad/getHealth"
+        assert tools["alloy_getHealth"].metadata["tool_ref"] == "alloy/getHealth"
+        assert "tool_ref" not in tools["stray"].metadata, "no served slug prefixes it: no identity is invented"
+        assert "tool_ref" not in tools["console_x"].metadata
+
+    @pytest.mark.asyncio
+    async def test_upstream_headers_are_added_per_call_for_the_tools_server(self, provider):
+        calls: list[tuple[str, Any]] = []
+
+        async def upstream(server: str, user_ctx: Any) -> dict[str, str]:
+            calls.append((server, user_ctx))
+            return {"x-mcp-github-authorization": "Bearer upstream"}
+
+        with _patch_http(_serve({GATEWAY_URL: ["github_search"]}, [])):
+            (tool,) = await _resolver(provider, upstream_headers=upstream).resolve(["github/search"])
+
+        seen: dict[str, str] = {}
+
+        async def send(extra) -> str:
+            seen.update(extra)
+            return "ok"
+
+        await tool._gateway_call(send, listed_name="github_search")
+        # Once for the listing (a gateway may need the credential to list) and once for the call.
+        assert calls == [("github", provider), ("github", provider)]
+        # Gatana's bearer is the connection's auth slot, minted per request; the call adds the rest.
+        assert "Authorization" not in seen and (await tool._connection["auth"].token(None))
+        assert seen == {"x-mcp-github-authorization": "Bearer upstream"}
+
+
+class TestTwoGateways:
+    """Gatana next to LiteLLM: a full catalogue lists both, a name both serve once (ADR-0018)."""
+
+    PROXY = "http://proxy.example"
+
+    def _resolver(self, provider: UserTokenProvider, litellm_servers: tuple[str, ...]) -> McpToolResolver:
+        from ringier_a2a_sdk.tools import GatewayRegistry, LiteLLMGateway, LiteLLMUserAccess
+
+        async def key_source(token_for):
+            return LiteLLMUserAccess(api_key="sk-user", servers=litellm_servers)
+
+        gatana = _ListedGatana(["compression", "github"])
+        litellm = LiteLLMGateway(url=self.PROXY, key_source=key_source)
+        return McpToolResolver(
+            token_provider=provider,
+            gateway=gatana,
+            more_gateways=[litellm],
+            registry=GatewayRegistry([gatana, litellm]),
+            console_mcp_url=CONSOLE_URL,
+            console_client_id="agent-console",
+            timeout=timedelta(seconds=5),
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("granted", [True, False])
+    async def test_a_name_both_serve_comes_from_the_users_copy(self, provider, granted):
+        catalogues = {
+            GATEWAY_URL: ["compression_search", "github_get_me"],
+            f"{self.PROXY}/mcp/": ["compression-search", "hello-hi"] if granted else ["hello-hi"],
+            CONSOLE_URL: [],
+        }
+        with _patch_http(_serve(catalogues, [])):
+            resolver = self._resolver(provider, ("compression", "hello") if granted else ("hello",))
+            tools = await resolver.resolve_all()
+        by_key = {t.metadata["tool_ref"]: t for t in tools if "tool_ref" in t.metadata}
+        assert sorted(by_key) == ["compression/search", "github/get_me", "hello/hi"]
+        compression = by_key["compression/search"]
+        assert compression.name == ("compression-search" if granted else "compression_search")
+        assert compression._connection["url"] == (f"{self.PROXY}/mcp/" if granted else GATEWAY_URL)

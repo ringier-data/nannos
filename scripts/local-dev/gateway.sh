@@ -44,12 +44,20 @@ if [[ -f "$ROOT/.env.gateway" ]]; then
   env_file=(--env-file "$ROOT/.env.gateway")
 fi
 
+# The gateway's tools (start-local.sh --tools / --search): an include file of config.yaml, read
+# from beside it.
+tools=()
+if [[ -n "${NANNOS_GW_TOOLS_CONFIG:-}" ]]; then
+  tools=(-v "$NANNOS_GW_TOOLS_CONFIG:/etc/litellm/tools.yaml:ro")
+fi
+
 # exec: process-compose's stop signal reaches `docker run`, which passes it to the container;
 # --rm removes it. (process-compose.yaml also runs `docker stop` as the shutdown command.)
 exec docker run --rm --name "$CONTAINER" \
   -p "${LLM_GATEWAY_PORT}:4000" \
   --add-host=host.docker.internal:host-gateway \
   -v "$NANNOS_GW_CONFIG:/etc/litellm/config.yaml:ro" \
+  ${tools[@]+"${tools[@]}"} \
   -v "$ROOT/packages/litellm-proxy/custom_logger.py:/etc/litellm/custom_logger.py:ro" \
   -v "$ROOT/packages/ringier-a2a-sdk/ringier_a2a_sdk/model_capabilities.py:/etc/litellm/nannos_model_capabilities.py:ro" \
   -e PYTHONPATH=/etc/litellm \

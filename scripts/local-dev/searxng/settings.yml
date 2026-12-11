@@ -1,0 +1,16 @@
+# SearXNG for local development only (docker-compose profile `search`, --search=litellm-searxng).
+# Not a production search backend: its upstream engines suspend it within minutes
+# (docs/web-grounding.md). The slot's Model Gateway calls its JSON API as the `web-search` tool.
+use_default_settings: true
+
+server:
+  # Local only; SearXNG refuses to start with its shipped default.
+  secret_key: "nannos-local-development-only"
+  limiter: false
+  image_proxy: false
+
+search:
+  # LiteLLM's searxng adapter reads the JSON format.
+  formats:
+    - html
+    - json

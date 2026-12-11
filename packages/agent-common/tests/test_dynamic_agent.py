@@ -931,8 +931,11 @@ class TestDiscoverMcpTools:
         # The self-improvement tools are resolved separately: still the same console auth.
         with patch("agent_common.agents.dynamic_agent.mcp_client") as mock_client_cls:
             _install_list_tools(mock_client_cls, return_value=[Tool(name="console_x", description="", func=lambda x: x)])
-            connection = {"transport": "streamable_http", "url": runnable.console_backend_mcp_url, "headers": {}}
-            (again,) = await runnable._resolve_catalogue_tools({"console": connection}, ["console_x"])
+            from agent_common.agents.dynamic_agent import _DiscoveryTarget
+
+            connection = {"url": runnable.console_backend_mcp_url, "headers": {}}
+            target = _DiscoveryTarget("console", None, None, {"console_x"})
+            (again,) = await runnable._resolve_catalogue_tools({"console": connection}, [target])
         assert again._connection["auth"] is tools["console_create_skill"]._connection["auth"]
 
     @pytest.mark.asyncio
@@ -970,7 +973,7 @@ class TestDiscoverMcpTools:
     @pytest.mark.asyncio
     async def test_with_a_token_provider_tools_are_token_free_and_mint_per_call(self, gateway_config, mock_model):
         """Given the orchestrator's UserTokenProvider, the sub-agent exchanges through it and the
-        tools it discovers itself carry no bearer — an interceptor mints one per call."""
+        tools it discovers itself carry no bearer — their auth slot mints one per request."""
         from agent_common.core.token_provider import UserTokenProvider
         exchanges: list[str] = []
 
@@ -1007,7 +1010,7 @@ class TestDiscoverMcpTools:
 
         assert exchanges == ["gatana"], "one exchange, via the provider"
         assert listing_connection["headers"] == {"Authorization": f"Bearer {minted['gatana']}"}, "listing used the bearer"
-        assert tool._connection["headers"] == {}, "the tool's connection carries no credential"
+        assert not tool._connection.get("headers"), "the tool's connection carries no credential"
         assert await tool._connection["auth"].token(None) == minted["gatana"], "its auth slot asks the provider"
         assert exchanges == ["gatana"], "memoised: no second exchange"
 

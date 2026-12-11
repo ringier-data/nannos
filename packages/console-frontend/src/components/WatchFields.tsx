@@ -303,10 +303,7 @@ export function WatchFields({
         }
         callArgs = dyn.resolved ?? callArgs;
       }
-      const response = await invokeMcpTool(value.check_tool, callArgs, {
-        serverSlug: selectedTool?.server ?? null,
-        acknowledgeRisk,
-      });
+      const response = await invokeMcpTool(value.check_tool, callArgs, { acknowledgeRisk });
       setCheck({
         loading: false,
         result: response.result,

@@ -120,6 +120,16 @@ class TestEnvelopeParsing:
 
 class TestCallTool:
     @pytest.mark.asyncio
+    async def test_a_gateway_key_that_cannot_be_had_is_a_gateway_error(self, monkeypatch):
+        # Seen when a freshly issued user token did not validate yet: the key source raised
+        # and the tool invoke answered a bare 500 instead of "gateway unavailable".
+        from ringier_a2a_sdk.tools import LiteLLMKeyError
+
+        monkeypatch.setattr(tc, "_headers_for", AsyncMock(side_effect=LiteLLMKeyError("token refused")))
+        with pytest.raises(GatewayError, match="No gateway key"):
+            await call_tool("tok", "hello/greet", {}, target=MagicMock())
+
+    @pytest.mark.asyncio
     async def test_an_explicit_null_error_is_not_a_failure(self, monkeypatch):
         # Some frameworks always emit both members. Keying on presence made every such
         # reply a GatewayError("unknown gateway error"), failing the run and eventually
@@ -194,9 +204,9 @@ class TestCallTool:
     async def test_a_timeout_is_a_gateway_error(self, monkeypatch):
         client = MagicMock()
         client.post = AsyncMock(side_effect=httpx.TimeoutException("too slow"))
-        client.__aenter__ = AsyncMock(return_value=client)
-        client.__aexit__ = AsyncMock(return_value=False)
-        monkeypatch.setattr(tc.httpx, "AsyncClient", MagicMock(return_value=client))
+        # The pooled client, not httpx.AsyncClient: patching the class would be cached by the
+        # process-wide LazyClient if it were first built here, and leak into later tests.
+        monkeypatch.setattr(tc._client, "get", lambda: client)
         with pytest.raises(GatewayError, match="did not respond"):
             await call_tool("tok", "slow_tool")
 
@@ -204,3 +214,44 @@ class TestCallTool:
     async def test_json_is_still_importable(self):
         # Guard against the module losing its json import in a refactor.
         assert json.dumps(content_to_result({"a": 1})) == '{"a": 1}'
+
+
+class TestRoutingByKey:
+    """A stored name is routed by the tool-gateway seam (ADR-0018)."""
+
+    @pytest.mark.asyncio
+    async def test_a_key_is_called_by_its_gatana_name_on_the_same_url(self, monkeypatch):
+        from console_backend.config import config
+
+        client = _reply(monkeypatch, {"result": {"content": []}})
+        await call_tool("tok", "alloy-riad/getHealth")
+        url = client.post.await_args.args[0]
+        body = client.post.await_args.kwargs["json"]
+        headers = client.post.await_args.kwargs["headers"]
+        # The aggregate endpoint, exactly the URL every gateway call used before keys.
+        assert url == config.mcp_gateway.url
+        assert body["params"]["name"] == "alloy-riad_getHealth"
+        assert headers["Authorization"] == "Bearer tok"
+
+    @pytest.mark.asyncio
+    async def test_a_legacy_name_is_called_as_it_is(self, monkeypatch):
+        client = _reply(monkeypatch, {"result": {"content": []}})
+        await call_tool("tok", "naonous_get_campaign")
+        assert client.post.await_args.kwargs["json"]["params"]["name"] == "naonous_get_campaign"
+
+    @pytest.mark.asyncio
+    async def test_a_scheduler_tool_goes_to_this_backend(self, monkeypatch):
+        client = _reply(monkeypatch, {"result": {"content": []}})
+        await call_tool("tok", "scheduler_list_jobs")
+        assert client.post.await_args.args[0].startswith("http://127.0.0.1:")
+
+    @pytest.mark.asyncio
+    async def test_a_key_no_gateway_serves_is_not_found(self, monkeypatch):
+        from console_backend.config import config
+
+        # No gateway configured at all.
+        monkeypatch.setattr(config.mcp_gateway, "gateways", "")
+        monkeypatch.setattr(config.mcp_gateway, "url", "")
+        _reply(monkeypatch, {"result": {"content": []}})
+        with pytest.raises(ToolNotFound):
+            await call_tool("tok", "github/get_me")

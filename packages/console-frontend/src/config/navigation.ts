@@ -21,6 +21,9 @@ import {
   Wallet,
   Activity,
   LogIn,
+  Plug,
+  Server,
+  Wrench,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -65,6 +68,11 @@ export const mainNavItems: NavItem[] = [
     title: 'Delivery Channels',
     url: '/app/delivery-channels',
     icon: Webhook,
+  },
+  {
+    title: 'Connections',
+    url: '/app/connections',
+    icon: Plug,
   },
   {
     title: 'Playbooks',
@@ -113,6 +121,11 @@ export const adminNavItems: NavItem[] = [
     icon: FileText,
   },
   {
+    title: 'Tool activity',
+    url: '/app/admin/tool-activity',
+    icon: Wrench,
+  },
+  {
     title: 'Rate Cards',
     url: '/app/admin/rate-cards',
     icon: CreditCard,
@@ -141,6 +154,11 @@ export const adminNavItems: NavItem[] = [
     title: 'Outbound SCIM',
     url: '/app/admin/outbound-scim',
     icon: Globe,
+  },
+  {
+    title: 'MCP Servers',
+    url: '/app/admin/mcp-servers',
+    icon: Server,
   },
   {
     title: 'Tool Risk Scores',

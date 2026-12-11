@@ -215,7 +215,7 @@ class TestModelValidation:
                 job_type=JobType.WATCH,
                 schedule_kind=ScheduleKind.INTERVAL,
                 interval_seconds=300,
-                check_tool="tool",
+                check_tool="srv/tool",
             )
 
     def test_create_accepts_cel_with_llm_condition(self):
@@ -226,7 +226,7 @@ class TestModelValidation:
             job_type=JobType.WATCH,
             schedule_kind=ScheduleKind.INTERVAL,
             interval_seconds=300,
-            check_tool="tool",
+            check_tool="srv/tool",
             cel_expr=WITHIN_THE_HOUR,
             llm_condition="an attendee looks external",
         )
@@ -241,7 +241,7 @@ class TestModelValidation:
                 job_type=JobType.WATCH,
                 schedule_kind=ScheduleKind.INTERVAL,
                 interval_seconds=300,
-                check_tool="tool",
+                check_tool="srv/tool",
                 cel_expr="result.filter(",
             )
 
@@ -532,3 +532,32 @@ class TestMigrationCompatibilityFunctions:
         # why the hint teaches matches() and why eq_ci had no native equivalent.
         with pytest.raises((CelEvaluationError, CelSyntaxError)):
             await evaluate_cel('result.s.lowerAscii() == "failed"', {"s": "FAILED"}, self.NOW)
+
+
+class TestCheckToolIsAToolEntry:
+    """A new watch names its check tool as the listings do (ADR-0018)."""
+
+    def test_a_gateway_prefixed_name_is_refused(self):
+        from pydantic import ValidationError
+
+        from console_backend.models.scheduled_job import ScheduledJobCreate
+
+        with pytest.raises(ValidationError) as exc:
+            ScheduledJobCreate(
+                name="Watch it",
+                job_type="watch",
+                schedule_kind="interval",
+                interval_seconds=60,
+                check_tool="github_get_me",
+                cel_expr="true",
+            )
+        assert exc.value.errors()[0]["loc"] == ("check_tool",)
+
+    def test_keys_and_console_names_are_accepted(self):
+        from console_backend.models.scheduled_job import ScheduledJobCreate
+
+        for name in ("github/get_me", "console_list_bug_reports"):
+            job = ScheduledJobCreate(
+                name="Watch it", job_type="watch", schedule_kind="interval", interval_seconds=60, check_tool=name, cel_expr="true"
+            )
+            assert job.check_tool == name

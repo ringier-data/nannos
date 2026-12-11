@@ -291,7 +291,7 @@ class TestCreateJobAccessControl:
             schedule_kind=ScheduleKind.INTERVAL,
             interval_seconds=300,
             next_run_at=now + timedelta(minutes=5),
-            check_tool="gh_get_pr",
+            check_tool="gh/get_pr",
             cel_expr="eq_ci(result.state, 'merged')",
             enabled=True,
             max_failures=3,
@@ -307,7 +307,7 @@ class TestCreateJobAccessControl:
             job_type=JobType.WATCH,
             schedule_kind=ScheduleKind.INTERVAL,
             interval_seconds=300,
-            check_tool="gh_get_pr",
+            check_tool="gh/get_pr",
             cel_expr="eq_ci(result.state, 'merged')",
         )
         result = await service.create_job(db=db, data=watch_data, actor=actor)

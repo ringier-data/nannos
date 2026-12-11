@@ -682,3 +682,245 @@ async def test_an_answer_without_a_call_id_is_honored_as_before(middleware):
 
     handler.assert_not_awaited()
     assert "DECLINED the authorization" in result.content
+
+
+# ---------------------------------------------------------------------------
+# Provider-agnostic detection (ADR-0018): the middleware reads the Nannos
+# NeedCredentials contract, so the LiteLLM proxy's error and a Nannos-raised
+# NeedCredentials park the call exactly as the Gatana payload does — and the
+# interrupt value keeps the same keys for every downstream consumer.
+# ---------------------------------------------------------------------------
+
+_LITELLM_AUTH_ERROR = "Error: upstream authentication required (HTTP 401)"
+
+
+def _capture_interrupt():
+    captured: list = []
+
+    def fake_interrupt(value):
+        captured.append(value)
+        raise RuntimeError("parked")
+
+    return captured, fake_interrupt
+
+
+def _request_on_server(tool_name: str, server: str):
+    req = _resumable_request(tool_name)
+    req.runtime = None
+    req.tool = MagicMock()
+    req.tool.metadata = {"server_name": server}
+    return req
+
+
+@pytest.mark.asyncio
+async def test_gatana_interrupt_value_is_unchanged(middleware):
+    """Gatana mode: the same keys and values as before the contract existed."""
+    request = _request_on_server("github_get_me", "github")
+    handler = AsyncMock(return_value=ToolMessage(content=NEED_CREDENTIALS, tool_call_id="tc-resume"))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    value = captured[0]
+    assert value["auth_url"] == "https://gatana.example/oauth/gt_x/begin"
+    assert value["message"] == "This tool requires secondary authorization."
+    assert value["error_code"] == "need-credentials"
+    assert value["tool"] == "github_get_me"
+    # The Gatana payload names no server, and none is invented for it.
+    assert value["service"] == ""
+
+
+@pytest.mark.asyncio
+async def test_litellm_upstream_auth_error_parks_with_a_console_connect_link(middleware, monkeypatch):
+    monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
+    monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
+    from langchain_core.tools import ToolException
+
+    request = _request_on_server("github-get_me", "github")
+    handler = AsyncMock(side_effect=ToolException(_LITELLM_AUTH_ERROR))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    value = captured[0]
+    assert value["task_state"] == TaskState.TASK_STATE_AUTH_REQUIRED
+    assert value["auth_url"] == "https://console.example/api/v1/connections/github/authorize"
+    assert value["service"] == "github"
+    assert value["tool"] == "github-get_me"
+    assert value["error_code"] == "need-credentials"
+    # A refused token reads as "reconnect", not "connect for the first time".
+    assert "Reconnect" in value["message"]
+
+
+@pytest.mark.asyncio
+async def test_litellm_error_on_an_error_tool_message_is_detected(middleware):
+    request = _request_on_server("github-get_me", "github")
+    wrapped = f"Tool 'github-get_me' failed after 1 attempt with ToolException: {_LITELLM_AUTH_ERROR}. Please try again."
+    handler = AsyncMock(return_value=ToolMessage(content=wrapped, tool_call_id="tc-resume", status="error"))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    assert captured[0]["service"] == "github"
+
+
+@pytest.mark.asyncio
+async def test_litellm_phrase_in_a_successful_result_passes_through(middleware):
+    """A log search that returns the phrase as data is not an auth failure."""
+    request = _request_on_server("logs_search", "logs")
+    ok = ToolMessage(content=f'{{"hits": ["{_LITELLM_AUTH_ERROR}"]}}', tool_call_id="tc-resume")
+    handler = AsyncMock(return_value=ok)
+
+    result = await middleware.awrap_tool_call(request, handler)
+
+    assert result is ok
+
+
+@pytest.mark.asyncio
+async def test_nannos_need_credentials_error_parks_the_call(middleware):
+    from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
+
+    nc = NeedCredentials(
+        server="github",
+        reason="expired",
+        holder="nannos",
+        connect_url="https://console.example/api/v1/connections/github/authorize",
+    )
+    request = _request_on_server("github_get_me", "github")
+    handler = AsyncMock(side_effect=NeedCredentialsError(nc))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    value = captured[0]
+    assert value["auth_url"] == nc.connect_url
+    assert value["service"] == "github"
+    assert value["tool"] == "github_get_me"
+    assert "expired" in value["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_connect_stand_in_card_names_the_server_not_the_stand_in(middleware):
+    from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
+
+    nc = NeedCredentials(
+        server="demo-oauth",
+        reason="not_connected",
+        holder="nannos",
+        connect_url="https://console.example/api/v1/connections/demo-oauth/authorize",
+        display_name="Demo OAuth (local)",
+    )
+    request = _request_on_server("connect_demo-oauth", "demo-oauth")
+    handler = AsyncMock(side_effect=NeedCredentialsError(nc))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    value = captured[0]
+    assert value["service"] == "Demo OAuth (local)"
+    assert value["tool"] == ""
+
+
+def test_server_of_prefers_the_run_context_map(middleware):
+    request = _request_on_server("github_get_me", "from_metadata")
+    request.runtime = MagicMock()
+    request.runtime.context.tool_server_map = {"github_get_me": "from_context"}
+    assert middleware._server_of(request, "github_get_me") == "from_context"
+    request.runtime.context.tool_server_map = {}
+    assert middleware._server_of(request, "github_get_me") == "from_metadata"
+    assert middleware._server_of(_make_request("x"), "x") is None
+
+
+@pytest.mark.asyncio
+async def test_function_runtime_marker_parks_the_call(middleware, monkeypatch):
+    """A tool server on the Nannos function runtime answers with a field, not a URL."""
+    monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
+    monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
+    from langchain_core.tools import ToolException
+
+    request = _request_on_server("salesforce-find_accounts", "salesforce")
+    marker = json.dumps({"errorCode": "credentials-missing", "message": "needs the caller's credentials"})
+    handler = AsyncMock(side_effect=ToolException(marker))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    value = captured[0]
+    assert value["auth_url"] == "https://console.example/api/v1/connections/salesforce/authorize"
+    assert value["service"] == "salesforce"
+    assert value["message"] == "Connect your salesforce account to continue."
+
+
+@pytest.mark.asyncio
+async def test_a_tool_ref_names_the_server_and_the_upstream_tool(middleware, monkeypatch):
+    """A discovered gateway tool carries its (server, tool) identity: the LiteLLM refusal is
+    completed with the slug (what a parked run is released by) and the upstream name."""
+    monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
+    monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
+    from langchain_core.tools import ToolException
+
+    request = _request_on_server("alloy-riad_getHealth", "stale-name")
+    request.tool.metadata["tool_ref"] = "alloy-riad/getHealth"
+    handler = AsyncMock(side_effect=ToolException(_LITELLM_AUTH_ERROR))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    value = captured[0]
+    assert (value["service"], value["tool"]) == ("alloy-riad", "getHealth")
+    assert value["auth_url"] == "https://console.example/api/v1/connections/alloy-riad/authorize"
+
+
+@pytest.mark.asyncio
+async def test_a_tool_ref_never_completes_a_gatana_payload(middleware):
+    request = _request_on_server("github_get_me", "github")
+    request.tool.metadata["tool_ref"] = "github/get_me"
+    handler = AsyncMock(return_value=ToolMessage(content=NEED_CREDENTIALS, tool_call_id="tc-resume"))
+    captured, fake_interrupt = _capture_interrupt()
+
+    with (
+        _authorization_answer(None),
+        patch("langgraph.types.interrupt", fake_interrupt),
+        pytest.raises(RuntimeError, match="parked"),
+    ):
+        await middleware.awrap_tool_call(request, handler)
+
+    # Gatana mode shows exactly what it showed before ToolRef existed.
+    assert (captured[0]["service"], captured[0]["tool"]) == ("", "github_get_me")

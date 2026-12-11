@@ -65,6 +65,13 @@ spec:
           value: "console.${BASE_DOMAIN}"
         - name: ORCHESTRATOR_BASE_DOMAIN
           value: "orchestrator.${BASE_DOMAIN}"
+        # The MCP front door is the tool-gateway service (tool-gateway.yaml). console-backend
+        # trades its tokens (FRONT_DOOR_AUDIENCE, identical on both), refuses that audience on
+        # its own bearer paths, and reads the tool-call log from TOOL_GATEWAY_URL.
+        - name: FRONT_DOOR_AUDIENCE
+          value: "https://mcp.${BASE_DOMAIN}/mcp"
+        - name: TOOL_GATEWAY_URL
+          value: "http://tool-gateway.nannos.svc:8080"
         - name: ORCHESTRATOR_CLIENT_ID
           value: "orchestrator"
         - name: POSTGRES_HOST

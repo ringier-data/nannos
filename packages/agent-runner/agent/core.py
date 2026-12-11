@@ -23,6 +23,7 @@ Execution flow per call:
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -66,7 +67,7 @@ from agent_common.core.step_budget import (
     resolve_max_model_calls,
 )
 from agent_common.core.token_provider import DEFAULT_LEEWAY_S, UserTokenProvider
-from agent_common.core.tool_catalogue import sanitize_tool_name
+from agent_common.core.tool_gateways import default_gateways
 from agent_common.middleware.auth_error_middleware import AuthErrorDetectionMiddleware
 from google.protobuf.json_format import MessageToDict, ParseDict
 from google.protobuf.struct_pb2 import Struct
@@ -84,6 +85,7 @@ from psycopg_pool import AsyncConnectionPool
 from ringier_a2a_sdk.agent import BaseAgent
 from ringier_a2a_sdk.models import AgentStreamResponse, UserConfig
 from ringier_a2a_sdk.oauth import OidcOAuth2Client
+from ringier_a2a_sdk.tools import GatewayRegistry, normalize_tool_entry
 from ringier_a2a_sdk.utils.a2a_part_conversion import a2a_parts_to_content
 from ringier_a2a_sdk.utils.mcp_client import mcp_run
 
@@ -93,6 +95,16 @@ _CONSOLE_BACKEND_URL = os.getenv("CONSOLE_BACKEND_URL", "http://localhost:5001")
 _CONSOLE_BACKEND_CLIENT_ID = os.getenv("CONSOLE_BACKEND_CLIENT_ID", "agent-console")
 _MCP_GATEWAY_URL = os.getenv("MCP_GATEWAY_URL", "https://nannos.gatana.nannos.ringier.ch/mcp")
 _MCP_GATEWAY_CLIENT_ID = os.getenv("MCP_GATEWAY_CLIENT_ID", "gatana")
+
+
+@functools.cache
+def _tool_gateways() -> GatewayRegistry:
+    """The deployment's tool gateways (ADR-0018), built once on first use.
+
+    Not at import: a misconfigured ``TOOL_GATEWAYS`` must fail the run that needs tools,
+    with the configuration error, rather than the process start.
+    """
+    return default_gateways(gatana_url=_MCP_GATEWAY_URL, gatana_audience=_MCP_GATEWAY_CLIENT_ID)
 # Stateless JSON-RPC tools/list (no SDK handshake/parse); off = always list through the SDK.
 _MCP_CATALOGUE_STATELESS_LIST = os.getenv("MCP_CATALOGUE_STATELESS_LIST", "true").strip().lower() in {
     "1",
@@ -1357,7 +1369,7 @@ class AgentRunner(BaseAgent):
             )
 
         agent_type = data.get("type", "")
-        mcp_tools = [sanitize_tool_name(n) for n in (cfg_version.get("mcp_tools") or [])]
+        mcp_tools = [normalize_tool_entry(n) for n in (cfg_version.get("mcp_tools") or [])]
 
         return {
             "type": agent_type,
@@ -1367,10 +1379,9 @@ class AgentRunner(BaseAgent):
             "sub_agent_config_version_id": cfg_version.get("id"),
             "description": cfg_version.get("description", ""),
             "system_prompt": cfg_version.get("system_prompt", ""),
-            # Sanitised here, the boundary where the job's whitelist enters the run: a
-            # stored name may be a tool's wire name, while the catalogue exposes it under
-            # its sanitised one (see ``sanitize_tool_name``). Everything downstream then
-            # compares exposed names only.
+            # Normalised here, the boundary where the job's whitelist enters the run: a
+            # stored key's tool part may be the upstream name or its sanitised form (see
+            # ``normalize_tool_entry``). Everything downstream compares one shape.
             "mcp_tools": mcp_tools,
             # ADR-0006, the orchestrator's rule: an embed-bound agent whose authority
             # published no tool list, and that has none set here, gets the whole catalogue.
@@ -1605,10 +1616,13 @@ class AgentRunner(BaseAgent):
         # the orchestrator before catalog mode existed.
         tool_catalog: dict[str, Any] | None = None
         if not config.mcp_tools and _is_full_catalogue_agent(sub_agent_cfg):
+            registry = _tool_gateways()
+            aggregate = [g for g in registry if g.has_aggregate_endpoint]
             resolver = McpToolResolver(
                 token_provider=token_provider,
-                gateway_url=_MCP_GATEWAY_URL,
-                gateway_client_id=_MCP_GATEWAY_CLIENT_ID,
+                gateway=aggregate[0] if aggregate else None,
+                more_gateways=aggregate[1:],
+                registry=registry,
                 console_mcp_url=console_mcp_url(_CONSOLE_BACKEND_URL),
                 console_client_id=_CONSOLE_BACKEND_CLIENT_ID,
                 timeout=timedelta(seconds=_MCP_TIMEOUT_SECONDS),
@@ -1644,6 +1658,7 @@ class AgentRunner(BaseAgent):
             user_id=docstore_user_id,
             mcp_gateway_url=_MCP_GATEWAY_URL,
             mcp_gateway_client_id=_MCP_GATEWAY_CLIENT_ID,
+            gateways=_tool_gateways(),
             console_backend_client_id=_CONSOLE_BACKEND_CLIENT_ID,
             sandbox_pool=self._sandbox_pool,
             # A per-run provider so a token expiring mid-run is re-exchanged at call

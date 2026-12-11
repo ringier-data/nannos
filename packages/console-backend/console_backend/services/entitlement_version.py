@@ -31,7 +31,10 @@ so do not evict capability discovery (preferences have their own stamp, below):
   as well as the system-owned public agents every user gets implicitly — the
   ``default_version``, its ``version_hash`` (content digest, so an edit to the live
   version's tools/prompt counts) and ``updated_at``, so a newly approved version is
-  picked up too.
+  picked up too;
+* the user's Nannos-held connections (server, state, when connected): a server the user
+  must connect first is a ``connect_<server>`` stand-in in the catalogue, so connecting,
+  disconnecting or an expiry flips it on the next turn. A token refresh does not.
 
 Group → MCP-server access lives in the gateway, not here; the console bumps
 ``users.entitlements_touched_at`` for a group's members when it grants or revokes it
@@ -110,6 +113,12 @@ _VERSION_QUERY = text("""
                           WHERE a.user_id = u.id AND a.sub_agent_id = sa.id)
                  OR (sa.owner_user_id = 'system' AND sa.is_public = TRUE)))
                                                 AS served_agents,
+        -- The user's Nannos-held connections, by state: connecting a server swaps its
+        -- connect stand-in for its real tools on the next turn (a refresh is not a change).
+        (SELECT coalesce(string_agg(uc.server_id || ':' || uc.state || ':' || coalesce(uc.connected_at::text, ''),
+                                    ',' ORDER BY uc.server_id), '')
+           FROM user_connections uc
+          WHERE uc.user_id = u.id)              AS connections,
         -- Not entitlement material: the separate settings version, digested by value in the
         -- same statement so both stamps come from one snapshot (see "Settings version").
         -- sha256, not md5: md5() errors on a FIPS-mode server and would take the

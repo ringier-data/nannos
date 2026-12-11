@@ -65,7 +65,6 @@ dependencies = [
 all = [
     { name = "aiobotocore" },
     { name = "foundry-platform-sdk" },
-    { name = "gatana-langchain" },
     { name = "google-auth" },
     { name = "langchain-anthropic" },
     { name = "langchain-google-genai" },
@@ -76,11 +75,14 @@ all = [
     { name = "psycopg-binary" },
     { name = "psycopg-pool" },
 ]
+sandbox-gatana = [
+    { name = "gatana-langchain" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = ">=1.1.0,<2.0.0" },
-    { name = "agent-common", extras = ["openai", "google", "anthropic", "foundry", "docstore", "sandbox-gatana"], marker = "extra == 'all'" },
+    { name = "agent-common", extras = ["openai", "google", "anthropic", "foundry", "docstore"], marker = "extra == 'all'" },
     { name = "aiobotocore", marker = "extra == 'docstore'", specifier = ">=2.15.0" },
     { name = "aiobotocore", marker = "extra == 'foundry'", specifier = ">=2.15.0" },
     { name = "boto3", specifier = ">=1.35.0" },
@@ -139,7 +141,6 @@ dependencies = [
     { name = "agent-common", extra = ["all"] },
     { name = "click" },
     { name = "deepagents", extra = ["quickjs"] },
-    { name = "gatana-langchain" },
     { name = "httpx" },
     { name = "langchain", extra = ["mcp"] },
     { name = "langchain-aws" },
@@ -168,6 +169,9 @@ dev = [
     { name = "pytest-cov" },
     { name = "ruff" },
 ]
+gatana = [
+    { name = "agent-common", extra = ["sandbox-gatana"] },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -179,9 +183,9 @@ dev = [
 requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = ">=1.1.0,<2.0.0" },
     { name = "agent-common", extras = ["all"], editable = "../agent-common" },
+    { name = "agent-common", extras = ["sandbox-gatana"], marker = "extra == 'gatana'", editable = "../agent-common" },
     { name = "click", specifier = ">=8.1.8" },
     { name = "deepagents", extras = ["quickjs"], specifier = ">=0.7.44,<0.8.0" },
-    { name = "gatana-langchain", specifier = ">=0.1.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "langchain", extras = ["mcp"], specifier = ">=1.5.2" },
     { name = "langchain-aws", specifier = ">=1.4.3" },
@@ -206,7 +210,7 @@ requires-dist = [
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.0" },
     { name = "uvicorn", specifier = ">=0.38.0" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["gatana", "dev"]
 
 [package.metadata.requires-dev]
 dev = [

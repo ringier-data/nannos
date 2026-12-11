@@ -38,7 +38,7 @@ class TestTheReportSaysWhatWasMissed:
 
         with patch("httpx.AsyncClient") as http:
             http.return_value.__aenter__.return_value = client
-            servers = await service.fetch_available_servers("token", report)
+            servers = await service.fetch_available_servers(AsyncMock(return_value="token"), report)
 
         assert servers == []  # still tolerant: the turn goes on with what it has
         assert not report.complete

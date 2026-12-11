@@ -42,8 +42,6 @@ from agent_common.core.sandbox_pool import SandboxPool
 from agent_common.core.tool_risk_cache import ToolRiskCache
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from gatana_client import GatanaClient
-from gatana_langchain import GatanaSandbox
 from google.protobuf.json_format import MessageToDict
 from rcplus_alloy_common.logging import configure_existing_logger, configure_logger
 from ringier_a2a_sdk.cost_tracking import CostLogger
@@ -124,6 +122,17 @@ def create_lifespan(
         # Start background polling
         await budget_guard.start_polling()
 
+        # Nannos-held connections (ADR-0018): servers whose TOOL_GATEWAYS entry says
+        # connections_holder=nannos get the user's upstream token per call. Nothing is
+        # installed otherwise, and calls carry no upstream headers (Gatana mode).
+        from agent_common.core.nannos_connections import install_from_env
+
+        install_from_env(
+            console_backend_url=os.getenv("CONSOLE_BACKEND_URL", "http://localhost:5001"),
+            console_audience=os.getenv("CONSOLE_BACKEND_CLIENT_ID", "agent-console"),
+            gateways=agent_executor.agent.tool_discovery_service.gateways,
+        )
+
         # Start cost logger for tracking LLM usage
         if agent_executor.agent._graph_factory.cost_logger is not None:
             await agent_executor.agent._graph_factory.cost_logger.start()
@@ -150,6 +159,11 @@ def create_lifespan(
                 warm_ttl = float(os.environ.get("SANDBOX_WARM_TTL", "300"))
 
                 if sandbox_provider_name == "gatana":
+                    # Imported only when this provider is selected (ADR-0018 point 7): a
+                    # deployment without SANDBOX_PROVIDER needs no Gatana packages at all.
+                    from gatana_client import GatanaClient
+                    from gatana_langchain import GatanaSandbox
+
                     if not os.environ.get("GATANA_API_KEY") or not os.environ.get("GATANA_ORG_ID"):
                         raise ValueError(
                             "GATANA_API_KEY and GATANA_ORG_ID environment variables must be set for Gatana sandbox provider"

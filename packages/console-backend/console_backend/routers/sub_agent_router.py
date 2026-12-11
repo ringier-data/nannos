@@ -16,6 +16,7 @@ from ..dependencies import (
     require_auth_or_bearer_token,
 )
 from ..models.listing import ActivationFilter, OwnershipFilter
+from ..models.tool_entries import ToolEntryError, check_tool_entries
 from ..models.sub_agent import (
     SubAgent,
     SubAgentApproval,
@@ -343,8 +344,11 @@ async def create_sub_agent(
     """
     sub_agent_service = get_sub_agent_service(request)
     try:
+        check_tool_entries(data.mcp_tools, field="mcp_tools")
         sub_agent = await sub_agent_service.create_sub_agent(db, data, actor=user)
         return sub_agent
+    except ToolEntryError as e:
+        raise e.to_http() from e
     except ValueError as e:
         logger.debug(f"Validation error creating sub-agent: {e}")
         raise HTTPException(status_code=422, detail=str(e))
@@ -557,6 +561,8 @@ async def update_sub_agent(
                 "console_update_playbook with scope='personal' instead."
             ),
         )
+    except ToolEntryError as e:
+        raise e.to_http() from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:

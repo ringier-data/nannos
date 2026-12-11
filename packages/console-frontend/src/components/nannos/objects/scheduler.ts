@@ -82,7 +82,7 @@ const fields = {
     .array(z.string().min(1))
     .max(config.autoApprove.maxMcpToolsCount)
     .describe(
-      `Full names of the MCP tools the inline agent may call, exactly as the tool catalogue lists them. Replaces the whole list. Max ${config.autoApprove.maxMcpToolsCount}; may be empty.`,
+      `The MCP tools the inline agent may call, each exactly as the tool catalogue names it ('<server>/<tool>', or a console tool's own name). Replaces the whole list. Max ${config.autoApprove.maxMcpToolsCount}; may be empty.`,
     ),
   automated_enable_thinking: z
     .boolean()
@@ -105,7 +105,8 @@ const fields = {
     .string()
     .min(1)
     .describe(
-      'Full name of the MCP tool the watch calls on every run, exactly as the tool catalogue lists it; its response is what the condition is evaluated on. ' +
+      "The MCP tool the watch calls on every run, exactly as the tool catalogue names it ('<server>/<tool>', or a console tool's own name);" +
+        ' its response is what the condition is evaluated on. ' +
         'Set it before check_args and cel_expr: changing it does NOT clear existing arguments or the expression, so set those again for the new tool.',
     ),
   check_args: z

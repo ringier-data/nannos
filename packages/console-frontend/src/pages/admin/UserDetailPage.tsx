@@ -16,6 +16,7 @@ import {
 import type { UserStatus, OperationEnum, UserRole } from '@/api/generated';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { UserEffectiveAccessCard } from '@/components/admin/UserEffectiveAccessCard';
 import {
   Select,
   SelectContent,
@@ -608,6 +609,8 @@ export function UserDetailPage() {
           )}
         </CardContent>
       </Card>
+
+      <UserEffectiveAccessCard userId={user.id} firstName={user.first_name} groups={user.groups ?? []} />
 
       {confirmDialog && (
         <ConfirmDialog

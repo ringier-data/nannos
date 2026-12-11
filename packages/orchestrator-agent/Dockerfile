@@ -24,7 +24,10 @@ RUN find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true && 
 COPY --from=ringier-a2a-sdk . ../ringier-a2a-sdk
 COPY --from=agent-common . ../agent-common
 COPY --from=object-storage . ../object-storage
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
+# Gatana packages are an optional extra (ADR-0018). Installed by default; build with
+# --build-arg GATANA_EXTRA= for an image without them.
+ARG GATANA_EXTRA=gatana
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev ${GATANA_EXTRA:+--extra ${GATANA_EXTRA}}
 
 FROM docker.rcplus.io/python:3.13-slim AS nannos-runtime
 LABEL org.opencontainers.image.source=https://github.com/ringier-data/nannos

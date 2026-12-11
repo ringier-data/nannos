@@ -53,12 +53,12 @@ class TestDraftMirrorsCreate:
             job_type=JobType.WATCH,
             schedule_kind=ScheduleKind.CRON,
             cron_expr="0 7-18 * * 1-5",
-            check_tool="gcal_list_events",
+            check_tool="gcal/list_events",
             cel_expr="size(result.events) > 0",
         )
         # The field names line up, so applying a draft needs no mapping layer.
         created = ScheduledJobCreate(**draft.model_dump(exclude_none=True))
-        assert created.check_tool == "gcal_list_events"
+        assert created.check_tool == "gcal/list_events"
 
 
 class TestBuildDraft:
@@ -66,13 +66,13 @@ class TestBuildDraft:
         draft = _build_draft(
             {
                 "name": "Sync watch",
-                "check_tool": "naonous_get_campaign",
+                "check_tool": "naonous/get_campaign",
                 "run_at": "not a date",  # unusable
                 "interval_seconds": "also not a number",  # unusable
             }
         )
         assert draft.name == "Sync watch"
-        assert draft.check_tool == "naonous_get_campaign"
+        assert draft.check_tool == "naonous/get_campaign"
         assert draft.run_at is None
         assert draft.interval_seconds is None
 
@@ -81,8 +81,8 @@ class TestBuildDraft:
         assert _build_draft({"interval_seconds": "3600"}).interval_seconds == 3600
 
     def test_nones_are_dropped(self):
-        assert _build_draft({"name": None, "check_tool": "t"}).model_dump(exclude_none=True) == {
-            "check_tool": "t"
+        assert _build_draft({"name": None, "check_tool": "s/t"}).model_dump(exclude_none=True) == {
+            "check_tool": "s/t"
         }
 
 

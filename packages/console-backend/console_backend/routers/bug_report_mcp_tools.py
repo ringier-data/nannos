@@ -1,6 +1,6 @@
 """Bug report MCP tools — expose bug report management as MCP tools.
 
-Endpoints are tagged "MCP" so FastApiMCP auto-exposes them as MCP tools,
+Endpoints are tagged "MCP" so the console's /mcp (routers/console_mcp.py) serves them as MCP tools,
 allowing the orchestrator and debug agent to manage bug report lifecycle autonomously.
 
 Access control uses the Two-Layer RBAC model:

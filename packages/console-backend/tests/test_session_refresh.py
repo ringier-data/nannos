@@ -1,4 +1,4 @@
-"""refresh_session_tokens: the one session refresh, shared by OrchestratorAuth and gatana_auth.
+"""refresh_session_tokens: the one session refresh, shared by OrchestratorAuth and get_user_subject_token.
 
 It writes the refreshed tokens back to the session and feeds the vault of the session's
 OWNER. While an admin impersonates a user, the request's user is the impersonated one but
@@ -23,7 +23,7 @@ from console_backend.models.session import StoredSession
 from console_backend.services import scheduler_token_service as token_module
 from console_backend.services.scheduler_token_service import SchedulerTokenService
 from console_backend.services.session_refresh import refresh_session_tokens
-from console_backend.utils import gatana_auth
+from console_backend.utils import user_token
 from tests.test_scheduler_token_service import ISSUER, _insert_user, _Kms, _stored_at
 
 ADMIN = "admin-1"
@@ -188,7 +188,7 @@ class TestImpersonationNeverFeedsTheImpersonatedVault:
         assert await self._vaulted(service, pg_session, ADMIN) == ROTATED
 
     @pytest.mark.asyncio
-    async def test_the_gatana_path(self, vault, pg_session):
+    async def test_the_subject_token_path(self, vault, pg_session):
         target_stored_at = await _stored_at(pg_session, TARGET)
         admin, target = MagicMock(id=ADMIN), MagicMock(id=TARGET, email="x@example.com")
         request = MagicMock()
@@ -203,8 +203,8 @@ class TestImpersonationNeverFeedsTheImpersonatedVault:
         request.app.state.session_service = MagicMock(update_session=AsyncMock())
         request.app.state.scheduler_token_service = vault
 
-        with patch.object(gatana_auth, "OidcOAuth2Client", MagicMock(return_value=_oauth())):
-            assert await gatana_auth.get_user_subject_token(request, target) == "fresh-access-token"
+        with patch.object(user_token, "OidcOAuth2Client", MagicMock(return_value=_oauth())):
+            assert await user_token.get_user_subject_token(request, target) == "fresh-access-token"
 
         await self._assert_only_the_admin_was_fed(vault, pg_session, target_stored_at)
         assert request.app.state.session_service.update_session.await_args.kwargs["user_id"] == ADMIN
@@ -233,7 +233,7 @@ class TestImpersonationNeverFeedsTheImpersonatedVault:
 
 
 @pytest.mark.asyncio
-async def test_gatana_without_a_stored_session_refreshes_nothing():
+async def test_subject_token_without_a_stored_session_refreshes_nothing():
     """SessionMiddleware sets the session and its refresh token together; a refresh token
     without a session is no session, so there is no owner to write back to or feed."""
     request = MagicMock()
@@ -244,8 +244,8 @@ async def test_gatana_without_a_stored_session_refreshes_nothing():
     request.state.refresh_token = SESSION_TOKEN
     client_cls = MagicMock(return_value=_oauth())
 
-    with patch.object(gatana_auth, "OidcOAuth2Client", client_cls), pytest.raises(HTTPException) as exc:
-        await gatana_auth.get_user_subject_token(request, MagicMock(id=TARGET))
+    with patch.object(user_token, "OidcOAuth2Client", client_cls), pytest.raises(HTTPException) as exc:
+        await user_token.get_user_subject_token(request, MagicMock(id=TARGET))
 
     assert exc.value.status_code == 401
     client_cls.assert_not_called()

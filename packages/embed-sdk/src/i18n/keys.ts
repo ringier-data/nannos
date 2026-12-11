@@ -124,6 +124,10 @@ export interface NannosStrings {
   /** Walking away from an authorization. Not a refusal the gateway receives —
    *  there is nothing to refuse — but a decision the thread records. */
   'auth.skip': string;
+  /** The card once the user is connected (in this window or another). */
+  'auth.connectedService': string;
+  'auth.connected': string;
+  'auth.connectedBody': string;
 
   // Receipts — what a settled interrupt leaves in the thread. One grammar for
   // both kinds: verb, subject, then dot-separated qualifiers.
@@ -268,6 +272,9 @@ export const nannosStringKeys = [
   'auth.doneAction',
   'auth.retryAction',
   'auth.skip',
+  'auth.connectedService',
+  'auth.connected',
+  'auth.connectedBody',
   'receipt.approved',
   'receipt.rejected',
   'receipt.changes',

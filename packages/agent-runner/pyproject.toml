@@ -40,8 +40,6 @@ dependencies = [
     "rcplus-alloy-common>=8.6.1",
     "ringier-a2a-sdk>=0.1.0",
     "agent-common[all]>=0.1.0",
-    # Sandbox (optional provider — only loaded when SANDBOX_PROVIDER is set)
-    "gatana-langchain>=0.1.0",
     # Utilities
     "python-dotenv>=1.1.0",
     "pyyaml>=6.0.2",
@@ -50,6 +48,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# The Gatana sandbox provider, imported only when SANDBOX_PROVIDER=gatana (ADR-0018 point 7).
+# The image installs it by default (Dockerfile build arg GATANA_EXTRA).
+gatana = [
+    "agent-common[sandbox-gatana]>=0.1.0",
+]
 dev = [
     "pytest>=8.3.4",
     "pytest-asyncio>=0.25.2",

@@ -67,12 +67,52 @@ model registration, and proxy-side cost capture. Apps talk to it via
     behavior, not a bug. Genuine implicit hits also never cover 100% of the prompt (a few
     hundred tokens past the last chunk boundary stay uncached) — a first call reporting its
     *entire* prompt as cache-read is the signature of the explicit-caching path leaking back.
-- `Dockerfile` — `FROM ghcr.io/berriai/litellm` + the callback only.
+- `Dockerfile` — `FROM ghcr.io/berriai/litellm` + the callback.
 
 The `config.yaml` (model_list, regions, `model_info` cost seeds, `store_model_in_db`)
 is **deployment-specific and not committed here** — it's mounted at runtime:
 - **k8s:** a ConfigMap in your deployment/GitOps repo, mounted at `/etc/litellm/config.yaml`.
 - **local:** generated on the fly by `scripts/start-local.sh` (never committed).
+
+## MCP routes: one LiteLLM key per user (ADR-0018)
+
+When the proxy also serves MCP tools (the LiteLLM gateway of ADR-0018, Amendment 1), Nannos calls
+its MCP routes as the user with that user's own **LiteLLM virtual key**. There is no hook in this
+image: console-backend mints each user's key through the proxy's public key API with the master
+key (`/key/generate` with `user_id`, `models: ["no-default-models"]`,
+`allowed_routes: ["mcp_inference_routes"]` and the user's grant as `object_permission`), keeps it
+encrypted, re-projects it with `/key/update` when the user's groups or their grants change, and
+revokes it with `/key/delete`. Model traffic keeps using the application key, unchanged.
+
+On every tool call Nannos sends `x-litellm-api-key: Bearer <user key>` and, for a server whose
+user login Nannos holds, `x-mcp-<server>-authorization: Bearer <upstream token>` — never a plain
+`Authorization` on the aggregated `/mcp`. Register such servers with `auth_type: oauth_delegate`;
+mark no server `allow_all_keys` (it would be added to every key's grant). Server names may not
+contain `-`; Nannos maps slugs (`LITELLM_SERVER_NAMES`).
+
+### What the proxy logs of a tool call (ADR-0018 Amendment 3)
+
+LiteLLM writes every MCP call to its spend log (`LiteLLM_SpendLogs`, the UI's Logs page): the
+user's key alias and id, server, tool, status, error class, start and end time. That metadata is
+the audit trail and stays. Its CONTENT does not, by default: `custom_logger.py` replaces the logged
+copy of the call's metadata with one whose `arguments` are `{}` (`content_logging: "off"`), and a
+tool error's text (the result of an `isError` call) with its JSON-RPC code only. The result is
+never stored without `store_prompts_in_spend_logs`, which Nannos does not set. Model calls and
+the usage ingestion are not affected (`disable_spend_logs` is not used).
+
+An admin can switch one server's content logging on for 1, 4 or 24 hours on the console's MCP
+Servers page (audited). The callback reads the running sessions from console-backend
+(`GET /api/v1/tool-gateway/litellm/content-logging`, the `GATEWAY_INGEST_TOKEN` secret, cached
+30 s; each session carries its end, so it stops on time even when console-backend cannot be
+reached). For such a server the logged copy carries the arguments and the result text with PII
+and secrets masked (LiteLLM's content-filter patterns and secret scrubber when present, plus
+Nannos's own for e-mail, phone, IBAN, card, Swiss AHV, JWT and bearer values; values under a
+secret-named key are masked whatever they look like). Only the logged copy changes: what the
+tool receives and what the caller gets are untouched.
+
+Measurements (v1.103.0 and v1.111.1), the exact request bodies and the error strings an
+unauthorized upstream produces are in
+[`docs/litellm-mcp-gateway-findings.md`](../../docs/litellm-mcp-gateway-findings.md).
 
 ## Failover
 

@@ -282,20 +282,6 @@ def test_resolve_server_slug_falls_back_to_tool_metadata():
     assert _resolve_server_slug(tool.name, ctx, None, tool) == "from_ctx"
 
 
-def test_derive_mcp_server_slug():
-    from agent_common.agents.dynamic_agent import derive_mcp_server_slug as d
-
-    assert d("alloy-riad_delete_campaign_by_id") == "alloy-riad"
-    assert d("alloy-riad_get_data_service_customers") == "alloy-riad"
-    assert d("console_list_sub_agents") == "console"
-    assert d("scheduler_create_job") == "console"
-    assert d("read_file") is None  # in-process platform tool → left unstamped (_self)
-    # Earliest method token wins, even when a later-listed verb appears first in the tuple.
-    assert d("alloy_post_get_report") == "alloy"
-    assert d("crm_delete_get_token_by_id") == "crm"
-    assert d("nometh_tool") is None
-
-
 # ---------------------------------------------------------------------------
 # _inject_for_inner
 # ---------------------------------------------------------------------------
@@ -899,3 +885,71 @@ async def test_hitl_round_trips_do_not_consume_the_repeat_budget():
     # A rejection is not recorded either.
     assert (await phase("reject"))["error"] == "human_rejected"
     assert history == {"eval:read_file": [policy._hash_args({"path": "/etc/passwd"})]}
+
+
+# The LiteLLM proxy's upstream-auth error names no server and no URL; inside `eval`
+# the server is known, so it leaves as the Nannos envelope with both filled in.
+_LITELLM_AUTH_ERROR = "Error: upstream authentication required (HTTP 401)"
+
+
+def test_annotate_turns_a_litellm_error_into_the_nannos_envelope(monkeypatch):
+    from ringier_a2a_sdk.auth.need_credentials import detect_need_credentials
+
+    monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
+    monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
+    annotated = annotate_need_credentials(ToolException(_LITELLM_AUTH_ERROR), "github-get_me", "github")
+    assert isinstance(annotated, ToolException)
+    # Read back by the outer middleware even though `eval` is all it sees, and
+    # whatever status the eval result carries.
+    nc = detect_need_credentials(str(annotated), tool="eval")
+    assert (nc.server, nc.tool) == ("github", "github-get_me")
+    assert nc.connect_url == "https://console.example/api/v1/connections/github/authorize"
+
+
+def test_annotate_does_not_name_the_self_slug():
+    from ringier_a2a_sdk.auth.need_credentials import detect_need_credentials
+
+    annotated = annotate_need_credentials(ToolException(_LITELLM_AUTH_ERROR), "local_tool", "_self")
+    assert detect_need_credentials(str(annotated)).server == ""
+
+
+def test_annotate_carries_a_nannos_need_credentials_error():
+    from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError, detect_need_credentials
+
+    nc = NeedCredentials(server="", reason="not_connected", holder="nannos")
+    annotated = annotate_need_credentials(NeedCredentialsError(nc), "github_get_me", "github")
+    found = detect_need_credentials(str(annotated))
+    assert (found.server, found.tool, found.reason.value) == ("github", "github_get_me", "not_connected")
+
+
+def test_annotate_names_the_upstream_tool_from_the_inner_tool_ref(monkeypatch):
+    from ringier_a2a_sdk.auth.need_credentials import detect_need_credentials
+
+    monkeypatch.setenv("CONSOLE_FRONTEND_URL", "https://console.example")
+    monkeypatch.delenv("NEED_CREDENTIALS_CONNECT_URL_TEMPLATE", raising=False)
+    monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
+    inner = StructuredTool.from_function(
+        func=lambda: "x", name="alloy-riad_getHealth", description="d", metadata={"tool_ref": "alloy-riad/getHealth"}
+    )
+    annotated = annotate_need_credentials(ToolException(_LITELLM_AUTH_ERROR), inner.name, "stale", inner)
+    nc = detect_need_credentials(str(annotated), tool="eval")
+    assert (nc.server, nc.tool) == ("alloy-riad", "getHealth")
+    assert nc.connect_url == "https://console.example/api/v1/connections/alloy-riad/authorize"
+
+
+def test_an_always_allow_inside_the_code_interpreter_is_keyed_by_the_tools_ref():
+    """The reader keys a LiteLLM tool (``github-get_me``) by its ToolRef; the writer must too, or
+    "always allow" is saved under a key nothing ever looks up."""
+    from agent_common.core.graph_utils import _PTCToleranceCodeInterpreterMiddleware
+    from agent_common.core.tool_gateways import TOOL_REF_METADATA_KEY
+
+    tool = types.SimpleNamespace(name="github-get_me", metadata={TOOL_REF_METADATA_KEY: "github/get_me"})
+    key = ptc_guard._call_key("github-get_me", {})
+    pending = [types.SimpleNamespace(call_key=key, tool_name="github-get_me", server_slug="github", tool=tool)]
+    context = types.SimpleNamespace(tool_bypass_rules={}, _pending_bypass_rules=[])
+    turn = types.SimpleNamespace(decisions={})
+    _PTCToleranceCodeInterpreterMiddleware._apply_ptc_decisions(
+        turn, pending, [{"id": key, "type": "approve", "bypass": True, "bypass_all": True}], context=context
+    )
+    assert "get_me::github" in context.tool_bypass_rules

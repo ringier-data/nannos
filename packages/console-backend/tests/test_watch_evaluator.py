@@ -13,7 +13,8 @@ import pytest
 
 from console_backend.models.scheduled_job import JobType, ScheduledJob, ScheduleKind
 from console_backend.models.scheduled_job import ConditionEvaluation
-from console_backend.services.mcp_tool_client import GatewayError, ToolCallResult
+from console_backend.services.mcp_tool_client import GatewayError, PreparedCall, ToolCallResult
+from console_backend.services.tool_gateways import ToolTarget
 from console_backend.services.watch_evaluator import WatchEvaluator
 
 NOW = datetime.now(timezone.utc)
@@ -41,10 +42,13 @@ def _job(**overrides) -> ScheduledJob:
     return ScheduledJob(**fields)
 
 
+_PREPARED = PreparedCall(target=ToolTarget(gateway=None, server=None, call_name="x"), token="gw-token")
+
+
 def _gateway(monkeypatch, result: dict, *, is_error: bool = False):
     monkeypatch.setattr(
-        "console_backend.services.watch_evaluator.token_for",
-        AsyncMock(return_value="gw-token"),
+        "console_backend.services.watch_evaluator.prepare_call",
+        AsyncMock(return_value=_PREPARED),
     )
     monkeypatch.setattr(
         "console_backend.services.watch_evaluator.call_tool",
@@ -133,14 +137,64 @@ class TestAMissingCredentialIsAnAskNotAFailure:
         assert "naonous_get_campaign" in method["description"]
 
 
+class TestOtherProvidersRefusalsAreAsksToo:
+    """ADR-0018: the check reads the Nannos NeedCredentials contract, not Gatana's format."""
+
+    @pytest.mark.asyncio
+    async def test_litellm_upstream_auth_error_is_an_ask(self, monkeypatch):
+        _gateway(monkeypatch, {"output": "Error: upstream authentication required (HTTP 401)"}, is_error=True)
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(), "token")
+        assert outcome.error is None
+        requirement = outcome.auth_ask["auth_requirement"]
+        assert requirement["resource"] == "naonous_get_campaign"
+        # A refused token asks to reconnect, not to connect for the first time.
+        assert "Reconnect" in requirement["auth_methods"][0]["description"]
+
+    @pytest.mark.asyncio
+    async def test_litellm_phrase_in_a_successful_result_is_data(self, monkeypatch):
+        _gateway(monkeypatch, {"output": "Error: upstream authentication required (HTTP 401)"})
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(cel_expr="true"), "token")
+        assert outcome.auth_ask is None
+
+    @pytest.mark.asyncio
+    async def test_a_tool_key_names_the_server_and_the_connect_link(self, monkeypatch):
+        """A stored key tells the server: the ask names it as its service (what a parked run
+        is released by) and links to this console's connect route."""
+        monkeypatch.delenv("CONSOLE_FRONTEND_URL", raising=False)
+        monkeypatch.delenv("TOOL_GATEWAYS", raising=False)
+        monkeypatch.setattr("console_backend.services.watch_evaluator.config.frontend_url", "https://console.test")
+        _gateway(monkeypatch, {"output": "Error: upstream authentication required (HTTP 401)"}, is_error=True)
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(check_tool="alloy-riad/getHealth"), "token")
+        requirement = outcome.auth_ask["auth_requirement"]
+        assert requirement["service"] == "alloy-riad"
+        assert requirement["resource"] == "alloy-riad/getHealth"
+        url = requirement["auth_methods"][0]["auth_url"]
+        assert url == "https://console.test/api/v1/connections/alloy-riad/authorize"
+
+    @pytest.mark.asyncio
+    async def test_a_gatana_payload_is_not_completed_from_the_key(self, monkeypatch):
+        payload = {"errorCode": "need-credentials", "authorizeUrl": "https://gw.example/begin"}
+        _gateway(monkeypatch, payload)
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(check_tool="github/get_me"), "token")
+        assert outcome.auth_ask["auth_requirement"]["service"] == ""
+
+    @pytest.mark.asyncio
+    async def test_function_runtime_marker_is_an_ask(self, monkeypatch):
+        _gateway(monkeypatch, {"errorCode": "credentials-missing", "message": "tool text"}, is_error=True)
+        outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(), "token")
+        description = outcome.auth_ask["auth_requirement"]["auth_methods"][0]["description"]
+        # The tool's own words are not the ask's text.
+        assert description == "Connect your account to continue."
+
+
 class TestFailuresAreNotQuietOutcomes:
     """A watch that cannot see its subject must not look like one whose answer is no."""
 
     @pytest.mark.asyncio
     async def test_an_unreachable_gateway_is_an_error(self, monkeypatch):
         monkeypatch.setattr(
-            "console_backend.services.watch_evaluator.token_for",
-            AsyncMock(return_value="gw-token"),
+            "console_backend.services.watch_evaluator.prepare_call",
+            AsyncMock(return_value=_PREPARED),
         )
         monkeypatch.setattr(
             "console_backend.services.watch_evaluator.call_tool",
@@ -153,7 +207,7 @@ class TestFailuresAreNotQuietOutcomes:
     @pytest.mark.asyncio
     async def test_a_refused_token_exchange_is_an_error(self, monkeypatch):
         monkeypatch.setattr(
-            "console_backend.services.watch_evaluator.token_for",
+            "console_backend.services.watch_evaluator.prepare_call",
             AsyncMock(side_effect=ValueError("Failed to exchange token")),
         )
         outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(), "tok")
@@ -195,7 +249,7 @@ class TestFailuresAreNotQuietOutcomes:
         # Nothing was decided, so there is nothing to explain — distinct from a decision
         # that came out false.
         monkeypatch.setattr(
-            "console_backend.services.watch_evaluator.token_for",
+            "console_backend.services.watch_evaluator.prepare_call",
             AsyncMock(side_effect=ValueError("exchange refused")),
         )
         outcome = await WatchEvaluator().evaluate(AsyncMock(), _job(), "tok")
@@ -366,8 +420,8 @@ class TestDynamicCheckArgs:
         # Calling with half-built arguments would produce a payload the condition then
         # judges as if it were real.
         monkeypatch.setattr(
-            "console_backend.services.watch_evaluator.token_for",
-            AsyncMock(return_value="gw-token"),
+            "console_backend.services.watch_evaluator.prepare_call",
+            AsyncMock(return_value=_PREPARED),
         )
         call_tool = AsyncMock()
         monkeypatch.setattr("console_backend.services.watch_evaluator.call_tool", call_tool)

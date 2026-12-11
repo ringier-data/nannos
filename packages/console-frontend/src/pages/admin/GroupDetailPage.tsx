@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
-import { ArrowLeft, Plus, X, Save, UserPlus, ExternalLink, Server, Trash2, Globe, Search } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Plus, X, Save, UserPlus, ExternalLink, Server, Trash2, Globe, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn, getErrorMessage } from '@/lib/utils';
@@ -29,7 +29,7 @@ import {
   getGroupAccessibleJobsApiV1GroupsGroupIdAccessibleJobsGetQueryKey,
   schedulerAddGroupDefaultJobMutation,
   schedulerRemoveGroupDefaultJobMutation,
-  consoleListMcpServersOptions,
+  listMcpServersApiV1AdminMcpServersGetOptions,
 } from '@/api/generated/@tanstack/react-query.gen';
 import type { ActionOutcome } from '@nannos/embed-sdk';
 import type { RoleEnum, McpGatewayStatusResponse, McpGatewayServerPermissionsResponse } from '@/api/generated';
@@ -38,6 +38,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { GroupToolGrantsCard } from '@/components/admin/GroupToolGrantsCard';
+import { useGatanaServers } from '@/components/admin/mcp/gatanaServers';
+import { GATANA_ROLE_TEXT, gatanaGrantableServers } from '@/components/admin/mcp/gatanaAccess';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
@@ -281,10 +285,15 @@ function GroupDetail() {
     enabled: !isNaN(groupId) && isAdminView && gatewayStatus?.managed === true,
   });
 
-  const { data: availableServersData } = useQuery({
-    ...consoleListMcpServersOptions(),
-    enabled: !isNaN(groupId) && isAdminView && gatewayStatus?.managed === true,
+  // Which gateways this deployment lists (is Gatana one of them?), and Gatana's own servers:
+  // the Gatana grant picker offers only those, never a server another gateway serves.
+  const { data: adminServerList } = useQuery({
+    ...listMcpServersApiV1AdminMcpServersGetOptions(),
+    enabled: !isNaN(groupId) && isAdminView,
   });
+  const gatanaConfigured = (adminServerList?.gateways ?? []).some((g) => g.name === 'gatana');
+  const gatanaServers = useGatanaServers(!isNaN(groupId) && isAdminView && gatewayStatus?.managed === true);
+  const [gatanaManageRights, setGatanaManageRights] = useState(false);
 
   const updateMutation = useMutation({
     ...updateGroupApiV1AdminGroupsGroupIdPutMutation(),
@@ -417,6 +426,7 @@ function GroupDetail() {
       setGrantServerDialogOpen(false);
       setSelectedServerSlug('');
       setSelectedServerRole('member');
+      setGatanaManageRights(false);
       queryClient.invalidateQueries({ queryKey: ['mcpGatewayServers', groupId] });
     },
     onError: (error: any) => {
@@ -486,21 +496,15 @@ function GroupDetail() {
   const accessibleJobsTotal = accessibleJobsData?.total ?? 0;
 
   const gatewayPermissions = gatewayServers?.permissions ?? [];
-  const grantedSlugs = new Set(gatewayPermissions.map((p) => p.server_slug));
-  // All servers from gateway — "name" field is actually the slug
-  const allGatewayServers = (availableServersData?.servers ?? []) as Array<{
-    name: string;
-    description?: string | null;
-    visibility?: string | null;
-  }>;
-  // Organization-visibility servers are always shown (available to everyone)
-  const orgServers = allGatewayServers.filter((s) => s.visibility === 'organization' && s.name !== 'console');
+  // Gatana's servers only (GET /admin/mcp-servers/gatana-servers), never another gateway's.
+  const { orgServers, grantable: availableServers } = gatanaGrantableServers(
+    gatanaServers.data,
+    gatewayPermissions.map((p) => p.server_slug),
+  );
   const orgServerSlugs = new Set(orgServers.map((s) => s.name));
-  // Available for granting: private servers not already granted and not org-level
-  const availableServers = allGatewayServers
-    .filter((s) => s.name !== 'console')
-    .filter((s) => s.visibility !== 'organization')
-    .filter((s) => !grantedSlugs.has(s.name));
+  // Every environment shares one Gatana organization: only the one that owns the Gatana sync
+  // may change access there (GATANA_ACCESS_WRITABLE); the others show it read-only.
+  const gatanaWritable = gatewayStatus?.writable === true;
 
   const startEditing = () => {
     if (!group) return;
@@ -675,7 +679,8 @@ function GroupDetail() {
               run: () => setAddMemberDialogOpen(true),
             },
             ...(isAdminView &&
-              gatewayStatus?.managed && {
+              gatewayStatus?.managed &&
+              gatanaWritable && {
                 grant_server: {
                   label: 'Grant server access',
                   description: 'Open the Grant Server Access dialog (server and role); then fill it and submit.',
@@ -983,94 +988,6 @@ function GroupDetail() {
         }}
       />
 
-      {/* MCP Gateway Server Access */}
-      {isAdminView && gatewayStatus?.managed && (
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <Server className="h-5 w-5" />
-                MCP Gateway Servers
-              </CardTitle>
-              <CardDescription>Manage which MCP gateway servers this group can access.</CardDescription>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge variant="secondary">Managed</Badge>
-              <Button size="sm" onClick={() => setGrantServerDialogOpen(true)}>
-                <Plus className="h-4 w-4 mr-2" />
-                Grant Access
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="border rounded-lg">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Server</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead className="w-20"></TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {gatewayServersLoading ? (
-                    <TableRow>
-                      <TableCell colSpan={3} className="text-center py-8">
-                        Loading...
-                      </TableCell>
-                    </TableRow>
-                  ) : gatewayPermissions.length === 0 && orgServers.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={3} className="text-center py-8 text-muted-foreground">
-                        No server access configured.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    <>
-                      {orgServers.map((server) => (
-                        <TableRow key={server.name} className="bg-muted/30">
-                          <TableCell className="font-medium">
-                            <span className="flex items-center gap-2">
-                              <Globe className="h-3.5 w-3.5 text-muted-foreground" />
-                              {server.name}
-                            </span>
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant="secondary">organization</Badge>
-                          </TableCell>
-                          <TableCell />
-                        </TableRow>
-                      ))}
-                      {gatewayPermissions
-                        .filter((perm) => !orgServerSlugs.has(perm.server_slug))
-                        .map((perm) => (
-                          <TableRow key={perm.server_slug}>
-                            <TableCell className="font-medium">{perm.server_slug}</TableCell>
-                            <TableCell>
-                              <Badge variant="outline">{perm.role}</Badge>
-                            </TableCell>
-                            <TableCell>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                aria-label="Revoke access"
-                                onClick={() => revokeServerAccessMutation.mutate(perm.server_slug)}
-                                disabled={revokeServerAccessMutation.isPending}
-                              >
-                                <Trash2 className="h-4 w-4 text-destructive" />
-                              </Button>
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                    </>
-                  )}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
@@ -1207,6 +1124,123 @@ function GroupDetail() {
           />
         </CardContent>
       </Card>
+
+      {/* Tool servers managed in the console (ADR-0018 point 5). Administrators only: it
+          reads and writes admin routes, which a group manager may not call. */}
+      {isAdminView && <GroupToolGrantsCard groupId={groupId} groupName={group.name} memberCount={groupMemberCount} />}
+
+      {isAdminView && gatanaConfigured && gatewayStatus && !gatewayStatus.managed && (
+        <p className="text-sm text-muted-foreground" data-testid="gatana-not-synced">
+          This group isn't synced to Gatana, so it can't be granted Gatana servers.
+        </p>
+      )}
+
+      {/* Servers managed in Gatana: its own access, second and folded away (the tool servers
+          the console manages are the card above). */}
+      {isAdminView && gatewayStatus?.managed && (
+        <Collapsible asChild>
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <CollapsibleTrigger className="text-left group">
+              <CardTitle className="flex items-center gap-2">
+                <ChevronDown className="h-4 w-4 transition-transform group-data-[state=open]:rotate-180" />
+                <Server className="h-5 w-5" />
+                Gatana servers (managed in Gatana)
+              </CardTitle>
+              <CardDescription>Which servers in Gatana this group can use.</CardDescription>
+            </CollapsibleTrigger>
+            <div className="flex items-center gap-2">
+              <Badge variant="secondary">Managed</Badge>
+              {gatanaWritable && (
+                <Button size="sm" onClick={() => setGrantServerDialogOpen(true)}>
+                  <Plus className="h-4 w-4 mr-2" />
+                  Grant Access
+                </Button>
+              )}
+            </div>
+          </CardHeader>
+          <CollapsibleContent>
+          <CardContent className="space-y-2">
+            {!gatanaWritable && (
+              <p className="text-sm text-muted-foreground" data-testid="gatana-read-only">
+                Read-only here: Gatana is shared by every environment, so its access is managed from the environment
+                that owns the Gatana sync.
+              </p>
+            )}
+            {gatanaServers.data && !gatanaServers.data.available && (
+              <p className="text-sm text-amber-700">Gatana's servers couldn't be listed: {gatanaServers.data.detail}</p>
+            )}
+            <div className="border rounded-lg">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Server</TableHead>
+                    <TableHead>In Gatana</TableHead>
+                    <TableHead className="w-20"></TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {gatewayServersLoading ? (
+                    <TableRow>
+                      <TableCell colSpan={3} className="text-center py-8">
+                        Loading...
+                      </TableCell>
+                    </TableRow>
+                  ) : gatewayPermissions.length === 0 && orgServers.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={3} className="text-center py-8 text-muted-foreground">
+                        No server access configured.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    <>
+                      {orgServers.map((server) => (
+                        <TableRow key={server.name} className="bg-muted/30">
+                          <TableCell className="font-medium">
+                            <span className="flex items-center gap-2">
+                              <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+                              {server.name}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="secondary">organization</Badge>
+                          </TableCell>
+                          <TableCell />
+                        </TableRow>
+                      ))}
+                      {gatewayPermissions
+                        .filter((perm) => !orgServerSlugs.has(perm.server_slug))
+                        .map((perm) => (
+                          <TableRow key={perm.server_slug}>
+                            <TableCell className="font-medium">{perm.server_slug}</TableCell>
+                            <TableCell>
+                              <span className="text-sm">{GATANA_ROLE_TEXT[perm.role as keyof typeof GATANA_ROLE_TEXT] ?? perm.role}</span>
+                            </TableCell>
+                            <TableCell>
+                              {gatanaWritable && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label="Revoke access"
+                                onClick={() => revokeServerAccessMutation.mutate(perm.server_slug)}
+                                disabled={revokeServerAccessMutation.isPending}
+                              >
+                                <Trash2 className="h-4 w-4 text-destructive" />
+                              </Button>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                    </>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+          </CollapsibleContent>
+        </Card>
+        </Collapsible>
+      )}
 
       {/* Add Members Dialog */}
       <Dialog
@@ -1371,21 +1405,38 @@ function GroupDetail() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-2">
-              <Label>Role</Label>
-              <Select
-                value={selectedServerRole}
-                onValueChange={(v) => setSelectedServerRole(v as 'admin' | 'maintainer' | 'member')}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="member">Member</SelectItem>
-                  <SelectItem value="maintainer">Maintainer</SelectItem>
-                  <SelectItem value="admin">Admin</SelectItem>
-                </SelectContent>
-              </Select>
+            <div className="space-y-2" data-testid="gatana-role">
+              <p className="text-sm">Members can use its tools. Which tools is set in Gatana.</p>
+              <Collapsible open={gatanaManageRights} onOpenChange={(open) => {
+                setGatanaManageRights(open);
+                setSelectedServerRole(open ? 'maintainer' : 'member');
+              }}>
+                <CollapsibleTrigger className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                  <ChevronDown className="h-3 w-3" />
+                  Also let them manage it in Gatana
+                </CollapsibleTrigger>
+                <CollapsibleContent className="space-y-2 pt-2">
+                  <Select
+                    value={selectedServerRole}
+                    onValueChange={(v) => setSelectedServerRole(v as 'admin' | 'maintainer' | 'member')}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="maintainer">{GATANA_ROLE_TEXT.maintainer}</SelectItem>
+                      <SelectItem value="admin">{GATANA_ROLE_TEXT.admin}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-amber-700">
+                    This gives management rights in Gatana, for every environment that uses it:{' '}
+                    {selectedServerRole === 'admin'
+                      ? 'changing the server, providing its default credentials, changing who has access and deleting it.'
+                      : "changing the server's configuration."}{' '}
+                    Give it only to the people who run this server.
+                  </p>
+                </CollapsibleContent>
+              </Collapsible>
             </div>
           </div>
           <DialogFooter>

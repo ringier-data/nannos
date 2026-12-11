@@ -39,6 +39,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from ringier_a2a_sdk.utils.mcp_client import McpAuth
 
@@ -51,18 +52,30 @@ DEFAULT_LEEWAY_S = 90.0
 _SCOPES = ["openid", "profile", "offline_access"]
 
 
-def jwt_exp(token: str) -> float | None:
-    """Read ``exp`` (unix seconds) from a JWT without verifying it; ``None`` if unreadable.
+def jwt_claim(token: str, name: str) -> Any:
+    """Read one claim from a JWT without verifying it; ``None`` if unreadable.
 
-    Only used to decide *when to re-mint*; trust in the token comes from the issuer.
+    Only for bookkeeping (when to re-mint, what to key a cache by); trust in the token
+    comes from the issuer, checked by whoever the token is sent to.
     """
     try:
         segment = token.split(".")[1]
         segment += "=" * (-len(segment) % 4)
         claims = json.loads(base64.urlsafe_b64decode(segment))
-        exp = claims.get("exp")
-        return float(exp) if exp is not None else None
+        return claims.get(name) if isinstance(claims, dict) else None
     except Exception:
+        return None
+
+
+def jwt_exp(token: str) -> float | None:
+    """Read ``exp`` (unix seconds) from a JWT without verifying it; ``None`` if unreadable.
+
+    Only used to decide *when to re-mint*; trust in the token comes from the issuer.
+    """
+    exp = jwt_claim(token, "exp")
+    try:
+        return float(exp) if exp is not None else None
+    except (TypeError, ValueError):
         return None
 
 

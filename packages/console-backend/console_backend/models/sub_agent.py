@@ -456,7 +456,14 @@ class SubAgentCreate(BaseModel):
     )
     system_prompt: str | None = None  # For local sub-agents: the system prompt
     agent_url: str | None = None  # For remote sub-agents: the URL of the agent
-    mcp_tools: list[str] | None = None  # MCP tool names enabled for this version
+    mcp_tools: list[str] | None = Field(
+        default=None,
+        description=(
+            "MCP tools enabled for this version, each named exactly as console_list_mcp_tools / "
+            "console_grep_mcp_tools list it: '<server>/<tool>' for a gateway tool, or a console tool's "
+            "own name."
+        ),
+    )
 
     # Foundry agent configuration
     foundry_hostname: str | None = None
@@ -532,7 +539,14 @@ class SubAgentUpdate(BaseModel):
     )
     system_prompt: str | None = None  # For local sub-agents: the system prompt
     agent_url: str | None = None  # For remote sub-agents: the URL of the agent
-    mcp_tools: list[str] | None = None  # MCP tool names enabled for this version
+    mcp_tools: list[str] | None = Field(
+        default=None,
+        description=(
+            "MCP tools enabled for this version, each named exactly as console_list_mcp_tools / "
+            "console_grep_mcp_tools list it: '<server>/<tool>' for a gateway tool, or a console tool's "
+            "own name."
+        ),
+    )
 
     # Foundry agent configuration
     foundry_hostname: str | None = None

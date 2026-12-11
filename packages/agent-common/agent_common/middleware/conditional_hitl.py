@@ -57,10 +57,12 @@ from agent_common.core.client_action_tool import (
 )
 from agent_common.core.hitl_resume import REFUSAL_LEADS, decisions_from_resume, decisions_from_resume_sync
 from agent_common.core.stream_watchdog import await_with_keepalive
+from agent_common.core.tool_gateways import bypass_rule_key
 from agent_common.core.tool_risk_cache import ToolRiskCache, ToolRiskEntry
 from agent_common.core.turn_stops import REFUSED_AGAIN_LEAD
 from agent_common.middleware.ptc_guard import PTC_CODE_INTERPRETER_TOOL_NAME
 from agent_common.middleware.tool_status import RISK_ASSESSMENT_STATUS_TOOL, emit_tool_status
+from agent_common.core.connect_placeholder import is_connect_placeholder
 
 logger = logging.getLogger(__name__)
 
@@ -773,6 +775,11 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
                 corrective_messages[idx] = corrective
                 continue
 
+            # 1b''. A connect stand-in only asks the user to connect a server (it raises
+            #       the in-task authorization card and changes nothing): risk 0, no card.
+            if is_connect_placeholder(self._get_tool_instance(tool_name, getattr(runtime, "context", None))):
+                continue
+
             # 1b'. The user refused this very call earlier in the turn: answer the
             #      retry instead of putting the same question to them again.
             if refused and _call_signature(tool_call) in refused:
@@ -851,11 +858,15 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
 
             # A standing bypass never covers a click-only action: the browser refuses it
             # without the click, so skipping the card would only make it fail every time.
-            if not requires_click and bypass_rules and self._is_bypassed(tool_name, server_slug, args, bypass_rules):
-                continue
-
-            # Get tool instance and cache from context
+            # Get tool instance and cache from context. Resolved before the bypass check: a
+            # rule is keyed by the tool's gateway identity, which only the instance carries.
             tool_instance: BaseTool | None = self._get_tool_instance(tool_name, context)
+            if (
+                not requires_click
+                and bypass_rules
+                and self._is_bypassed(tool_name, server_slug, args, bypass_rules, tool_instance)
+            ):
+                continue
             cache: ToolRiskCache | None = (
                 getattr(context, "tool_risk_cache", None) if context else None
             ) or self._tool_risk_cache
@@ -1038,6 +1049,7 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
                         bypass_all=bool(decision.get("bypass_all", False)),
                         bypass_pattern=decision.get("bypass_pattern"),
                         context=context,
+                        tool=self._get_tool_instance(tool_name, context),
                     )
             else:
                 # Auto-approved (no interrupt)
@@ -1160,6 +1172,7 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
         server_slug: str,
         args: dict[str, Any],
         bypass_rules: dict[str, BypassRule],
+        tool: Any = None,
     ) -> bool:
         """Check if a tool call is bypassed by user rules.
 
@@ -1169,7 +1182,7 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
             "other_tool::server": {"bypass_patterns": {"param": ["glob1", "glob2"]}}
         }
         """
-        key: str = f"{tool_name}::{server_slug}"
+        key: str = bypass_rule_key(tool_name, server_slug, tool)
         rule: BypassRule | None = bypass_rules.get(key)
         if rule is None:
             return False
@@ -1208,6 +1221,7 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
         bypass_all: bool,
         bypass_pattern: str | None,
         context: Any,
+        tool: Any = None,
     ) -> None:
         """Apply a bypass rule to the in-memory context.
 
@@ -1219,7 +1233,7 @@ class ConditionalHumanInTheLoopMiddleware(HumanInTheLoopMiddleware[StateT, Conte
         if bypass_rules is None:
             return
 
-        key = f"{tool_name}::{server_slug}"
+        key = bypass_rule_key(tool_name, server_slug, tool)
         existing: BypassRule = bypass_rules.get(key, {})  # type: ignore[assignment]
 
         if bypass_all:

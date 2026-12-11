@@ -10,6 +10,7 @@ import { SubAgentCreatePage } from './pages/SubAgentCreatePage';
 import { SubAgentDetailPage } from './pages/SubAgentDetailPage';
 import { UsagePage } from './pages/UsagePage';
 import { SchedulerPage } from './pages/SchedulerPage';
+import { ConnectionsPage } from './pages/ConnectionsPage';
 import { SchedulerJobDetailPage } from './pages/SchedulerJobDetailPage';
 import { DeliveryChannelsPage } from './pages/DeliveryChannelsPage';
 import { PlaybooksPage } from './pages/PlaybooksPage';
@@ -25,6 +26,7 @@ import { UserDetailPage } from './pages/admin/UserDetailPage';
 import { GroupsPage } from './pages/admin/GroupsPage';
 import { GroupDetailPage } from './pages/admin/GroupDetailPage';
 import { AuditPage } from './pages/admin/AuditPage';
+import { ToolActivityPage } from './pages/admin/ToolActivityPage';
 import { RateCardsPage } from './pages/admin/RateCardsPage';
 import { ModelGatewayPage } from './pages/admin/ModelGatewayPage';
 import { BudgetGuardPage } from './pages/admin/BudgetGuardPage';
@@ -34,6 +36,8 @@ import { ScimTokensPage } from './pages/admin/ScimTokensPage';
 import { BrokerClientsPage } from './pages/admin/BrokerClientsPage';
 import { OutboundScimPage } from './pages/admin/OutboundScimPage';
 import { ToolRiskScoresPage } from './pages/admin/ToolRiskScoresPage';
+import { McpServersPage } from './pages/admin/McpServersPage';
+import { McpServerDetailPage } from './pages/admin/McpServerDetailPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth();
@@ -82,6 +86,7 @@ function App() {
         <Route path="catalogs/new" element={<CatalogsPage create />} />
         <Route path="catalogs/:id" element={<CatalogDetailPage />} />
         <Route path="delivery-channels" element={<DeliveryChannelsPage />} />
+        <Route path="connections" element={<ConnectionsPage />} />
         <Route path="playbooks" element={<PlaybooksPage />} />
         <Route path="skill-registry" element={<SkillRegistryPage />} />
         <Route
@@ -145,6 +150,14 @@ function App() {
           element={
             <AdminRoute>
               <AuditPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="admin/tool-activity"
+          element={
+            <AdminRoute>
+              <ToolActivityPage />
             </AdminRoute>
           }
         />
@@ -217,6 +230,22 @@ function App() {
           element={
             <AdminRoute>
               <ToolRiskScoresPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="admin/mcp-servers"
+          element={
+            <AdminRoute>
+              <McpServersPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="admin/mcp-servers/:name"
+          element={
+            <AdminRoute>
+              <McpServerDetailPage />
             </AdminRoute>
           }
         />

@@ -4,6 +4,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from ..config import config
 from ..db.session import DbSession
 from ..dependencies import require_admin
 from ..models.mcp_gateway_server_access import (
@@ -24,6 +25,29 @@ router = APIRouter(prefix="/api/v1/admin/groups", tags=["admin-mcp-gateway"])
 def get_mcp_gateway_service(request: Request) -> McpGatewayServerAccessService:
     """Get MCP gateway server access service from app state."""
     return request.app.state.mcp_gateway_server_access_service
+
+
+#: Why a write is refused where Gatana access is read-only.
+READ_ONLY_REASON = (
+    "Gatana access is read-only in this environment: every environment shares one Gatana "
+    "organization, so it is changed from the environment that owns the Gatana sync "
+    "(GATANA_ACCESS_WRITABLE)."
+)
+
+
+def _require_writable() -> None:
+    """Writes go to the Gatana organization every environment shares: only the environment
+    that owns the Gatana sync may make them."""
+    if not config.mcp_gateway.gatana_access_writable:
+        raise HTTPException(status_code=403, detail=READ_ONLY_REASON)
+
+
+def _forget_overview(request: Request) -> None:
+    """Gatana access changed: the MCP Servers page's cached Gatana overview is stale for everyone."""
+    overview = getattr(request.app.state, "gatana_server_overview", None)
+    forget = getattr(overview, "forget", None)
+    if callable(forget):
+        forget()
 
 
 async def _touch_group_members(db: DbSession, group_id: int, reason: str) -> None:
@@ -55,7 +79,9 @@ async def get_mcp_gateway_status(
     service: McpGatewayServerAccessService = Depends(get_mcp_gateway_service),
 ) -> McpGatewayStatusResponse:
     team_id = await service.resolve_gateway_team_id(group_id)
-    return McpGatewayStatusResponse(managed=team_id is not None, team_id=team_id)
+    return McpGatewayStatusResponse(
+        managed=team_id is not None, team_id=team_id, writable=config.mcp_gateway.gatana_access_writable
+    )
 
 
 @router.get(
@@ -93,12 +119,14 @@ async def grant_mcp_gateway_server_access(
     user: User = Depends(require_admin),
     service: McpGatewayServerAccessService = Depends(get_mcp_gateway_service),
 ) -> None:
+    _require_writable()
     gatana_token = await get_gatana_token(request, user)
     try:
         await service.grant_server_access(gatana_token, group_id, server_slug, body.role)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     await _touch_group_members(db, group_id, f"grant server '{server_slug}'")
+    _forget_overview(request)
 
 
 @router.delete(
@@ -115,9 +143,11 @@ async def revoke_mcp_gateway_server_access(
     user: User = Depends(require_admin),
     service: McpGatewayServerAccessService = Depends(get_mcp_gateway_service),
 ) -> None:
+    _require_writable()
     gatana_token = await get_gatana_token(request, user)
     try:
         await service.revoke_server_access(gatana_token, group_id, server_slug)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     await _touch_group_members(db, group_id, f"revoke server '{server_slug}'")
+    _forget_overview(request)

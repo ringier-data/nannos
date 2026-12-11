@@ -19,6 +19,7 @@ from .utils.jwt_validators import bearer_audience_mode
 from .db.connection import get_async_session_factory, get_sync_session_factory
 from .repositories.broker_client_repository import BrokerClientRepository
 from .repositories.broker_login_request_repository import BrokerLoginRequestRepository
+from .repositories.connection_repository import ConnectionServerRepository, UserConnectionRepository
 from .repositories.bug_report_repository import BugReportRepository
 from .repositories.catalog_repository import CatalogRepository
 from .repositories.delivery_channel_repository import DeliveryChannelRepository
@@ -32,6 +33,7 @@ from .repositories.scheduled_job_repository import ScheduledJobRepository
 from .repositories.secrets_repository import SecretsRepository
 from .repositories.skill_registry_repository import SkillRegistryRepository
 from .repositories.sub_agent_repository import SubAgentRepository
+from .repositories.tool_access_repository import GroupToolGrantRepository, UserGatewayKeyRepository
 from .repositories.tool_risk_repository import ToolRiskRepository
 from .repositories.usage_repository import UsageRepository
 from .repositories.user_group_repository import UserGroupRepository
@@ -41,6 +43,11 @@ from .services import SecretsService, SessionService, SocketSessionService, User
 from .services.analytics_service import AnalyticsService
 from .services.audit_service import AuditService
 from .services.broker_service import BrokerService
+from .services.connection_crypto import KmsEnvelopeCrypto
+from .services.connection_oauth import UpstreamOAuthClient
+from .services.connection_preflight import ConnectionPreflight
+from .services.connection_service import ConnectionService
+from .services.mcp_tool_client import set_upstream_credentials
 from .services.bug_report_service import BugReportService
 from .services.catalog_service import CatalogService
 from .services.conversation_service import ConversationService
@@ -60,12 +67,16 @@ from .services.model_gateway_service import ModelGatewayService
 from .services.rate_card_service import RateCardService
 from .services.scheduler_engine import SchedulerEngine
 from .services.scheduler_service import SchedulerService
+from .services.upstream_credentials import InProcessConnectionsProvider
 from .services.scheduler_token_service import SchedulerTokenService
 from .services.scim_service import ScimGroupService, ScimUserService
 from .services.scim_token_service import ScimTokenService
 from .services.skill_registry_service import SkillRegistryService
 from .services.mcp_gateway_server_access_service import McpGatewayServerAccessService
+from .services.litellm_key_client import LiteLLMKeyClient
 from .services.sub_agent_service import SubAgentService
+from .services.tool_access_service import ToolAccessService
+from .services.tool_gateways import LocalLiteLLMKeySource, set_litellm_key_source, set_litellm_user_servers
 from .services.tool_risk_service import ToolRiskService
 from .services.usage_service import UsageService
 from .services.voice_session_service import VoiceSessionService
@@ -229,6 +240,13 @@ async def initialize_services(app: "FastAPI") -> None:
     # Initialize MCP gateway server access service
     app.state.mcp_gateway_server_access_service = McpGatewayServerAccessService()
     app.state.mcp_gateway_server_access_service.set_db_session_factory(get_async_session_factory())
+    # Gatana's servers on the MCP Servers page, read with each admin's own Gatana login and
+    # cached per admin (services/gatana_server_overview.py).
+    from .services.gatana_server_overview import GatanaServerOverview
+
+    app.state.gatana_server_overview = GatanaServerOverview(
+        synced_teams=app.state.mcp_gateway_server_access_service.synced_teams
+    )
 
     app.state.rate_card_service = RateCardService()
     app.state.rate_card_service.set_repository(app.state.rate_card_repository)
@@ -399,6 +417,134 @@ async def initialize_services(app: "FastAPI") -> None:
         config.oidc.client_id,
     )
 
+    # Nannos-held connections (ADR-0018 point 4): each user's upstream OAuth connection
+    # to a tool server, encrypted with the vault's KMS key (routers/connection_router.py).
+    app.state.connection_server_repository = ConnectionServerRepository()
+    app.state.connection_server_repository.set_audit_service(app.state.audit_service)
+    app.state.connection_service = ConnectionService(
+        server_repo=app.state.connection_server_repository,
+        connection_repo=UserConnectionRepository(),
+        audit_service=app.state.audit_service,
+        crypto=KmsEnvelopeCrypto(),
+        oauth=UpstreamOAuthClient(
+            timeout_seconds=config.connections.upstream_timeout_seconds, allow_http=config.is_local()
+        ),
+    )
+    # A deleted user's connections are revoked and deleted with the account.
+    app.state.user_service.set_connection_service(app.state.connection_service)
+
+    async def _tell_sockets(user_id: str, server: str, event: str) -> None:
+        # Every open window of the user: an authorization card waiting on ``server`` flips
+        # and resumes its turn. Per replica, like the scheduler notices; a window whose
+        # socket is elsewhere re-checks the connection when it is focused again.
+        manager = getattr(app.state, "socket_notification_manager", None)
+        if manager is None or event == "refreshed":
+            return
+        from .utils.socket_events import SocketEvents
+
+        state = {"connected": "connected", "expired": "expired"}.get(event, "not_connected")
+        await manager.emit_to_user(user_id, SocketEvents.CONNECTION_UPDATED, {"server": server, "state": state})
+
+    app.state.connection_service.add_listener(_tell_sockets)
+    # This backend's own tool calls (watch checks, the console's tool invoke) carry a
+    # Nannos-held connection from that service directly, not over HTTP to itself.
+    app.state.upstream_credentials = InProcessConnectionsProvider(
+        connection_service=app.state.connection_service,
+        session_factory=get_async_session_factory(),
+        user_service=app.state.user_service,
+    )
+    if config.connections.enabled:
+        set_upstream_credentials(app.state.upstream_credentials)
+
+    # Nannos-owned tool access (ADR-0018 point 5) projected onto a LiteLLM key per user
+    # (Amendment 1): group grants, the keys' lifecycle, the projector. The grants are admin
+    # data either way; the keys exist only when TOOL_GATEWAYS lists litellm.
+    from ringier_a2a_sdk.tools import parse_litellm_server_names
+
+    app.state.group_tool_grant_repository = GroupToolGrantRepository()
+    app.state.group_tool_grant_repository.set_audit_service(app.state.audit_service)
+    app.state.litellm_key_client = LiteLLMKeyClient()
+    app.state.tool_access_service = ToolAccessService(
+        grants=app.state.group_tool_grant_repository,
+        keys=UserGatewayKeyRepository(),
+        audit_service=app.state.audit_service,
+        crypto=KmsEnvelopeCrypto(),
+        proxy=app.state.litellm_key_client,
+        server_names=parse_litellm_server_names(config.mcp_gateway.litellm_server_names),
+        enabled=config.mcp_gateway.litellm_enabled,
+        cache_seconds=config.mcp_gateway.litellm_key_cache_seconds,
+        session_factory=get_async_session_factory(),
+    )
+    # A deleted or suspended user's key is revoked; membership changes re-project keys.
+    app.state.user_service.set_tool_access_service(app.state.tool_access_service)
+    app.state.user_group_service.set_tool_access_service(app.state.tool_access_service)
+    if app.state.tool_access_service.enabled:
+        set_litellm_key_source(
+            LocalLiteLLMKeySource(
+                resolve=app.state.tool_access_service.access_by_sub,
+                cache_seconds=config.mcp_gateway.litellm_key_cache_seconds,
+            )
+        )
+        # Gatana next to LiteLLM: which gateway serves a server for a user with no token at
+        # hand (the scheduled-job pre-flight) is answered here, in process.
+        set_litellm_user_servers(app.state.tool_access_service.servers_for_user)
+
+    # Registering MCP servers at a gateway from the console (admin "MCP Servers" page):
+    # the gateway's server-admin connector, the server's Nannos-held login and its grants.
+    from .services.mcp_content_logging import McpContentLogging
+    from .services.mcp_server_admin import LiteLLMServerAdmin, McpServerAdminService
+    from .services.mcp_server_discovery import McpServerProber
+    from .services.tool_gateways import registry as _tool_gateway_registry
+
+    def _gateway_names() -> list[str]:
+        try:
+            return [g.name for g in _tool_gateway_registry()]
+        except ValueError:  # a misconfigured TOOL_GATEWAYS is reported elsewhere
+            return []
+
+    app.state.mcp_server_admin_service = McpServerAdminService(
+        connections=app.state.connection_service,
+        tool_access=app.state.tool_access_service,
+        connectors=(
+            {
+                "litellm": LiteLLMServerAdmin(
+                    client=app.state.litellm_key_client,
+                    server_names=parse_litellm_server_names(config.mcp_gateway.litellm_server_names),
+                )
+            }
+            if config.mcp_gateway.litellm_enabled
+            else {}
+        ),
+        gateway_names=_gateway_names,
+        connections_enabled=lambda: bool(config.connections.enabled),
+        caller_client_id=config.oidc.client_id,
+        prober=McpServerProber(local=config.is_local()),
+        content_logging=McpContentLogging(app.state.audit_service),
+    )
+
+    # The tool-gateway service (the MCP front door, ADR-0018 Amendment 10): the front-door
+    # token trade, and the gateway's tool-call log read for admins (only with TOOL_GATEWAY_URL).
+    from .services.front_door_token_service import FrontDoorTokenService
+    from .services.tool_call_log_client import ToolCallLogClient
+
+    app.state.front_door_token_service = FrontDoorTokenService(
+        user_service=app.state.user_service,
+        token_service=app.state.scheduler_token_service,
+        audit_service=app.state.audit_service,
+    )
+    app.state.tool_call_log_client = (
+        ToolCallLogClient(
+            base_url=config.tool_gateway.url,
+            issuer=config.oidc.issuer,
+            client_id=config.oidc.client_id,
+            client_secret=config.oidc.client_secret.get_secret_value(),
+            scope=config.tool_gateway.scope,
+            timeout_seconds=config.tool_gateway.timeout_seconds,
+        )
+        if config.tool_gateway.url
+        else None
+    )
+
     app.state.scheduler_engine = SchedulerEngine(
         repo=app.state.scheduled_job_repository,
         delivery_channel_repo=app.state.delivery_channel_repository,
@@ -413,6 +559,10 @@ async def initialize_services(app: "FastAPI") -> None:
     # The other direction of the same pair: the service tells a newly auto-subscribed
     # member where their results will land, and the engine owns that dispatch (ADR-0010).
     app.state.scheduler_service.set_notice_sender(app.state.scheduler_engine.send_plain_notice)
+    # Pre-flight for Nannos-held connections (ADR-0018 point 4): a job is refused, and a
+    # run held, while its subscriber has not connected a server its tools need.
+    app.state.scheduler_service.set_connection_preflight(ConnectionPreflight())
+    app.state.scheduler_engine.set_connection_check(app.state.scheduler_service.missing_connections)
 
     # Initialize playbook service (connects to docstore database)
     from .db.docstore import get_docstore_session_factory

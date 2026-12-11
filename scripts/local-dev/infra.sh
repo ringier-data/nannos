@@ -16,6 +16,9 @@ export NANNOS_KEYCLOAK_REALM_FILE="${NANNOS_HOME:-$HOME/.nannos}/keycloak/realm-
 mkdir -p "$(dirname "$NANNOS_KEYCLOAK_REALM_FILE")"
 cmp -s keycloak/realm-export.json "$NANNOS_KEYCLOAK_REALM_FILE" || cp keycloak/realm-export.json "$NANNOS_KEYCLOAK_REALM_FILE"
 
+# Optional shared services a stack asked for (start-local.sh: SearXNG, the fake OAuth server), by
+# docker-compose profile. `up` never stops a profile's service another stack started.
+export COMPOSE_PROFILES="${NANNOS_INFRA_PROFILES:-}"
 docker compose up -d
 
 for service in postgres-console postgres-docstore; do

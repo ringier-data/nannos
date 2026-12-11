@@ -72,7 +72,7 @@ async def test_automated_agent_constraints_on_update(
         description="Test agent",
         model="claude-sonnet-4.6",
         system_prompt="Short prompt.",
-        mcp_tools=["tool1"],
+        mcp_tools=["srv/tool1"],
         enable_thinking=False,
     )
 
@@ -100,7 +100,7 @@ async def test_automated_agent_constraints_on_update(
     # Try to update with too many MCP tools
     update_data = SubAgentUpdate(
         description="Test",
-        mcp_tools=["tool1", "tool2", "tool3", "tool4"],  # Too many
+        mcp_tools=["srv/tool1", "srv/tool2", "srv/tool3", "srv/tool4"],  # Too many
         change_summary="Update",
     )
 

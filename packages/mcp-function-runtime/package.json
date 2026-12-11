@@ -1,0 +1,24 @@
+{
+  "name": "nannos-mcp-function-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hosts tool functions (fn(args, credentials) + zod schema) as a standard MCP server over streamable HTTP",
+  "type": "module",
+  "main": "./src/index.js",
+  "license": "SEE LICENSE IN LICENSE",
+  "scripts": {
+    "start": "node src/main.js",
+    "dev": "FUNCTION_MODULE=examples/hello node --watch src/main.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.0"
+  },
+  "engines": {
+    "node": ">=22.15.0"
+  }
+}

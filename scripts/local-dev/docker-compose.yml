@@ -58,6 +58,40 @@ services:
       retries: 30
       start_period: 30s
 
+  # ── Optional, by profile: started by a stack that asks for it (start-local.sh sets
+  # COMPOSE_PROFILES), shared by every slot that does. Development only.
+
+  # Web search backend for --search=litellm-searxng: the slot's Model Gateway serves it as the
+  # `web-search` search tool. Not for production: its upstream engines suspend it within minutes
+  # (docs/web-grounding.md).
+  searxng:
+    image: searxng/searxng:2026.11.17-b99cf7496
+    container_name: nannos-local-searxng
+    profiles: ["search"]
+    ports:
+      - "5410:8080"
+    environment:
+      SEARXNG_BASE_URL: "http://localhost:5410/"
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+
+  # A fake OAuth authorization server for Nannos-held connections (ADR-0018 point 4) without a
+  # real upstream: authorization code with PKCE, refresh tokens, userinfo. No login form: the
+  # authorize endpoint redirects at once with a code. Tokens are issued by the issuer
+  # http://localhost:5411/nannos; the demo-oauth test server checks them at its userinfo.
+  fake-oauth:
+    image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    container_name: nannos-local-fake-oauth
+    profiles: ["fake-oauth"]
+    ports:
+      - "5411:8080"
+    environment:
+      JSON_CONFIG: >-
+        {"interactiveLogin": false,
+         "tokenCallbacks": [{"issuerId": "nannos", "tokenExpiry": 300,
+           "requestMappings": [{"requestParam": "grant_type", "match": "*",
+             "claims": {"sub": "local-user", "aud": ["demo-oauth"]}}]}]}
+
 volumes:
   pgdata-console:
   pgdata-docstore:

@@ -31,12 +31,28 @@ import logging.handlers
 import os
 import pathlib
 import time
+from collections.abc import Iterable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
 
 from fastmcp import Client
 from google import genai
 from google.genai import types
 from ringier_a2a_sdk.utils.mcp_client import mcp_client
 from langsmith import trace, traceable
+from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError, detect_need_credentials
+from ringier_a2a_sdk.tools import (
+    ToolRef,
+    UpstreamCredentialsError,
+    UpstreamHeaders,
+    call_with_upstream_retry,
+    entry_matches,
+    split_prefixed_name,
+)
+
+from voice_agent.tool_gateways import ServerEndpoint, UpstreamCredentialsAuth
 
 logger = logging.getLogger(__name__)
 
@@ -598,6 +614,62 @@ def similar_tool_names(requested: str, available: list[str], limit: int = 25) ->
     return list(dict.fromkeys(close + same_server))[:limit]
 
 
+def resolve_tool_filter(
+    entries: list[str], available: list[str], known_keys: dict[str, str] | None = None
+) -> tuple[set[str], dict[str, list[str]]]:
+    """Resolve a call's ``mcp_tools`` against the gateway's listed tool names.
+
+    Entries are stored keys (``"<server>/<tool>"``, ADR-0018) or names written before keys
+    existed. The voice agent lists the gateway's aggregate endpoint, whose tools are named
+    ``<server>_<tool>``; a listed name's key is recovered with the servers the entries name.
+
+    A tool listed on a per-server session (a LiteLLM server) already knows its key:
+    ``known_keys`` maps its name to it.
+
+    Returns ``(listed names to offer, {unknown entry: suggestions})``. Suggestions are
+    keys where a suggestion splits against a requested server, else listed names.
+    """
+    servers = {ref.server for e in entries if (ref := ToolRef.try_parse(e)) is not None}
+
+    def key_of(name: str) -> str:
+        if known_keys and name in known_keys:
+            return known_keys[name]
+        ref = split_prefixed_name(name, servers)
+        return ref.key if ref is not None else name
+
+    keys = {name: key_of(name) for name in available}
+    selected: set[str] = set()
+    unknown: dict[str, list[str]] = {}
+    for entry in entries:
+        hits = {name for name in available if entry_matches(entry, key=keys[name], model_name=name)}
+        if hits:
+            selected |= hits
+            continue
+        ref = ToolRef.try_parse(entry)
+        guess = ref.model_name() if ref is not None else entry
+        unknown[entry] = [keys[name] for name in similar_tool_names(guess, available)]
+    return selected, unknown
+
+
+def call_need_credentials(
+    content: Any, listed_name: str, servers: Iterable[str], ref: ToolRef | None = None
+) -> NeedCredentials | None:
+    """The ``NeedCredentials`` a failed tool call amounts to, or None.
+
+    The call's ``(server, tool)`` is recovered from the gateway's listed name with the
+    servers the call's ``mcp_tools`` name, so a refusal that names no server (the LiteLLM
+    proxy's, the function runtime's) still gets a connect link and the upstream tool name.
+    A Gatana payload is read exactly as before: it names its own server, or none.
+    """
+    ref = ref or split_prefixed_name(listed_name, servers)
+    server, tool = (ref.server, ref.tool) if ref is not None else (None, listed_name)
+    return (
+        detect_need_credentials(content, server=server, tool=tool, is_error=True, providers=("nannos",))
+        or detect_need_credentials(content, tool=listed_name, is_error=True, providers=("gatana",))
+        or detect_need_credentials(content, server=server, tool=tool, is_error=True, providers=("litellm",))
+    )
+
+
 def build_live_config(
     voice_name: str = VOICE_NAME,
     system_prompt: str | None = None,
@@ -727,6 +799,27 @@ async def warm_up_mcp_gateway() -> None:
 # ── Agent ─────────────────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class ToolSession:
+    """An initialised MCP session: the aggregate endpoint's (``endpoint`` None) or one
+    server's own (a gateway without an aggregate endpoint)."""
+
+    session: Client
+    endpoint: ServerEndpoint | None = None
+
+
+@dataclass(frozen=True)
+class _ListedTool:
+    """A tool as one of the call's sessions listed it."""
+
+    tool: Any
+    #: The name the model is shown (the listed one on the aggregate endpoint).
+    name: str
+    session: Client
+    #: Its identity, when its session is a server's own.
+    ref: ToolRef | None = None
+
+
 class GeminiLiveAgent:
     """Gemini Live session, decoupled from transport.
 
@@ -747,6 +840,9 @@ class GeminiLiveAgent:
         mcp_tool_filter: list[str] | None = None,
         session_resumption_handle: str | None = None,
         session_id: str | None = None,
+        mcp_endpoints: list[ServerEndpoint] | None = None,
+        upstream_headers: UpstreamHeaders | None = None,
+        user_ctx: Any = None,
     ) -> None:
         self.model_id = model_id
         self.voice_name = voice_name
@@ -755,6 +851,11 @@ class GeminiLiveAgent:
         self.mcp_gateway_url = mcp_gateway_url
         self.mcp_headers = mcp_headers
         self.mcp_tool_filter = mcp_tool_filter
+        # Servers reached on sessions of their own (ADR-0018), and the Contract-4
+        # provider + caller identity for those whose logins Nannos holds.
+        self.mcp_endpoints = mcp_endpoints or []
+        self.upstream_headers = upstream_headers
+        self.user_ctx = user_ctx
         # Stable id (call_sid / A2A context id) used to group every traced run for
         # this call — tool calls, scoring — under one LangSmith trace + thread.
         self.session_id = session_id
@@ -831,27 +932,91 @@ class GeminiLiveAgent:
             )
         return entries
 
+    async def _open_mcp_sessions(self, stack: AsyncExitStack, timeout: timedelta) -> list[ToolSession]:
+        """Open and initialise the call's MCP sessions on ``stack``: the aggregate
+        endpoint's (``MCP_GATEWAY_URL``, as before the seam) and one per server endpoint.
+        A Nannos-held server's requests carry the caller's upstream token."""
+        sessions: list[ToolSession] = []
+        if self.mcp_gateway_url:
+            # One MCP client per endpoint for the phone call: opened here, closed when the call ends.
+            connection = {"url": self.mcp_gateway_url, "headers": self.mcp_headers or {}, "timeout": timeout}
+            sessions.append(ToolSession(await stack.enter_async_context(mcp_client(connection))))
+        for endpoint in self.mcp_endpoints:
+            connection = {"url": endpoint.url, "headers": endpoint.headers or {}, "timeout": timeout}
+            if self.upstream_headers is not None:
+                connection["auth"] = UpstreamCredentialsAuth(endpoint.server, self.upstream_headers, self.user_ctx)
+            sessions.append(ToolSession(await stack.enter_async_context(mcp_client(connection)), endpoint))
+        return sessions
+
+    async def _call_mcp_tool(self, item: _ListedTool, args: dict) -> Any:
+        """Call one listed tool. On a server's own session with a Contract-4 provider, a
+        rejected Nannos-held token is refreshed and the call re-run once where that is
+        safe (``call_with_upstream_retry``); a missing connection raises
+        ``NeedCredentialsError`` before anything is sent."""
+        if item.ref is None or self.upstream_headers is None:
+            return await item.session.call_tool_mcp(item.tool.name, args)
+        raw = getattr(item.tool, "annotations", None)
+        # By alias: the re-run rule reads the wire names (readOnlyHint, idempotentHint).
+        annotations = raw.model_dump(exclude_none=True, by_alias=True) if hasattr(raw, "model_dump") else raw
+        return await call_with_upstream_retry(
+            lambda _headers: item.session.call_tool_mcp(item.tool.name, args),
+            server=item.ref.server,
+            upstream_headers=self.upstream_headers,
+            user_ctx=self.user_ctx,
+            tool=item.ref.tool,
+            annotations=annotations if isinstance(annotations, dict) else None,
+        )
+
     async def _init_mcp_tools(
         self,
-        mcp_session: Client,
+        sessions: Client | list[ToolSession],
         event_out: asyncio.Queue[dict],
         client: genai.Client,
     ) -> list[types.FunctionDeclaration]:
-        """Discover tools from an already-initialised MCP session.
+        """Discover tools from already-initialised MCP sessions.
+
+        ``sessions`` is the aggregate endpoint's client alone (a bare FastMCP ``Client``)
+        or one :class:`ToolSession` per endpoint: the aggregate one and one per server
+        that has a session of its own (ADR-0018, ``voice_agent.tool_gateways``).
 
         Mutates ``self.tool_map`` with async executors for each discovered tool
         and returns the list of ``FunctionDeclaration``s for building the
         Gemini Live connect config.
         """
-        tools_result = await mcp_session.list_tools_mcp()
+        if not isinstance(sessions, list):
+            sessions = [ToolSession(sessions)]
+        # A server with a session of its own (a LiteLLM server) is served there, even when the
+        # aggregate endpoint (Gatana) lists a server by the same name: the takeover rule
+        # (ADR-0018) — the Nannos-registered copy wins, the other copy is hidden.
+        own = {ts.endpoint.server for ts in sessions if ts.endpoint is not None}
+        named = own | {ref.server for e in self.mcp_tool_filter or [] if (ref := ToolRef.try_parse(e)) is not None}
+        listed: list[_ListedTool] = []
+        for tool_session in sessions:
+            for tool in (await tool_session.session.list_tools_mcp()).tools:
+                endpoint = tool_session.endpoint
+                if endpoint is None:
+                    shadowed = split_prefixed_name(tool.name, named) if own else None
+                    if shadowed is not None and shadowed.server in own:
+                        continue
+                    listed.append(_ListedTool(tool, tool.name, tool_session.session))
+                    continue
+                ref = endpoint.gateway.tool_ref(endpoint.server, tool.name)
+                listed.append(_ListedTool(tool, endpoint.gateway.model_name(ref), tool_session.session, ref))
+        names: set[str] = set()
+        unique: list[_ListedTool] = []
+        for item in listed:
+            if item.name in names:
+                logger.warning("MCP tool %r is served twice; keeping the first", item.name)
+                continue
+            names.add(item.name)
+            unique.append(item)
+        listed = unique
+        # The listed names the call may use (None: no filter, every tool).
+        allowed: set[str] | None = None
         if self.mcp_tool_filter:
-            available = [t.name for t in tools_result.tools]
-            offered = set(available)
-            self.unknown_tools = {
-                name: similar_tool_names(name, available)
-                for name in self.mcp_tool_filter
-                if name not in offered
-            }
+            available = [item.name for item in listed]
+            known_keys = {item.name: item.ref.key for item in listed if item.ref is not None}
+            allowed, self.unknown_tools = resolve_tool_filter(self.mcp_tool_filter, available, known_keys)
             if self.unknown_tools:
                 logger.warning(
                     "Requested MCP tools not offered by the gateway: %s",
@@ -866,21 +1031,23 @@ class GeminiLiveAgent:
         # _score_tool_risk caches into _TOOL_RISK_CACHE, so the loop's calls then hit
         # the cache instantly. Results handled per-call (cache + keyword fallback);
         # return_exceptions just guards the gather itself.
-        to_score = [
-            t for t in tools_result.tools
-            if not (self.mcp_tool_filter and t.name not in self.mcp_tool_filter)
-        ]
+        to_score = [item for item in listed if allowed is None or item.name in allowed]
         if to_score:
             await asyncio.gather(
                 *(
                     _score_tool_risk(
-                        client, t.name, t.description or "", dict(t.input_schema or {}),
+                        client, item.name, item.tool.description or "", dict(item.tool.input_schema or {}),
                         self.risk_scorer_usage,
                     )
-                    for t in to_score
+                    for item in to_score
                 ),
                 return_exceptions=True,
             )
+
+        # The servers the call's mcp_tools name: what a listed name's server is read against.
+        _filter_servers = {
+            ref.server for e in self.mcp_tool_filter or [] if (ref := ToolRef.try_parse(e)) is not None
+        }
 
         # Flag to ensure we only emit one mcp_auth_failed event (and thus
         # one SMS) per session, regardless of how many tools need credentials.
@@ -899,27 +1066,28 @@ class GeminiLiveAgent:
         _stored_results: dict[str, str] = {}
         _result_counter = [0]
 
-        for tool in tools_result.tools:
+        for item in listed:
+            tool = item.tool
             # If a tool filter was specified, skip tools not in the list.
-            if self.mcp_tool_filter and tool.name not in self.mcp_tool_filter:
+            if allowed is not None and item.name not in allowed:
                 logger.debug(
                     "MCP tool %r skipped (not in filter %s)",
-                    tool.name,
+                    item.name,
                     self.mcp_tool_filter,
                 )
                 continue
             raw_schema = dict(tool.input_schema or {})
-            logger.debug("MCP tool schema for %r: %s", tool.name, raw_schema)
+            logger.debug("MCP tool schema for %r: %s", item.name, raw_schema)
             # Normally a cache hit from the pre-scoring gather above; still passes the
             # sink because a tool whose pre-score raised (swallowed by
             # return_exceptions) makes a real LLM call here.
             risk_score = await _score_tool_risk(
-                client, tool.name, tool.description or "", raw_schema, self.risk_scorer_usage
+                client, item.name, tool.description or "", raw_schema, self.risk_scorer_usage
             )
             is_risky = risk_score >= _WRITE_RISK_THRESHOLD
             declarations.append(
                 types.FunctionDeclaration(
-                    name=tool.name,
+                    name=item.name,
                     description=tool.description or "",
                     parameters_json_schema=raw_schema or None,
                 )
@@ -929,7 +1097,8 @@ class GeminiLiveAgent:
             async def _exec(
                 args: dict,
                 *,
-                _name: str = tool.name,
+                _name: str = item.name,
+                _item: _ListedTool = item,
                 _risky: bool = is_risky,
             ) -> str:
                 if _risky:
@@ -957,42 +1126,50 @@ class GeminiLiveAgent:
                     del _awaiting_confirmation[_name]
                     logger.info("Tool %r executing after confirmation", _name)
 
-                result = await mcp_session.call_tool_mcp(_name, args)
-                if result.is_error:
-                    # Check whether the gateway returned a need-credentials error.
-                    # Gatana MCP embeds JSON: {"errorCode":"need-credentials","authorizeUrl":"..."}
-                    error_texts = [c.text for c in result.content if hasattr(c, "text")]
-                    for text in error_texts:
-                        try:
-                            data = json.loads(text)
-                            if data.get("errorCode") == "need-credentials":
-                                authorize_url = data.get("authorizeUrl", "")
-                                logger.warning(
-                                    "Tool %r requires secondary authorization (url=%s)",
-                                    _name,
-                                    authorize_url,
-                                )
-                                if not _auth_notified[0]:
-                                    _auth_notified[0] = True
-                                    await event_out.put(
-                                        {
-                                            "type": "mcp_auth_failed",
-                                            "message": data.get(
-                                                "message", "Tool requires authorization"
-                                            ),
-                                            "authorize_url": authorize_url,
-                                        }
-                                    )
-                                    return (
-                                        "TOOL_AUTH_REQUIRED. A link was sent to the user's phone. "
-                                        "Briefly tell them to check their SMS and try again later. "
-                                        "Do not elaborate or repeat."
-                                    )
-                                # This is an attempt to prevent a looping response from the agent
-                                return "TOOL_UNAVAILABLE. Do not retry or mention this tool again."
-                        except (json.JSONDecodeError, AttributeError):
-                            pass
+                need: NeedCredentials | None = None
+                result = None
+                try:
+                    result = await self._call_mcp_tool(_item, args)
+                except NeedCredentialsError as exc:
+                    # Nannos holds this server's login and the caller has not connected
+                    # it, or the upstream refused it even after one refresh (ADR-0018).
+                    need = exc.need_credentials
+                except UpstreamCredentialsError as exc:
+                    return f"Tool error: {exc}"
+                if need is None and result is not None and result.is_error:
+                    # Did the gateway answer need-credentials? Whatever its wire format
+                    # (Gatana's errorCode payload, the LiteLLM proxy's upstream-auth error),
+                    # the Nannos contract reads it (ADR-0018).
+                    need = call_need_credentials(result.content, _name, _filter_servers, _item.ref)
+                if need is not None or (result is not None and result.is_error):
+                    if need is not None:
+                        authorize_url = need.connect_url or ""
+                        logger.warning(
+                            "Tool %r requires authorization (server=%s reason=%s has_url=%s)",
+                            _name,
+                            need.server or "-",
+                            need.reason.value,
+                            bool(authorize_url),
+                        )
+                        if not _auth_notified[0]:
+                            _auth_notified[0] = True
+                            await event_out.put(
+                                {
+                                    "type": "mcp_auth_failed",
+                                    "message": need.user_message(),
+                                    "authorize_url": authorize_url,
+                                }
+                            )
+                            return (
+                                "TOOL_AUTH_REQUIRED. A link was sent to the user's phone. "
+                                "Briefly tell them to check their SMS and try again later. "
+                                "Do not elaborate or repeat."
+                            )
+                        # This is an attempt to prevent a looping response from the agent
+                        return "TOOL_UNAVAILABLE. Do not retry or mention this tool again."
+                    assert result is not None
                     return f"Tool error: {result.content}"
+                assert result is not None
                 texts = [c.text for c in result.content if hasattr(c, "text")]
                 full_text = "\n".join(texts) if texts else str(result.content)
                 if len(full_text) > _LARGE_RESULT_THRESHOLD:
@@ -1016,10 +1193,10 @@ class GeminiLiveAgent:
                     )
                 return full_text
 
-            self.tool_map[tool.name] = traceable(name=tool.name, run_type="tool")(_exec)
+            self.tool_map[item.name] = traceable(name=item.name, run_type="tool")(_exec)
             logger.info(
                 "MCP tool registered: %s (write=%s, risk=%.2f)",
-                tool.name,
+                item.name,
                 is_risky,
                 risk_score,
             )
@@ -1165,7 +1342,7 @@ class GeminiLiveAgent:
     ) -> None:
         client = build_gemini_client()
 
-        if self.mcp_gateway_url:
+        if self.mcp_gateway_url or self.mcp_endpoints:
             self.mcp_status = asyncio.get_running_loop().create_future()
             mcp_timeout = int(os.getenv("MCP_TIMEOUT_SECONDS", "60"))
             # Tracks whether the live session actually started. Distinguishes an
@@ -1174,11 +1351,10 @@ class GeminiLiveAgent:
             # restart a second tool-less session over the same transport).
             session_started = False
             try:
-                # One MCP client for the phone call: opened here, closed when the call ends.
-                connection = {"url": self.mcp_gateway_url, "headers": self.mcp_headers or {}, "timeout": mcp_timeout}
-                async with mcp_client(connection) as mcp_session:
+                async with AsyncExitStack() as stack:
+                    sessions = await self._open_mcp_sessions(stack, timedelta(seconds=mcp_timeout))
                     declarations = await self._init_mcp_tools(
-                        mcp_session, event_out, client
+                        sessions, event_out, client
                     )
                     gemini_tools = (
                         [types.Tool(function_declarations=declarations)]

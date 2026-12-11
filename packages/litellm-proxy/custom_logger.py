@@ -531,6 +531,19 @@ def _build_record(kwargs: dict, response_obj) -> dict | None:
             model_name,
         )
 
+    if kwargs.get("call_type") in _SEARCH_CALL_TYPES:
+        # The unified search API (/v1/search/{tool}) has no token usage. Without this branch
+        # the empty breakdown below drops every search, so search spend never reached the
+        # usage records. One call is one provider request: a list query is joined (SearXNG)
+        # or sent as one batched request (Perplexity bills it once), so the unit is the call,
+        # priced per request on the search tool's rate card (model_group = search tool name).
+        return {
+            **_attribution_fields(user_sub, attribution),
+            "provider": provider or litellm_params.get("search_provider"),
+            "model_name": model_name,
+            "billing_unit_breakdown": {"search_requests": 1},
+        }
+
     usage = _as_dict(getattr(response_obj, "usage", None))
     breakdown = _billing_unit_breakdown(usage)
     # Multimodal embeddings report 0 tokens (Vertex), so bill images explicitly.
@@ -562,10 +575,19 @@ def _build_record(kwargs: dict, response_obj) -> dict | None:
         return None
 
     return {
-        "user_sub": user_sub,
+        **_attribution_fields(user_sub, attribution),
         "provider": provider,
         "model_name": model_name,
         "billing_unit_breakdown": breakdown,
+    }
+
+
+_SEARCH_CALL_TYPES = frozenset({"search", "asearch"})
+
+
+def _attribution_fields(user_sub: str, attribution: dict) -> dict:
+    return {
+        "user_sub": user_sub,
         "conversation_id": attribution.get("conversation_id"),
         "sub_agent_id": attribution.get("sub_agent_id"),
         "scheduled_job_id": attribution.get("scheduled_job_id"),
@@ -620,6 +642,296 @@ _DEAD_LETTER_SAFE_KEYS = (
 )
 
 
+# --- MCP tool-call content in the proxy's logs (ADR-0018 Amendment 3) ----------------------
+# LiteLLM writes every MCP tool call to its spend log (LiteLLM_SpendLogs, the UI's Logs page)
+# with the caller's key, server, tool, status, error class and timing — the audit trail Nannos
+# relies on. It also stores the call's ARGUMENTS there: the tool-call metadata it builds before
+# the call (proxy/mcp_server/operations.py, `_get_standard_logging_mcp_tool_call`) carries the
+# live arguments dict, and the spend-log row copies that metadata verbatim
+# (proxy/spend_tracking/spend_tracking_utils.py `clean_metadata["mcp_tool_call_metadata"]`).
+# The RESULT is stored only with `store_prompts_in_spend_logs`, which Nannos never sets.
+#
+# So by default the logged copy of that metadata carries no arguments. An admin may switch a
+# server's content logging on for a short debugging session (console-backend, audited, with an
+# expiry); for such a server the logged copy carries the arguments and the result text, with
+# PII and secrets masked. Only the LOGGED copy changes: the arguments the tool receives and the
+# result the caller gets are untouched (a guardrail would mask those too, which is why this is
+# not a guardrail).
+#
+# The two hooks, both on this callback:
+#   * `async_pre_call_hook` with call_type "call_mcp_tool" runs inside LiteLLM's pre-call tool
+#     check (mcp_server_manager.pre_call_tool_check → proxy_logging_obj.pre_call_hook), after
+#     the metadata is set and before the call — so success AND failure rows see the scrubbed
+#     copy. The metadata is replaced by a new dict, never edited in place: it shares the
+#     arguments dict with the call itself.
+#   * `async_post_mcp_tool_call_hook` runs after the call and before LiteLLM's success/failure
+#     logging (operations.py, the post-call logging step), so a debug server's result text is on
+#     the row. Returning None leaves the result the caller gets unchanged.
+#
+# Which servers are in a debug session comes from console-backend (the same service secret as
+# the usage ingestion), cached for `_CONTENT_LOGGING_TTL` seconds. Each entry carries its own
+# expiry, checked on every call, so a session ends on time even while console-backend is
+# unreachable; a failed refresh keeps the last answer (fail closed for anything not in it).
+_CONTENT_LOGGING_PATH = "/api/v1/tool-gateway/litellm/content-logging"
+_CONTENT_LOGGING_TTL = 30.0
+_CONTENT_LOGGING_TIMEOUT = 2.0
+# Longest logged string (arguments or result text) in a debug session; the rest is cut.
+_CONTENT_MAX_CHARS = 8_000
+_CONTENT_MAX_DEPTH = 8
+_CONTENT_OFF = "off"
+_CONTENT_DEBUG = "debug_redacted"
+_MASK = "[redacted]"
+_NOT_LOGGED = "[not logged]"
+
+# Keys whose values are secrets whatever they look like.
+_SECRET_KEY_PARTS = ("password", "passwd", "secret", "token", "authorization", "api_key", "apikey", "cookie", "credential", "private_key")
+
+# Our own patterns, so redaction never depends on LiteLLM internals; LiteLLM's content-filter
+# pattern library and secret scrubber are added when present (the proxy image has them).
+_OWN_PATTERNS = (
+    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",  # e-mail
+    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",  # JWT
+    r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}",  # bearer credential
+    r"\b756[.\s]?\d{4}[.\s]?\d{4}[.\s]?\d{2}\b",  # Swiss AHV/AVS number
+    r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b",  # IBAN
+    r"\b(?:\d[ -]?){13,19}\b",  # payment card-like digit run
+    r"(?<![\w])\+\d{1,3}[\s.-]?\(?\d{1,4}\)?(?:[\s.-]?\d{2,4}){2,4}\b",  # international phone
+    r"(?<![\w.])0\d{2}[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}\b",  # Swiss national phone
+)
+_LITELLM_PATTERNS = (
+    "email", "us_phone", "us_ssn", "visa", "mastercard", "amex", "discover", "credit_card",
+    "iban", "eu_iban_enhanced", "ipv4", "ipv6", "fr_phone", "eu_vat", "street_address",
+    "aws_access_key", "aws_secret_key", "github_token", "slack_token", "generic_api_key",
+    "openai_api_key", "anthropic_api_key", "gemini_api_key",
+)
+
+
+def _compiled_patterns() -> list:
+    import re
+
+    compiled = [re.compile(p) for p in _OWN_PATTERNS]
+    try:
+        from litellm.proxy.guardrails.guardrail_hooks.litellm_content_filter.patterns import (
+            get_compiled_pattern,
+        )
+    except Exception:  # noqa: BLE001 - our own patterns still apply
+        return compiled
+    for name in _LITELLM_PATTERNS:
+        try:
+            compiled.append(get_compiled_pattern(name))
+        except Exception:  # noqa: BLE001 - a pattern this LiteLLM version lacks
+            continue
+    return compiled
+
+
+_PATTERNS: list | None = None
+
+
+def _redact_text(value: str) -> str:
+    """Mask PII and secrets in one logged string, then cut it to `_CONTENT_MAX_CHARS`."""
+    global _PATTERNS
+    if _PATTERNS is None:
+        _PATTERNS = _compiled_patterns()
+    out = value
+    try:
+        from litellm.litellm_core_utils.secret_redaction import redact_string
+
+        out = redact_string(out)
+    except Exception:  # noqa: BLE001 - our own patterns still apply
+        pass
+    for pattern in _PATTERNS:
+        out = pattern.sub(_MASK, out)
+    if len(out) > _CONTENT_MAX_CHARS:
+        out = out[:_CONTENT_MAX_CHARS] + f"… [{len(out) - _CONTENT_MAX_CHARS} more characters]"
+    return out
+
+
+def _is_secret_key(key: object) -> bool:
+    k = str(key).lower().replace("-", "_")
+    return any(part in k for part in _SECRET_KEY_PARTS)
+
+
+def redact_content(value: object, _depth: int = 0) -> object:
+    """A redacted copy of logged content (arguments, result text). Never the input object."""
+    if _depth >= _CONTENT_MAX_DEPTH:
+        return _MASK
+    if isinstance(value, str):
+        return _redact_text(value)
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        # A number can be an account, card or phone number: mask it unless it is short.
+        return value if len(str(value)) < 7 else _MASK
+    if isinstance(value, dict):
+        return {
+            str(k): (_MASK if _is_secret_key(k) else redact_content(v, _depth + 1)) for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact_content(v, _depth + 1) for v in value]
+    return _redact_text(str(value))
+
+
+def mcp_server_of(metadata: dict) -> str | None:
+    """The LiteLLM server name of a tool call, from its logged metadata."""
+    namespaced = metadata.get("namespaced_tool_name")
+    if isinstance(namespaced, str) and "/" in namespaced:
+        return namespaced.split("/", 1)[0]
+    name = metadata.get("mcp_server_name")
+    return name if isinstance(name, str) and name else None
+
+
+def logged_mcp_metadata(metadata: dict, debug_until: float | None) -> dict:
+    """The tool-call metadata as it may be logged: a NEW dict (the original shares its
+    arguments with the call). Off: no arguments. Debug: arguments with PII and secrets masked."""
+    logged = dict(metadata)
+    if debug_until is None:
+        logged["arguments"] = {}
+        logged["content_logging"] = _CONTENT_OFF
+        return logged
+    logged["arguments"] = redact_content(metadata.get("arguments") or {})
+    logged["content_logging"] = _CONTENT_DEBUG
+    logged["content_logging_until"] = _iso(debug_until)
+    return logged
+
+
+def _iso(ts: float) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def _result_text(response: object) -> list:
+    """The text blocks of an MCP tool result (pydantic content blocks or dicts); other block
+    kinds are named, never logged."""
+    blocks = response if isinstance(response, (list, tuple)) else [response]
+    texts: list = []
+    for block in blocks:
+        kind = getattr(block, "type", None) or (block.get("type") if isinstance(block, dict) else None)
+        text = getattr(block, "text", None) if not isinstance(block, dict) else block.get("text")
+        if kind == "text" and isinstance(text, str):
+            texts.append(redact_content(text))
+        else:
+            texts.append(f"[{kind or 'content'} block not logged]")
+    return texts
+
+
+def _logged_metadata_of(request_data: object) -> dict:
+    if not isinstance(request_data, dict):
+        return {}
+    details = getattr(request_data.get("litellm_logging_obj"), "model_call_details", None)
+    metadata = details.get("mcp_tool_call_metadata") if isinstance(details, dict) else None
+    if not isinstance(metadata, dict):
+        metadata = request_data.get("mcp_tool_call_metadata")
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def scrub_mcp_tool_error(exc: Exception, request_data: object) -> None:
+    """A tool result with ``isError`` is logged as a failure whose message IS the result text
+    (LiteLLM's ``MCPToolResultError``). Off: keep only the JSON-RPC error code it starts with.
+    Debug: the redacted text. Set on ``.message``, which LiteLLM's error information prefers."""
+    import re
+
+    text = str(getattr(exc, "message", None) or exc)
+    if logged_metadata_is_debug(_logged_metadata_of(request_data)):
+        exc.message = _redact_text(text)  # type: ignore[attr-defined]
+        return
+    code = re.match(r"\s*(MCP error -?\d+)", text)
+    exc.message = f"{code.group(1)}: {_NOT_LOGGED}" if code else _NOT_LOGGED  # type: ignore[attr-defined]
+
+
+def logged_metadata_is_debug(metadata: dict) -> bool:
+    return metadata.get("content_logging") == _CONTENT_DEBUG
+
+
+class ContentLoggingPolicy:
+    """Which LiteLLM servers are in a content-logging debug session, and until when."""
+
+    def __init__(self, fetch, ttl: float = _CONTENT_LOGGING_TTL, clock=None) -> None:
+        import time
+
+        self._fetch = fetch
+        self._ttl = ttl
+        self._clock = clock or time.time
+        self._until: dict[str, float] = {}
+        self._fetched_at: float | None = None
+        self._lock: asyncio.Lock | None = None
+
+    async def debug_until(self, server: str | None) -> float | None:
+        """The session's end for ``server`` if one is running now, else None."""
+        if not server:
+            return None
+        await self._refresh()
+        until = self._until.get(server)
+        return until if until is not None and until > self._clock() else None
+
+    async def _refresh(self) -> None:
+        now = self._clock()
+        if self._fetched_at is not None and now - self._fetched_at < self._ttl:
+            return
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            if self._fetched_at is not None and self._clock() - self._fetched_at < self._ttl:
+                return
+            try:
+                self._until = await self._fetch()
+            except Exception as e:  # noqa: BLE001 - keep the last answer; entries expire on their own
+                logger.warning("[mcp-content] content-logging sessions not refreshed: %s", type(e).__name__)
+            self._fetched_at = self._clock()
+
+
+async def _fetch_content_logging() -> dict[str, float]:
+    """``{litellm server name: session end (epoch seconds)}`` from console-backend."""
+    from datetime import datetime
+
+    if not CONSOLE_BACKEND_URL:
+        return {}
+    headers = {"Authorization": f"Bearer {GATEWAY_INGEST_TOKEN}"} if GATEWAY_INGEST_TOKEN else {}
+    resp = await _get_client().get(
+        f"{CONSOLE_BACKEND_URL}{_CONTENT_LOGGING_PATH}", headers=headers, timeout=_CONTENT_LOGGING_TIMEOUT
+    )
+    resp.raise_for_status()
+    sessions: dict[str, float] = {}
+    for entry in resp.json().get("servers") or []:
+        try:
+            sessions[str(entry["server"])] = datetime.fromisoformat(str(entry["until"])).timestamp()
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sessions
+
+
+content_logging_policy = ContentLoggingPolicy(_fetch_content_logging)
+
+
+async def scrub_mcp_logging(logging_obj: object, policy: ContentLoggingPolicy | None = None) -> None:
+    """Replace the call's logged tool-call metadata with what may be logged. Never raises:
+    on any failure the arguments are dropped from the log (fail closed)."""
+    policy = policy or content_logging_policy
+    details = getattr(logging_obj, "model_call_details", None)
+    if not isinstance(details, dict):
+        return
+    metadata = details.get("mcp_tool_call_metadata")
+    if not isinstance(metadata, dict) or metadata.get("content_logging"):
+        return
+    try:
+        until = await policy.debug_until(mcp_server_of(metadata))
+        details["mcp_tool_call_metadata"] = logged_mcp_metadata(metadata, until)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[mcp-content] tool-call arguments dropped from the log: %s", type(e).__name__)
+        details["mcp_tool_call_metadata"] = logged_mcp_metadata(metadata, None)
+
+
+def record_mcp_result(model_call_details: object, response_obj: object) -> None:
+    """In a debug session, put the result's redacted text on the logged metadata."""
+    if not isinstance(model_call_details, dict):
+        return
+    metadata = model_call_details.get("mcp_tool_call_metadata")
+    if not isinstance(metadata, dict) or metadata.get("content_logging") != _CONTENT_DEBUG:
+        return
+    content = getattr(response_obj, "mcp_tool_call_response", None)
+    model_call_details["mcp_tool_call_metadata"] = {**metadata, "result": _result_text(content or [])}
+
+
 class NannosCostLogger(CustomLogger):
     """Captures usage off the LLM hot path: each success event builds its record and
     enqueues it (non-blocking); a background worker batches enqueued records and POSTs them
@@ -648,6 +960,11 @@ class NannosCostLogger(CustomLogger):
         sanitization bug must not block a request, so on any error we pass ``data`` through
         unchanged.
         """
+        if call_type == "call_mcp_tool":
+            # Tool calls: only what the proxy LOGS changes (see "MCP tool-call content").
+            if isinstance(data, dict):
+                await scrub_mcp_logging(data.get("litellm_logging_obj"))
+            return data
         try:
             if isinstance(data, dict):
                 _sanitize_response_format(data)
@@ -656,6 +973,25 @@ class NannosCostLogger(CustomLogger):
                 "[schema] response_format sanitization failed: %s", e, exc_info=True
             )
         return data
+
+    async def async_post_call_failure_hook(self, request_data, original_exception, user_api_key_dict, traceback_str=None):
+        """A failed tool call's message is tool output: scrub it before LiteLLM's own failure
+        hook (registered after this callback) writes the spend-log row."""
+        if type(original_exception).__name__ == "MCPToolResultError":
+            try:
+                scrub_mcp_tool_error(original_exception, request_data)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[mcp-content] tool error message not scrubbed: %s", type(e).__name__)
+        return None
+
+    async def async_post_mcp_tool_call_hook(self, kwargs, response_obj, start_time, end_time):
+        """A debug session's result text onto the logged metadata (before LiteLLM logs the
+        call). Returns None: the result the caller gets is never changed."""
+        try:
+            record_mcp_result(kwargs, response_obj)
+        except Exception as e:  # noqa: BLE001 - logging must never break a tool call
+            logger.warning("[mcp-content] tool result not added to the log: %s", type(e).__name__)
+        return None
 
     async def async_pre_call_deployment_hook(self, kwargs, call_type):
         """Per-deployment request fixes; each needs the deployment the router picked, which

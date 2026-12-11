@@ -77,6 +77,7 @@ import { messagePlainText } from '../transcript';
 import type { UseNannosChatValue } from '../hooks/use-nannos-chat';
 import { ApprovalCard } from './approval-card';
 import { AuthRequiredCard } from './auth-required-card';
+import { AuthCardScopeContext } from './auth-card-scope';
 import { ContextChip } from './context-chip';
 import { Receipt, ReceiptLine, type ReceiptOutcome } from './receipt';
 import { ContinueCard } from './continue-card';
@@ -971,11 +972,14 @@ function ThreadMessage({
   conversationId,
   showActions,
   send,
+  awaiting = false,
 }: {
   message: NannosUIMessage;
   conversationId: string;
   /** False while this is the streaming last message of a busy turn. */
   showActions: boolean;
+  /** The turn stopped on this message and waits for the user (its last, not busy). */
+  awaiting?: boolean;
   /** Reaches the authorization card, whose confirm button sends a turn. */
   send: UseNannosChatValue['send'];
 }) {
@@ -1030,6 +1034,7 @@ function ThreadMessage({
   }
   if (message.role === 'assistant') {
     return (
+      <AuthCardScopeContext.Provider value={{ conversationId, open: awaiting }}>
       <div className="group/nannos-message flex w-full flex-col gap-2">
         {groupActivity(devMode ? message.parts : withoutEchoedThoughts(message.parts), layout === 'page' && !devMode).map((item, index) =>
           Array.isArray(item) ? (
@@ -1051,6 +1056,7 @@ function ThreadMessage({
         )}
         {showActions && <AssistantActions conversationId={conversationId} message={message} />}
       </div>
+      </AuthCardScopeContext.Provider>
     );
   }
   return null;
@@ -1145,6 +1151,7 @@ export function Thread({ chat, className, showContinue = true }: ThreadProps) {
                     conversationId={chat.conversationId}
                     showActions={!(chat.isBusy && index === merged.length - 1)}
                     send={chat.send}
+                    awaiting={!chat.isBusy && index === merged.length - 1}
                   />
                 ))}
               </TypedDecisionsContext.Provider>

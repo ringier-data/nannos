@@ -11,6 +11,7 @@ from mcp.types import ListToolsResult, Tool as MCPTool
 import app.core.discovery as discovery_module
 from app.core.discovery import AgentDiscoveryService, ToolDiscoveryService
 from app.models.config import AgentSettings
+from ringier_a2a_sdk.tools import GatewayServer
 from agent_common.core.catalogue_ingest import reset_stateless_memo
 from agent_common.core.tool_catalogue import LazyMcpTool
 
@@ -43,6 +44,13 @@ def _mock_mcp_client(tools_by_server=None, on_list=None):
     return client
 
 
+
+def _servers(service, slugs):
+    """What ``fetch_available_servers`` returns: (gateway, server) pairs, here all Gatana."""
+    gatana = service.gateways.get("gatana")
+    return [(gatana, GatewayServer(slug=slug, gateway="gatana")) for slug in slugs]
+
+
 def _settings(**overrides):
     config = Mock(spec=AgentSettings)
     config.get_oidc_client_id.return_value = "test_client_id"
@@ -54,7 +62,6 @@ def _settings(**overrides):
     config.MCP_DISCOVERY_CONCURRENCY = 5
     config.MCP_CATALOGUE_STATELESS_LIST = False
     config.MCP_TOKEN_LEEWAY_SECONDS = 90
-    config.MCP_DIRECT_SERVERS = None
     for k, v in overrides.items():
         setattr(config, k, v)
     return config
@@ -219,7 +226,7 @@ class TestToolDiscoveryService:
 
         with patch("httpx.AsyncClient") as mock_client:
             mock_client.return_value.__aenter__.return_value = mock_http_client
-            await service.fetch_available_servers("test_token")
+            await service.fetch_available_servers(AsyncMock(return_value="test_token"))
 
         called_url = mock_http_client.get.call_args[0][0]
         assert called_url == expected_servers_url
@@ -260,7 +267,6 @@ class TestToolDiscoveryService:
         config.MCP_DISCOVERY_CONCURRENCY = 5
         config.MCP_CATALOGUE_STATELESS_LIST = False
         config.MCP_TOKEN_LEEWAY_SECONDS = 90
-        config.MCP_DIRECT_SERVERS = None
 
         oauth2_client = AsyncMock()
         oauth2_client.exchange_token = AsyncMock(return_value="mcp_token")
@@ -273,7 +279,7 @@ class TestToolDiscoveryService:
             mock_client.side_effect = _mock_mcp_client({"mock-server": tools})
 
             # Mock fetch_available_servers so no real HTTP call is made
-            service.fetch_available_servers = AsyncMock(return_value=[{"slug": "mock-server"}])
+            service.fetch_available_servers = AsyncMock(return_value=_servers(service, ["mock-server"]))
 
             token = "test_token"
             white_list = ["allowed_tool"]
@@ -307,7 +313,6 @@ class TestToolDiscoveryService:
         config.MCP_DISCOVERY_CONCURRENCY = 3
         config.MCP_CATALOGUE_STATELESS_LIST = False
         config.MCP_TOKEN_LEEWAY_SECONDS = 90
-        config.MCP_DIRECT_SERVERS = None
 
         oauth2_client = AsyncMock()
         oauth2_client.exchange_token = AsyncMock(return_value="mcp_token")
@@ -337,7 +342,7 @@ class TestToolDiscoveryService:
         reset_stateless_memo()
         with patch("app.core.discovery.mcp_client") as mock_client:
             mock_client.side_effect = _mock_mcp_client(on_list=on_list)
-            service.fetch_available_servers = AsyncMock(return_value=servers)
+            service.fetch_available_servers = AsyncMock(return_value=_servers(service, [s["slug"] for s in servers]))
 
             result = await service.discover_tools("test_token")
 
