@@ -47,11 +47,14 @@ from console_backend.db import close_db, get_async_session_factory, init_db
 from console_backend.db.docstore import close_docstore, init_docstore
 from console_backend.dependencies import require_auth
 from console_backend.exceptions import ConversationOwnershipError
+from console_backend.models.service_account import service_account_client_id
+from console_backend.middleware.bearer_principal_middleware import BearerPrincipalMiddleware
 from console_backend.middleware import OrchestratorAuth, ProxyHeadersMiddleware
 from console_backend.middleware import SessionMiddleware as CustomSessionMiddleware
 from console_backend.models.socket_session import SocketSession
 from console_backend.utils.a2a_extensions import X_A2A_EXTENSIONS_HEADER
 from console_backend.models.user import User
+from console_backend.routers.service_account_router import router as service_account_router
 from console_backend.routers.admin_audit_router import router as admin_audit_router
 from console_backend.routers.admin_budget_router import router as admin_budget_router
 from console_backend.routers.admin_group_router import router as admin_group_router
@@ -105,6 +108,7 @@ from console_backend.services.conversation_service import ConversationService
 from console_backend.services.conversation_summary import maybe_summarize_conversation
 from console_backend.services.embed_binding_service import candidate_client_ids
 from console_backend.services.messages_service import MessagesService, _parse_task_state
+from console_backend.services.service_account_service import resolve_service_account_user
 from console_backend.services.socket_notification_manager import SocketNotificationManager
 from console_backend.utils.connection_pool import connection_pool
 from console_backend.utils.cookie_signer import verify_cookie
@@ -310,6 +314,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         logger.info("LiteLLM tool-key projector started")
 
+    # The platform-admin realm role (ADR-0019): reconcile its members with the administrators,
+    # both ways, so a push that failed (or a hand edit in Keycloak) is fixed within one interval.
+    # Every replica runs it; a pass is idempotent.
+    if app.state.platform_admin_role_service is not None:
+
+        async def _platform_admin_role_loop() -> None:
+            while True:
+                await app.state.platform_admin_role_service.reconcile()  # never raises
+                await asyncio.sleep(config.keycloak_admin.platform_admin_reconcile_seconds)
+
+        app.state.platform_admin_role_task = asyncio.create_task(_platform_admin_role_loop())
+        logger.info("Platform-admin role reconcile task started")
+
     # Start the console's /mcp transport (ConsoleMcp: streamable HTTP, stateless, SSE). Its
     # lifespan builds a fresh session manager each time, so it can be entered once per
     # application lifespan (every test, `uvicorn --reload`).
@@ -331,6 +348,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.tool_access_task.cancel()
     if hasattr(app.state, "litellm_key_client"):
         await app.state.litellm_key_client.aclose()
+    if hasattr(app.state, "platform_admin_role_task"):
+        app.state.platform_admin_role_task.cancel()
     if hasattr(app.state, "mcp_sm_stack"):
         await app.state.mcp_sm_stack.aclose()
         logger.info("MCP StreamableHTTP session manager stopped")
@@ -445,6 +464,10 @@ app.add_middleware(
     path="/api/v1/",
 )
 
+# Bearer principals for the admin API and managed service accounts (ADR-0019). Added
+# before the session middleware so it runs inside it, after a session user is known.
+app.add_middleware(BearerPrincipalMiddleware)
+
 # Add custom session middleware to load user from cookies
 # Services are accessed from app.state (populated during lifespan startup)
 app.add_middleware(CustomSessionMiddleware)
@@ -457,6 +480,7 @@ app.include_router(admin_connection_server_router)
 app.include_router(tool_gateway_router)
 app.include_router(admin_tool_access_router)
 app.include_router(admin_mcp_server_router)
+app.include_router(service_account_router)
 app.include_router(conversation_router)
 app.include_router(message_router)
 app.include_router(file_router)
@@ -1408,6 +1432,7 @@ _frontend_config_response = config.frontend.build_response(
     orchestrator_base_domain=config.orchestrator.base_domain,
     external_skill_search=config.skills_registry.registry_api_key is not None,
     gatana_ui_url=config.mcp_gateway.gatana_ui_url,
+    service_account_client_prefix=service_account_client_id("", config.keycloak_admin.group_name_prefix),
 )
 
 
@@ -1598,7 +1623,11 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
     from ringier_a2a_sdk.auth.jwt_validator import JWTValidationError
 
     from console_backend.services.user_service import EmailOwnedByAnotherUser
-    from console_backend.dependencies import is_own_client_credentials
+    from console_backend.dependencies import (
+        is_own_client_credentials,
+        managed_service_account_client,
+        names_service_account,
+    )
     from console_backend.utils.embed_host import SOCKET_ROUTE, is_embed_host_token
     from console_backend.utils.jwt_validators import bearer_accepted, get_jwt_validator, is_access_token
 
@@ -1657,7 +1686,35 @@ async def _resolve_socket_user_via_token(token: str) -> _SocketTokenAuth | None:
             )
             return None
 
-        user = await sio.app_instance.state.user_service.get_user_by_sub(db, sub)  # type: ignore[attr-defined]
+        # A token naming a managed service account (ADR-0019) acts only as that account, as on
+        # REST (BearerPrincipalMiddleware): its own console-audience client-credentials token,
+        # and the account exists and is enabled.
+        if names_service_account(claims):
+            sa_client = managed_service_account_client(claims)
+            account = (
+                await sio.app_instance.state.service_account_repository.get_by_client_id(db, sa_client)  # type: ignore[attr-defined]
+                if sa_client
+                else None
+            )
+            if account is None or not account.enabled:
+                logger.warning(
+                    "Socket token auth rejected: not an enabled service account's own token (client %s)",
+                    claims.get("azp") or claims.get("client_id"),
+                )
+                return None
+
+        if names_service_account(claims):
+            # The same row, link and bookkeeping as on REST: created as a service account's.
+            user = await resolve_service_account_user(
+                db,
+                account=account,
+                sub=sub,
+                user_service=sio.app_instance.state.user_service,  # type: ignore[attr-defined]
+                repository=sio.app_instance.state.service_account_repository,  # type: ignore[attr-defined]
+            )
+            await db.commit()
+        else:
+            user = await sio.app_instance.state.user_service.get_user_by_sub(db, sub)  # type: ignore[attr-defined]
         if not user:
             try:
                 user = await sio.app_instance.state.user_service.upsert_user(  # type: ignore[attr-defined]

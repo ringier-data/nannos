@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.session import get_db_session
-from ..dependencies import require_admin
+from ..dependencies import require_admin, require_identity_admin
 from ..models.scim_token import (
     ScimToken,
     ScimTokenCreate,
@@ -35,7 +35,7 @@ async def create_scim_token(
     request: Request,
     db: DbSession,
     body: ScimTokenCreate,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_identity_admin),
 ) -> ScimTokenCreated:
     """Create a new SCIM bearer token.
 
@@ -98,7 +98,7 @@ async def revoke_scim_token(
     request: Request,
     db: DbSession,
     token_id: int,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_identity_admin),
 ) -> ScimTokenDetailResponse:
     """Revoke a SCIM token.
 

@@ -46,17 +46,24 @@ for client in agent-console orchestrator nannos-admin; do
 done
 echo "✓ Keycloak client secrets configured"
 
-# The realm export doesn't include service account role mappings: let the backend manage groups
-# and users through nannos-admin.
+# The realm export doesn't include service account role mappings: let the backend manage groups,
+# users and service-account clients (ADR-0019) through nannos-admin, as the deployed client does.
 SA_USER_ID=$(api GET "clients/$(client_uuid nannos-admin)/service-account-user" \
   | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
 REALM_MGMT_UUID=$(client_uuid realm-management)
 ROLES=$(api GET "clients/$REALM_MGMT_UUID/roles" | python3 -c '
 import json, sys
-needed = {"manage-users", "view-users", "query-groups", "query-users"}
+needed = {"manage-users", "view-users", "query-groups", "query-users", "view-realm", "manage-realm", "manage-clients"}
 print(json.dumps([r for r in json.load(sys.stdin) if r["name"] in needed]))')
 api POST "users/$SA_USER_ID/role-mappings/clients/$REALM_MGMT_UUID" "$ROLES" >/dev/null
 echo "✓ nannos-admin service account roles granted"
+
+# The realm role console-backend mirrors its platform administrators into (ADR-0019), named per
+# environment like the deployed ones (<env>-nannos-platform-admin; start-local.sh sets
+# KEYCLOAK_PLATFORM_ADMIN_ROLE to it for a local-IdP slot). Created once, then found by the GET.
+api GET "roles/local-nannos-platform-admin" >/dev/null 2>&1 \
+  || api POST "roles" '{"name": "local-nannos-platform-admin", "description": "Nannos platform administrator (local)"}' >/dev/null
+echo "✓ local-nannos-platform-admin realm role present"
 
 # Every stack on this machine signs in through agent-console: slot 0 on :5001 and slot N on
 # :4N001. This is the dev realm only, so its redirect URIs are a loopback-port wildcard instead of

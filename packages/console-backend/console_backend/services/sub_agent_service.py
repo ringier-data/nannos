@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..models.service_account import ROLE_RANK, GrantRole, ResourceType
+from ..repositories.service_account_repository import granted_role_for_user, granted_roles_for_user
 from ..authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
 from ..config import config
 from ..models.notification import NotificationData, NotificationType
@@ -1446,17 +1448,19 @@ class SubAgentService:
         db: AsyncSession,
         sub_agent_id: int,
         actor: User,
+        *,
+        is_admin: bool = False,
     ) -> bool:
-        """Delete a sub-agent."""
+        """Delete a sub-agent: its owner, a group that may write it, an ``owner`` grant, or an
+        administrator in admin mode (``is_admin``; nobody else could delete a departed user's
+        agent). False when it does not exist."""
         existing = await self.get_sub_agent_by_id(db, sub_agent_id)
-        can_delete = self.check_user_permission(
-            db, sub_agent_id, actor.id, required_permission="write", sub_agent=existing
-        )
-        if not can_delete:
-            raise PermissionError("You don't have permission to delete this sub-agent")
-
-        if not existing:
+        if not existing or existing.deleted_at is not None:
             return False
+        if not is_admin and not await self.check_user_permission(
+            db, sub_agent_id, actor.id, required_permission="manage", sub_agent=existing
+        ):
+            raise PermissionError("You don't have permission to delete this sub-agent")
 
         # Soft delete with automatic audit
         await self.repo.delete(db=db, actor=actor, entity_id=sub_agent_id, soft=True)
@@ -1680,7 +1684,9 @@ class SubAgentService:
         # 'approve.admin' bypasses intersection check, but plain 'approve' requires group access
         existing = await self.get_sub_agent_by_id(db, sub_agent_id)
         if not is_administrator and not has_approve_admin:
-            has_access = await self.check_user_permission(db, sub_agent_id, actor.id, "read", sub_agent=existing)
+            has_access = await self.check_user_permission(
+                db, sub_agent_id, actor.id, "read", sub_agent=existing, include_grants=False
+            )
             if not has_access:
                 logger.error(
                     f"SECURITY: approve_sub_agent called by user {actor.id} without group access to sub_agent {sub_agent_id}"
@@ -1758,7 +1764,9 @@ class SubAgentService:
         # Defense in depth: For non-admin 'approve' action, verify user has group-based access to the resource
         # 'approve.admin' bypasses intersection check, but plain 'approve' requires group access
         if not is_administrator and not has_approve_admin:
-            has_access = await self.check_user_permission(db, sub_agent_id, actor.id, "read", sub_agent=existing)
+            has_access = await self.check_user_permission(
+                db, sub_agent_id, actor.id, "read", sub_agent=existing, include_grants=False
+            )
             if not has_access:
                 logger.error(
                     f"SECURITY: approve_version called by user {actor.id} without group access to sub_agent {sub_agent_id}"
@@ -2844,8 +2852,10 @@ class SubAgentService:
         db: AsyncSession,
         sub_agent_id: int,
         user_id: str,
-        required_permission: str,  # "read" or "write"
+        required_permission: str,  # "read", "write" or "manage"
         sub_agent: SubAgent | None = None,
+        *,
+        include_grants: bool = True,
     ) -> bool:
         """Check if user has specific permission on a sub-agent.
 
@@ -2860,7 +2870,12 @@ class SubAgentService:
             db: Database session
             sub_agent_id: Sub-agent ID
             user_id: User ID
-            required_permission: Permission to check ("read" or "write")
+            required_permission: Permission to check: "read", "write", or "manage" (deleting
+                the agent and sharing it with groups). "manage" is "write" for the owner and
+                for group members; through a resource grant it takes the ``owner`` role, which
+                is what owner adds over maintainer (ADR-0019).
+            include_grants: False where only group access counts (approval: a grant is not
+                a reason to let someone approve).
 
         Returns:
             True if user has the required permission
@@ -2873,10 +2888,16 @@ class SubAgentService:
 
         if sub_agent.owner_user_id == user_id:
             return True
+        # A deleted agent is its owner's alone: its public flag, group rows and grants stay
+        # behind a soft delete, and must not keep it readable or writable to anyone else.
+        if sub_agent.deleted_at is not None:
+            return False
 
         # Check if public and requesting read permission
         if sub_agent.is_public and required_permission == "read":
             return True
+
+        group_permission = "write" if required_permission == "manage" else required_permission
 
         # Check group permissions with role-based access control
         query = text("""
@@ -2893,14 +2914,23 @@ class SubAgentService:
             user_group_role = row[1]  # User's role in this group
 
             # Check if the resource has the required permission
-            if required_permission not in resource_permissions:
+            if group_permission not in resource_permissions:
                 continue
 
             # Check if user's role allows this action (intersection)
-            if check_action_allowed(user_group_role, "sub_agents", required_permission):
+            if check_action_allowed(user_group_role, "sub_agents", group_permission):
                 return True
 
-        return False
+        if not include_grants:
+            return False
+        # A resource grant (ADR-0019): viewer reads, maintainer writes, owner also manages.
+        role = await granted_role_for_user(db, user_id, ResourceType.SUB_AGENT, str(sub_agent_id))
+        if role is None:
+            return False
+        needed = {"read": GrantRole.VIEWER, "write": GrantRole.MAINTAINER, "manage": GrantRole.OWNER}.get(
+            required_permission
+        )
+        return needed is not None and ROLE_RANK[role] >= ROLE_RANK[needed]
 
     async def get_pending_version_approvals(
         self,
@@ -3933,6 +3963,7 @@ class SubAgentService:
         - Owner → "owner"
         - Group write/manager role with write resource permission → "write"
         - Public, group read, or embed-activated (ADR-0006) → "read"
+        - A resource grant: maintainer or owner → "write", viewer → "read"
 
         Mutates sub_agents in place.
         """
@@ -3969,6 +4000,17 @@ class SubAgentService:
                 write_agents.add(sa_id)
             if "read" in resource_permissions and check_action_allowed(group_role, "sub_agents", "read"):
                 read_agents.add(sa_id)
+
+        # A resource grant (ADR-0019) counts as check_user_permission counts it: maintainer and
+        # owner write, viewer reads. The higher of group access and grant wins.
+        granted = await granted_roles_for_user(
+            db, user_id, ResourceType.SUB_AGENT, [str(i) for i in sub_agent_ids]
+        )
+        for sa_id_text, role in granted.items():
+            if ROLE_RANK[role] >= ROLE_RANK[GrantRole.MAINTAINER]:
+                write_agents.add(int(sa_id_text))
+            else:
+                read_agents.add(int(sa_id_text))
 
         # Assign effective permission (highest wins)
         for sa in sub_agents:

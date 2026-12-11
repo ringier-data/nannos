@@ -170,4 +170,9 @@ export const adminNavItems: NavItem[] = [
     url: '/app/admin/broker-clients',
     icon: LogIn,
   },
+  {
+    title: 'Service Accounts',
+    url: '/app/admin/service-accounts',
+    icon: Bot,
+  },
 ];

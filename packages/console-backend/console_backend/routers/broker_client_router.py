@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from ..config import config
 from ..db.session import DbSession
-from ..dependencies import require_admin
+from ..dependencies import require_admin, require_identity_admin
 from ..models.broker import (
     BrokerClient,
     BrokerClientCreate,
@@ -55,7 +55,7 @@ async def create_broker_client(
     body: BrokerClientCreate,
     request: Request,
     db: DbSession,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_identity_admin),
 ) -> BrokerClient:
     """Register a broker client."""
     _check_redirect_uris(body.redirect_uris)
@@ -102,7 +102,7 @@ async def update_broker_client(
     body: BrokerClientUpdate,
     request: Request,
     db: DbSession,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_identity_admin),
 ) -> BrokerClient:
     """Change a broker client. Omitted fields are unchanged."""
     _check_redirect_uris(body.redirect_uris)
@@ -121,7 +121,7 @@ async def delete_broker_client(
     client_pk: int,
     request: Request,
     db: DbSession,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_identity_admin),
 ) -> None:
     """Remove a broker client. Its pending sign-ins and user links go with it; the users'
     vaulted offline tokens stay. Without its links the client can mint for nobody, so

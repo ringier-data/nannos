@@ -42,6 +42,9 @@ class AuditEntityType(str, Enum):
     # An outside chat client (its OAuth client id) of the MCP front door: a user token minted
     # for the tool-gateway on its behalf (Amendment 10); earlier dev records are its tool calls.
     FRONT_DOOR_CLIENT = "front_door_client"
+    SERVICE_ACCOUNT = "service_account"  # Service accounts (ADR-0019)
+    RESOURCE_GRANT = "resource_grant"  # Resource-scoped role grants (ADR-0019)
+    API_REQUEST = "api_request"  # A service account's write, or a CLI admin call (ADR-0019)
 
 
 class AuditAction(str, Enum):
@@ -81,6 +84,7 @@ class AuditAction(str, Enum):
     # MCP front door (ADR-0018 point 9): one tool call by an outside chat client. No longer
     # written (the tool-gateway keeps its own tool-call log, Amendment 10); kept for old records.
     TOOL_CALL = "tool_call"
+    READ = "read"  # A read through the admin API with a CLI admin token (ADR-0019)
 
 
 class AuditLog(BaseModel):
@@ -93,6 +97,11 @@ class AuditLog(BaseModel):
     action: AuditAction
     changes: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    # The actor as the users table knows them now (set by the list query; empty when the
+    # subject has no user row, e.g. a platform service).
+    actor_name: str | None = None
+    actor_email: str | None = None
+    actor_is_service_account: bool | None = None
 
     class Config:
         from_attributes = True

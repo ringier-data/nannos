@@ -16,6 +16,8 @@ export interface AppConfig {
   };
   /** Gatana's web UI, for links to a server; empty without Gatana. */
   gatanaUiUrl: string;
+  /** What a service account's client id starts with here: `sa-` plus the environment's prefix. */
+  serviceAccountClientPrefix: string;
 }
 
 // Defaults used until loadConfig() completes (and as fallbacks on error).
@@ -28,6 +30,7 @@ export let config: AppConfig = {
   autoApprove: { maxSystemPromptLength: 500, maxMcpToolsCount: 3 },
   features: { externalSkillSearch: false },
   gatanaUiUrl: '',
+  serviceAccountClientPrefix: 'sa-',
 };
 
 /**

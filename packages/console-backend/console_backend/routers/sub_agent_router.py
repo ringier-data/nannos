@@ -1,7 +1,7 @@
 """Router for sub-agent management endpoints."""
 
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +14,7 @@ from ..dependencies import (
     require_approver,
     require_auth,
     require_auth_or_bearer_token,
+    require_session_or_service_account,
 )
 from ..models.listing import ActivationFilter, OwnershipFilter
 from ..models.tool_entries import ToolEntryError, check_tool_entries
@@ -125,6 +126,17 @@ async def _reject_if_embed_bound(
             ),
         )
 
+
+
+async def _can_read(request: Request, db: AsyncSession, sub_agent_id: int, user_id: str, sub_agent: Any) -> bool:
+    """The one read rule for an agent and its versions: what ``check_user_permission("read")``
+    allows (owner, public, group access, a resource grant), else what the user's accessible
+    listing holds (an agent activated for them, e.g. through an embed)."""
+    service = get_sub_agent_service(request)
+    if await service.check_user_permission(db, sub_agent_id, user_id, "read", sub_agent=sub_agent):
+        return True
+    accessible, _ = await service.get_accessible_sub_agents(db, user_id)
+    return any(sa.id == sub_agent_id for sa in accessible)
 
 @router.get("", response_model=SubAgentListResponse, tags=["MCP"], operation_id="console_list_sub_agents")
 async def list_sub_agents(
@@ -275,8 +287,7 @@ async def get_sub_agent_by_config_hash(
             raise HTTPException(status_code=404, detail="Config version not found")
 
         # Check access
-        accessible, _ = await sub_agent_service.get_accessible_sub_agents(db, user.id)
-        if not any(sa.id == sub_agent.id for sa in accessible):
+        if not await _can_read(request, db, sub_agent.id, user.id, sub_agent):
             raise HTTPException(status_code=403, detail="Access denied")
 
         await sub_agent_service.resolve_imported_skills(db, sub_agent)
@@ -314,8 +325,7 @@ async def get_sub_agent_by_config_version(
             raise HTTPException(status_code=404, detail="Config version not found")
 
         # Check access
-        accessible, _ = await sub_agent_service.get_accessible_sub_agents(db, user.id)
-        if not any(sa.id == sub_agent.id for sa in accessible):
+        if not await _can_read(request, db, sub_agent.id, user.id, sub_agent):
             raise HTTPException(status_code=403, detail="Access denied")
 
         await sub_agent_service.resolve_imported_skills(db, sub_agent)
@@ -494,12 +504,9 @@ async def get_sub_agent(
         if not sub_agent:
             raise HTTPException(status_code=404, detail="Sub-agent not found")
 
-        # Check access
-        if not effective_admin and sub_agent.owner_user_id != user.id:
-            # Check group access
-            accessible, _ = await sub_agent_service.get_accessible_sub_agents(db, user.id)
-            if not any(sa.id == sub_agent_id for sa in accessible):
-                raise HTTPException(status_code=403, detail="Access denied")
+        # Check access: the one read rule (owner, public, group, or a resource grant).
+        if not effective_admin and not await _can_read(request, db, sub_agent_id, user.id, sub_agent):
+            raise HTTPException(status_code=403, detail="Access denied")
 
         await sub_agent_service.resolve_imported_skills(db, sub_agent)
         await annotate_models(request, db, [sub_agent.config_version])
@@ -577,13 +584,15 @@ async def delete_sub_agent(
     request: Request,
     sub_agent_id: int,
     db: DbSession,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_session_or_service_account),
 ) -> None:
     """Delete a sub-agent. Refused (409) while an embed binding exists (ADR-0006)."""
     sub_agent_service = get_sub_agent_service(request)
     try:
         await _reject_if_embed_bound(request, db, sub_agent_id, deleting=True)
-        deleted = await sub_agent_service.delete_sub_agent(db, sub_agent_id, actor=user)
+        deleted = await sub_agent_service.delete_sub_agent(
+            db, sub_agent_id, actor=user, is_admin=is_admin_mode(request, user)
+        )
         if not deleted:
             raise HTTPException(status_code=404, detail="Sub-agent not found")
     except PermissionError as e:
@@ -721,7 +730,7 @@ async def get_sub_agent_permissions(
     response: Response,
     sub_agent_id: int,
     db: DbSession,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_session_or_service_account),
     search: str | None = Query(None, description="Search by group name"),
     page: int = Query(1, ge=1, description="Page number"),
     limit: int | None = Query(None, ge=1, le=100, description="Items per page"),
@@ -783,10 +792,8 @@ async def get_sub_agent_versions(
             raise HTTPException(status_code=404, detail="Sub-agent not found")
 
         # Check access
-        if not effective_admin and sub_agent.owner_user_id != user.id:
-            accessible, _ = await sub_agent_service.get_accessible_sub_agents(db, user.id)
-            if not any(sa.id == sub_agent_id for sa in accessible):
-                raise HTTPException(status_code=403, detail="Access denied")
+        if not effective_admin and not await _can_read(request, db, sub_agent_id, user.id, sub_agent):
+            raise HTTPException(status_code=403, detail="Access denied")
 
         versions, total = await sub_agent_service.get_config_versions(
             db, sub_agent_id, search=search, page=page, limit=limit
@@ -807,7 +814,7 @@ async def update_sub_agent_permissions(
     sub_agent_id: int,
     data: SubAgentPermissionsUpdate,
     db: DbSession,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_session_or_service_account),
 ) -> None:
     """Update group permissions (read/write) for this sub-agent.
 
@@ -824,7 +831,8 @@ async def update_sub_agent_permissions(
 
         has_permission = effective_admin or sub_agent.owner_user_id == user.id
         if not has_permission:
-            has_permission = await sub_agent_service.check_user_permission(db, sub_agent_id, user.id, "write")
+            # Sharing with groups is managing the agent: through a grant it takes owner.
+            has_permission = await sub_agent_service.check_user_permission(db, sub_agent_id, user.id, "manage")
 
         if not has_permission:
             raise HTTPException(status_code=403, detail="Insufficient permissions or admin mode not enabled")

@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator
 
+from .service_account import SERVICE_ACCOUNT_CLIENT_PREFIX
+
 #: What a `*` in a registered redirect URI's first host label may stand for: DNS label
 #: characters only. Stricter than the CORS allowlist's fragment on purpose: a redirect
 #: target that let `*` absorb `@` or `:` would turn userinfo tricks into an open redirect.
@@ -155,6 +157,10 @@ class BrokerClientCreate(BaseModel):
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("client_id must not be blank")
+        if cleaned.startswith(SERVICE_ACCOUNT_CLIENT_PREFIX):
+            # A managed service account is never a broker client (ADR-0019): the broker
+            # mints users' tokens, a power no service account may gain.
+            raise ValueError(f"client_id must not start with {SERVICE_ACCOUNT_CLIENT_PREFIX!r} (service accounts)")
         return cleaned
 
     @field_validator("redirect_uris")

@@ -1049,6 +1049,13 @@ export NANNOS_FRONTEND_URL="$_FRONTEND_URL"
 export NANNOS_DB_CONSOLE="$_DB_CONSOLE" NANNOS_DB_DOCSTORE="$_DB_DOCSTORE"
 export NANNOS_GW_CONTAINER="$_GW_CONTAINER" NANNOS_GROUP_PREFIX="$_GROUP_PREFIX"
 export NANNOS_OIDC_MODE="$_OIDC_MODE" NANNOS_OIDC_ISSUER="$_OIDC_ISSUER"
+# The platform-admin role sync (ADR-0019) writes role mappings: only into the slot's own local
+# Keycloak, never into a remote realm, which every environment shares.
+if [[ "$_OIDC_MODE" == "local" ]]; then
+  export NANNOS_PLATFORM_ADMIN_ROLE="local-nannos-platform-admin"
+else
+  export NANNOS_PLATFORM_ADMIN_ROLE=""
+fi
 export NANNOS_OIDC_SECRET_BACKEND="$_OIDC_SECRET_BACKEND" NANNOS_OIDC_SECRET_ORCHESTRATOR="$_OIDC_SECRET_ORCHESTRATOR"
 export NANNOS_OIDC_SECRET_ADMIN="$_OIDC_SECRET_ADMIN" NANNOS_OIDC_SECRET_RUNNER="$_OIDC_SECRET_AGENT_RUNNER"
 export NANNOS_CATALOG_AUTO_SYNC=true

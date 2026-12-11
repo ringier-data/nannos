@@ -54,6 +54,7 @@ const actionColors: Record<AuditAction, 'default' | 'secondary' | 'destructive' 
   token_read: 'secondary',
   rotate: 'secondary',
   tool_call: 'secondary',
+  read: 'outline',
 };
 
 const entityTypeLabels: Record<AuditEntityType, string> = {
@@ -83,7 +84,22 @@ const entityTypeLabels: Record<AuditEntityType, string> = {
   mcp_content_logging: 'MCP Content Logging',
   front_door_profile: 'Front Door Profile (retired)',
   front_door_client: 'Front Door Client',
+  service_account: 'Service Account',
+  resource_grant: 'Resource Grant',
+  api_request: 'API Request',
 };
+
+/** "submit_for_approval" → "Submit for approval". */
+const actionLabel = (action: string) => action.charAt(0).toUpperCase() + action.slice(1).replace(/_/g, ' ');
+
+// Every value the API knows, from the maps above (typed against the generated enums, so a new
+// type or action is a compile error until it has a label), sorted by label.
+const ENTITY_TYPE_OPTIONS = (Object.entries(entityTypeLabels) as [AuditEntityType, string][]).sort((a, b) =>
+  a[1].localeCompare(b[1]),
+);
+const ACTION_OPTIONS = (Object.keys(actionColors) as AuditAction[])
+  .map((a) => [a, actionLabel(a)] as const)
+  .sort((a, b) => a[1].localeCompare(b[1]));
 
 export function AuditPage() {
   const [page, setPage] = useState(1);
@@ -131,16 +147,16 @@ export function AuditPage() {
             setPage(1);
           }}
         >
-          <SelectTrigger className="w-[150px]">
+          <SelectTrigger className="w-[200px]">
             <SelectValue placeholder="Entity Type" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Types</SelectItem>
-            <SelectItem value="user">User</SelectItem>
-            <SelectItem value="group">Group</SelectItem>
-            <SelectItem value="sub_agent">Sub-Agent</SelectItem>
-            <SelectItem value="session">Session</SelectItem>
-            <SelectItem value="secret">Secret</SelectItem>
+            {ENTITY_TYPE_OPTIONS.map(([value, label]) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
 
@@ -151,25 +167,16 @@ export function AuditPage() {
             setPage(1);
           }}
         >
-          <SelectTrigger className="w-[150px]">
+          <SelectTrigger className="w-[190px]">
             <SelectValue placeholder="Action" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Actions</SelectItem>
-            <SelectItem value="create">Create</SelectItem>
-            <SelectItem value="update">Update</SelectItem>
-            <SelectItem value="delete">Delete</SelectItem>
-            <SelectItem value="approve">Approve</SelectItem>
-            <SelectItem value="reject">Reject</SelectItem>
-            <SelectItem value="assign">Assign</SelectItem>
-            <SelectItem value="unassign">Unassign</SelectItem>
-            <SelectItem value="submit_for_approval">Submit for Approval</SelectItem>
-            <SelectItem value="activate">Activate</SelectItem>
-            <SelectItem value="deactivate">Deactivate</SelectItem>
-            <SelectItem value="set_default">Set Default</SelectItem>
-            <SelectItem value="revert">Revert</SelectItem>
-            <SelectItem value="permission_update">Permission Update</SelectItem>
-            <SelectItem value="admin_mode_activated">Admin Mode Activated</SelectItem>
+            {ACTION_OPTIONS.map(([value, label]) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
 
@@ -234,10 +241,21 @@ export function AuditPage() {
                       ? new Date(log.created_at).toLocaleString()
                       : '-'}
                   </TableCell>
-                  <TableCell className="font-mono text-sm">
-                    {log.actor_sub.length > 20
-                      ? `${log.actor_sub.substring(0, 20)}...`
-                      : log.actor_sub}
+                  <TableCell className="max-w-[220px]" title={log.actor_sub}>
+                    {log.actor_name || log.actor_email ? (
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-sm">{log.actor_name || log.actor_email}</span>
+                        {log.actor_is_service_account && (
+                          <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
+                            service account
+                          </Badge>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="font-mono text-sm text-muted-foreground">
+                        {log.actor_sub.length > 20 ? `${log.actor_sub.substring(0, 20)}…` : log.actor_sub}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
@@ -250,9 +268,7 @@ export function AuditPage() {
                     </div>
                   </TableCell>
                   <TableCell>
-                    <Badge variant={actionColors[log.action]}>
-                      {log.action}
-                    </Badge>
+                    <Badge variant={actionColors[log.action]}>{actionLabel(log.action)}</Badge>
                   </TableCell>
                   <TableCell className="min-w-[300px]">
                     <AuditDiffViewer changes={log.changes || {}} />

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 
 from ..db.session import DbSession
 from ..dependencies import (
+    ensure_owner_for_service_account_members,
     require_auth,
     require_auth_or_bearer_token,
     require_group_admin_or_admin,
@@ -252,6 +253,9 @@ async def add_members(
             detail="Group not found",
         )
 
+    # A service account's memberships are owner-only (ADR-0019).
+    await ensure_owner_for_service_account_members(request, db, request_body.user_ids)
+
     try:
         members = await user_group_service.add_members(
             db,
@@ -298,6 +302,9 @@ async def update_member_role(
             detail="Group not found",
         )
 
+    # A service account's memberships are owner-only (ADR-0019).
+    await ensure_owner_for_service_account_members(request, db, [user_id])
+
     member = await user_group_service.update_member_role(
         db,
         actor=user,
@@ -342,6 +349,9 @@ async def remove_members(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Group not found",
         )
+
+    # A service account's memberships are owner-only (ADR-0019).
+    await ensure_owner_for_service_account_members(request, db, request_body.user_ids)
 
     try:
         members = await user_group_service.remove_members(

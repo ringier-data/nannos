@@ -20,6 +20,15 @@ class OidcConfig(BaseModel):
     #: ``enforce`` refuses a Bearer token whose audience is not accepted; ``report`` accepts
     #: it and logs the caller (client, audiences, route), to find callers before enforcing.
     bearer_audience_mode: str = Field(default_factory=lambda: os.getenv("OIDC_BEARER_AUDIENCE_MODE", "enforce"))
+    #: The first-party CLI's client id (authorization code with PKCE). A person's token reaches
+    #: an admin route only from this client, with the ``console:admin`` scope (ADR-0019).
+    cli_client_id: str = Field(default_factory=lambda: os.getenv("OIDC_CLI_CLIENT_ID", "nannos-cli"))
+    #: How long a CLI admin elevation lasts, from the sign-in (`auth_time`) that obtained the
+    #: ``console:admin`` scope (ADR-0019). The identity provider cannot shorten the tokens of one
+    #: optional scope, and refreshing keeps the scope for the whole session; this bounds it.
+    cli_admin_max_age_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("OIDC_CLI_ADMIN_MAX_AGE_SECONDS", "900"))
+    )
 
 
 def _read_cors_allowed_chat_origins() -> list[str]:
@@ -155,6 +164,17 @@ class KeycloakAdminConfig(BaseModel):
         default_factory=lambda: SecretStr(os.getenv("KEYCLOAK_ADMIN_CLIENT_SECRET", ""))
     )
     group_name_prefix: str = Field(default_factory=lambda: os.getenv("KEYCLOAK_GROUP_NAME_PREFIX", ""))
+    #: This environment's realm role, kept equal to its platform administrators (ADR-0019);
+    #: Keycloak issues the `console:admin` scope only to holders of such a role. One per
+    #: environment (`<env>-nannos-platform-admin`), because the realm is shared and the role is
+    #: reconciled both ways. Provisioned by the Keycloak provisioner, never created here. Empty
+    #: (the default): no role sync, so a stack that shares a realm (a local slot on the remote
+    #: identity provider) never touches another environment's role.
+    platform_admin_role: str = Field(default_factory=lambda: os.getenv("KEYCLOAK_PLATFORM_ADMIN_ROLE", ""))
+    #: How often the role's members are reconciled with the administrators, both ways.
+    platform_admin_reconcile_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("KEYCLOAK_PLATFORM_ADMIN_RECONCILE_SECONDS", "600"))
+    )
 
 
 class MCPGatewayConfig(BaseModel):
@@ -336,6 +356,7 @@ class FrontendConfig(BaseModel):
         orchestrator_base_domain: str,
         external_skill_search: bool = False,
         gatana_ui_url: str = "",
+        service_account_client_prefix: str = "sa-",
     ) -> dict:
         """Build the JSON response for GET /api/v1/config.
 
@@ -376,6 +397,9 @@ class FrontendConfig(BaseModel):
             # Where the console links a Gatana-served tool call to (the Tool activity page);
             # empty when this deployment uses no Gatana.
             "gatanaUiUrl": gatana_ui_url,
+            # What a service account's clientId starts with here (`sa-<environment prefix>`): the
+            # create form shows it before the slug.
+            "serviceAccountClientPrefix": service_account_client_prefix,
         }
 
 

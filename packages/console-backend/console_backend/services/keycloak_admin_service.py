@@ -6,8 +6,12 @@ enabling the MCP Gateway and other systems to trust the 'groups' claim in JWT to
 
 Required Keycloak Configuration:
     1. Service account with realm management roles:
-       - manage-users (to manage groups and add/remove users from them)
-       - view-clients or manage-clients (to read the groups mapper of the OIDC clients)
+       - manage-users (to manage groups, add/remove users from them, and map the platform-admin
+         realm role)
+       - manage-clients (to read the groups mapper of the OIDC clients, and to manage
+         service-account clients, ADR-0019)
+       - view-realm or manage-realm (to look up the platform-admin realm role and list its
+         members, ADR-0019; the deployed admin client holds manage-realm)
        On Keycloak 26.8.2 or later the admin client also needs the `kc-admin-api` client scope.
 
     2. Client credentials grant enabled on admin client
@@ -15,7 +19,9 @@ Required Keycloak Configuration:
     3. The console's OIDC client and the token-exchange targets carry the Group Membership
        mapper described by the GROUPS_MAPPER_* constants and ``EXPECTED_GROUPS_MAPPER_CONFIG``.
        Whoever provisions the realm creates it; this service only checks it (see
-       ``check_group_mapper_configured``) and never writes protocol mappers.
+       ``check_group_mapper_configured``). The one mapper it writes is the console-audience
+       mapper inside a new service account's client (``create_service_client``), which on
+       26.8.2 needs the manage-realm the deployed admin client holds.
 
 Usage:
     service = KeycloakAdminService(
@@ -42,6 +48,7 @@ from typing import Any, Final
 from urllib.parse import urlparse
 
 from keycloak import KeycloakAdmin, KeycloakError
+from keycloak.exceptions import KeycloakGetError
 
 logger = logging.getLogger(__name__)
 
@@ -455,3 +462,114 @@ class KeycloakAdminService:
             KeycloakSyncError: If synchronization fails
         """
         await self.update_user_attribute(user_sub, "phoneNumberOverride", phone_override)
+
+    # ── Service-account clients (ADR-0019) ────────────────────────────────────────────
+    # Needs the admin client's realm-management role `manage-clients`.
+
+    async def create_service_client(
+        self, client_id: str, name: str, description: str | None, audience: str
+    ) -> tuple[str, str]:
+        """Create a confidential client-credentials client whose tokens carry ``audience``.
+
+        No browser flows, no direct grants: it can only obtain tokens for itself.
+
+        Returns:
+            (the client's internal id, its secret). The secret is not kept here.
+        """
+        payload: dict[str, Any] = {
+            "clientId": client_id,
+            "name": name,
+            "description": description or "",
+            "enabled": True,
+            "protocol": "openid-connect",
+            "publicClient": False,
+            "clientAuthenticatorType": "client-secret",
+            "serviceAccountsEnabled": True,
+            "standardFlowEnabled": False,
+            "implicitFlowEnabled": False,
+            "directAccessGrantsEnabled": False,
+            "attributes": {"nannos.service-account": "true"},
+            "protocolMappers": [
+                {
+                    "name": f"audience-{audience}",
+                    "protocol": "openid-connect",
+                    "protocolMapper": "oidc-audience-mapper",
+                    "config": {
+                        "included.client.audience": audience,
+                        "access.token.claim": "true",
+                        "id.token.claim": "false",
+                    },
+                }
+            ],
+        }
+        try:
+            uuid = await self.admin.a_create_client(payload, skip_exists=False)
+            secret = (await self.admin.a_get_client_secrets(uuid))["value"]
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to create service-account client '{client_id}': {e}") from e
+        logger.info("Created service-account client %s", client_id)
+        return uuid, secret
+
+    async def rotate_client_secret(self, client_uuid: str) -> str:
+        """Issue a new secret; the old one stops working at once."""
+        try:
+            return (await self.admin.a_generate_client_secrets(client_uuid))["value"]
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to rotate the client secret: {e}") from e
+
+    async def set_client_enabled(self, client_uuid: str, enabled: bool) -> None:
+        try:
+            await self.admin.a_update_client(client_uuid, {"enabled": enabled})
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to {'enable' if enabled else 'disable'} the client: {e}") from e
+
+    async def delete_client(self, client_uuid: str) -> None:
+        try:
+            await self.admin.a_delete_client(client_uuid)
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to delete the client: {e}") from e
+
+    # -- realm role membership (ADR-0019: the platform-admin role) -------------------------------
+
+    async def get_realm_role(self, role_name: str) -> dict | None:
+        """The realm role's representation, or None when the realm has no such role. Needs
+        ``view-realm`` (or ``manage-realm``). Never creates the role: the Keycloak provisioner owns it."""
+        try:
+            return await self.admin.a_get_realm_role(role_name)
+        except KeycloakGetError as e:
+            if e.response_code == 404:
+                return None
+            raise KeycloakSyncError(f"Failed to look up realm role '{role_name}': {e}") from e
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to look up realm role '{role_name}': {e}") from e
+
+    async def assign_realm_role(self, user_sub: str, role: dict) -> None:
+        """Give the Keycloak user *user_sub* the realm role *role* (idempotent). Needs
+        ``manage-users``."""
+        try:
+            await self.admin.a_assign_realm_roles(user_sub, [{"id": role["id"], "name": role["name"]}])
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to assign realm role '{role['name']}': {e}") from e
+
+    async def remove_realm_role(self, user_sub: str, role: dict) -> None:
+        """Take the realm role *role* from the Keycloak user *user_sub* (idempotent; a user
+        Keycloak no longer knows counts as done). Needs ``manage-users``."""
+        try:
+            await self.admin.a_delete_realm_roles_of_user(user_sub, [{"id": role["id"], "name": role["name"]}])
+        except KeycloakGetError as e:
+            if e.response_code == 404:
+                return
+            raise KeycloakSyncError(f"Failed to remove realm role '{role['name']}': {e}") from e
+        except KeycloakError as e:
+            if getattr(e, "response_code", None) == 404:
+                return
+            raise KeycloakSyncError(f"Failed to remove realm role '{role['name']}': {e}") from e
+
+    async def realm_role_member_ids(self, role_name: str) -> set[str]:
+        """Ids of the users holding the realm role directly (not through a group or a composite
+        role). Needs ``view-realm`` (or ``manage-realm``) and ``query-users`` (``manage-users`` implies it)."""
+        try:
+            members = await self.admin.a_get_realm_role_members(role_name, {"briefRepresentation": True})
+        except KeycloakError as e:
+            raise KeycloakSyncError(f"Failed to list members of realm role '{role_name}': {e}") from e
+        return {m["id"] for m in members if isinstance(m, dict) and m.get("id")}

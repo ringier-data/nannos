@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.session import get_db_session
-from ..dependencies import require_admin, require_auth
+from ..dependencies import caller_is_owner, ensure_owner, is_platform_administrator, require_admin, require_auth
 from ..models.audit import AuditAction, AuditEntityType
 from ..models.user import (
     BulkUserOperationRequest,
@@ -23,6 +23,7 @@ from ..models.user import (
     UserGroupRoleUpdate,
     UserGroupsUpdate,
     UserListResponse,
+    UserRole,
     UserRoleUpdate,
     UserSort,
     UserStatus,
@@ -53,6 +54,12 @@ def get_user_group_service(request: Request) -> UserGroupService:
     """Get user group service from app state."""
     return request.app.state.user_group_service
 
+
+
+def _status_needs_owner(target: User) -> bool:
+    """Whether changing *target*'s status takes owner: an administrator, or a service
+    account's user row (an editor must not switch off, or back on, an owner account)."""
+    return is_platform_administrator(target) or bool(target.is_service_account)
 
 @router.get("", response_model=UserListResponse)
 async def list_users(
@@ -168,6 +175,11 @@ async def update_user(
             detail="User not found",
         )
 
+    # Making someone an administrator, or no longer one, needs owner (ADR-0019): an editor may
+    # not widen anyone's powers, nor take an administrator's away.
+    if update_request.is_administrator is not None and update_request.is_administrator != current_user.is_administrator:
+        ensure_owner(request, "Changing a user's administrator status")
+
     # Update user fields
     updated_user = await user_service.update_user_admin_fields(
         db,
@@ -222,6 +234,10 @@ async def update_user_groups(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
         )
+
+    # A service account's memberships are owner-only (ADR-0019).
+    if current_user.is_service_account:
+        ensure_owner(request, "Changing a service account's group memberships")
 
     # Get current group IDs
     current_group_ids = {g.group_id for g in current_user.groups}
@@ -331,6 +347,10 @@ async def update_user_group_role(
             detail="User not found",
         )
 
+    # A service account's memberships are owner-only (ADR-0019).
+    if user.is_service_account:
+        ensure_owner(request, "Changing a service account's group memberships")
+
     # Update the member's role in the group
     try:
         member = await user_group_service.update_member_role(
@@ -387,6 +407,11 @@ async def update_user_role(
             detail="User not found",
         )
 
+    # The admin system role carries platform-admin capabilities: granting or removing it needs
+    # owner (ADR-0019). member <-> approver stays with any admin.
+    if update_request.role != current_user.role and UserRole.ADMIN in (update_request.role, current_user.role):
+        ensure_owner(request, "Granting or removing the admin role")
+
     # Update role
     updated_user = await user_service.update_user_role(
         db,
@@ -439,6 +464,12 @@ async def update_user_status(
             detail="User not found",
         )
 
+    # Reactivating a suspended administrator hands their powers back, and suspending or deleting
+    # one takes them away: owner only (ADR-0019). The same for a service account's row, whose
+    # status decides whether the account (an owner one, possibly) can act at all.
+    if update_request.status != current_user.status and _status_needs_owner(current_user):
+        ensure_owner(request, "Changing an administrator's or a service account's status")
+
     # Update status
     updated_user = await user_service.update_user_status(
         db,
@@ -482,6 +513,13 @@ async def bulk_update_users(
     Admin only endpoint.
     """
     user_service = get_user_service(request)
+    # As for one user's status: an administrator's needs owner (ADR-0019). Checked for the whole
+    # request before any operation runs.
+    if not caller_is_owner(request):  # an owner may change anyone: no need to load the targets
+        for op in bulk_request.operations:
+            target = await user_service.get_user(db, op.user_id)
+            if target is not None and _status_needs_owner(target):
+                ensure_owner(request, "Changing an administrator's or a service account's status")
     results = await user_service.bulk_update_users(
         db,
         actor=admin,
