@@ -849,7 +849,7 @@ wheels = [
 
 [[package]]
 name = "console-backend"
-version = "3.0.2"
+version = "4.0.0"
 source = { virtual = "." }
 dependencies = [
     { name = "a2a-sdk", extra = ["all"] },
@@ -3907,7 +3907,7 @@ wheels = [
 
 [[package]]
 name = "ringier-a2a-sdk"
-version = "2.0.1"
+version = "3.0.0"
 source = { editable = "../ringier-a2a-sdk" }
 dependencies = [
     { name = "a2a-sdk" },
