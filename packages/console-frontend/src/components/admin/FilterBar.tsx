@@ -402,7 +402,9 @@ function AddFilter<K extends string>({
   restoreFocus: () => void;
 }) {
   const [adding, setAdding] = useState<K | null>(null);
-  const picked = useRef(false);
+  // The entry picked in the menu: its editor opens once the menu has closed. Opened any earlier,
+  // the closing menu's focus handling counts as an outside interaction and dismisses it at once.
+  const picked = useRef<K | null>(null);
   const saved = useRef(false);
   const button = useRef<HTMLButtonElement>(null);
   const dimension = adding ? set.dimension(adding) : null;
@@ -421,16 +423,18 @@ function AddFilter<K extends string>({
           align="start"
           // The editor opens as the menu closes: focus goes to it, not back to the button.
           onCloseAutoFocus={(e) => {
-            if (picked.current) e.preventDefault();
-            picked.current = false;
+            const key = picked.current;
+            picked.current = null;
+            if (key === null) return;
+            e.preventDefault();
+            setAdding(key);
           }}
         >
           {dimensions.map((d) => (
             <DropdownMenuItem
               key={d.key}
               onSelect={() => {
-                picked.current = true;
-                setAdding(d.key);
+                picked.current = d.key;
               }}
             >
               {d.label}
