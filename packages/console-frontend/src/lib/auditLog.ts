@@ -204,3 +204,17 @@ export function changeSummary(changes: Record<string, unknown> | undefined): { c
   const keys = Object.keys(changes);
   return { count: keys.length, labels: keys };
 }
+
+/**
+ * A before/after diff's fields, split: `shown` changed (or exist on one side only), `unchanged`
+ * hold the same value on both sides. An update that changed nothing has no `shown` fields.
+ */
+export function splitDiffFields(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>
+): { shown: string[]; unchanged: string[] } {
+  const keys = Array.from(new Set([...Object.keys(before), ...Object.keys(after)]));
+  const same = (key: string) =>
+    key in before && key in after && JSON.stringify(before[key]) === JSON.stringify(after[key]);
+  return { shown: keys.filter((key) => !same(key)), unchanged: keys.filter(same) };
+}

@@ -198,14 +198,18 @@ async def require_auth_or_bearer_token(request: Request, db: DbSession) -> User:
                 # since we trust the token is valid, we can auto-onboard the user based on the token claims
                 logger.info(f"User not found for sub={sub}, auto-onboarding")
                 try:
+                    machine = token_is_service_account(payload)
                     user = await user_service.upsert_user(
                         db,
                         sub=sub,
                         email=payload.get("email", ""),
-                        first_name=payload.get("given_name", ""),
+                        # A client's service account carries no name claim: its client id names
+                        # it, so the audit log and user lists show who acted.
+                        first_name=payload.get("given_name")
+                        or ((payload.get("azp") or payload.get("client_id") or "") if machine else ""),
                         last_name=payload.get("family_name", ""),
                         company_name=payload.get("company_name"),
-                        is_service_account=token_is_service_account(payload),
+                        is_service_account=machine,
                         # A person's token must vouch for its e-mail before it may adopt a row
                         # by it; a client-credentials token (it needs the client's secret)
                         # keeps the previous matching.

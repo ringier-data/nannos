@@ -279,6 +279,47 @@ class TestRequireAuthOrBearerToken:
             )
 
     @pytest.mark.asyncio
+    async def test_auto_onboard_names_a_client_service_account_by_its_client_id(self, pg_session: AsyncSession):
+        """A client's service account carries no name claim: its client id names the row, so the
+        audit log shows who acted instead of an anonymous subject."""
+        request = MagicMock()
+        request.state = MagicMock()
+        request.state.user = None
+        request.headers = {"Authorization": "Bearer valid_token_789"}
+        machine = User(
+            id="machine-id",
+            sub="machine-sub",
+            email="",
+            first_name="slack-client",
+            last_name="",
+            company_name="",
+            is_administrator=False,
+            role=UserRole.MEMBER,
+            status=UserStatus.ACTIVE,
+        )
+        user_service_mock = AsyncMock()
+        user_service_mock.get_user_by_sub = AsyncMock(return_value=None)
+        user_service_mock.upsert_user = AsyncMock(return_value=machine)
+        request.app.state.user_service = user_service_mock
+        token_payload = {
+            "sub": "machine-sub",
+            "aud": config.oidc.client_id,
+            "azp": "slack-client",
+            "preferred_username": "service-account-slack-client",
+        }
+
+        with patch("console_backend.utils.jwt_validators.get_jwt_validator") as mock_validator_class:
+            mock_validator = AsyncMock()
+            mock_validator.validate = AsyncMock(return_value=token_payload)
+            mock_validator_class.return_value = mock_validator
+
+            await require_auth_or_bearer_token(request, db=pg_session)
+
+        kwargs = user_service_mock.upsert_user.call_args.kwargs
+        assert kwargs["first_name"] == "slack-client"
+        assert kwargs["is_service_account"] is True
+
+    @pytest.mark.asyncio
     async def test_bearer_token_without_sub_claim(self, pg_session: AsyncSession):
         """Test require_auth_or_bearer_token raises 401 when token missing sub claim."""
         request = MagicMock()

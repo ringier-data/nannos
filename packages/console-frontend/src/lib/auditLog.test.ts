@@ -10,6 +10,7 @@ import {
   entityTypeLabel,
   filtersFromParams,
   parseApiRequest,
+  splitDiffFields,
   withFilter,
   withoutFilters,
 } from './auditLog';
@@ -92,5 +93,21 @@ describe('changeSummary', () => {
     expect(changeSummary({ email: 'x', role: 'admin' })).toEqual({ count: 2, labels: ['email', 'role'] });
     expect(changeSummary({})).toEqual({ count: 0, labels: [] });
     expect(changeSummary(undefined)).toEqual({ count: 0, labels: [] });
+  });
+});
+
+describe('splitDiffFields', () => {
+  it('names an update that changed nothing as all unchanged', () => {
+    const row = { name: 'Slack Nannos', secret: '***REDACTED***', webhook_url: 'https://x' };
+    expect(splitDiffFields(row, { ...row })).toEqual({ shown: [], unchanged: ['name', 'secret', 'webhook_url'] });
+  });
+
+  it('shows changed, added and removed fields', () => {
+    const { shown, unchanged } = splitDiffFields(
+      { name: 'a', kept: 1, gone: true, tags: ['x'] },
+      { name: 'b', kept: 1, added: 'y', tags: ['x'] }
+    );
+    expect(shown.sort()).toEqual(['added', 'gone', 'name']);
+    expect(unchanged.sort()).toEqual(['kept', 'tags']);
   });
 });

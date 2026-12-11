@@ -1,5 +1,5 @@
 import { Badge } from '@/components/ui/badge';
-import { isPlainObject } from '@/lib/auditLog';
+import { isPlainObject, splitDiffFields } from '@/lib/auditLog';
 
 interface AuditDiffViewerProps {
   changes: Record<string, unknown>;
@@ -55,14 +55,16 @@ export function AuditDiffViewer({ changes }: AuditDiffViewerProps) {
     if (hasBeforeAfter) {
       const before = isPlainObject(changes.before) ? changes.before : {};
       const after = isPlainObject(changes.after) ? changes.after : {};
-      const allKeys = new Set([...Object.keys(before), ...Object.keys(after)]);
+      // A field with the same value on both sides did not change: it is named once below, not
+      // printed as old/new/current, so an update that touched nothing reads as such.
+      const { shown, unchanged } = splitDiffFields(before, after);
 
       return (
         <div className="space-y-2">
-          {Array.from(allKeys).map((key) => {
+          {shown.length === 0 && <p className="text-xs text-muted-foreground">Nothing changed.</p>}
+          {shown.map((key) => {
             const beforeValue = before[key];
             const afterValue = after[key];
-            const isChanged = JSON.stringify(beforeValue) !== JSON.stringify(afterValue);
             const isNew = !(key in before);
             const isDeleted = !(key in after);
 
@@ -72,7 +74,7 @@ export function AuditDiffViewer({ changes }: AuditDiffViewerProps) {
                   <span>{key}</span>
                   {isNew && <Badge variant="default" className="h-4 text-[10px] px-1.5">NEW</Badge>}
                   {isDeleted && <Badge variant="destructive" className="h-4 text-[10px] px-1.5">DELETED</Badge>}
-                  {isChanged && !isNew && !isDeleted && <Badge variant="secondary" className="h-4 text-[10px] px-1.5">CHANGED</Badge>}
+                  {!isNew && !isDeleted && <Badge variant="secondary" className="h-4 text-[10px] px-1.5">CHANGED</Badge>}
                 </div>
                 <div className="divide-y">
                   {!isNew && (
@@ -91,18 +93,15 @@ export function AuditDiffViewer({ changes }: AuditDiffViewerProps) {
                       </pre>
                     </div>
                   )}
-                  {!isChanged && !isNew && !isDeleted && (
-                    <div className="flex items-start gap-2 px-3 py-2 bg-muted/30">
-                      <span className="text-muted-foreground font-mono text-xs mt-0.5 select-none">=</span>
-                      <pre className="text-xs flex-1 overflow-x-auto text-muted-foreground font-mono">
-                        {renderValue(afterValue)}
-                      </pre>
-                    </div>
-                  )}
                 </div>
               </div>
             );
           })}
+          {unchanged.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              Unchanged: <span className="font-mono">{unchanged.join(', ')}</span>
+            </p>
+          )}
         </div>
       );
     }

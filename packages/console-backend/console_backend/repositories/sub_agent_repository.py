@@ -378,13 +378,23 @@ class SubAgentRepository(AuditedRepository):
                                     THEN user_sub_agent_activations.activated_by_groups || EXCLUDED.activated_by_groups
                                 ELSE user_sub_agent_activations.activated_by_groups
                             END
+                        -- Touch a row only when it changes: the source moves off a non-user
+                        -- value, or the group is not recorded yet. A repeat is not a write.
+                        WHERE (
+                            user_sub_agent_activations.activated_by <> 'user'
+                            AND user_sub_agent_activations.activated_by IS DISTINCT FROM EXCLUDED.activated_by
+                        )
+                        OR user_sub_agent_activations.activated_by_groups IS NULL
+                        OR NOT (user_sub_agent_activations.activated_by_groups @> EXCLUDED.activated_by_groups)
                         RETURNING user_id, (xmax = 0) AS inserted
                     )
-                    SELECT user_id FROM inserted WHERE inserted = true
+                    SELECT user_id, inserted FROM inserted
                 """)
 
                 result = await db.execute(query, params)
-                affected_user_ids = [row[0] for row in result.fetchall()]
+                rows = result.fetchall()
+                affected_user_ids = [row[0] for row in rows if row[1]]
+                changed = bool(rows)
             else:
                 # User or admin activation: bulk insert
                 values = []
@@ -407,15 +417,23 @@ class SubAgentRepository(AuditedRepository):
                         DO UPDATE SET 
                             activated_at = :now,
                             activated_by = :activated_by
+                        -- A repeat (same source) is not a write: the embedded panel activates
+                        -- its agent on every open, which audited a no-op each time.
+                        WHERE user_sub_agent_activations.activated_by IS DISTINCT FROM EXCLUDED.activated_by
                         RETURNING user_id, (xmax = 0) AS inserted
                     )
-                    SELECT user_id FROM inserted WHERE inserted = true
+                    SELECT user_id, inserted FROM inserted
                 """)
 
                 result = await db.execute(query, params)
-                affected_user_ids = [row[0] for row in result.fetchall()]
+                rows = result.fetchall()
+                affected_user_ids = [row[0] for row in rows if row[1]]
+                changed = bool(rows)
 
-            # Bulk audit log
+            if not changed:
+                return affected_user_ids
+
+            # Bulk audit log (only when a row was inserted or changed)
             await self.audit_service.log_action(
                 db=db,
                 actor=actor,

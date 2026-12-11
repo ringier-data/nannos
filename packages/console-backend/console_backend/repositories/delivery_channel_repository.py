@@ -252,17 +252,21 @@ class DeliveryChannelRepository(AuditedRepository):
         if row is None:
             return None
 
-        fields: dict = {"updated_at": datetime.now(timezone.utc)}
+        # Only fields whose value differs are written: a client re-registers its channels on
+        # every boot with the values they already hold, and an unchanged write is not an update
+        # (it bumped updated_at and audited a change that changed nothing).
+        fields: dict = {}
         for attr in ("name", "description", "webhook_url", "secret", "message_formatting"):
             val = getattr(data, attr)
-            if val is not None:
+            if val is not None and val != row[attr]:
                 fields[attr] = val
         # The one field an explicit null writes: a client clears it for an installation
         # that no longer runs, which then reaches nobody through a sign-in there.
-        if "workspace_id" in data.model_fields_set:
+        if "workspace_id" in data.model_fields_set and data.workspace_id != row["workspace_id"]:
             fields["workspace_id"] = data.workspace_id
 
-        if len(fields) > 1:  # more than just updated_at
+        if fields:
+            fields["updated_at"] = datetime.now(timezone.utc)
             await self.update(db=db, actor=actor, entity_id=channel_id, fields=fields)
 
         updated_row = await self._get_row(db, channel_id)
