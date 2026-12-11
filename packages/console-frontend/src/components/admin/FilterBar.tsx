@@ -96,7 +96,9 @@ function EnumPicker<K extends string>({
   );
   return (
     <Command loop>
-      <CommandInput placeholder={`Filter ${dimension.label.toLowerCase()}...`} aria-label={`Filter ${dimension.label.toLowerCase()} values`} />
+      <CommandInput
+        autoFocus
+        placeholder={`Filter ${dimension.label.toLowerCase()}...`} aria-label={`Filter ${dimension.label.toLowerCase()} values`} />
       {source?.hint && <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">{source.hint}</p>}
       <CommandList>
         <CommandEmpty>No values match</CommandEmpty>
@@ -404,6 +406,7 @@ function TimeFilter<K extends string>({
   const [fromDraft, setFromDraft] = useState('');
   const [toDraft, setToDraft] = useState('');
   const saved = useRef(false);
+  const presets = useRef<HTMLDivElement>(null);
   const label = timeLabel(from, to);
   const preset = matchPreset(from, to);
   const isSet = !!(from || to);
@@ -447,6 +450,14 @@ function TimeFilter<K extends string>({
         align="start"
         className={cn('p-0', custom ? 'w-80' : 'w-56')}
         aria-label="Time range"
+        // The preset list has no search box to take focus: focus the list itself, so the arrow
+        // keys and Enter reach it.
+        onOpenAutoFocus={(e) => {
+          const list = presets.current;
+          if (!list) return;
+          e.preventDefault();
+          list.focus();
+        }}
         onCloseAutoFocus={(e) => {
           if (!saved.current) return;
           saved.current = false;
@@ -474,7 +485,10 @@ function TimeFilter<K extends string>({
               </div>
             ))}
             <div className="flex items-center justify-between gap-2">
-              <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setCustom(false)}>
+              <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => {
+                  setCustom(false);
+                  requestAnimationFrame(() => presets.current?.focus());
+                }}>
                 Presets
               </Button>
               <div className="flex gap-2">
@@ -488,7 +502,7 @@ function TimeFilter<K extends string>({
             </div>
           </form>
         ) : (
-          <Command loop>
+          <Command loop ref={presets} tabIndex={-1} label="Time range presets" className="outline-none">
             <CommandList>
               <CommandGroup>
                 {isSet && (

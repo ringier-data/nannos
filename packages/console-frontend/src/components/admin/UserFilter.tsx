@@ -87,6 +87,7 @@ export function UserPicker({
   return (
     <Command shouldFilter={false} loop>
       <CommandInput
+        autoFocus
         value={search}
         onValueChange={setSearch}
         placeholder="Search users..."
