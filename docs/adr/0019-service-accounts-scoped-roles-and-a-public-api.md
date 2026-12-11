@@ -42,8 +42,9 @@ We decided:
      once, also on the chat socket.
 
    Anything else naming an `sa-` client is refused (401). On admin routes the account is
-   decided by its platform role alone (below); elsewhere by its grants. The `X-Admin-Mode`
-   header is ignored for every Bearer token, a service account's included.
+   decided by its platform role (below), and on the admin routes of one resource also by its
+   grants on that resource ("Grants on MCP servers"); elsewhere by its grants. The
+   `X-Admin-Mode` header is ignored for every Bearer token, a service account's included.
 
    A service account's **platform role** is none, `editor` or `owner`, the split the major
    clouds make between running a platform and administering who may use it (AWS
@@ -115,6 +116,53 @@ We decided:
    `service_accounts` row.
 7. **Every write by a service account is audited** with the account as the actor. Logs carry ids,
    never secrets, request bodies or e-mail addresses.
+
+## Grants on MCP servers
+
+The admin routes of one MCP server (`/api/v1/admin/mcp-servers/{name}…`) admit a platform
+administrator as before, and anyone else by a grant on the server or on `*`: held by them, by
+one of their groups, or by their (enabled) service account. The resource id is the server's
+Nannos name. A platform administrator (browser admin mode, an `editor` or `owner` service
+account, a CLI admin) acts as `owner` on every server.
+
+| Role | May |
+|---|---|
+| `viewer` | read the server: URL, transport, how it signs in (header names and whether a client secret is stored, never a value), who may use it (groups and tools); its last listed tools |
+| `maintainer` | also change its display name, description and transport; its URL **only while it sends no credential** (`auth: none`); test it (list its tools live, as the caller) |
+| `owner` | also change how it signs in (`auth`, the shared key, the per-user login) and the URL of a server that sends a credential; let groups use it or withdraw that (`/access/{group_id}`); remove it |
+| platform administrator only | register a server (`POST`), discovery, reserving a redirect URI, the Gatana overview, content-logging sessions; and, as before, the grants themselves (`/resource-grants`, `owner` platform role) |
+
+Why the line runs there:
+- **A maintainer never moves a credential.** Changing `auth`, the shared key or the login swaps
+  the credential every user of the server calls with ("attach a key that reaches more"), and
+  re-pointing the URL of a server with a shared key or per-user sign-in would hand that key, or
+  each user's own token, to whoever answers at the new URL. A maintainer may still move a
+  server that sends nothing (a preview deployment), which is what CI does. Refused fields are
+  named in a 403; a value equal to the stored one is not a change.
+- **Nobody escalates through a grant.** Grants are created and removed only with the `owner`
+  platform role, never by a grant holder, server `owner` included; so a `maintainer` cannot make
+  itself `owner`, and an `owner` cannot hand out roles. Who may *use* a server (group access) is
+  the server owner's: it decides who calls the credential it controls.
+- **Registering stays with administrators.** A grant names a server that exists; a CI job that
+  creates servers under a prefix needs prefix grants, which are not part of this decision.
+- **A grant is a principal's, never a client's.** A person exercises grants in the browser or
+  with their own CLI login (a token whose `azp` is `nannos-cli`, for this backend, not a
+  client-credentials token; elevated or not). Any other person's Bearer token (one the broker
+  minted for a client) carries no grant. A CLI call admitted by a grant is audited like a CLI
+  admin call (`api_request`, channel `cli`, reads included); a service account's writes are
+  audited as before.
+- The check runs before the server is looked up, so a caller without a role cannot tell which
+  servers exist (403 for both). The listing (`GET /api/v1/admin/mcp-servers`) shows a grant
+  holder only the servers it holds a role on.
+- Removing a server removes the roles granted on its name (not those on `*`), once the gateway
+  has removed it, so a later server of the same name does not inherit who manages it, and an
+  owner whose removal the gateway refused can still retry.
+
+Public operations: `list_mcp_servers`, `get_mcp_server`, `create_mcp_server`,
+`update_mcp_server`, `delete_mcp_server`, `list_mcp_server_tools`, `test_mcp_server`,
+`discover_mcp_server`, `reserve_mcp_server_redirect_uri`, `put_mcp_server_access`,
+`delete_mcp_server_access`, beside the service-account and grant operations. No response
+carries a secret: shared header values and OAuth client secrets are write-only.
 
 ## Versioning of the public subset
 

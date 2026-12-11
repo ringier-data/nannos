@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { reserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostMutation } from '@/api/generated/@tanstack/react-query.gen';
+import { reserveMcpServerRedirectUriMutation } from '@/api/generated/@tanstack/react-query.gen';
 
 export interface ReservedRedirectUri {
   callbackId: string;
@@ -22,7 +22,7 @@ export function useReservedRedirectUri(enabled: boolean): ReservedRedirectUri | 
     setWasEnabled(enabled);
     if (!enabled) setReserved(null);
   }
-  const { mutateAsync } = useMutation(reserveMcpServerRedirectUriApiV1AdminMcpServersRedirectUriPostMutation());
+  const { mutateAsync } = useMutation(reserveMcpServerRedirectUriMutation());
   useEffect(() => {
     if (!enabled || reserved) return;
     let cancelled = false;

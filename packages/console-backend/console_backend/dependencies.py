@@ -2,6 +2,8 @@
 
 import logging
 import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
 import jwt
 from fastapi import HTTPException, Request, status
@@ -12,8 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
 from .config import config
 from .db.session import DbSession
-from .models.service_account import SERVICE_ACCOUNT_CLIENT_PREFIX, PlatformRole, ServiceAccount
+from .models.service_account import (
+    ROLE_RANK,
+    SERVICE_ACCOUNT_CLIENT_PREFIX,
+    GrantRole,
+    PlatformRole,
+    ResourceType,
+    ServiceAccount,
+)
 from .models.user import User, UserRole, UserStatus
+from .repositories.service_account_repository import granted_resource_ids_for_user, granted_role_for_user
 from .services.user_service import EmailOwnedByAnotherUser, UserService
 from .utils.embed_host import is_embed_host_token
 from .utils.jwt_validators import console_audience_accepted, validate_console_bearer
@@ -347,24 +357,38 @@ def requests_cli_admin(claims: dict) -> bool:
     return bool(cli_client_id) and claims.get("azp") == cli_client_id and CLI_ADMIN_SCOPE in token_scopes(claims)
 
 
-def cli_admin_person_sub(claims: dict) -> str | None:
-    """The person's subject when validated *claims* are a CLI admin token (ADR-0019), else None:
+def cli_person_sub(claims: dict) -> str | None:
+    """The person's subject when validated *claims* are a person's token from the CLI client for
+    this backend, with or without the admin elevation, else None:
 
-    - the ``console:admin`` scope, and ``azp`` the CLI client (``OIDC_CLI_CLIENT_ID``): the scope
-      from any other client, the console's own (a broker-minted token) included, is nothing;
+    - ``azp`` the CLI client (``OIDC_CLI_CLIENT_ID``): a token another client holds, the console's
+      own (a broker-minted token) included, is nothing;
     - ``aud`` names this backend, in either ``OIDC_BEARER_AUDIENCE_MODE`` (report mode never
-      admits an admin token for another audience);
+      admits such a token for another audience);
     - a person's token, never a client-credentials one.
 
-    Whether that person is a platform administrator is decided per request from their user row
-    (``_bearer_admin``), never from the token."""
-    if not requests_cli_admin(claims) or not console_audience_accepted(claims):
+    Such a token exercises its person's resource grants on resource-scoped admin routes
+    (``require_mcp_server_role``); with ``console:admin`` it is also a CLI admin token
+    (``cli_admin_person_sub``)."""
+    cli_client_id = config.oidc.cli_client_id
+    if not cli_client_id or claims.get("azp") != cli_client_id or not console_audience_accepted(claims):
         return None
-    client_id = claims.get("azp")
-    if token_is_service_account(claims) or is_own_client_credentials(claims, client_id):
+    if token_is_service_account(claims) or is_own_client_credentials(claims, cli_client_id):
         return None
     sub = claims.get("sub")
     return sub if isinstance(sub, str) and sub else None
+
+
+def cli_admin_person_sub(claims: dict) -> str | None:
+    """The person's subject when validated *claims* are a CLI admin token (ADR-0019), else None:
+    a person's CLI token (``cli_person_sub``) that carries the ``console:admin`` scope. The scope
+    from any other client is nothing.
+
+    Whether that person is a platform administrator is decided per request from their user row
+    (``_bearer_admin``), never from the token."""
+    if not requests_cli_admin(claims):
+        return None
+    return cli_person_sub(claims)
 
 
 async def get_token_claims_from_request(request: Request) -> dict | None:
@@ -636,6 +660,128 @@ def require_admin(request: Request) -> User:
             return {"created_by": user.email}
     """
     return _admin_principal(request)[0]
+
+
+@dataclass(frozen=True)
+class ResourceCaller:
+    """The caller of a resource-scoped admin route (ADR-0019): a platform administrator
+    (``is_admin``, as ``require_admin`` admits one), or a principal that may act on a resource
+    only by its grants (``refusal`` is why it is no admin)."""
+
+    user: User
+    is_admin: bool
+    refusal: HTTPException | None = None
+
+
+async def _grant_principal(request: Request, db: AsyncSession) -> User | None:
+    """Who acts by grants when the caller is no platform administrator: a browser session's user
+    (the impersonated one while impersonating), a service account (any platform role, ``none``
+    included), or a person calling from the CLI (``cli_person_sub``, elevated or not). Any other
+    Bearer token (one the broker minted for a client, a platform service's) resolves nobody: a
+    grant is a person's or an account's, never a client's that holds their token."""
+    user = getattr(request.state, "user", None)
+    if isinstance(user, User):
+        return user
+    account = getattr(request.state, "service_account", None)
+    bearer = getattr(request.state, "bearer_user", None)
+    if isinstance(account, ServiceAccount) and isinstance(bearer, User):
+        return bearer
+    person = getattr(request.state, "cli_admin_user", None)
+    if isinstance(person, User):
+        request.state.cli_user = person
+        return person
+    claims = await get_token_claims_from_request(request)
+    sub = cli_person_sub(claims) if claims else None
+    if sub is None:
+        return None
+    person = await get_user_service(request).get_user_by_sub(db, sub)  # never onboarded here
+    if isinstance(person, User):
+        request.state.cli_user = person
+        return person
+    return None
+
+
+async def resource_caller(request: Request, db: AsyncSession) -> ResourceCaller:
+    """A platform administrator as ``require_admin`` admits one, else the principal that acts by
+    its grants (``_grant_principal``); with neither, ``require_admin``'s refusal stands."""
+    try:
+        user, _ = _admin_principal(request)
+        return ResourceCaller(user=user, is_admin=True)
+    except HTTPException as refused:
+        user = await _grant_principal(request, db)
+        if user is None:
+            raise
+        _ensure_active(user)
+        return ResourceCaller(user=user, is_admin=False, refusal=refused)
+
+
+def _grant_refusal(caller: ResourceCaller, needed: str, resource: str, held: GrantRole | None) -> HTTPException:
+    if caller.refusal is not None and caller.refusal.status_code == 401:
+        # e.g. a CLI admin elevation that ran out: say how to renew it, whatever grant is held
+        return caller.refusal
+    detail = f"{resource} needs the {needed} role or a platform administrator"
+    if held is not None:
+        detail += f" (you hold {held.value})"
+    else:
+        detail += " (you hold no role on it)"
+        if caller.refusal is not None:
+            detail += f". {caller.refusal.detail}"  # e.g. how an administrator elevates
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+def _admitted_by_grant(request: Request, user: User) -> None:
+    """A CLI person admitted by a grant: their call is audited with the CLI as its channel,
+    like a CLI admin call (BearerPrincipalMiddleware)."""
+    if getattr(request.state, "cli_user", None) is user:
+        request.state.admin_channel = ADMIN_CHANNEL_CLI
+
+
+@dataclass(frozen=True)
+class McpServerCaller:
+    """The caller of a route on one MCP server and the role it acts with there: a platform
+    administrator acts as ``owner``; anyone else with its best grant."""
+
+    user: User
+    role: GrantRole
+
+
+def require_mcp_server_role(
+    needed: GrantRole,
+) -> Callable[[str, Request, AsyncSession], Awaitable[McpServerCaller]]:
+    """A route on MCP server ``{name}`` (ADR-0019 resource grants): a platform administrator
+    passes (browser admin mode, an ``editor``/``owner`` service account, a CLI admin), as does a
+    principal holding *needed* or a higher role on the server or on ``*``, granted to it, to one
+    of its groups, or to its service account. The check runs before the server is looked up, so a
+    caller without a role learns nothing about which servers exist."""
+
+    async def dependency(name: str, request: Request, db: DbSession) -> McpServerCaller:
+        caller = await resource_caller(request, db)
+        if caller.is_admin:
+            return McpServerCaller(user=caller.user, role=GrantRole.OWNER)
+        held = await granted_role_for_user(db, caller.user.id, ResourceType.MCP_SERVER, name)
+        if held is None or ROLE_RANK[held] < ROLE_RANK[needed]:
+            raise _grant_refusal(caller, needed.value, f"MCP server '{name}'", held)
+        _admitted_by_grant(request, caller.user)
+        return McpServerCaller(user=caller.user, role=held)
+
+    return dependency
+
+
+async def mcp_server_lister(request: Request, db: DbSession) -> set[str] | None:
+    """What the caller of the MCP server listing may see: every server (``None``) for a platform
+    administrator, else the names it holds any role on (``*`` among them: all)."""
+    caller = await resource_caller(request, db)
+    if caller.is_admin:
+        return None
+    names = await granted_resource_ids_for_user(db, caller.user.id, ResourceType.MCP_SERVER)
+    # No grant: an expired elevation (401) or a platform administrator on a plain CLI login
+    # (403 "run `nannos auth login --admin`") is told so, not shown an empty list.
+    if not names and caller.refusal is not None and (
+        caller.refusal.status_code == 401 or caller.user.is_administrator
+    ):
+        raise caller.refusal
+    _admitted_by_grant(request, caller.user)
+    return None if "*" in names else names
 
 
 async def require_admin_or_orchestrator(request: Request, db: DbSession) -> User:

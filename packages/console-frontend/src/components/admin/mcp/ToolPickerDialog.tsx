@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import type { GatewayMcpServerTestResult } from '@/api/generated';
-import { getMcpServerToolsApiV1AdminMcpServersNameToolsGet } from '@/api/generated';
-import { testMcpServerApiV1AdminMcpServersNameTestPostMutation } from '@/api/generated/@tanstack/react-query.gen';
+import { listMcpServerTools } from '@/api/generated';
+import { testMcpServerMutation } from '@/api/generated/@tanstack/react-query.gen';
 import { formatApiError } from '@/api/scheduler';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -56,7 +56,7 @@ export function ToolPickerDialog({
   const [list, setList] = useState<GatewayMcpServerTestResult | null>(null);
   const [listedAt, setListedAt] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const listTools = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
+  const listTools = useMutation(testMcpServerMutation());
 
   const load = async () => {
     if (!serverName) return;
@@ -78,7 +78,7 @@ export function ToolPickerDialog({
     setList(null);
     setListedAt(null);
     if (serverName) {
-      void getMcpServerToolsApiV1AdminMcpServersNameToolsGet({ path: { name: serverName } }).then(({ data }) => {
+      void listMcpServerTools({ path: { name: serverName } }).then(({ data }) => {
         if (data?.listed_at) {
           setList({ ok: true, tools: data.tools ?? [] } as GatewayMcpServerTestResult);
           setListedAt(new Date(data.listed_at));

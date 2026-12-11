@@ -5,9 +5,9 @@ import { AlertTriangle, FlaskConical, Loader2, MoreHorizontal, Plus, RefreshCw, 
 import {
   disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation,
   enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation,
-  listMcpServersApiV1AdminMcpServersGetOptions,
-  listMcpServersApiV1AdminMcpServersGetQueryKey,
-  testMcpServerApiV1AdminMcpServersNameTestPostMutation,
+  listMcpServersOptions,
+  listMcpServersQueryKey,
+  testMcpServerMutation,
 } from '@/api/generated/@tanstack/react-query.gen';
 import type { GatewayMcpServer, GatewayMcpServerTestResult } from '@/api/generated';
 import { formatApiError } from '@/api/scheduler';
@@ -119,7 +119,7 @@ export function McpServersPage() {
   // "Move to Nannos…" on a Gatana row: the wizard opens with that name, locked.
   const [moveName, setMoveName] = useState<string | null>(null);
 
-  const { data, isLoading, error: listError } = useQuery(listMcpServersApiV1AdminMcpServersGetOptions());
+  const { data, isLoading, error: listError } = useQuery(listMcpServersOptions());
   const servers = useMemo(() => data?.servers ?? [], [data]);
   // A clock for the time left of content-logging sessions.
   const [now, setNow] = useState(() => Date.now());
@@ -173,9 +173,9 @@ export function McpServersPage() {
     });
 
   const refreshList = () =>
-    queryClient.invalidateQueries({ queryKey: listMcpServersApiV1AdminMcpServersGetQueryKey() });
+    queryClient.invalidateQueries({ queryKey: listMcpServersQueryKey() });
 
-  const testMutation = useMutation(testMcpServerApiV1AdminMcpServersNameTestPostMutation());
+  const testMutation = useMutation(testMcpServerMutation());
   const enableLogging = useMutation(enableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingPutMutation());
   const disableLogging = useMutation(disableMcpServerContentLoggingApiV1AdminMcpServersNameContentLoggingDeleteMutation());
 

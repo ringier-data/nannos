@@ -431,3 +431,66 @@ def test_a_stale_admin_sign_in_still_works_on_plain_routes(monkeypatch):
     with TestClient(app) as c:
         r = c.get("/api/v1/sub-agents", headers=_auth(claims))
     assert r.status_code == 200
+
+
+# -- a person's CLI login acting by a resource grant (ADR-0019, MCP servers) ----------------------
+
+
+def _grant_app(monkeypatch, claims: dict, user: User | None, held):
+    """``_cli_app`` with a route on one MCP server that a ``viewer`` grant opens."""
+    import console_backend.dependencies as deps
+    from console_backend.db.session import get_db_session
+    from console_backend.models.service_account import GrantRole
+
+    app = _cli_app(monkeypatch, claims, user)
+    monkeypatch.setattr(deps, "granted_role_for_user", AsyncMock(return_value=held))
+
+    from fastapi import Depends
+
+    @app.get("/api/v1/admin/mcp-servers/{name}")
+    async def server_route(caller=Depends(deps.require_mcp_server_role(GrantRole.VIEWER))):
+        return {"user": caller.user.id, "role": caller.role.value}
+
+    async def db():
+        yield MagicMock()
+
+    app.dependency_overrides[get_db_session] = db
+    return app
+
+
+def test_a_plain_cli_login_admitted_by_a_grant_is_audited_on_the_cli_channel(monkeypatch):
+    from console_backend.models.service_account import GrantRole
+
+    claims = _cli_claims(scope="openid profile email")
+    person = _person()
+    app = _grant_app(monkeypatch, claims, person, GrantRole.VIEWER)
+    with TestClient(app) as c:
+        r = c.get("/api/v1/admin/mcp-servers/crm", headers=_auth(claims))
+    assert r.status_code == 200 and r.json() == {"user": "p-1", "role": "viewer"}
+    (call,) = app.state.audit_service.log_action.await_args_list
+    assert call.kwargs["actor"] is person
+    assert call.kwargs["entity_id"] == "GET /api/v1/admin/mcp-servers/crm"
+    assert call.kwargs["changes"] == {"status": 200, "channel": "cli", "client": CLI}
+
+
+def test_a_plain_cli_login_without_a_grant_is_refused_and_not_audited(monkeypatch):
+    claims = _cli_claims(scope="openid profile email")
+    app = _grant_app(monkeypatch, claims, _person(), None)
+    with TestClient(app) as c:
+        r = c.get("/api/v1/admin/mcp-servers/crm", headers=_auth(claims))
+    assert r.status_code == 403
+    assert "nannos auth login --admin" in r.json()["detail"]  # an administrator learns how to elevate
+    app.state.audit_service.log_action.assert_not_awaited()
+
+
+@pytest.mark.parametrize("claims", REFUSED_TOKENS)
+def test_a_grant_never_reaches_a_token_another_client_holds(monkeypatch, claims):
+    from console_backend.models.service_account import GrantRole
+
+    claims = {k: v for k, v in claims.items() if v is not None} | {"scope": "openid"}
+    app = _grant_app(monkeypatch, claims, _person(), GrantRole.OWNER)
+    with TestClient(app) as c:
+        r = c.get("/api/v1/admin/mcp-servers/crm", headers=_auth(claims))
+    # 401, or 403 where the token names the CLI client and is told how to elevate.
+    assert r.status_code in (401, 403)
+    app.state.audit_service.log_action.assert_not_awaited()

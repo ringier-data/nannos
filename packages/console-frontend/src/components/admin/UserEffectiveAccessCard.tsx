@@ -6,7 +6,7 @@ import {
   getUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetOptions,
   getUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetQueryKey,
   getUserToolAccessApiV1AdminUsersUserIdToolAccessGetOptions,
-  listMcpServersApiV1AdminMcpServersGetOptions,
+  listMcpServersOptions,
   revokeUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyDeleteMutation,
   rotateUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyRotatePostMutation,
 } from '@/api/generated/@tanstack/react-query.gen';
@@ -56,7 +56,7 @@ export function UserEffectiveAccessCard({
   const queryClient = useQueryClient();
   const access = useQuery(getUserToolAccessApiV1AdminUsersUserIdToolAccessGetOptions({ path: { user_id: userId } }));
   const keys = useQuery(getUserGatewayKeyApiV1AdminUsersUserIdGatewayKeyGetOptions({ path: { user_id: userId } }));
-  const serversQuery = useQuery(listMcpServersApiV1AdminMcpServersGetOptions());
+  const serversQuery = useQuery(listMcpServersOptions());
   const allServers = useMemo(() => serversQuery.data?.servers ?? [], [serversQuery.data]);
   // This card lists Nannos grants only: with Gatana configured it says where Gatana access is.
   const gatewayNames = (serversQuery.data?.gateways ?? []).map((g) => g.name);

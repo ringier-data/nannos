@@ -565,6 +565,7 @@ async def initialize_services(app: "FastAPI") -> None:
         caller_client_id=config.oidc.client_id,
         prober=McpServerProber(local=config.is_local()),
         content_logging=McpContentLogging(app.state.audit_service),
+        resource_grants=app.state.resource_grant_repository,
     )
 
     # The tool-gateway service (the MCP front door, ADR-0018 Amendment 10): the front-door

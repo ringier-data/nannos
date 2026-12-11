@@ -23,7 +23,9 @@ is looked at too (``cli_admin_person_sub``): when it is a person's token for thi
 person's user row is resolved for this request (``request.state.cli_admin_user``; never
 onboarded here) and ``require_admin`` admits them as ``owner`` only while that row says
 platform administrator. Anything else is left to the route, which refuses a person's Bearer
-token on admin routes as before.
+token on admin routes as before, except where a resource grant admits a person's CLI token
+(``require_mcp_server_role``): the route resolves that person itself and marks the call for the
+CLI channel, and the call is audited here once it is answered.
 
 Every write a service account makes is audited (method, path and status; never the body), and
 every admin call made with a CLI admin token, reads included, with the CLI as its channel.
@@ -50,6 +52,7 @@ from ..dependencies import (
     requests_cli_admin,
 )
 from ..models.audit import AuditAction, AuditEntityType
+from ..models.user import User
 from ..services.service_account_service import resolve_service_account_user
 from ..utils.jwt_validators import validate_console_bearer
 
@@ -78,12 +81,24 @@ def _unverified_claims(token: str) -> dict | None:
     return claims if isinstance(claims, dict) else None
 
 
+async def _audit_cli_call(request: Request, response: Response, user: User, client: object) -> None:
+    """An ``api_request`` row for a call a person made from the CLI on an admin route (reads
+    included): method, path and status, never the body."""
+    await _audit_api_request(
+        request,
+        user,
+        _WRITE_ACTIONS.get(request.method, AuditAction.READ),
+        {"status": response.status_code, "channel": ADMIN_CHANNEL_CLI, "client": client},
+    )
+
+
 class BearerPrincipalMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         request.state.bearer_user = None
         request.state.service_account = None
         request.state.cli_admin_user = None
         request.state.cli_admin_auth_time = None
+        request.state.cli_user = None
         request.state.admin_channel = None
         auth = request.headers.get("Authorization", "")
         if getattr(request.state, "user", None) is not None or not auth.startswith("Bearer "):
@@ -96,7 +111,13 @@ class BearerPrincipalMiddleware(BaseHTTPMiddleware):
             return await self._service_account(request, call_next, token)
         if requests_cli_admin(unverified):
             return await self._cli_admin(request, call_next, token)
-        return await call_next(request)
+        response = await call_next(request)
+        # A person's plain CLI token is resolved by the route that honours it (a resource grant,
+        # ``require_mcp_server_role``), which sets ``cli_user`` and the CLI channel when it admits it.
+        person = getattr(request.state, "cli_user", None)
+        if isinstance(person, User) and getattr(request.state, "admin_channel", None) == ADMIN_CHANNEL_CLI:
+            await _audit_cli_call(request, response, person, unverified.get("azp"))
+        return response
 
     async def _cli_admin(
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]], token: str
@@ -127,14 +148,10 @@ class BearerPrincipalMiddleware(BaseHTTPMiddleware):
 
         response = await call_next(request)
 
-        # Set by require_admin only when it admitted this person on an admin route.
+        # Set by require_admin when it admitted this person on an admin route, or by a resource
+        # check that admitted them by a grant.
         if getattr(request.state, "admin_channel", None) == ADMIN_CHANNEL_CLI:
-            await _audit_api_request(
-                request,
-                user,
-                _WRITE_ACTIONS.get(request.method, AuditAction.READ),
-                {"status": response.status_code, "channel": ADMIN_CHANNEL_CLI, "client": claims.get("azp")},
-            )
+            await _audit_cli_call(request, response, user, claims.get("azp"))
         return response
 
     async def _service_account(

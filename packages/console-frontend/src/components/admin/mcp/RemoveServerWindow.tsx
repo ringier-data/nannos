@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import type { GatewayMcpServer } from '@/api/generated';
-import { deleteMcpServerApiV1AdminMcpServersNameDeleteMutation } from '@/api/generated/@tanstack/react-query.gen';
+import { deleteMcpServerMutation } from '@/api/generated/@tanstack/react-query.gen';
 import { formatApiError } from '@/api/scheduler';
 import { Button } from '@/components/ui/button';
 import {
@@ -46,7 +46,7 @@ export function RemoveServerWindow({
   onRemoved: (gone: boolean) => void;
 }) {
   const [lines, setLines] = useState<Line[] | null>(null);
-  const remove = useMutation(deleteMcpServerApiV1AdminMcpServersNameDeleteMutation());
+  const remove = useMutation(deleteMcpServerMutation());
 
   // With the slug: display names repeat (a config-file "hello" next to a registered one).
   const name = serverLabelWithSlug(server);
