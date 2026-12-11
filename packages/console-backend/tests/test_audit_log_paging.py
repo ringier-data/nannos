@@ -116,7 +116,7 @@ class TestKeysetPaging:
             mine.append(await _insert(pg_session, at=T0 + timedelta(minutes=i), action="create"))
             await _insert(pg_session, at=T0 + timedelta(minutes=i), action="delete")
         await pg_session.commit()
-        assert await _all_pages(pg_session, AuditLogFilters(action=AuditAction.CREATE), limit=2) == mine[::-1]
+        assert await _all_pages(pg_session, AuditLogFilters(action=(AuditAction.CREATE,)), limit=2) == mine[::-1]
 
     async def test_cursor_round_trip_and_garbage(self, pg_session: AsyncSession):
         at = datetime(2026, 12, 1, 12, 0, 0, 123456, tzinfo=UTC)
@@ -132,11 +132,10 @@ class TestKeysetPaging:
             with pytest.raises(InvalidCursor):
                 await AuditService().list_logs(pg_session, cursor=bad)
 
-
     async def test_a_retired_type_matches_nothing_instead_of_failing(self, pg_session: AsyncSession):
         """front_door_profile is still in the model (old dev rows read) but no longer in the
         database enum of a fresh database: filtering on it is an empty page, not a 500."""
-        filters = AuditLogFilters(entity_type=AuditEntityType.FRONT_DOOR_PROFILE)
+        filters = AuditLogFilters(entity_type=(AuditEntityType.FRONT_DOOR_PROFILE,))
         logs, _ = await AuditService().list_logs(pg_session, filters)
         assert logs == []
         facets = await AuditService().facets(pg_session, filters)
@@ -150,7 +149,7 @@ class TestActorFilter:
         await _insert(pg_session, at=T0, actor=ADA + "-other")
         await _insert(pg_session, at=T0, actor=BOT)
         await pg_session.commit()
-        logs, _ = await AuditService().list_logs(pg_session, AuditLogFilters(actor=ADA))
+        logs, _ = await AuditService().list_logs(pg_session, AuditLogFilters(actor=(ADA,)))
         assert [log.id for log in logs] == [ada]
         assert logs[0].actor_id == "u-ada" and logs[0].actor_name == "Ada Lovelace"
 
@@ -207,7 +206,9 @@ class TestFacets:
         assert by_sub[GHOST].user_id is None and by_sub[GHOST].name is None
 
     async def test_each_facet_ignores_its_own_filter(self, pg_session: AsyncSession, entries):
-        facets = await AuditService().facets(pg_session, AuditLogFilters(entity_type=AuditEntityType.USER, actor=ADA))
+        facets = await AuditService().facets(
+            pg_session, AuditLogFilters(entity_type=(AuditEntityType.USER,), actor=(ADA,))
+        )
         assert facets.total == 2
         # Types: under actor=ADA only.
         assert [(f.value.value, f.count) for f in facets.entity_types] == [("user", 2), ("group", 1)]
@@ -218,7 +219,7 @@ class TestFacets:
 
     async def test_common_filters_bound_every_facet(self, pg_session: AsyncSession, entries):
         facets = await AuditService().facets(
-            pg_session, AuditLogFilters(from_date=T0 + timedelta(minutes=3), action=AuditAction.DELETE)
+            pg_session, AuditLogFilters(from_date=T0 + timedelta(minutes=3), action=(AuditAction.DELETE,))
         )
         assert facets.total == 2
         assert [(f.value.value, f.count) for f in facets.actions] == [("delete", 2), ("update", 1)]
@@ -227,6 +228,58 @@ class TestFacets:
     async def test_no_match(self, pg_session: AsyncSession, entries):
         facets = await AuditService().facets(pg_session, AuditLogFilters(entity_id="nothing"))
         assert (facets.total, facets.entity_types, facets.actions, facets.actors) == (0, [], [], [])
+
+    async def test_include_several_values(self, pg_session: AsyncSession, entries):
+        filters = AuditLogFilters(entity_type=(AuditEntityType.USER, AuditEntityType.API_REQUEST))
+        logs, _ = await AuditService().list_logs(pg_session, filters)
+        assert sorted(log.entity_type.value for log in logs) == ["api_request", "user", "user", "user"]
+        facets = await AuditService().facets(pg_session, filters)
+        assert facets.total == 4
+        # The type facet ignores the type filter; the others are bound by it.
+        assert [(f.value.value, f.count) for f in facets.entity_types] == [
+            ("user", 3),
+            ("group", 2),
+            ("api_request", 1),
+        ]
+        assert [(f.value.value, f.count) for f in facets.actions] == [("update", 3), ("delete", 1)]
+
+    async def test_exclude(self, pg_session: AsyncSession, entries):
+        filters = AuditLogFilters(action_not=(AuditAction.UPDATE,), actor_not=(GHOST,))
+        logs, _ = await AuditService().list_logs(pg_session, filters)
+        assert sorted((log.actor_sub, log.action.value) for log in logs) == [(ADA, "create"), (BOT, "delete")]
+        facets = await AuditService().facets(pg_session, filters)
+        assert facets.total == 2
+        # Each facet ignores its own exclusion too.
+        assert sorted((f.value.value, f.count) for f in facets.actions) == [("create", 1), ("delete", 1), ("update", 3)]
+        assert sorted((a.sub, a.count) for a in facets.actors) == [(ADA, 1), (BOT, 1), (GHOST, 1)]
+
+    async def test_include_and_exclude_on_one_dimension(self, pg_session: AsyncSession, entries):
+        filters = AuditLogFilters(actor=(ADA, BOT), actor_not=(BOT,))
+        logs, _ = await AuditService().list_logs(pg_session, filters)
+        assert {log.actor_sub for log in logs} == {ADA}
+
+    async def test_entity_id_contains_escapes_wildcards(self, pg_session: AsyncSession):
+        await _insert(pg_session, at=T0, entity_id="GET /api/v1/admin/users")
+        await _insert(pg_session, at=T0, entity_id="7f3a_b")
+        await _insert(pg_session, at=T0, entity_id="7f3axb")
+        await pg_session.commit()
+        logs, _ = await AuditService().list_logs(pg_session, AuditLogFilters(entity_id_contains="ADMIN/US"))
+        assert [log.entity_id for log in logs] == ["GET /api/v1/admin/users"]
+        logs, _ = await AuditService().list_logs(pg_session, AuditLogFilters(entity_id_contains="7f3a_"))
+        assert [log.entity_id for log in logs] == ["7f3a_b"]
+        facets = await AuditService().facets(pg_session, AuditLogFilters(entity_id_contains="7f3a"))
+        assert facets.total == 2
+
+    async def test_retired_types_are_dropped(self, pg_session: AsyncSession, entries):
+        retired = AuditEntityType.FRONT_DOOR_PROFILE
+        # Next to a live type it is dropped; on its own it leaves an include that matches nothing.
+        logs, _ = await AuditService().list_logs(
+            pg_session, AuditLogFilters(entity_type=(retired, AuditEntityType.GROUP))
+        )
+        assert {log.entity_type.value for log in logs} == {"group"}
+        # Excluded, it is simply dropped.
+        facets = await AuditService().facets(pg_session, AuditLogFilters(entity_type_not=(retired,)))
+        assert facets.total == 6
 
 
 ADMIN = User(
@@ -299,3 +352,36 @@ class TestRoutes:
         assert body["entity_types"] == [{"value": "group", "count": 1}]
         assert body["actions"] == [{"value": "create", "count": 1}, {"value": "delete", "count": 1}]
         assert [a["sub"] for a in body["actors"]] == [ADA]
+
+    async def test_list_filters_repeat_their_key(self, pg_session: AsyncSession, actors):
+        await _insert(pg_session, at=T0, entity_type="group", action="create", entity_id="g-7f3a")
+        await _insert(pg_session, at=T0, actor=BOT, action="delete")
+        await _insert(pg_session, at=T0, action="read")
+        await pg_session.commit()
+        async with _client(pg_session) as client:
+            answer = await client.get(
+                "/api/v1/admin/audit-logs",
+                params=[("action", "create"), ("action", "delete"), ("actor__not", BOT)],
+            )
+            assert [i["action"] for i in answer.json()["items"]] == ["create"]
+            answer = await client.get("/api/v1/admin/audit-logs/facets", params={"entity_id__contains": "7F3A"})
+            assert answer.json()["total"] == 1
+            answer = await client.get("/api/v1/admin/audit-logs", params={"entity_type__not": "group"})
+            assert {i["entity_type"] for i in answer.json()["items"]} == {"user"}
+
+    async def test_caps_name_the_parameter_only(self, pg_session: AsyncSession):
+        secret = "s3cret-" + "x" * 200
+        async with _client(pg_session) as client:
+            for params in (
+                [("actor", f"a{i}") for i in range(51)],
+                [("action__not", "read")] * 51,
+                {"entity_id": secret},
+                {"entity_id__contains": secret},
+            ):
+                answer = await client.get("/api/v1/admin/audit-logs", params=params)
+                assert answer.status_code == 422
+                assert "s3cret" not in answer.text and "a50" not in answer.text
+            detail = (await client.get("/api/v1/admin/audit-logs", params={"entity_id__contains": secret})).json()
+            assert detail["detail"].startswith("entity_id__contains:")
+            ok = await client.get("/api/v1/admin/audit-logs", params=[("actor", f"a{i}") for i in range(50)])
+            assert ok.status_code == 200

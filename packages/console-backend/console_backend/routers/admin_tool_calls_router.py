@@ -44,15 +44,33 @@ def _client(request: Request) -> ToolCallLogClient:
 async def list_tool_calls(
     request: Request,
     _admin: User = Depends(require_admin),
-    user_id: str | None = Query(default=None),
-    channel: str | None = Query(default=None),
-    client: str | None = Query(default=None, description="The outside app's OAuth client id."),
-    server: str | None = Query(default=None),
-    tool: str | None = Query(default=None),
-    outcome: str | None = Query(default=None),
-    conversation: str | None = Query(default=None),
-    client_request: str | None = Query(default=None),
-    script_id: str | None = Query(default=None),
+    user_id: list[str] = Query(default=[], description="Calls of one of these console users (repeat the key)."),
+    user_id_not: list[str] = Query(default=[], alias="user_id__not", description="Calls of none of these users."),
+    channel: list[str] = Query(default=[]),
+    channel_not: list[str] = Query(default=[], alias="channel__not"),
+    client: list[str] = Query(default=[], description="The outside apps' OAuth client ids."),
+    client_not: list[str] = Query(default=[], alias="client__not"),
+    server: list[str] = Query(default=[]),
+    server_not: list[str] = Query(default=[], alias="server__not"),
+    tool: list[str] = Query(default=[]),
+    tool_not: list[str] = Query(default=[], alias="tool__not"),
+    outcome: list[str] = Query(default=[]),
+    outcome_not: list[str] = Query(default=[], alias="outcome__not"),
+    conversation: list[str] = Query(default=[]),
+    conversation_not: list[str] = Query(default=[], alias="conversation__not"),
+    conversation_contains: str | None = Query(
+        default=None, alias="conversation__contains", description="A substring of the conversation id."
+    ),
+    client_request: list[str] = Query(default=[]),
+    client_request_not: list[str] = Query(default=[], alias="client_request__not"),
+    client_request_contains: str | None = Query(
+        default=None, alias="client_request__contains", description="A substring of the app's request id."
+    ),
+    script_id: list[str] = Query(default=[]),
+    script_id_not: list[str] = Query(default=[], alias="script_id__not"),
+    script_id_contains: str | None = Query(
+        default=None, alias="script_id__contains", description="A substring of the code-mode script id."
+    ),
     since: datetime | None = Query(default=None),
     until: datetime | None = Query(default=None),
     q: str | None = Query(default=None, description="A substring of the server or tool name."),
@@ -60,7 +78,9 @@ async def list_tool_calls(
     cursor: str | None = Query(default=None, description="``next_cursor`` of the previous page."),
 ) -> JSONResponse:
     """Tool calls the tool-gateway served, newest first, filtered as the parameters say. The
-    parameters are documented here and passed on unchanged; the gateway applies them."""
+    parameters are documented here and passed on unchanged; the gateway applies them: a filter
+    repeats its key for several values (any matches), its ``__not`` twin excludes, and the ids'
+    ``__contains`` twin matches a substring. The gateway refuses an unknown parameter (400)."""
     log = _client(request)
     try:
         answer = await log.list_tool_calls(list(request.query_params.multi_items()))
