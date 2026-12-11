@@ -213,7 +213,7 @@ export type ApplyUpdateRequest = {
  *
  * Audit action enum.
  */
-export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read' | 'rotate' | 'tool_call' | 'read';
+export type AuditAction = 'create' | 'update' | 'delete' | 'approve' | 'reject' | 'assign' | 'unassign' | 'admin_mode_activated' | 'submit_for_approval' | 'activate' | 'deactivate' | 'set_default' | 'revert' | 'permission_update' | 'impersonation_start' | 'impersonation_end' | 'revoke' | 'suspend' | 'unsuspend' | 'subscribe' | 'unsubscribe' | 'reset_overrides' | 'connect' | 'disconnect' | 'token_read' | 'token_issue' | 'rotate' | 'tool_call' | 'read';
 
 /**
  * AuditActionFacet

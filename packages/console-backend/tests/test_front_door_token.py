@@ -67,6 +67,11 @@ class _Fetcher:
         return _JwkClient()
 
 
+async def _client_name(client_id: str) -> str | None:
+    """The metadata documents' names, without the network."""
+    return {CHATGPT: "ChatGPT"}.get(client_id)
+
+
 def _sign(claims: dict[str, Any], key: Any = _KEY) -> str:
     now = int(time.time())
     return jwt.encode(
@@ -158,7 +163,10 @@ class Harness:
         app = FastAPI()
         app.include_router(tool_gateway_router)
         app.state.front_door_token_service = FrontDoorTokenService(
-            user_service=UserService(), token_service=vault, audit_service=AuditService()
+            user_service=UserService(),
+            token_service=vault,
+            audit_service=AuditService(),
+            client_name=_client_name,
         )
 
         async def same_session():
@@ -212,9 +220,9 @@ async def test_a_valid_trade_mints_the_users_gateway_token_and_audits_it(harness
     rows = await harness.audit_rows()
     assert len(rows) == 1
     row = rows[0]
-    assert (row["actor_sub"], row["entity_id"], row["action"]) == ("fd-sub-a", CHATGPT, "token_read")
+    assert (row["actor_sub"], row["entity_id"], row["action"]) == ("fd-sub-a", CHATGPT, "token_issue")
     changes = row["changes"] if isinstance(row["changes"], dict) else json.loads(row["changes"])
-    assert changes == {"oauth_client": CHATGPT, "audience": "tool-gateway"}
+    assert changes == {"oauth_client": CHATGPT, "audience": "tool-gateway", "client_name": "ChatGPT"}
     recorded = json.dumps(row, default=str)
     assert "tg-token" not in recorded and "@example.test" not in recorded
 

@@ -62,6 +62,7 @@ export const actionColors: Record<AuditAction, BadgeVariant> = {
   connect: 'default',
   disconnect: 'outline',
   token_read: 'secondary',
+  token_issue: 'secondary',
   rotate: 'secondary',
   tool_call: 'secondary',
   read: 'outline',
@@ -99,9 +100,26 @@ export const entityTypeLabels: Record<AuditEntityType, string> = {
   api_request: 'API Request',
 };
 
+/** Actions whose value does not read as a label once spaced out. */
+const ACTION_LABELS: Partial<Record<AuditAction, string>> = {
+  token_issue: 'Token issued',
+};
+
 /** "submit_for_approval" → "Submit for approval". */
 export function actionLabel(action: string): string {
-  return action.charAt(0).toUpperCase() + action.slice(1).replace(/_/g, ' ');
+  return ACTION_LABELS[action as AuditAction] ?? action.charAt(0).toUpperCase() + action.slice(1).replace(/_/g, ' ');
+}
+
+/** Whether an entry records a change (before and/or after), not just the facts of an event. */
+export function recordsChange(changes: Record<string, unknown> | undefined): boolean {
+  return !!changes && ('before' in changes || 'after' in changes);
+}
+
+/** The display name an entry carries for its entity, when its id alone does not say: a front-door client's name. */
+export function entityDisplayName(log: Pick<AuditLog, 'entity_type' | 'changes'>): string | null {
+  if (log.entity_type !== 'front_door_client') return null;
+  const name = log.changes?.client_name;
+  return typeof name === 'string' && name.trim() ? name : null;
 }
 
 /** A type's label; the raw value for one this build does not know. */

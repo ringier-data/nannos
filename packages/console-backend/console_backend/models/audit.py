@@ -77,6 +77,9 @@ class AuditAction(str, Enum):
     CONNECT = "connect"
     DISCONNECT = "disconnect"
     TOKEN_READ = "token_read"
+    # A token minted for a front-door client's user (ADR-0018 Amendment 10): a new token, not a
+    # stored one read, so not `token_read`.
+    TOKEN_ISSUE = "token_issue"
     # A user's tool-gateway key was replaced by a new one (ADR-0018 Amendment 1).
     ROTATE = "rotate"
     # MCP front door (ADR-0018 point 9): one tool call by an outside chat client. No longer

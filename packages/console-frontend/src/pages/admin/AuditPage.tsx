@@ -27,6 +27,8 @@ import {
   ENTITY_TYPE_OPTIONS,
   actionColors,
   actionLabel,
+  entityDisplayName,
+  recordsChange,
   actorLabel,
   apiRequestServiceAccount,
   changeSummary,
@@ -80,6 +82,14 @@ function EntityCellLink({ log }: { log: AuditLog }) {
 /** The entity id: an API request as its method and route, anything else as is. */
 function EntityId({ log }: { log: AuditLog }) {
   const request = log.entity_type === 'api_request' ? parseApiRequest(log.entity_id) : null;
+  const name = entityDisplayName(log);
+  if (name) {
+    return (
+      <span className="truncate text-sm" title={log.entity_id}>
+        {name}
+      </span>
+    );
+  }
   if (!request) return <span className="font-mono text-sm">{log.entity_id}</span>;
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -209,7 +219,7 @@ function EntryDetails({
         )}
         <IdField label="Entry ID" value={String(log.id)} />
       </div>
-      <Field label="Changes">
+      <Field label={recordsChange(log.changes) ? 'Changes' : 'Details'}>
         <div className="w-full">
           <AuditDiffViewer changes={log.changes ?? {}} />
         </div>
@@ -431,7 +441,7 @@ export function AuditPage() {
                 <TableHead>Type</TableHead>
                 <TableHead>Entity</TableHead>
                 <TableHead>Action</TableHead>
-                <TableHead>Changes</TableHead>
+                <TableHead>Details</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

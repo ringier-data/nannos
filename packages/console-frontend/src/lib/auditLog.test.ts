@@ -6,10 +6,12 @@ import {
   actorLabel,
   apiRequestServiceAccount,
   changeSummary,
+  entityDisplayName,
   entityLink,
   entityTypeLabel,
   filtersFromParams,
   parseApiRequest,
+  recordsChange,
   splitDiffFields,
   withFilter,
   withoutFilters,
@@ -109,5 +111,26 @@ describe('splitDiffFields', () => {
     );
     expect(shown.sort()).toEqual(['added', 'gone', 'name']);
     expect(unchanged.sort()).toEqual(['kept', 'tags']);
+  });
+});
+
+describe('front-door token entries', () => {
+  it('labels a mint as issued, and other actions spaced out', () => {
+    expect(actionLabel('token_issue')).toBe('Token issued');
+    expect(actionLabel('token_read')).toBe('Token read');
+  });
+
+  it("names a front-door client by its document's name, else not at all", () => {
+    const url = 'https://chatgpt.com/oauth/client.json';
+    expect(entityDisplayName({ entity_type: 'front_door_client', changes: { oauth_client: url, client_name: 'ChatGPT' } })).toBe('ChatGPT');
+    expect(entityDisplayName({ entity_type: 'front_door_client', changes: { oauth_client: url } })).toBeNull();
+    expect(entityDisplayName({ entity_type: 'user', changes: { client_name: 'ChatGPT' } })).toBeNull();
+  });
+
+  it('tells a change from the facts of an event', () => {
+    expect(recordsChange({ before: { a: 1 }, after: { a: 2 } })).toBe(true);
+    expect(recordsChange({ after: 'gpt-4o' })).toBe(true);
+    expect(recordsChange({ oauth_client: 'x', audience: 'tool-gateway' })).toBe(false);
+    expect(recordsChange(undefined)).toBe(false);
   });
 });
