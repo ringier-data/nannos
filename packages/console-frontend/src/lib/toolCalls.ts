@@ -5,54 +5,31 @@
  * The log holds argument *names* only, never values; nothing here adds to that.
  */
 import type { ToolCall } from '@/api/generated';
-
-/** The filters the page keeps in its URL; each is a query parameter of the list API. */
-export const FILTER_KEYS = [
-  'q',
-  'user_id',
-  'channel',
-  'client',
-  'server',
-  'tool',
-  'outcome',
-  'conversation',
-  'client_request',
-  'script_id',
-  'since',
-  'until',
-] as const;
-
-export type FilterKey = (typeof FILTER_KEYS)[number];
-export type ToolCallFilters = Partial<Record<FilterKey, string>>;
+import { defineFilters, type FilterKeyOf } from '@/lib/filterBar';
 
 /**
- * The filters set in a URL query string; blank values are absent. Values are kept as
- * typed (a search box bound to one must be able to hold a trailing space); trim them
- * where they become a request.
+ * The filters the page keeps in its URL; each is a query parameter of the list API. The
+ * correlation ids have no control of their own: they are set from a row or through "Add filter"
+ * and shown as chips.
  */
-export function filtersFromParams(params: URLSearchParams): ToolCallFilters {
-  const filters: ToolCallFilters = {};
-  for (const key of FILTER_KEYS) {
-    const value = params.get(key);
-    if (value && value.trim()) filters[key] = value;
-  }
-  return filters;
-}
+export const TOOL_CALL_FILTERS = defineFilters([
+  { key: 'q', label: 'Search', kind: 'text', placement: 'bar', placeholder: 'Search server or tool...', width: 'w-[240px]' },
+  { key: 'server', label: 'Server', kind: 'select', placement: 'bar', placeholder: 'All servers', clears: ['tool'], mono: true, width: 'w-[170px]' },
+  { key: 'tool', label: 'Tool', kind: 'select', placement: 'bar', placeholder: 'All tools', mono: true, width: 'w-[200px]' },
+  { key: 'outcome', label: 'Outcome', kind: 'select', placement: 'bar', placeholder: 'All outcomes', width: 'w-[170px]' },
+  { key: 'channel', label: 'Channel', kind: 'select', placement: 'bar', placeholder: 'All channels', width: 'w-[150px]' },
+  { key: 'client', label: 'App', kind: 'select', placement: 'bar', placeholder: 'All apps', width: 'w-[160px]' },
+  { key: 'user_id', label: 'User', kind: 'user', placement: 'bar', placeholder: 'All users', width: 'w-[200px]' },
+  { key: 'since', label: 'From', kind: 'datetime', placement: 'bar' },
+  { key: 'until', label: 'To', kind: 'datetime', placement: 'bar' },
+  { key: 'conversation', label: 'Conversation', kind: 'id', placement: 'chip', mono: true, placeholder: 'A conversation (context) ID' },
+  { key: 'client_request', label: 'Client request', kind: 'id', placement: 'chip', mono: true, placeholder: "The app's request ID" },
+  { key: 'script_id', label: 'Script', kind: 'id', placement: 'chip', mono: true, placeholder: 'A code-mode script ID' },
+]);
 
-/** `params` with `key` set to `value`, or removed when the value is empty; other params kept. */
-export function withFilter(params: URLSearchParams, key: FilterKey, value: string | null | undefined): URLSearchParams {
-  const next = new URLSearchParams(params);
-  if (value && value.trim()) next.set(key, value);
-  else next.delete(key);
-  return next;
-}
+export type FilterKey = FilterKeyOf<typeof TOOL_CALL_FILTERS>;
 
-/** `params` without any filter (non-filter params kept). */
-export function withoutFilters(params: URLSearchParams): URLSearchParams {
-  const next = new URLSearchParams(params);
-  for (const key of FILTER_KEYS) next.delete(key);
-  return next;
-}
+export const { filtersFromParams, withFilter, withoutFilters } = TOOL_CALL_FILTERS;
 
 /** The code-mode script itself: one row per `execute`, its calls carry the same `script_id`. */
 export function isScriptRun(call: Pick<ToolCall, 'server' | 'tool'>): boolean {
@@ -159,31 +136,6 @@ export function formatDuration(ms: number | null | undefined): string {
   const seconds = totalSeconds % 60;
   return seconds ? `${minutes} min ${seconds} s` : `${minutes} min`;
 }
-
-/** The first characters of an id, for a compact cell (the full id is in the row details). */
-export function shortId(id: string, length = 8): string {
-  return id.length > length + 1 ? `${id.slice(0, length)}…` : id;
-}
-
-function pad(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
-/** An ISO 8601 instant as a `datetime-local` input value, in the browser's time zone. */
-export function isoToLocalInput(iso: string | undefined): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-/** A `datetime-local` input value (browser time zone) as an ISO 8601 instant; '' when empty or invalid. */
-export function localInputToIso(value: string): string {
-  if (!value) return '';
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
-}
-
 
 /**
  * Where a call's server can be looked at: a LiteLLM-served server has its page in the console

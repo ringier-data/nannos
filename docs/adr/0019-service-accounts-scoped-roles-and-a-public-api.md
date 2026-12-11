@@ -90,10 +90,10 @@ We decided:
      (`OIDC_CLI_ADMIN_MAX_AGE_SECONDS`, default 900). console-backend enforces it on the
      token's `auth_time`, since the identity provider sets token lifetimes per client, never
      per scope, and a refresh token keeps its scopes for the whole session. Past the limit,
-     or without `auth_time`, an admin call is refused (401, "run `nannos login --admin`
+     or without `auth_time`, an admin call is refused (401, "run `nannos auth login --admin`
      again") even while the token is valid; plain routes ignore `auth_time`.
-   - The CLI requests it only on demand (`nannos login --admin`, or `--admin` on a command); a
-     plain `nannos login` never carries it. This is the CLI's admin mode, as GitHub's sudo mode,
+   - The CLI requests it only on demand (`nannos auth login --admin`, with `max_age=0` so the
+     identity provider asks to sign in again); a plain `nannos auth login` never carries it. This is the CLI's admin mode, as GitHub's sudo mode,
      a separate AWS role or Azure PIM are elsewhere.
    - console-backend admits a person's Bearer token on an admin route only when it carries
      `console:admin`, its `azp` is `nannos-cli`, its `auth_time` is within the limit above, and

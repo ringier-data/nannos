@@ -48,6 +48,7 @@ from console_backend.db.docstore import close_docstore, init_docstore
 from console_backend.dependencies import require_auth
 from console_backend.exceptions import ConversationOwnershipError
 from console_backend.models.service_account import service_account_client_id
+from console_backend.public_api import describe as describe_public_api
 from console_backend.middleware.bearer_principal_middleware import BearerPrincipalMiddleware
 from console_backend.middleware import OrchestratorAuth, ProxyHeadersMiddleware
 from console_backend.middleware import SessionMiddleware as CustomSessionMiddleware
@@ -1436,9 +1437,14 @@ _frontend_config_response = config.frontend.build_response(
 )
 
 
+# What the console offers to API clients (the `nannos` CLI): its version and the operation ids of
+# the public API. Computed once all routers are included (they are, above).
+_frontend_config_response.update(describe_public_api(app))
+
+
 @app.get("/api/v1/config")
 async def get_frontend_config() -> JSONResponse:
-    """Public endpoint serving runtime configuration for the frontend SPA."""
+    """Public endpoint serving runtime configuration for the frontend SPA and API clients."""
     return JSONResponse(
         content=_frontend_config_response,
         headers={"Cache-Control": "public, max-age=300"},

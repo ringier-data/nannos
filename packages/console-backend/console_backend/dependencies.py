@@ -3,6 +3,7 @@
 import logging
 import time
 
+import jwt
 from fastapi import HTTPException, Request, status
 from ringier_a2a_sdk.auth import JWTValidationError
 from sqlalchemy import text
@@ -322,7 +323,7 @@ def managed_service_account_client(claims: dict) -> str | None:
 
 
 #: The client scope that carries a person's admin right in a token (ADR-0019). Only the CLI
-#: client may request it; the identity provider grants it on demand (``nannos login --admin``).
+#: client may request it; the identity provider grants it on demand (``nannos auth login --admin``).
 CLI_ADMIN_SCOPE = "console:admin"
 #: ``request.state.admin_channel`` (and the audit row's ``channel``) for an admin call made with
 #: a CLI admin token.
@@ -436,7 +437,7 @@ def _ensure_fresh_cli_elevation(auth_time: object) -> None:
         limit = f"{minutes} minute{'s' if minutes != 1 else ''}" if max_age % 60 == 0 else f"{max_age} seconds"
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"The admin sign-in is older than {limit} (or undated); run `nannos login --admin` again",
+            detail=f"The admin sign-in is older than {limit} (or undated); run `nannos auth login --admin` again",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
@@ -482,6 +483,28 @@ def _bearer_admin(request: Request) -> tuple[User, PlatformRole] | None:
     return None
 
 
+def _refuse_plain_cli_token(request: Request) -> None:
+    """A CLI login without the admin elevation on an admin route: say how to elevate, instead of
+    the session check's "Not authenticated" (the caller is signed in, just not elevated). Only
+    picks the answer for a request that is refused either way, so the token's claims are read
+    without verification."""
+    if getattr(request.state, "user", None):
+        return
+    header = request.headers.get("Authorization") or ""
+    if not header.startswith("Bearer "):
+        return
+    try:
+        claims = jwt.decode(header.split(" ", 1)[1], options={"verify_signature": False})
+    except jwt.PyJWTError:
+        return
+    cli_client_id = config.oidc.cli_client_id
+    if cli_client_id and claims.get("azp") == cli_client_id and CLI_ADMIN_SCOPE not in token_scopes(claims):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin routes need the admin elevation: run `nannos auth login --admin` (platform administrators)",
+        )
+
+
 def _admin_principal(request: Request) -> tuple[User, PlatformRole]:
     """The caller of an admin route and the platform role it acts with: a Bearer principal
     (``_bearer_admin``), else a browser session's administrator with admin mode (``owner``)."""
@@ -493,6 +516,7 @@ def _admin_principal(request: Request) -> tuple[User, PlatformRole]:
     if hasattr(request.state, "original_user") and request.state.original_user:
         user = request.state.original_user
     else:
+        _refuse_plain_cli_token(request)
         user = require_auth(request)
     _ensure_active(user)
 

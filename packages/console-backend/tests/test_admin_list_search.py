@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from console_backend.models.audit import AuditAction, AuditEntityType
 from console_backend.models.user import User
-from console_backend.services.audit_service import AuditService
+from console_backend.services.audit_service import AuditLogFilters, AuditService
 from console_backend.services.outbound_scim_endpoint_service import OutboundScimEndpointService
 from console_backend.services.scim_token_service import ScimTokenService
 
@@ -139,24 +139,22 @@ class TestAuditLogSearch:
         await pg_session.commit()
 
     async def test_search_by_entity_id_escapes_underscore(self, pg_session, logs):
-        rows, total = await AuditService().list_logs(pg_session, search="user_")
+        rows, _ = await AuditService().list_logs(pg_session, AuditLogFilters(search="user_"))
         assert [log.entity_id for log in rows] == ["user_42"]
-        assert total == 1
 
     async def test_search_by_actor_name_and_email(self, pg_session, logs):
-        _, total = await AuditService().list_logs(pg_session, search="ada lovelace")
-        assert total == 2
-        _, total = await AuditService().list_logs(pg_session, search="ADA@EXAMPLE")
-        assert total == 2
+        rows, _ = await AuditService().list_logs(pg_session, AuditLogFilters(search="ada lovelace"))
+        assert len(rows) == 2
+        rows, _ = await AuditService().list_logs(pg_session, AuditLogFilters(search="ADA@EXAMPLE"))
+        assert len(rows) == 2
 
     async def test_search_by_actor_sub_without_user_row(self, pg_session, logs):
-        rows, total = await AuditService().list_logs(pg_session, search="robot")
+        rows, _ = await AuditService().list_logs(pg_session, AuditLogFilters(search="robot"))
         assert [log.entity_id for log in rows] == ["other"]
-        assert total == 1
 
     async def test_search_combines_with_filters_and_paging(self, pg_session, logs):
-        rows, total = await AuditService().list_logs(
-            pg_session, search="lovelace", entity_type=AuditEntityType.USER, page=1, limit=1
+        rows, next_cursor = await AuditService().list_logs(
+            pg_session, AuditLogFilters(search="lovelace", entity_type=AuditEntityType.USER), limit=1
         )
         assert [log.entity_id for log in rows] == ["user_42"]
-        assert total == 1
+        assert next_cursor is None

@@ -7,7 +7,7 @@ schema parity with production.
 import pytest
 import pytest_asyncio
 from console_backend.models.audit import AuditAction, AuditEntityType
-from console_backend.services.audit_service import AuditService
+from console_backend.services.audit_service import AuditLogFilters, AuditService
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -104,10 +104,10 @@ class TestAuditService:
 
     async def test_list_logs_empty(self, audit_service: AuditService, db_session: AsyncSession):
         """Test listing logs when none exist."""
-        logs, total = await audit_service.list_logs(db_session)
+        logs, next_cursor = await audit_service.list_logs(db_session)
 
         assert logs == []
-        assert total == 0
+        assert next_cursor is None
 
     async def test_list_logs_with_data(self, audit_service: AuditService, db_session: AsyncSession, test_user):
         """Test listing logs with pagination."""
@@ -122,17 +122,16 @@ class TestAuditService:
                 changes={"index": i},
             )
 
-        # Get first page
-        logs, total = await audit_service.list_logs(db_session, page=1, limit=2)
+        logs, cursor = await audit_service.list_logs(db_session, limit=2)
+        assert [log.changes["index"] for log in logs] == [4, 3]
+        assert cursor is not None
 
-        assert len(logs) == 2
-        assert total == 5
+        logs, cursor = await audit_service.list_logs(db_session, limit=2, cursor=cursor)
+        assert [log.changes["index"] for log in logs] == [2, 1]
 
-        # Get second page
-        logs, total = await audit_service.list_logs(db_session, page=2, limit=2)
-
-        assert len(logs) == 2
-        assert total == 5
+        logs, cursor = await audit_service.list_logs(db_session, limit=2, cursor=cursor)
+        assert [log.changes["index"] for log in logs] == [0]
+        assert cursor is None
 
     async def test_list_logs_filter_by_entity_type(
         self, audit_service: AuditService, db_session: AsyncSession, test_user
@@ -155,9 +154,9 @@ class TestAuditService:
             changes={},
         )
 
-        logs, total = await audit_service.list_logs(db_session, entity_type=AuditEntityType.USER)
+        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(entity_type=AuditEntityType.USER))
 
-        assert total == 1
+        assert len(logs) == 1
         assert logs[0].entity_type == AuditEntityType.USER
 
     async def test_list_logs_filter_by_entity_id(
@@ -181,9 +180,9 @@ class TestAuditService:
             changes={},
         )
 
-        logs, total = await audit_service.list_logs(db_session, entity_id="specific-user")
+        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(entity_id="specific-user"))
 
-        assert total == 1
+        assert len(logs) == 1
         assert logs[0].entity_id == "specific-user"
 
     async def test_list_logs_filter_by_action(self, audit_service: AuditService, db_session: AsyncSession, test_user):
@@ -205,9 +204,9 @@ class TestAuditService:
             changes={},
         )
 
-        logs, total = await audit_service.list_logs(db_session, action=AuditAction.CREATE)
+        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(action=AuditAction.CREATE))
 
-        assert total == 1
+        assert len(logs) == 1
         assert logs[0].action == AuditAction.CREATE
 
     async def test_list_logs_filter_by_actor(self, audit_service: AuditService, db_session: AsyncSession, test_user):
@@ -229,9 +228,9 @@ class TestAuditService:
             changes={},
         )
 
-        logs, total = await audit_service.list_logs(db_session, actor_sub=test_user.sub)
+        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(actor=test_user.sub))
 
-        assert total == 2
+        assert len(logs) == 2
         assert logs[0].actor_sub == test_user.sub
 
     async def test_list_logs_combined_filters(self, audit_service: AuditService, db_session: AsyncSession, test_user):
@@ -262,15 +261,17 @@ class TestAuditService:
             changes={},
         )
 
-        logs, total = await audit_service.list_logs(
+        logs, _ = await audit_service.list_logs(
             db_session,
-            entity_type=AuditEntityType.USER,
-            entity_id="user-1",
-            action=AuditAction.UPDATE,
-            actor_sub=test_user.sub,
+            AuditLogFilters(
+                entity_type=AuditEntityType.USER,
+                entity_id="user-1",
+                action=AuditAction.UPDATE,
+                actor=test_user.sub,
+            ),
         )
 
-        assert total == 2
+        assert len(logs) == 2
         assert logs[0].actor_sub == test_user.sub
         assert logs[0].action == AuditAction.UPDATE
 
@@ -390,11 +391,12 @@ async def test_list_logs_names_the_actor(audit_service: AuditService, pg_session
         action=AuditAction.UPDATE,
         changes={},
     )
-    logs, _total = await audit_service.list_logs(pg_session)
+    logs, _ = await audit_service.list_logs(pg_session)
     by_entity = {log.entity_id: log for log in logs}
     named = by_entity["a"]
+    assert named.actor_id == test_user_db.id
     assert named.actor_name == f"{test_user_db.first_name} {test_user_db.last_name}"
     assert named.actor_email == test_user_db.email
     assert named.actor_is_service_account is False
     unnamed = by_entity["b"]
-    assert unnamed.actor_name is None and unnamed.actor_email is None
+    assert unnamed.actor_name is None and unnamed.actor_email is None and unnamed.actor_id is None
