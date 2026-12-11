@@ -4624,9 +4624,15 @@ export type McpSkillFile = {
     /**
      * Content
      *
-     * File content (text)
+     * File content: text, or base64 when encoding is 'base64'
      */
     content: string;
+    /**
+     * Encoding
+     *
+     * Content encoding: None for UTF-8 text, 'base64' for binary files
+     */
+    encoding?: 'base64' | null;
 };
 
 /**
@@ -7908,6 +7914,12 @@ export type SkillDetailFile = {
      * Content
      */
     content: string;
+    /**
+     * Encoding
+     *
+     * None for UTF-8 text, 'base64' for a binary file
+     */
+    encoding?: 'base64' | null;
 };
 
 /**
@@ -7933,7 +7945,7 @@ export type SkillFile = {
      *
      * Content encoding: None for UTF-8 text, 'base64' for binary files
      */
-    encoding?: string | null;
+    encoding?: 'base64' | null;
 };
 
 /**

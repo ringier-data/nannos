@@ -12,7 +12,7 @@ import logging
 import re
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -92,6 +92,7 @@ def _owner_version_response(owner_version: OwnerVersion | None) -> OwnerVersionR
 class SkillDetailFile(BaseModel):
     path: str
     content: str
+    encoding: Literal["base64"] | None = Field(default=None, description="None for UTF-8 text, 'base64' for a binary file")
 
 
 class SkillRegistryDetail(BaseModel):
@@ -350,7 +351,7 @@ async def get_skill_detail(
         sandbox_required=entry.sandbox_required,
         content_hash=entry.content_hash,
         security_verdict=entry.security_verdict,
-        files=[SkillDetailFile(path=f.path, content=f.content) for f in entry.files],
+        files=[SkillDetailFile(path=f.path, content=f.content, encoding=f.encoding) for f in entry.files],
         created_at=entry.created_at.isoformat(),
         updated_at=entry.updated_at.isoformat(),
     )
@@ -2084,7 +2085,7 @@ async def mcp_create_skill(
     registry_files = [SkillFile(path="SKILL.md", content=skill_content)]
     if body.files:
         for f in body.files:
-            registry_files.append(SkillFile(path=f.path, content=f.content))
+            registry_files.append(SkillFile(path=f.path, content=f.content, encoding=f.encoding))
 
     # Create in registry
     registry_service = get_skill_registry_service(request)
@@ -2233,7 +2234,7 @@ async def mcp_update_skill(
     registry_files: list[SkillFile] | None = None
     keep_other_files: Callable[[list[SkillFile]], list[SkillFile]] | None = None
     if body.files is not None:
-        registry_files = [skill_md, *(SkillFile(path=f.path, content=f.content) for f in body.files)]
+        registry_files = [skill_md, *(SkillFile(path=f.path, content=f.content, encoding=f.encoding) for f in body.files)]
     else:
         keep_other_files = lambda files: [skill_md, *(f for f in files if f.path != "SKILL.md")]  # noqa: E731
 

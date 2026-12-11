@@ -45,7 +45,7 @@ class SkillFile(BaseModel):
 
     path: str = Field(description="Relative file path within the skill directory")
     content: str = Field(description="Full text content of the file")
-    encoding: str | None = Field(
+    encoding: Literal["base64"] | None = Field(
         default=None, description="Content encoding: None for UTF-8 text, 'base64' for binary files"
     )
 
@@ -464,7 +464,10 @@ class McpSkillFile(BaseModel):
     """A file to bundle with a skill."""
 
     path: str = Field(description="Relative path within the skill folder (e.g., 'scripts/check.py')")
-    content: str = Field(description="File content (text)")
+    content: str = Field(description="File content: text, or base64 when encoding is 'base64'")
+    encoding: Literal["base64"] | None = Field(
+        default=None, description="Content encoding: None for UTF-8 text, 'base64' for binary files"
+    )
 
     @field_validator("path")
     @classmethod

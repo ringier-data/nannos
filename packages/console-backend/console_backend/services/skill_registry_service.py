@@ -417,7 +417,7 @@ class SkillRegistryService:
             The created SkillRegistryRow
         """
         content_hash = _compute_content_hash(detail.files)
-        files_json = [{"path": f.path, "content": f.content} for f in detail.files]
+        files_json = _files_json(detail.files)
 
         resolved_slug = await _ensure_unique_slug(
             db,
@@ -607,7 +607,7 @@ class SkillRegistryService:
                 description = _extract_description_from_frontmatter(skill_md.content)
 
         content_hash = _compute_content_hash(files)
-        files_json = [{"path": f.path, "content": f.content} for f in files]
+        files_json = _files_json(files)
 
         resolved_slug = await _ensure_unique_slug(
             db,
@@ -727,7 +727,7 @@ class SkillRegistryService:
 
         if files is not None:
             content_hash = _compute_content_hash(files)
-            files_json = [{"path": f.path, "content": f.content} for f in files]
+            files_json = _files_json(files)
             fields["files"] = json.dumps(files_json)
             fields["content_hash"] = content_hash
             fields["sandbox_required"] = _detect_sandbox_required(files)
@@ -799,7 +799,7 @@ class SkillRegistryService:
             Tuple of (registry_id, content_hash).
         """
         content_hash = _compute_content_hash(files)
-        files_json = [{"path": f.path, "content": f.content} for f in files]
+        files_json = _files_json(files)
         now = datetime.now(timezone.utc)
 
         skill_id = None
@@ -1019,13 +1019,22 @@ def _detect_sandbox_required(files: list[SkillFile]) -> bool:
     return False
 
 
+def _files_json(files: list[SkillFile]) -> list[dict[str, Any]]:
+    """Files as a row stores them. ``encoding`` is kept when set: a binary file (a PNG an import
+    brought in) is base64 text, and only the marker tells it from a text file."""
+    return [f.model_dump(exclude_none=True) for f in files]
+
+
 def _compute_content_hash(files: list[SkillFile]) -> str:
     """Compute a stable SHA-256 hash of skill file contents.
 
-    Sorted by path to ensure deterministic hashing regardless of file order.
+    Sorted by path to ensure deterministic hashing regardless of file order. A file's encoding
+    counts only when set, so a text skill's hash is what it always was.
     """
     hasher = hashlib.sha256()
     for f in sorted(files, key=lambda x: x.path):
         hasher.update(f.path.encode())
         hasher.update(f.content.encode())
+        if f.encoding:
+            hasher.update(b"\0encoding:" + f.encoding.encode())
     return hasher.hexdigest()

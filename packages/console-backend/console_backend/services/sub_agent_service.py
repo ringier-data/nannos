@@ -131,6 +131,12 @@ def _left_pending(sub_agent: "SubAgent | None") -> bool:
     return sub_agent is not None and sub_agent.current_version != sub_agent.default_version
 
 
+def _skill_file_from_row(f: dict[str, Any]) -> SkillFile:
+    """A file as a registry row stores it. A row without ``content`` reads as empty; ``encoding``
+    marks a binary file's base64 text."""
+    return SkillFile.model_validate({"content": "", **f})
+
+
 def _strip_skill_frontmatter(content: str) -> str:
     """Strip YAML frontmatter from SKILL.md, returning only the body."""
     trimmed = content.strip()
@@ -954,7 +960,7 @@ class SubAgentService:
                     if f.get("path") == "SKILL.md":
                         body = _strip_skill_frontmatter(f.get("content", ""))
                     else:
-                        skill_files.append(SkillFile(path=f["path"], content=f.get("content", "")))
+                        skill_files.append(_skill_file_from_row(f))
 
                 skill = SkillDefinition(
                     name=row["name"] or "",
@@ -3522,7 +3528,7 @@ class SubAgentService:
                             if f.get("path") == "SKILL.md":
                                 skill.body = _strip_skill_frontmatter(f.get("content", ""))
                             else:
-                                skill.files.append(SkillFile(path=f["path"], content=f.get("content", "")))
+                                skill.files.append(_skill_file_from_row(f))
                         skill.sandbox_required = entry["sandbox_required"]
                         skill.scope = entry["scope"]
 
