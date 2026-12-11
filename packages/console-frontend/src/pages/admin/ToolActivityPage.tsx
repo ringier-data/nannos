@@ -38,7 +38,7 @@ import {
   TOOL_CALL_FILTERS,
   channelLabel,
   clientLabel,
-  filtersFromParams,
+  readFilters,
   formatDuration,
   isScriptCall,
   isScriptRun,
@@ -46,12 +46,12 @@ import {
   outcomeTone,
   scriptFirst,
   serverLinks,
-  withFilter,
+  withEdits,
   withoutFilters,
   type FilterKey,
   type OutcomeTone,
 } from '@/lib/toolCalls';
-import type { FilterOption, FilterSources } from '@/lib/filterBar';
+import { fieldQuery, textOf, type FilterOption, type FilterSources } from '@/lib/filterBar';
 import { shortId } from '@/lib/urlFilters';
 
 const PAGE_SIZE = 50;
@@ -316,28 +316,20 @@ function ErrorState({ error, onRetry }: { error: unknown; onRetry: () => void })
 
 export function ToolActivityPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const filters = filtersFromParams(searchParams);
+  const filters = readFilters(searchParams);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
   // The search box reaches the server debounced; the rest (picks, clicks) at once.
-  const q = useDebouncedValue((filters.q ?? '').trim());
-  const server = (filters.server ?? '').trim();
-  const tool = (filters.tool ?? '').trim();
+  const q = useDebouncedValue((textOf(filters, 'q') ?? '').trim());
 
-  const byScript = !!filters.script_id;
+  // One code-mode script (its exact id): its own row first, then its calls.
+  const byScript = filters.script_id?.operator === 'is';
   const query: ToolCallsQuery = {
+    // The fields as the API takes them (`server`, `server__not`, `script_id__contains`, …).
+    ...(fieldQuery(TOOL_CALL_FILTERS, filters) as Partial<ToolCallsQuery>),
     q: q || undefined,
-    server: server || undefined,
-    tool: tool || undefined,
-    user_id: filters.user_id,
-    channel: filters.channel,
-    client: filters.client,
-    outcome: filters.outcome,
-    conversation: filters.conversation,
-    client_request: filters.client_request,
-    script_id: filters.script_id,
-    since: filters.since,
-    until: filters.until,
+    since: textOf(filters, 'since'),
+    until: textOf(filters, 'until'),
     limit: byScript ? SCRIPT_PAGE_SIZE : PAGE_SIZE,
   };
 
@@ -385,9 +377,8 @@ export function ToolActivityPage() {
   const anyFilter = Object.keys(filters).length > 0;
 
   const update = (next: URLSearchParams, replace = false) => setSearchParams(next, { replace });
-  const setFilter = (key: FilterKey, value: string | null | undefined, replace = false) =>
-    update(withFilter(searchParams, key, value), replace);
-  const onFilter = (key: FilterKey, value: string) => setFilter(key, value);
+  // "Only this …" in a row: that one value, replacing the field's filter.
+  const onFilter = (key: FilterKey, value: string) => update(withEdits(searchParams, { [key]: value }));
 
   const toggle = (id: string) =>
     setExpanded((prev) => {
@@ -398,38 +389,38 @@ export function ToolActivityPage() {
     });
 
   // Options: what the log holds (its facets), what is known, what the loaded rows show, and the
-  // current value.
+  // current values.
+  const picked = (key: FilterKey) => filters[key]?.values ?? [];
   const clientOptions = new Map<string, string>(KNOWN_CLIENTS.map((c) => [c.id, c.label]));
   const channelOptions = new Set<string>(['front_door']);
   const serverOptions = new Set<string>(facets?.servers ?? []);
-  const toolOptions = new Set<string>(
-    (facets?.tools ?? []).filter((t) => !filters.server || t.server === filters.server).map((t) => t.tool),
-  );
+  // A tool belongs to its server: the tools of the picked servers (or of the servers not excluded).
+  const serverFilter = filters.server;
+  const ofServer = (s: string) =>
+    !serverFilter || (serverFilter.operator === 'none') !== serverFilter.values.includes(s);
+  const toolOptions = new Set<string>((facets?.tools ?? []).filter((t) => ofServer(t.server)).map((t) => t.tool));
   for (const id of facets?.clients ?? []) if (!clientOptions.has(id)) clientOptions.set(id, clientLabel(id) ?? id);
   for (const c of facets?.channels ?? []) channelOptions.add(c);
-  if (filters.server) serverOptions.add(filters.server);
-  if (filters.tool) toolOptions.add(filters.tool);
+  for (const v of picked('server')) serverOptions.add(v);
+  for (const v of picked('tool')) toolOptions.add(v);
   for (const call of loaded) {
     if (call.client && !clientOptions.has(call.client)) clientOptions.set(call.client, clientLabel(call.client) ?? call.client);
     channelOptions.add(call.channel);
   }
-  if (filters.client && !clientOptions.has(filters.client)) {
-    clientOptions.set(filters.client, clientLabel(filters.client) ?? filters.client);
-  }
-  if (filters.channel) channelOptions.add(filters.channel);
+  for (const v of picked('client')) if (!clientOptions.has(v)) clientOptions.set(v, clientLabel(v) ?? v);
+  for (const v of picked('channel')) channelOptions.add(v);
   const outcomeOptions = [...KNOWN_OUTCOMES];
-  for (const o of facets?.outcomes ?? []) {
+  for (const o of [...(facets?.outcomes ?? []), ...picked('outcome')]) {
     if (!outcomeOptions.some((k) => k.value === o)) outcomeOptions.push({ value: o, label: outcomeLabel(o) });
   }
-  if (filters.outcome && !outcomeOptions.some((o) => o.value === filters.outcome)) {
-    outcomeOptions.push({ value: filters.outcome, label: outcomeLabel(filters.outcome) });
-  }
+  const toolHint = serverFilter
+    ? `Tools of ${serverFilter.operator === 'none' ? 'servers other than ' : ''}${serverFilter.values.join(', ')}`
+    : undefined;
 
   const mono = (values: Iterable<string>): FilterOption[] => [...values].sort().map((v) => ({ value: v, label: v }));
   const filterSources: FilterSources<FilterKey> = {
     server: { options: mono(serverOptions) },
-    // A tool belongs to its server: with a server picked, only its tools are offered.
-    tool: { options: mono(toolOptions), hint: filters.server ? `Tools of ${filters.server}` : undefined },
+    tool: { options: mono(toolOptions), hint: toolHint },
     outcome: { options: outcomeOptions },
     channel: { options: [...channelOptions].sort().map((c) => ({ value: c, label: channelLabel(c) })) },
     client: { options: [...clientOptions].map(([id, label]) => ({ value: id, label, title: id })) },
@@ -552,7 +543,7 @@ export function ToolActivityPage() {
                         <TableCell className="max-w-[160px] font-mono text-sm">
                           {call.server ? (
                             <span className="flex min-w-0 items-center gap-1">
-                              <FilterLink onClick={() => setFilter('server', call.server)} title={`Only server ${call.server}`}>
+                              <FilterLink onClick={() => onFilter('server', call.server!)} title={`Only server ${call.server}`}>
                                 {call.server}
                               </FilterLink>
                               <ServerCellLink call={call} />
@@ -565,7 +556,7 @@ export function ToolActivityPage() {
                           <div className={cn('flex min-w-0 items-center gap-2', underScript && 'pl-4')}>
                             {underScript && <CornerDownRight className="h-3 w-3 shrink-0 text-muted-foreground" />}
                             {call.tool ? (
-                              <FilterLink onClick={() => setFilter('tool', call.tool)} title={`Only tool ${call.tool}`}>
+                              <FilterLink onClick={() => onFilter('tool', call.tool!)} title={`Only tool ${call.tool}`}>
                                 {call.tool}
                               </FilterLink>
                             ) : (

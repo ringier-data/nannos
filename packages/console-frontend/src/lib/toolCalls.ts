@@ -29,7 +29,7 @@ export const TOOL_CALL_FILTERS = defineFilters([
 
 export type FilterKey = FilterKeyOf<typeof TOOL_CALL_FILTERS>;
 
-export const { filtersFromParams, withFilter, withoutFilters } = TOOL_CALL_FILTERS;
+export const { read: readFilters, withoutFilters, withEdits } = TOOL_CALL_FILTERS;
 
 /** The code-mode script itself: one row per `execute`, its calls carry the same `script_id`. */
 export function isScriptRun(call: Pick<ToolCall, 'server' | 'tool'>): boolean {

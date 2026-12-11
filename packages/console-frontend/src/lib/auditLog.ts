@@ -22,7 +22,7 @@ export const AUDIT_FILTERS = defineFilters([
 
 export type AuditFilterKey = FilterKeyOf<typeof AUDIT_FILTERS>;
 
-export const { filtersFromParams, withFilter, withoutFilters, withEdits } = AUDIT_FILTERS;
+export const { read: readFilters, withoutFilters, withEdits } = AUDIT_FILTERS;
 
 export type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline';
 

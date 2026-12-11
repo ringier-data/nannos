@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { getUserApiV1AdminUsersUserIdGetOptions } from '@/api/generated/@tanstack/react-query.gen';
 import { shortId } from '@/lib/urlFilters';
 
@@ -18,10 +18,28 @@ export function useUserName(userId: string | null | undefined): string | null {
 }
 
 /**
- * The current value of a user filter as a person reads it: the caller's name for it, else (for a
- * console id) the user lookup's, else the start of the value.
+ * The values of a user filter as a person reads them: the caller's names for them (`known`),
+ * else (for console ids) the user lookup's, else the start of the value.
  */
-export function useUserFilterLabel(by: 'id' | 'sub', value: string, selectedLabel?: string | null): string {
-  const lookedUpName = useUserName(by === 'id' && !selectedLabel ? value || null : null);
-  return selectedLabel || lookedUpName || shortId(value);
+export function useUserFilterLabels(
+  by: 'id' | 'sub',
+  values: readonly string[],
+  known: Record<string, string> = {},
+): Record<string, string> {
+  const lookups = by === 'id' ? values.filter((v) => !known[v]) : [];
+  const answers = useQueries({
+    queries: lookups.map((id) => ({
+      ...getUserApiV1AdminUsersUserIdGetOptions({ path: { user_id: id } }),
+      staleTime: USER_STALE_MS,
+      retry: false,
+    })),
+  });
+  const labels: Record<string, string> = {};
+  for (const value of values) {
+    const i = lookups.indexOf(value);
+    const user = i >= 0 ? answers[i]?.data?.data : undefined;
+    const looked = user ? `${user.first_name ?? ''} ${user.last_name ?? ''}`.trim() || user.email : null;
+    labels[value] = known[value] || looked || shortId(value);
+  }
+  return labels;
 }
