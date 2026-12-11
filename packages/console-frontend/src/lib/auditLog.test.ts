@@ -10,6 +10,8 @@ import {
   entityTypeLabel,
   filtersFromParams,
   parseApiRequest,
+  recordsChange,
+  splitDiffFields,
   withFilter,
   withoutFilters,
 } from './auditLog';
@@ -92,5 +94,35 @@ describe('changeSummary', () => {
     expect(changeSummary({ email: 'x', role: 'admin' })).toEqual({ count: 2, labels: ['email', 'role'] });
     expect(changeSummary({})).toEqual({ count: 0, labels: [] });
     expect(changeSummary(undefined)).toEqual({ count: 0, labels: [] });
+  });
+});
+
+describe('splitDiffFields', () => {
+  it('names an update that changed nothing as all unchanged', () => {
+    const row = { name: 'Slack Nannos', secret: '***REDACTED***', webhook_url: 'https://x' };
+    expect(splitDiffFields(row, { ...row })).toEqual({ shown: [], unchanged: ['name', 'secret', 'webhook_url'] });
+  });
+
+  it('shows changed, added and removed fields', () => {
+    const { shown, unchanged } = splitDiffFields(
+      { name: 'a', kept: 1, gone: true, tags: ['x'] },
+      { name: 'b', kept: 1, added: 'y', tags: ['x'] }
+    );
+    expect(shown.sort()).toEqual(['added', 'gone', 'name']);
+    expect(unchanged.sort()).toEqual(['kept', 'tags']);
+  });
+});
+
+describe('front-door token entries', () => {
+  it('labels a mint as issued, and other actions spaced out', () => {
+    expect(actionLabel('token_issue')).toBe('Token issued');
+    expect(actionLabel('token_read')).toBe('Token read');
+  });
+
+  it('tells a change from the facts of an event', () => {
+    expect(recordsChange({ before: { a: 1 }, after: { a: 2 } })).toBe(true);
+    expect(recordsChange({ after: 'gpt-4o' })).toBe(true);
+    expect(recordsChange({ oauth_client: 'x', audience: 'tool-gateway' })).toBe(false);
+    expect(recordsChange(undefined)).toBe(false);
   });
 });

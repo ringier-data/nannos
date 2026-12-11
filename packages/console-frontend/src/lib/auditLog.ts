@@ -62,6 +62,7 @@ export const actionColors: Record<AuditAction, BadgeVariant> = {
   connect: 'default',
   disconnect: 'outline',
   token_read: 'secondary',
+  token_issue: 'secondary',
   rotate: 'secondary',
   tool_call: 'secondary',
   read: 'outline',
@@ -99,9 +100,19 @@ export const entityTypeLabels: Record<AuditEntityType, string> = {
   api_request: 'API Request',
 };
 
+/** Actions whose value does not read as a label once spaced out. */
+const ACTION_LABELS: Partial<Record<AuditAction, string>> = {
+  token_issue: 'Token issued',
+};
+
 /** "submit_for_approval" → "Submit for approval". */
 export function actionLabel(action: string): string {
-  return action.charAt(0).toUpperCase() + action.slice(1).replace(/_/g, ' ');
+  return ACTION_LABELS[action as AuditAction] ?? action.charAt(0).toUpperCase() + action.slice(1).replace(/_/g, ' ');
+}
+
+/** Whether an entry records a change (before and/or after), not just the facts of an event. */
+export function recordsChange(changes: Record<string, unknown> | undefined): boolean {
+  return !!changes && ('before' in changes || 'after' in changes);
 }
 
 /** A type's label; the raw value for one this build does not know. */
@@ -203,4 +214,18 @@ export function changeSummary(changes: Record<string, unknown> | undefined): { c
   }
   const keys = Object.keys(changes);
   return { count: keys.length, labels: keys };
+}
+
+/**
+ * A before/after diff's fields, split: `shown` changed (or exist on one side only), `unchanged`
+ * hold the same value on both sides. An update that changed nothing has no `shown` fields.
+ */
+export function splitDiffFields(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>
+): { shown: string[]; unchanged: string[] } {
+  const keys = Array.from(new Set([...Object.keys(before), ...Object.keys(after)]));
+  const same = (key: string) =>
+    key in before && key in after && JSON.stringify(before[key]) === JSON.stringify(after[key]);
+  return { shown: keys.filter((key) => !same(key)), unchanged: keys.filter(same) };
 }

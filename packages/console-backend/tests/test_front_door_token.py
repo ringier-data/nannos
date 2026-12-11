@@ -212,7 +212,7 @@ async def test_a_valid_trade_mints_the_users_gateway_token_and_audits_it(harness
     rows = await harness.audit_rows()
     assert len(rows) == 1
     row = rows[0]
-    assert (row["actor_sub"], row["entity_id"], row["action"]) == ("fd-sub-a", CHATGPT, "token_read")
+    assert (row["actor_sub"], row["entity_id"], row["action"]) == ("fd-sub-a", CHATGPT, "token_issue")
     changes = row["changes"] if isinstance(row["changes"], dict) else json.loads(row["changes"])
     assert changes == {"oauth_client": CHATGPT, "audience": "tool-gateway"}
     recorded = json.dumps(row, default=str)

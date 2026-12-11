@@ -27,6 +27,7 @@ import {
   ENTITY_TYPE_OPTIONS,
   actionColors,
   actionLabel,
+  recordsChange,
   actorLabel,
   apiRequestServiceAccount,
   changeSummary,
@@ -151,7 +152,13 @@ function EntryDetails({
     <div className="space-y-4 py-2">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <Field label="Actor">
-          <span>{log.actor_name || log.actor_email || <span className="text-muted-foreground">No user record</span>}</span>
+          <span>
+            {log.actor_name || log.actor_email || (
+              <span className="text-muted-foreground">
+                {log.actor_id ? (log.actor_is_service_account ? 'Unnamed service account' : 'Unnamed user') : 'No user record'}
+              </span>
+            )}
+          </span>
           {log.actor_name && log.actor_email && <span className="text-xs text-muted-foreground">{log.actor_email}</span>}
           {log.actor_is_service_account && <ServiceAccountBadge />}
           {filterButton('Only this actor', () => onFilter('actor', log.actor_sub))}
@@ -203,7 +210,7 @@ function EntryDetails({
         )}
         <IdField label="Entry ID" value={String(log.id)} />
       </div>
-      <Field label="Changes">
+      <Field label={recordsChange(log.changes) ? 'Changes' : 'Details'}>
         <div className="w-full">
           <AuditDiffViewer changes={log.changes ?? {}} />
         </div>
@@ -425,7 +432,7 @@ export function AuditPage() {
                 <TableHead>Type</TableHead>
                 <TableHead>Entity</TableHead>
                 <TableHead>Action</TableHead>
-                <TableHead>Changes</TableHead>
+                <TableHead>Details</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

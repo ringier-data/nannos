@@ -136,7 +136,7 @@ class FrontDoorTokenService:
             actor=user,
             entity_type=AuditEntityType.FRONT_DOOR_CLIENT,
             entity_id=app_client,
-            action=AuditAction.TOKEN_READ,
+            action=AuditAction.TOKEN_ISSUE,
             changes={"oauth_client": app_client, "audience": audience},
         )
         await db.commit()
