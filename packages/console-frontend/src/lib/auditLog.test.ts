@@ -6,7 +6,6 @@ import {
   actorLabel,
   apiRequestServiceAccount,
   changeSummary,
-  entityDisplayName,
   entityLink,
   entityTypeLabel,
   filtersFromParams,
@@ -118,13 +117,6 @@ describe('front-door token entries', () => {
   it('labels a mint as issued, and other actions spaced out', () => {
     expect(actionLabel('token_issue')).toBe('Token issued');
     expect(actionLabel('token_read')).toBe('Token read');
-  });
-
-  it("names a front-door client by its document's name, else not at all", () => {
-    const url = 'https://chatgpt.com/oauth/client.json';
-    expect(entityDisplayName({ entity_type: 'front_door_client', changes: { oauth_client: url, client_name: 'ChatGPT' } })).toBe('ChatGPT');
-    expect(entityDisplayName({ entity_type: 'front_door_client', changes: { oauth_client: url } })).toBeNull();
-    expect(entityDisplayName({ entity_type: 'user', changes: { client_name: 'ChatGPT' } })).toBeNull();
   });
 
   it('tells a change from the facts of an event', () => {

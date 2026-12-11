@@ -115,13 +115,6 @@ export function recordsChange(changes: Record<string, unknown> | undefined): boo
   return !!changes && ('before' in changes || 'after' in changes);
 }
 
-/** The display name an entry carries for its entity, when its id alone does not say: a front-door client's name. */
-export function entityDisplayName(log: Pick<AuditLog, 'entity_type' | 'changes'>): string | null {
-  if (log.entity_type !== 'front_door_client') return null;
-  const name = log.changes?.client_name;
-  return typeof name === 'string' && name.trim() ? name : null;
-}
-
 /** A type's label; the raw value for one this build does not know. */
 export function entityTypeLabel(type: string): string {
   return entityTypeLabels[type as AuditEntityType] ?? type;

@@ -12,7 +12,6 @@ e-mail).
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -24,7 +23,6 @@ from ..models.audit import AuditAction, AuditEntityType
 from ..models.tool_gateway import FrontDoorTokenResponse
 from ..models.user import UserStatus
 from ..utils.jwt_validators import get_jwt_validator, is_access_token
-from .front_door_client_names import front_door_client_name
 from .scheduler_token_service import NoOfflineTokenError, OfflineTokenExpiredError, _is_invalid_grant
 
 logger = logging.getLogger(__name__)
@@ -84,18 +82,10 @@ async def validate_front_door_token(token: str) -> dict[str, Any]:
 
 
 class FrontDoorTokenService:
-    def __init__(
-        self,
-        *,
-        user_service: Any,
-        token_service: Any,
-        audit_service: Any,
-        client_name: Callable[[str], Awaitable[str | None]] = front_door_client_name,
-    ) -> None:
+    def __init__(self, *, user_service: Any, token_service: Any, audit_service: Any) -> None:
         self._users = user_service
         self._tokens = token_service
         self._audit = audit_service
-        self._client_name = client_name
 
     async def trade(self, db: AsyncSession, front_door_token: str, *, caller: str) -> FrontDoorTokenResponse:
         """The user's ``tool-gateway`` token for a valid front-door token, audited.
@@ -141,16 +131,13 @@ class FrontDoorTokenService:
             logger.exception("Front-door trade for user %s failed", user.id)
             raise _unavailable() from None
 
-        details: dict[str, Any] = {"oauth_client": app_client, "audience": audience}
-        if name := await self._client_name(app_client):
-            details["client_name"] = name
         await self._audit.log_action(
             db=db,
             actor=user,
             entity_type=AuditEntityType.FRONT_DOOR_CLIENT,
             entity_id=app_client,
             action=AuditAction.TOKEN_ISSUE,
-            changes=details,
+            changes={"oauth_client": app_client, "audience": audience},
         )
         await db.commit()
         logger.info("Front-door token for user %s via client %s minted for %s", user.id, app_client, caller)
