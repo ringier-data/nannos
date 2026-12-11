@@ -1074,12 +1074,15 @@ async def app_with_db(app, pg_session, test_user_model):
     async def override_get_db():
         yield pg_session
 
-    # Override require_auth to return test user
-    def override_require_auth():
+    # Override require_auth to return test user, as a browser session does: the session
+    # middleware sets request.state.user (a resource grant admits a session's user, ADR-0019).
+    def override_require_auth(request: Request):
+        request.state.user = test_user_model
         return test_user_model
 
     # Override require_auth_or_bearer_token to return test user
     async def override_require_auth_or_bearer_token(request: Request):
+        request.state.user = test_user_model
         return test_user_model
 
     app.dependency_overrides[get_db_session] = override_get_db

@@ -15,12 +15,17 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from console_backend.db.session import get_db_session
-from console_backend.dependencies import require_auth
+from console_backend.dependencies import require_auth, require_auth_or_bearer_token
 from console_backend.models.skills_registry import (
+    ActivationMode,
+    ActivationScope,
     SkillActivationListResponse,
     SkillActivationRequest,
 )
+from console_backend.models.sub_agent import SubAgentUpdate
 from console_backend.models.user import User
+from console_backend.routers.sub_agent_router import _reject_if_embed_bound
+from console_backend.public_api import PUBLIC_TAG
 from console_backend.services.skill_activation_service import SkillActivationService
 from console_backend.services.skill_registry_service import SkillRegistryService
 from console_backend.services.sub_agent_service import PromptLimitError
@@ -99,6 +104,23 @@ class ActivationUpdateResponse(BaseModel):
     message: str
 
 
+class SkillActivationCreated(BaseModel):
+    """What ``POST /skills/activations`` did.
+
+    ``switched``: the skill was already active on the agent and its mode changed (ADR-0011).
+    ``pending_approval``: the config version the activation wrote was not auto-approved and
+    waits for review (ADR-0012).
+    """
+
+    id: int
+    skill: str
+    scope: ActivationScope
+    mode: ActivationMode
+    switched: bool
+    inline: bool | None = None
+    pending_approval: bool
+
+
 class BulkUpdateRequest(BaseModel):
     """Request to update multiple activations at once."""
 
@@ -115,11 +137,20 @@ class BulkUpdateResponse(BaseModel):
 # --- Endpoints ---
 
 
-@router.get("/{sub_agent_id}", response_model=SkillActivationListResponse)
+
+#: An activation on an agent changes its skills: what an embed binding's host publishes.
+_SKILLS_CHANGE = SubAgentUpdate(skills=[])
+
+@router.get(
+    "/{sub_agent_id}",
+    response_model=SkillActivationListResponse,
+    tags=[PUBLIC_TAG],
+    operation_id="list_skill_activations",
+)
 async def list_activations(
     sub_agent_id: int,
     request: Request,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_auth_or_bearer_token),
     db: AsyncSession = Depends(get_db_session),
 ) -> SkillActivationListResponse:
     """List all skill activations for an agent.
@@ -127,7 +158,21 @@ async def list_activations(
     Returns personal activations for the current user, group activations
     for user's groups, and sub-agent-scoped activations. Each item includes
     an `update_available` flag when the registry has newer content.
+
+    Only for an agent the caller may read (its owner, anyone the console lists it for, the
+    holder of a resource grant on it, an administrator in admin mode); 404 otherwise, so the
+    sub-agent-scoped activations of an agent the caller cannot see are not disclosed.
     """
+    from console_backend.routers.sub_agent_router import _ensure_readable
+
+    sub_agent_service = _get_sub_agent_service(request)
+    agent = await sub_agent_service.get_sub_agent_by_id(db, sub_agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Sub-agent not found")
+    try:
+        await _ensure_readable(request, db, sub_agent_service, agent, user)
+    except HTTPException:
+        raise HTTPException(status_code=404, detail="Sub-agent not found") from None
     group_ids = await _get_user_group_ids(request, db, user)
 
     activation_service = _get_activation_service(request)
@@ -141,13 +186,19 @@ async def list_activations(
     return SkillActivationListResponse(items=items, total=len(items))
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=SkillActivationCreated,
+    tags=[PUBLIC_TAG],
+    operation_id="create_skill_activation",
+)
 async def activate_skill(
     body: SkillActivationRequest,
     request: Request,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_auth_or_bearer_token),
     db: AsyncSession = Depends(get_db_session),
-):
+) -> SkillActivationCreated:
     """Activate a registry skill on an agent.
 
     Personal/group: creates an activation record and writes the skill snapshot to the
@@ -191,14 +242,25 @@ async def activate_skill(
 
     await _check_registry_read_access(request, db, entry, user)
 
+    sub_agent_service = _get_sub_agent_service(request)
     if body.scope == "sub-agent":
-        sub_agent_service = _get_sub_agent_service(request)
         if not await sub_agent_service.check_user_permission(db, body.sub_agent_id, user.id, "write"):
             raise HTTPException(status_code=403, detail="You need write access on the sub-agent to activate skills on it")
+        # The embed host's sync owns a bound agent's skills (ADR-0006/0011): a reference added
+        # here would be silently undone by its next sync.
+        await _reject_if_embed_bound(request, db, body.sub_agent_id, _SKILLS_CHANGE)
         # Another agent's sub-agent skill is referenceable only once published (ADR 0006/0011):
         # reachability of the parent agent lets you READ it, publishing lets you USE it.
         if entry.scope == "sub-agent" and entry.sub_agent_id != body.sub_agent_id and entry.visibility != "public":
             raise HTTPException(status_code=404, detail="Registry skill not found")
+    else:
+        # A personal or group activation is on an agent the caller may use, and a group one on
+        # a group the caller is in: its snapshot is served to every member of that group.
+        agent = await sub_agent_service.get_sub_agent_by_id(db, body.sub_agent_id)
+        if agent is None or not await sub_agent_service.can_read(db, agent, user.id):
+            raise HTTPException(status_code=404, detail="Sub-agent not found")
+        if body.scope == "group" and body.group_id not in await _get_user_group_ids(request, db, user):
+            raise HTTPException(status_code=404, detail="Group not found")
 
     # Get agent name for docstore key
     from sqlalchemy import text as sa_text
@@ -240,23 +302,27 @@ async def activate_skill(
 
     await db.commit()
 
-    return {
-        "id": activation_id,
-        "skill": entry.slug,
-        "scope": body.scope,
-        "mode": body.mode,
-        "switched": switched,
-        "inline": body.inline,
-        "pending_approval": pending_approval,
-        "activated": True,
-    }
+    return SkillActivationCreated(
+        id=activation_id,
+        skill=entry.slug,
+        scope=body.scope,
+        mode=body.mode,
+        switched=switched,
+        inline=body.inline,
+        pending_approval=pending_approval,
+    )
 
 
-@router.delete("/{activation_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{activation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=[PUBLIC_TAG],
+    operation_id="delete_skill_activation",
+)
 async def deactivate_skill(
     activation_id: int,
     request: Request,
-    user: User = Depends(require_auth),
+    user: User = Depends(require_auth_or_bearer_token),
     db: AsyncSession = Depends(get_db_session),
 ):
     """Deactivate a skill from an agent.
@@ -293,6 +359,8 @@ async def deactivate_skill(
         group_id=row["group_id"],
         sub_agent_id=row["sub_agent_id"],
     )
+    if row["scope"] == "sub-agent":
+        await _reject_if_embed_bound(request, db, row["sub_agent_id"], _SKILLS_CHANGE)
 
     try:
         deactivated = await activation_service.deactivate(

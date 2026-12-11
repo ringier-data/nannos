@@ -108,6 +108,7 @@ from console_backend.service_instances import cleanup_services, initialize_servi
 from console_backend.services.conversation_service import ConversationService
 from console_backend.services.conversation_summary import maybe_summarize_conversation
 from console_backend.services.embed_binding_service import candidate_client_ids
+from console_backend.request_context import CurrentRequestMiddleware
 from console_backend.services.messages_service import MessagesService, _parse_task_state
 from console_backend.services.service_account_service import resolve_service_account_user
 from console_backend.services.socket_notification_manager import SocketNotificationManager
@@ -467,6 +468,10 @@ app.add_middleware(
 
 # Bearer principals for the admin API and managed service accounts (ADR-0019). Added
 # before the session middleware so it runs inside it, after a session user is known.
+# Innermost: the request being served, for the resource-grant checks below the routers
+# (console_backend.request_context: a grant admits its own principal, never another client).
+app.add_middleware(CurrentRequestMiddleware)
+
 app.add_middleware(BearerPrincipalMiddleware)
 
 # Add custom session middleware to load user from cookies

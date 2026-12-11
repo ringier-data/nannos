@@ -62,7 +62,9 @@ def _to_available(model: dict, default_model: str | None) -> AvailableModel | No
     return AvailableModel(
         value=name,
         label=info.get("label") or name,
-        provider=info.get("provider") or info.get("litellm_provider") or "Model Gateway",
+        provider=info.get("provider")
+        or info.get("litellm_provider")
+        or "Model Gateway",
         supports_thinking=bool(levels),
         thinking_levels=levels or None,
         thinking_always_on=bool(levels) and thinking_always_on(capabilities_of(info)),
@@ -93,8 +95,15 @@ def _picker_models(raw: list[dict], default_model: str | None) -> list[Available
     return [entry for _, entry in chosen.values()]
 
 
-@router.get("/models", response_model=list[AvailableModel], tags=["MCP"], operation_id="console_list_models")
-async def list_available_models(request: Request, db: DbSession, _user: User = Depends(require_auth_or_bearer_token)):
+@router.get(
+    "/models",
+    response_model=list[AvailableModel],
+    tags=["MCP", "public"],
+    operation_id="console_list_models",
+)
+async def list_available_models(
+    request: Request, db: DbSession, _user: User = Depends(require_auth_or_bearer_token)
+):
     """List the LLM models currently registered on the Model Gateway, with capabilities.
 
     Returns, per model: ``value`` (the model alias to use), ``label``, ``provider``,
@@ -155,4 +164,9 @@ async def embedding_status(request: Request, db: DbSession) -> dict:
     from ..services.feature_status import get_embedding_readiness
 
     status, alias, reason = await get_embedding_readiness(request, db)
-    return {"ready": status == "ready", "status": status, "model": alias, "reason": reason}
+    return {
+        "ready": status == "ready",
+        "status": status,
+        "model": alias,
+        "reason": reason,
+    }

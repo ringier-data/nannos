@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { getSkillDetailApiV1SkillsRegistryDetailSkillIdGet, getSkillVersionDetailApiV1SkillsRegistryDetailSkillIdVersionsContentHashGet } from '@/api/generated/sdk.gen';
+import { getSkill, getSkillVersionDetailApiV1SkillsRegistryDetailSkillIdVersionsContentHashGet } from '@/api/generated/sdk.gen';
 
 interface SkillFile {
   path: string;
@@ -69,12 +69,11 @@ export function SkillDiffDialog({
         const pinnedFiles: SkillFile[] = pinnedData?.files ?? [];
 
         // Fetch latest version (what's available)
-        const latestRes = await getSkillDetailApiV1SkillsRegistryDetailSkillIdGet({
+        const latestRes = await getSkill({
           path: { skill_id: registryId },
           throwOnError: true,
         });
-        const latestData = latestRes.data as any;
-        const latestFiles: SkillFile[] = latestData?.files ?? [];
+        const latestFiles: SkillFile[] = latestRes.data?.files ?? [];
 
         if (cancelled) return;
 

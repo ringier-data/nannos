@@ -91,18 +91,18 @@ import {
 import { config } from '@/config';
 import { ModelStatusText } from '@/components/models/ModelStatusText';
 import {
-  getSubAgentApiV1SubAgentsSubAgentIdGetOptions,
-  getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetQueryKey,
+  getSubAgentOptions,
+  listSubAgentVersionsQueryKey,
   consoleUpdateSubAgentMutation,
   deleteSubAgentApiV1SubAgentsSubAgentIdDeleteMutation,
   submitForApprovalApiV1SubAgentsSubAgentIdSubmitPostMutation,
   reviewVersionApiV1SubAgentsSubAgentIdVersionsVersionReviewPostMutation,
   listSecretsApiV1SecretsGetOptions,
   getSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsGetOptions,
-  listActivationsApiV1SkillsActivationsSubAgentIdGetOptions,
-  listActivationsApiV1SkillsActivationsSubAgentIdGetQueryKey,
-  activateSkillApiV1SkillsActivationsPostMutation,
-  deactivateSkillApiV1SkillsActivationsActivationIdDeleteMutation,
+  listSkillActivationsOptions,
+  listSkillActivationsQueryKey,
+  createSkillActivationMutation,
+  deleteSkillActivationMutation,
   updateActivationApiV1SkillsActivationsActivationIdUpdatePostMutation,
 } from '@/api/generated/@tanstack/react-query.gen';
 import type {
@@ -125,7 +125,7 @@ import { SkillRegistryBrowseDialog } from '@/components/skills/SkillRegistryBrow
 import { SkillDiffDialog } from '@/components/skills/SkillDiffDialog';
 import { SearchableSelect } from '@/components/SearchableSelect';
 import { useMyGroupsPicker } from '@/hooks/use-my-groups-picker';
-import { getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGet } from '@/api/generated/sdk.gen';
+import { listSubAgentVersions } from '@/api/generated/sdk.gen';
 import { totalCountFrom } from '@/api/total-count';
 import { formatToolEntry } from '@/lib/mcpTools';
 
@@ -291,7 +291,7 @@ function SubAgentDetail() {
     isFetching: isSubAgentFetching,
     refetch: refetchSubAgent,
   } = useQuery({
-    ...getSubAgentApiV1SubAgentsSubAgentIdGetOptions({
+    ...getSubAgentOptions({
       path: { sub_agent_id: parseInt(id || '0', 10) },
     }),
     enabled: !!id,
@@ -325,14 +325,14 @@ function SubAgentDetail() {
   // `X-Total-Count` header, read off the generated operation.
   const { data: versionCount = 0 } = useQuery({
     queryKey: [
-      ...getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGetQueryKey({
+      ...listSubAgentVersionsQueryKey({
         path: { sub_agent_id: parseInt(id || '0', 10) },
         query: { limit: 1 },
       }),
       'count',
     ] as const,
     queryFn: async ({ signal }) => {
-      const { data, response } = await getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGet({
+      const { data, response } = await listSubAgentVersions({
         path: { sub_agent_id: parseInt(id || '0', 10) },
         query: { limit: 1 },
         signal,
@@ -345,7 +345,7 @@ function SubAgentDetail() {
 
   // Fetch skill activations for this agent (personal/group)
   const { data: activationsData } = useQuery({
-    ...listActivationsApiV1SkillsActivationsSubAgentIdGetOptions({
+    ...listSkillActivationsOptions({
       path: { sub_agent_id: parseInt(id || '0', 10) },
     }),
     enabled: !!id,
@@ -359,7 +359,7 @@ function SubAgentDetail() {
   const invalidateActivations = () => {
     if (id) {
       queryClient.invalidateQueries({
-        queryKey: listActivationsApiV1SkillsActivationsSubAgentIdGetQueryKey({
+        queryKey: listSkillActivationsQueryKey({
           path: { sub_agent_id: parseInt(id, 10) },
         }),
       });
@@ -367,7 +367,7 @@ function SubAgentDetail() {
   };
 
   const activateSkillMutation = useMutation({
-    ...activateSkillApiV1SkillsActivationsPostMutation(),
+    ...createSkillActivationMutation(),
     onSuccess: () => {
       toast.success('Skill activated');
       invalidateActivations();
@@ -387,8 +387,8 @@ function SubAgentDetail() {
   // mode IS the switch; the server creates the activation row if the reference arrived
   // through a plain config save.
   const setSkillModeMutation = useMutation({
-    ...activateSkillApiV1SkillsActivationsPostMutation(),
-    onSuccess: (data: any) => {
+    ...createSkillActivationMutation(),
+    onSuccess: (data) => {
       invalidateSubAgentQuery();
       invalidateActivations();
       toast.success(
@@ -403,7 +403,7 @@ function SubAgentDetail() {
   });
 
   const deactivateSkillMutation = useMutation({
-    ...deactivateSkillApiV1SkillsActivationsActivationIdDeleteMutation(),
+    ...deleteSkillActivationMutation(),
     onSuccess: () => {
       toast.success('Skill deactivated');
       invalidateActivations();
@@ -426,7 +426,7 @@ function SubAgentDetail() {
   const currentVersion = subAgent?.current_version || 1;
   const isViewingHistoricalVersion = viewingVersionNumber !== null && viewingVersionNumber !== currentVersion;
   const { data: viewedSubAgent } = useQuery({
-    ...getSubAgentApiV1SubAgentsSubAgentIdGetOptions({
+    ...getSubAgentOptions({
       path: { sub_agent_id: parseInt(id || '0', 10) },
       query: { version: viewingVersionNumber ?? undefined },
     }),
@@ -443,7 +443,7 @@ function SubAgentDetail() {
   // viewed one when the user is looking at it.
   const liveVersionNumber = subAgent?.default_version ?? null;
   const { data: liveSubAgent } = useQuery({
-    ...getSubAgentApiV1SubAgentsSubAgentIdGetOptions({
+    ...getSubAgentOptions({
       path: { sub_agent_id: parseInt(id || '0', 10) },
       query: { version: liveVersionNumber ?? undefined },
     }),
@@ -463,7 +463,7 @@ function SubAgentDetail() {
           typeof key === 'object' &&
           key !== null &&
           '_id' in key &&
-          key._id === 'getSubAgentApiV1SubAgentsSubAgentIdGet'
+          key._id === 'getSubAgent'
         );
       },
     });
@@ -475,7 +475,7 @@ function SubAgentDetail() {
           typeof key === 'object' &&
           key !== null &&
           '_id' in key &&
-          key._id === 'getSubAgentVersionsApiV1SubAgentsSubAgentIdVersionsGet'
+          key._id === 'listSubAgentVersions'
         );
       },
     });

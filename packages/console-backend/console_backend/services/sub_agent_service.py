@@ -10,7 +10,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.service_account import ROLE_RANK, GrantRole, ResourceType
-from ..repositories.service_account_repository import granted_role_for_user, granted_roles_for_user
+from ..request_context import admitted_by_grant, grants_count_for
+from ..repositories.service_account_repository import (
+    audited_resource_grants,
+    granted_role_for_user,
+    granted_roles_for_user,
+)
 from ..authorization import SYSTEM_ROLE_CAPABILITIES, check_action_allowed
 from ..config import config
 from ..models.notification import NotificationData, NotificationType
@@ -1124,6 +1129,12 @@ class SubAgentService:
             updates["name"] = data.name
 
         if data.is_public is not None:
+            # Who may use the agent is the owner's call, like who may use an MCP server
+            # (ADR-0019): a maintainer grant does not open it to everyone.
+            if data.is_public != existing.is_public and not await self.check_user_permission(
+                db, sub_agent_id, actor.id, "manage", sub_agent=existing
+            ):
+                raise PermissionError("Making an agent public or private needs the owner role on it")
             updates["is_public"] = data.is_public
 
         if updates:
@@ -1464,6 +1475,9 @@ class SubAgentService:
 
         # Soft delete with automatic audit
         await self.repo.delete(db=db, actor=actor, entity_id=sub_agent_id, soft=True)
+        # Its resource grants end with it (ADR-0019): a grant left on a deleted agent would keep
+        # it, its versions and its private skills readable to the holder.
+        await audited_resource_grants().delete_for_resource(db, actor, ResourceType.SUB_AGENT, str(sub_agent_id))
         await db.commit()
         return True
 
@@ -2923,14 +2937,61 @@ class SubAgentService:
 
         if not include_grants:
             return False
-        # A resource grant (ADR-0019): viewer reads, maintainer writes, owner also manages.
+        return await self.grant_admits(db, sub_agent_id, user_id, required_permission)
+
+    async def grant_admits(self, db: AsyncSession, sub_agent_id: int, user_id: str, required_permission: str) -> bool:
+        """A resource grant (ADR-0019): viewer reads, maintainer writes, owner also manages. Only
+        for the grant's own principal (a session, a service account, a CLI person), never for
+        another client holding the user's token; a CLI call it admits is audited."""
+        if not await grants_count_for(db, user_id):
+            return False
         role = await granted_role_for_user(db, user_id, ResourceType.SUB_AGENT, str(sub_agent_id))
         if role is None:
             return False
         needed = {"read": GrantRole.VIEWER, "write": GrantRole.MAINTAINER, "manage": GrantRole.OWNER}.get(
             required_permission
         )
-        return needed is not None and ROLE_RANK[role] >= ROLE_RANK[needed]
+        admitted = needed is not None and ROLE_RANK[role] >= ROLE_RANK[needed]
+        if admitted:
+            admitted_by_grant(user_id)
+        return admitted
+
+    async def can_read(self, db: AsyncSession, sub_agent: SubAgent, user_id: str) -> bool:
+        """Whether ``user_id`` may read one live agent: the console listing's rule for that one
+        agent (owner, public, any group it is shared with, an embed activation, a subscription to
+        the scheduled job of an ``automated`` agent), else a resource grant. A point query, not a
+        scan of everything the user may see."""
+        if sub_agent.deleted_at is not None:
+            return False
+        if sub_agent.owner_user_id == user_id or sub_agent.is_public:
+            return True
+        found = await db.execute(
+            text("""
+                SELECT 1 FROM sub_agents sa
+                WHERE sa.id = :id AND sa.deleted_at IS NULL AND (
+                    EXISTS (
+                        SELECT 1 FROM sub_agent_permissions sap
+                        JOIN user_group_members ugm ON ugm.user_group_id = sap.user_group_id
+                        WHERE sap.sub_agent_id = sa.id AND ugm.user_id = :user_id
+                    )
+                    OR EXISTS (
+                        SELECT 1 FROM user_sub_agent_activations usa
+                        WHERE usa.sub_agent_id = sa.id AND usa.user_id = :user_id
+                          AND usa.activated_by = :embed_source
+                    )
+                    OR (sa.type = 'automated' AND EXISTS (
+                        SELECT 1 FROM scheduled_job_subscriptions sjs
+                        JOIN scheduled_job_definitions sjd ON sjd.id = sjs.definition_id
+                        WHERE sjd.sub_agent_id = sa.id AND sjs.user_id = :user_id
+                          AND sjs.deleted_at IS NULL AND sjd.deleted_at IS NULL
+                    ))
+                )
+            """),
+            {"id": sub_agent.id, "user_id": user_id, "embed_source": ActivationSource.EMBED.value},
+        )
+        if found.first() is not None:
+            return True
+        return await self.grant_admits(db, sub_agent.id, user_id, "read")
 
     async def get_pending_version_approvals(
         self,
@@ -4003,8 +4064,10 @@ class SubAgentService:
 
         # A resource grant (ADR-0019) counts as check_user_permission counts it: maintainer and
         # owner write, viewer reads. The higher of group access and grant wins.
-        granted = await granted_roles_for_user(
-            db, user_id, ResourceType.SUB_AGENT, [str(i) for i in sub_agent_ids]
+        granted = (
+            await granted_roles_for_user(db, user_id, ResourceType.SUB_AGENT, [str(i) for i in sub_agent_ids])
+            if await grants_count_for(db, user_id)
+            else {}
         )
         for sa_id_text, role in granted.items():
             if ROLE_RANK[role] >= ROLE_RANK[GrantRole.MAINTAINER]:
