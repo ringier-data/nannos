@@ -190,6 +190,29 @@ class TestConsoleBackendKeySource:
         assert len(seen) == 2
 
     @pytest.mark.asyncio
+    async def test_a_minimum_lifetime_is_asked_for_only_where_set(self):
+        """A voice call opening asks for a key that outlives the caller's token; that request
+        only. A cached key fetched without the guarantee is asked for again once."""
+        from ringier_a2a_sdk.tools import litellm_key_min_ttl
+
+        seen: list[httpx.Request] = []
+        client = _key_route([httpx.Response(200, json={"api_key": "sk", "servers": []})] * 3, seen)
+        source = ConsoleBackendKeySource(console_backend_url="http://c", audience="aud", http_client=client)
+
+        async def token_for(_aud):
+            return _jwt("a")
+
+        await source(token_for)  # an ordinary ask: cached, no minimum
+        reset = litellm_key_min_ttl.set(3600)
+        try:
+            await source(token_for)  # the cached key has no guarantee: asked again, with it
+            await source(token_for)  # now cached with the guarantee
+        finally:
+            litellm_key_min_ttl.reset(reset)
+        await source(token_for)  # ordinary again: the cached key serves
+        assert [r.url.params.get("min_ttl_seconds") for r in seen] == [None, "3600"]
+
+    @pytest.mark.asyncio
     async def test_zero_cache_hint_and_invalidate(self):
         seen: list[httpx.Request] = []
         client = _key_route([httpx.Response(200, json={"api_key": "sk", "cache_seconds": 0})], seen)

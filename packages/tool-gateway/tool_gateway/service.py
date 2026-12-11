@@ -14,11 +14,18 @@
   server's holder is ``nannos`` and the single refresh-and-retry (Contract 4). A missing
   connection is a tool error with the connect link; a refused identity a tool error saying why.
 * **Record.** Every call, refused or not, is one row of the tool-call log; never a value.
+* **Channels.** The same service answers Nannos's own agents on the internal endpoint
+  (Amendment 11, :mod:`tool_gateway.internal`): a caller's ``channel`` is ``agent`` there.
+  Agents see gateway tools only (they reach console tools on console-backend's ``/mcp``
+  themselves), named ``<server>_<tool>`` unsanitized (:func:`agent_tool_name`), and a server
+  the user must connect answers Contract 2's ``need_credentials`` envelope as the error's text,
+  which the agents' auth-card and run-parking paths read.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import Callable, Iterable
@@ -36,6 +43,7 @@ from ringier_a2a_sdk.auth.need_credentials import (
     detect_need_credentials,
 )
 from ringier_a2a_sdk.tools import (
+    CONNECT_FIRST_META_KEY,
     GatewayRegistry,
     ToolGateway,
     ToolRef,
@@ -44,7 +52,7 @@ from ringier_a2a_sdk.tools import (
     sanitize_tool_name,
 )
 
-from .config import CHANNEL_FRONT_DOOR, Config
+from .config import CHANNEL_AGENT, CHANNEL_FRONT_DOOR, Config
 from .gateways import (
     CONSOLE_NOT_SERVED,
     ConsoleGateway,
@@ -61,6 +69,9 @@ from .tool_calls import ToolCallLog, ToolCallRecord
 logger = logging.getLogger(__name__)
 #: Seconds a listing that missed a gateway is reused: the next request tries that gateway again.
 PARTIAL_LISTING_TTL_S = 5.0
+#: How long after a user's listing expired an agent's call may still resolve its tool name in it
+#: (same entitlement stamp), while a fresh listing is made in the background.
+STALE_NAME_RESOLUTION_S = 600.0
 
 #: Longest tool name served (the MCP specification's limit; the shortest is one character).
 _MAX_TOOL_NAME = 128
@@ -92,12 +103,20 @@ class FrontDoorUnknownTool(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Caller:
-    """Who is calling: the user, the OAuth client, and the client's correlation ids."""
+    """Who is calling: the user, the OAuth client (an agent: its Keycloak client), the client's
+    correlation ids, and the channel the call came in on."""
 
     identity: UserIdentity
     oauth_client_id: str
     conversation: str | None = None
     client_request: str | None = None
+    channel: str = CHANNEL_FRONT_DOOR
+    #: An agent's per-turn entitlement stamp (Amendment 11), part of its listing's cache key.
+    entitlement: str | None = None
+
+    @property
+    def agent(self) -> bool:
+        return self.channel == CHANNEL_AGENT
 
     @property
     def user_id(self) -> str:
@@ -171,10 +190,14 @@ class _TtlCache:
 
     def get(self, key: Any) -> Any:
         hit = self._entries.get(key)
-        if hit is None:
-            return None
-        if hit.expires <= time.monotonic():
-            self._entries.pop(key, None)
+        if hit is None or hit.expires <= time.monotonic():
+            return None  # an expired entry stays (until evicted) for :meth:`stale`
+        return hit.value
+
+    def stale(self, key: Any, max_age: float) -> Any:
+        """The entry even if expired, while it expired less than ``max_age`` seconds ago."""
+        hit = self._entries.get(key)
+        if hit is None or hit.expires + max_age <= time.monotonic():
             return None
         return hit.value
 
@@ -197,6 +220,13 @@ def front_door_tool_name(ref: ToolRef) -> str:
     """The name an outside client sees for a gateway tool: ``<server>_<tool>`` in exposed form,
     whatever gateway serves it, so two servers' tools never collide in one client."""
     return sanitize_tool_name(f"{ref.server}_{ref.tool}")
+
+
+def agent_tool_name(ref: ToolRef) -> str:
+    """The name an agent sees for a gateway tool on the internal endpoint: ``<server>_<tool>``,
+    as the agents' :class:`~ringier_a2a_sdk.tools.NannosToolGateway` splits it again (never
+    sanitized here: the agents derive their model-facing names themselves)."""
+    return f"{ref.server}_{ref.tool}"
 
 
 def tool_error(message: str, *, need_credentials: NeedCredentials | None = None) -> mcp_types.CallToolResult:
@@ -232,7 +262,8 @@ class FrontDoorService:
         self._log = log
         self._http = http_client
         self._listings = _TtlCache()
-        self._listing_locks: dict[str, asyncio.Lock] = {}
+        self._listing_locks: dict[tuple[str, bool, str | None], asyncio.Lock] = {}
+        self._background: set[asyncio.Task[Any]] = set()
 
     def need_credentials_message(self, need: NeedCredentials) -> str:
         """What the user is told when a server needs them to connect (no sign-in card here)."""
@@ -252,7 +283,67 @@ class FrontDoorService:
             parts.append(f"Your connections: {self._config.connections_page_url}")
         return "\n".join(parts)
 
+    def need_credentials_error(self, caller: Caller, need: NeedCredentials) -> mcp_types.CallToolResult:
+        """A tool error for a server the user must connect: prose for an outside client, the
+        contract's envelope for an agent (whose detection reads it from the text)."""
+        if caller.agent:
+            return tool_error(need.to_error_text(), need_credentials=need)
+        return tool_error(self.need_credentials_message(need), need_credentials=need)
+
     # ---------------------------------------------------------------------- tools/list
+
+    @staticmethod
+    def _listing_key(caller: Caller) -> tuple[str, bool, str | None]:
+        return (caller.user_id, caller.agent, caller.entitlement)
+
+    async def _call_listing(self, caller: Caller, name: str, server: str | None) -> list[ListedTool]:
+        """The listing a call resolves ``name`` in. An agent's call does not wait for a full
+        listing of every gateway when its cached one has just expired: the expired one (same
+        user, same entitlement stamp, so no grant changed since) resolves the name while a
+        fresh listing is made in the background. The gateway still checks the user's access
+        on the call itself. Anything else lists as usual."""
+        key = self._listing_key(caller)
+        if caller.agent and self._listings.get(key) is None:
+            stale = self._listings.stale(key, STALE_NAME_RESOLUTION_S)
+            if stale is not None:
+                listed = await self.channel_tools(caller, server, listing=stale)
+                if any(t.name == name for t in listed):
+                    self._refresh_in_background(caller)
+                    return listed
+        return await self.channel_tools(caller, server)
+
+    def _refresh_in_background(self, caller: Caller) -> None:
+        task = asyncio.create_task(self.list_tools(caller))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def channel_tools(
+        self, caller: Caller, server: str | None = None, *, listing: list[ListedTool] | None = None
+    ) -> list[ListedTool]:
+        """The tools served on ``caller``'s channel, optionally one server's.
+
+        The front door: every listed tool, by its front-door name. An agent: the gateway tools
+        and connect stand-ins (no console tools), named by :func:`agent_tool_name`; a name two
+        servers would share in one listing is served once (the per-server endpoint has both).
+        """
+        listed = listing if listing is not None else await self.list_tools(caller)
+        # A filtered list keeps the gateways the listing missed: a tool absent from it may be
+        # served by one of them (call_tool answers "try again", not "unknown").
+        failed = listed.failed if isinstance(listed, _Listing) else ()
+        if not caller.agent:
+            return _Listing((t for t in listed if server is None or t.ref.server == server), failed=failed)
+        served: list[ListedTool] = []
+        seen: set[str] = set()
+        for tool in listed:
+            if tool.console or (server is not None and tool.ref.server != server):
+                continue
+            name = agent_tool_name(tool.ref)
+            if name in seen:
+                logger.warning("Agent listing: tool %s skipped (name not unique; listed per server)", tool.ref.key)
+                continue
+            seen.add(name)
+            served.append(dataclasses.replace(tool, name=name))
+        return _Listing(sorted(served, key=lambda t: t.name), failed=failed)
 
     async def list_tools(self, caller: Caller) -> list[ListedTool]:
         """The tools ``caller`` may see, ordered by name; cached per user for the listing TTL.
@@ -261,8 +352,12 @@ class FrontDoorService:
         wait for it instead of listing every gateway again. A listing that missed a gateway (a
         timeout, an error) is kept only briefly, so the next request tries that gateway again
         instead of serving the partial list for the whole TTL.
+
+        Keyed by the user, the channel (an agent's listing leaves console-backend's tools out, so
+        it is neither listed nor slowed by them) and an agent's per-turn entitlement stamp: a
+        server connected or a grant changed moves the stamp, so the next turn lists afresh.
         """
-        key = caller.user_id
+        key = self._listing_key(caller)
         cached = self._listings.get(key)
         if cached is not None:
             return cached
@@ -272,7 +367,7 @@ class FrontDoorService:
                 cached = self._listings.get(key)
                 if cached is not None:
                     return cached
-                listed, complete = await self._list_uncached(caller.identity)
+                listed, complete = await self._list_uncached(caller.identity, include_console=not caller.agent)
                 ttl = (
                     self._config.listing_ttl_seconds
                     if complete
@@ -284,18 +379,21 @@ class FrontDoorService:
             if not lock.locked():
                 self._listing_locks.pop(key, None)
 
-    async def _list_uncached(self, user: UserIdentity) -> tuple[list[ListedTool], bool]:
+    async def _list_uncached(
+        self, user: UserIdentity, *, include_console: bool = True
+    ) -> tuple[list[ListedTool], bool]:
         registry = self._registry()
         gateways = list(registry)
         needs: NeedsConnection = {}
         listers = [list_gateway_raw_tools(self._http, g, user, upstream=self._upstream, needs=needs) for g in gateways]
-        if self._console is not None:
-            listers.append(list_gateway_raw_tools(self._http, self._console, user, "console"))
+        console = self._console if include_console else None
+        if console is not None:
+            listers.append(list_gateway_raw_tools(self._http, console, user, "console"))
         results = await asyncio.gather(*listers, return_exceptions=True)
         answered: list[tuple[ToolGateway, list[tuple[dict[str, Any], ToolRef | None]]]] = []
         console_tools: list[tuple[dict[str, Any], ToolRef | None]] = []
         failed: list[str] = []
-        for gateway, result in zip([*gateways, self._console], results):
+        for gateway, result in zip([*gateways, console], results):
             if isinstance(result, BaseException):
                 # One gateway down leaves the others' tools.
                 if isinstance(result, GatewayIdentityRefused):
@@ -356,13 +454,20 @@ class FrontDoorService:
     # ---------------------------------------------------------------------- tools/call
 
     async def call_tool(
-        self, caller: Caller, name: str, arguments: dict[str, Any], *, script_id: str | None = None
+        self,
+        caller: Caller,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        script_id: str | None = None,
+        server: str | None = None,
     ) -> mcp_types.CallToolResult:
         """Run one call for ``caller`` and record it. A refused call is a tool error; only a
-        name the caller is not listed raises (:class:`FrontDoorUnknownTool`, after the record)."""
+        name the caller is not listed raises (:class:`FrontDoorUnknownTool`, after the record).
+        ``server`` narrows the lookup to one server (an agent's per-server endpoint)."""
         started = time.perf_counter()
         record = ToolCallRecord(
-            channel=CHANNEL_FRONT_DOOR,
+            channel=caller.channel,
             outcome="",
             user_id=caller.user_id,
             client=caller.oauth_client_id,
@@ -379,7 +484,7 @@ class FrontDoorService:
             await self.record(record)
             return result
 
-        listed = await self.list_tools(caller)
+        listed = await self._call_listing(caller, name, server)
         tool = next((t for t in listed if t.name == name), None)
         if tool is None and isinstance(listed, _Listing) and listed.failed:
             # The listing missed a gateway, which may serve this tool: a retryable failure,
@@ -397,11 +502,9 @@ class FrontDoorService:
         if tool.connect_first is not None:
             # The stand-in: nothing is called; the user is sent to connect in Nannos.
             need = tool.connect_first
-            if self._config.connections_page_url:
+            if self._config.connections_page_url and not caller.agent:
                 need = need.model_copy(update={"connect_url": self._config.connections_page_url})
-            return await finish(
-                "need_credentials", tool_error(self.need_credentials_message(need), need_credentials=need)
-            )
+            return await finish("need_credentials", self.need_credentials_error(caller, need))
 
         user = caller.identity
         gateway, server = tool.gateway, tool.ref.server
@@ -441,10 +544,7 @@ class FrontDoorService:
                     connect_url=connect_url_for(server),
                 )
         except NeedCredentialsError as e:
-            need = e.need_credentials
-            return await finish(
-                "need_credentials", tool_error(self.need_credentials_message(need), need_credentials=need)
-            )
+            return await finish("need_credentials", self.need_credentials_error(caller, e.need_credentials))
         except (UpstreamCredentialsError, GatewayIdentityRefused) as e:
             logger.warning("Front door: no upstream credential for %s (%s)", tool.ref.key, type(e).__name__)
             return await finish(
@@ -464,9 +564,7 @@ class FrontDoorService:
                 is_error=True,
             )
             if need is not None:
-                return await finish(
-                    "need_credentials", tool_error(self.need_credentials_message(need), need_credentials=need)
-                )
+                return await finish("need_credentials", self.need_credentials_error(caller, need))
             return await finish("tool_error", result)
         return await finish("ok", result)
 
@@ -500,7 +598,8 @@ class FrontDoorService:
         if self._log is not None:
             await self._log.write(record)
         logger.info(
-            "Front door call by user %s via client %s: %s/%s -> %s",
+            "Tool call (%s) by user %s via client %s: %s/%s -> %s",
+            record.channel,
             record.user_id,
             record.client,
             record.server,
@@ -533,6 +632,8 @@ def _connect_first_raw(server: str, need: NeedCredentials) -> dict[str, Any]:
         ),
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": {"readOnlyHint": True, "idempotentHint": True, "destructiveHint": False},
+        # Agents recognise their connect placeholder by this, not by name (Amendment 11).
+        "_meta": {CONNECT_FIRST_META_KEY: True},
     }
 
 

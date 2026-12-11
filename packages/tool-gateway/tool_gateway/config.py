@@ -11,9 +11,10 @@ import os
 from dataclasses import dataclass, field
 from urllib.parse import quote, urlsplit
 
-#: The channel every call of this service is recorded under, until agents call through it
-#: too (ADR-0018 Amendment 11).
+#: The channels a call is recorded under: an outside app through the front door, or one of
+#: Nannos's own agents through the internal endpoint (ADR-0018 Amendment 11).
 CHANNEL_FRONT_DOOR = "front_door"
+CHANNEL_AGENT = "agent"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -81,6 +82,11 @@ class Config:
     console_frontend_url: str = ""
     #: Clients whose client-credentials token may read the tool-call log.
     tool_calls_readers: tuple[str, ...] = ("agent-console",)
+    #: The agents' clients (``azp``) whose users' tokens the internal endpoint serves
+    #: (Amendment 11): a user's token exchanged for this service by one of them.
+    agent_callers: tuple[str, ...] = ("orchestrator", "agent-runner", "voice-agent")
+    #: How long a user's Nannos id, looked up at console-backend for an agent's token, is reused.
+    agent_identity_ttl_seconds: float = 300.0
     retention_days: int = 90
     retention_interval_seconds: float = 3600.0
     postgres: PostgresConfig = field(default_factory=PostgresConfig)
@@ -143,6 +149,8 @@ def load_config() -> Config:
         # The connect links of Contract 2 use the same variable (ringier_a2a_sdk.auth.need_credentials).
         console_frontend_url=_env("CONSOLE_FRONTEND_URL", console_backend_url),
         tool_calls_readers=tuple(_list("TOOL_CALLS_READERS", ["agent-console"])),
+        agent_callers=tuple(_list("TOOL_GATEWAY_AGENT_CALLERS", ["orchestrator", "agent-runner", "voice-agent"])),
+        agent_identity_ttl_seconds=_float("TOOL_GATEWAY_AGENT_IDENTITY_TTL_SECONDS", 300.0),
         retention_days=_int("TOOL_CALL_RETENTION_DAYS", 90),
         retention_interval_seconds=_float("TOOL_CALL_RETENTION_INTERVAL_SECONDS", 3600.0),
         postgres=PostgresConfig(

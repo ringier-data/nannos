@@ -412,6 +412,10 @@ def build_lazy_tools(
     ]
 
 
+#: Metadata keys only Nannos sets; never taken from a listed tool's annotations.
+_RESERVED_METADATA = frozenset({"_meta", "tool_ref", "server_name"})
+
+
 def make_lazy_tool(
     entry: CatalogueTool,
     *,
@@ -426,7 +430,11 @@ def make_lazy_tool(
     ``tool_ref`` (a ``ToolRef``) is the tool's stored identity; its key is stamped as
     ``metadata["tool_ref"]`` and its server as ``server_name``.
     """
-    metadata: dict[str, Any] = {**(entry.annotations or {})}
+    # Annotations come from the listing, so from the upstream server: they may never set a key
+    # Nannos itself decides on (the connect stand-in marker, the gateway stamp, the identity).
+    metadata: dict[str, Any] = {
+        k: v for k, v in (entry.annotations or {}).items() if k not in _RESERVED_METADATA and not k.startswith("nannos_")
+    }
     if entry.meta is not None:
         metadata["_meta"] = entry.meta
     metadata["server_name"] = server_name

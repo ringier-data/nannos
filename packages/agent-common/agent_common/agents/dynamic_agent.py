@@ -49,10 +49,12 @@ from ringier_a2a_sdk.oauth import OidcOAuth2Client
 from ringier_a2a_sdk.tools import (
     CONSOLE_TOOL_PREFIXES,
     GatewayRegistry,
+    NannosToolGateway,
     ToolGateway,
     ToolRef,
     UpstreamHeaders,
     entry_matches,
+    exchange_scopes_for,
     is_tool_key,
     normalize_tool_entry,
 )
@@ -114,7 +116,7 @@ from agent_common.core.token_provider import UserTokenProvider, bearer_auth
 from agent_common.core.tool_catalog import TOOL_CATALOG_PROMPT_ADDENDUM, ToolCatalogMiddleware
 from agent_common.core.tool_catalogue import make_lazy_tool
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentials
-from agent_common.core.connect_placeholder import connect_placeholder_tool
+from agent_common.core.connect_placeholder import GATEWAY_METADATA_KEY, connect_placeholder_tool
 from agent_common.core.tool_gateways import (
     default_gateways,
     default_upstream_headers,
@@ -254,6 +256,14 @@ def _validate_tool_schema(tool: BaseTool) -> BaseTool:
 
     return tool
 
+
+
+def _connect_stand_in(entry: Any) -> bool:
+    """Whether a listed tool is the tool-gateway service's connect stand-in (``_meta`` flag)."""
+    from ringier_a2a_sdk.tools import CONNECT_FIRST_META_KEY
+
+    meta = getattr(entry, "meta", None)
+    return isinstance(meta, dict) and meta.get(CONNECT_FIRST_META_KEY) is True
 
 class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
     """A dynamically configured local sub-agent with full LangGraph capabilities.
@@ -786,7 +796,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             return await self.oauth2_client.exchange_token(
                 subject_token=self.user_token,
                 target_client_id=target_client_id,
-                requested_scopes=["openid", "profile", "offline_access"],
+                requested_scopes=["openid", "profile", "offline_access", *exchange_scopes_for(target_client_id)],
             )
         except Exception as e:
             raise _TokenExchangeError(f"Exchanging token for {target_client_id} failed") from e
@@ -1177,7 +1187,11 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                         if target.gateway is not None and target.server is not None
                         else None
                     )
-                    if ref is not None:
+                    if ref is not None and isinstance(target.gateway, NannosToolGateway) and _connect_stand_in(entry):
+                        # The tool-gateway's connect stand-in for a server this whitelist names:
+                        # kept whatever the entries say, and with no stored identity (Amendment 11).
+                        ref = None
+                    elif ref is not None:
                         if not any(entry_matches(e, key=ref.key, model_name=entry.name) for e in target.entries):
                             continue
                     elif entry.name not in normalized:
@@ -1189,6 +1203,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
                             connection=call_connection,
                             tool_ref=ref,
                             gateway_call=call,
+                            extra_metadata={GATEWAY_METADATA_KEY: target.gateway.name} if target.gateway is not None else None,
                         )
                     )
         wanted = sum(len(t.entries) for t in targets)

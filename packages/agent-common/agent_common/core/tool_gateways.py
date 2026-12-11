@@ -27,10 +27,12 @@ from typing import Any
 
 from ringier_a2a_sdk.tools import (
     CONSOLE_SERVER,
+    CONVERSATION_HEADER,
     GatewayRegistry,
     ToolGateway,
     ToolRef,
     UpstreamHeaders,
+    agent_gateways_from_env,
     build_gateways,
     call_with_upstream_retry,
     entry_matches,
@@ -78,8 +80,11 @@ def default_gateways(
 
     Arguments override the environment (``TOOL_GATEWAYS``, ``MCP_GATEWAY_URL``,
     ``MCP_GATEWAY_CLIENT_ID``); unset, ``TOOL_GATEWAYS`` is ``gatana`` when
-    ``MCP_GATEWAY_URL`` is set.
+    ``MCP_GATEWAY_URL`` is set. With ``AGENT_TOOLS_VIA_TOOL_GATEWAY`` on, the tool-gateway
+    service is the only gateway (ADR-0018 Amendment 11) and none of them is read.
     """
+    if (via_service := agent_gateways_from_env()) is not None:
+        return via_service
     return build_gateways(
         names=names if names is not None else (os.getenv("TOOL_GATEWAYS") or None),
         gatana_url=gatana_url if gatana_url is not None else os.getenv("MCP_GATEWAY_URL", ""),
@@ -127,6 +132,40 @@ async def listing_upstream_headers(
             if key.lower() not in blocked:
                 extra[key] = value
     return extra
+
+
+def run_conversation_id() -> str | None:
+    """The conversation of the LangGraph run this call belongs to, or ``None`` outside one.
+
+    The run's attribution ContextVar first (``current_conversation_id``, set by every executor,
+    the same id console-backend's MCP sees); then the run's metadata (``conversation_id``, the
+    A2A context id); a run without either falls back to its checkpoint thread. An opaque id,
+    never content.
+    """
+    from ringier_a2a_sdk.cost_tracking.attribution import current_conversation_id
+
+    attributed = current_conversation_id.get()
+    if isinstance(attributed, str) and attributed.strip():
+        return attributed[:200]
+    try:
+        from langchain_core.runnables.config import ensure_config
+
+        config = ensure_config()
+    except Exception:  # noqa: BLE001 - no run context: no id
+        return None
+    metadata = config.get("metadata") or {}
+    configurable = config.get("configurable") or {}
+    value = metadata.get("conversation_id") or configurable.get("thread_id")
+    return str(value)[:200] if isinstance(value, (str, int)) and str(value).strip() else None
+
+
+def correlation_headers(gateway: ToolGateway) -> dict[str, str]:
+    """The run's ids a gateway that records calls is told (the tool-gateway service's
+    tool-call log, ADR-0018 Amendment 11); nothing for any other gateway."""
+    if not getattr(gateway, "records_conversation", False):
+        return {}
+    conversation = run_conversation_id()
+    return {CONVERSATION_HEADER: conversation} if conversation else {}
 
 
 #: How a gateway tool call is made (:func:`gateway_call`): ``call(send, listed_name=…,
@@ -191,9 +230,9 @@ def gateway_call(
     bearer_identity = gateway.identity_audience is not None
 
     async def call(send: SendCall, *, listed_name: str | None = None, annotations: Mapping[str, Any] | None = None):
-        identity: dict[str, str] = {}
+        identity: dict[str, str] = correlation_headers(gateway)
         if token_source is not None and not bearer_identity:
-            identity = await gateway.call_headers(server, token_source, user_ctx=user_ctx, include_static=False)
+            identity.update(await gateway.call_headers(server, token_source, user_ctx=user_ctx, include_static=False))
         # Upstream headers never replace a header the gateway set (static or identity), nor the
         # Authorization of the auth slot.
         taken = {k.lower() for k in (*gateway.endpoint(server).headers, *identity)}

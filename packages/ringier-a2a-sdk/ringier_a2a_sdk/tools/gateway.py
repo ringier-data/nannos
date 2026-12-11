@@ -49,6 +49,7 @@ tool interceptors on top of it, console-backend and the voice agent use it direc
 
 from __future__ import annotations
 
+import contextvars
 import asyncio
 import base64
 import json
@@ -322,6 +323,10 @@ class LiteLLMUserAccess:
 #: Resolves the user behind ``token_for`` to their LiteLLM access (key + servers).
 LiteLLMKeySource = Callable[[TokenSource], Awaitable[LiteLLMUserAccess]]
 
+#: Seconds the LiteLLM key asked for in this context must stay valid (set around one request,
+#: e.g. a voice call opening its sessions); None: console-backend's usual key.
+litellm_key_min_ttl: contextvars.ContextVar[int | None] = contextvars.ContextVar("nannos_litellm_key_min_ttl", default=None)
+
 #: console-backend's route handing a Nannos service the user's LiteLLM key.
 LITELLM_KEY_ROUTE = "/api/v1/tool-gateway/litellm/key"
 
@@ -361,33 +366,40 @@ class ConsoleBackendKeySource:
         timeout_seconds: float = 10.0,
         http_client: httpx.AsyncClient | None = None,
         cache_size: int = 4096,
+        min_ttl_seconds: int | None = None,
     ) -> None:
         if not console_backend_url:
             raise GatewayConfigError("the litellm gateway needs CONSOLE_BACKEND_URL to fetch users' keys")
         self._url = console_backend_url.rstrip("/") + LITELLM_KEY_ROUTE
+        #: How long a key handed out must last without this process asking again (a voice call
+        #: that outlives the caller's token cannot renew): console-backend renews shorter ones.
+        self.min_ttl_seconds = min_ttl_seconds
         self.audience = audience
         self._ttl = cache_seconds
         self._timeout = timeout_seconds
         self._client = http_client
         self._cache_size = cache_size
-        self._cache: OrderedDict[str, tuple[float, LiteLLMUserAccess]] = OrderedDict()
+        self._cache: OrderedDict[str, tuple[float, LiteLLMUserAccess, int]] = OrderedDict()
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def __call__(self, token_for: TokenSource) -> LiteLLMUserAccess:
         bearer = await token_for(self.audience)
+        # A caller that must keep the key past its token (a voice call opening) says how long,
+        # for this request only (``litellm_key_min_ttl``); every other ask takes the usual key.
+        min_ttl = litellm_key_min_ttl.get() or self.min_ttl_seconds
         sub = _unverified_sub(bearer)
         if sub is None:
-            access, _ = await self._fetch(bearer)
+            access, _ = await self._fetch(bearer, min_ttl)
             return access
-        if (hit := self._fresh(sub)) is not None:
+        if (hit := self._fresh(sub, min_ttl)) is not None:
             return hit
         lock = self._locks.setdefault(sub, asyncio.Lock())
         async with lock:
-            if (hit := self._fresh(sub)) is not None:
+            if (hit := self._fresh(sub, min_ttl)) is not None:
                 return hit
-            access, ttl = await self._fetch(bearer)
+            access, ttl = await self._fetch(bearer, min_ttl)
             if ttl > 0:
-                self._cache[sub] = (time.monotonic() + ttl, access)
+                self._cache[sub] = (time.monotonic() + ttl, access, min_ttl or 0)
                 self._cache.move_to_end(sub)
                 while len(self._cache) > self._cache_size:
                     old, _ = self._cache.popitem(last=False)
@@ -401,24 +413,27 @@ class ConsoleBackendKeySource:
         else:
             self._cache.pop(sub, None)
 
-    def _fresh(self, sub: str) -> LiteLLMUserAccess | None:
+    def _fresh(self, sub: str, min_ttl: int | None = None) -> LiteLLMUserAccess | None:
         entry = self._cache.get(sub)
         if entry is None:
             return None
         if entry[0] <= time.monotonic():
             self._cache.pop(sub, None)
             return None
+        if min_ttl and entry[2] < min_ttl:
+            return None  # fetched without that guarantee: ask console-backend once
         self._cache.move_to_end(sub)
         return entry[1]
 
-    async def _fetch(self, bearer: str) -> tuple[LiteLLMUserAccess, float]:
+    async def _fetch(self, bearer: str, min_ttl: int | None = None) -> tuple[LiteLLMUserAccess, float]:
         headers = {"Authorization": f"Bearer {bearer}"}
+        params = {"min_ttl_seconds": min_ttl} if min_ttl else None
         try:
             if self._client is not None:
-                response = await self._client.post(self._url, headers=headers, timeout=self._timeout)
+                response = await self._client.post(self._url, headers=headers, params=params, timeout=self._timeout)
             else:
                 async with httpx.AsyncClient(timeout=self._timeout) as client:
-                    response = await client.post(self._url, headers=headers)
+                    response = await client.post(self._url, headers=headers, params=params)
         except httpx.HTTPError as e:
             raise LiteLLMKeyError(f"console-backend unreachable for the LiteLLM key ({type(e).__name__})") from None
         if response.status_code != 200:
@@ -721,7 +736,9 @@ class GatewayRegistry:
             try:
                 servers = await gateway.list_servers(token_for)
             except Exception as exc:  # noqa: BLE001 - its tools are missing as well
-                logger.info("Gateway %s could not be listed for a takeover check (%s)", gateway.name, type(exc).__name__)
+                logger.info(
+                    "Gateway %s could not be listed for a takeover check (%s)", gateway.name, type(exc).__name__
+                )
                 continue
             for server in servers:
                 preferred.setdefault(server.slug, gateway)
@@ -966,11 +983,169 @@ def _build_litellm(
     return LiteLLMGateway(url=url, key_source=key_source, server_names=names)
 
 
+#: The query parameter narrowing the tool-gateway's internal endpoint to one server.
+TOOL_GATEWAY_SERVER_PARAM = "server"
+#: The request header an agent names the conversation of a call by (the tool-call log's
+#: ``conversation``). An opaque id, never content.
+CONVERSATION_HEADER = "X-Nannos-Conversation-Id"
+#: The ``_meta`` key the tool-gateway marks its connect stand-in with (``<server>_connect`` on
+#: the agent channel): agents treat that tool as their own connect placeholder (no stored
+#: identity, risk-free, kept for any whitelist naming its server).
+CONNECT_FIRST_META_KEY = "nannos/connect_first"
+#: The request header an agent names the user's entitlement stamp of this turn by. The
+#: tool-gateway caches a user's listing per stamp, so a change that moves it (a server
+#: connected, a grant changed) is seen on the user's next turn, as with the agent's own cache.
+ENTITLEMENT_HEADER = "X-Nannos-Entitlement-Version"
+#: The entitlement stamp of the turn being served, set by the orchestrator once per turn.
+current_entitlement_version: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "nannos_entitlement_version", default=None
+)
+
+
+def _entitlement_headers() -> dict[str, str]:
+    version = current_entitlement_version.get()
+    return {ENTITLEMENT_HEADER: version} if version else {}
+
+
+class NannosToolGateway(ToolGateway):
+    """The Nannos tool-gateway service's internal endpoint, as an agent's only gateway
+    (ADR-0018 Amendment 11).
+
+    The service sits in front of the deployment's gateways (Gatana, LiteLLM on per-user keys,
+    the takeover rule, Nannos-held connections and their refresh-and-retry) and records every
+    call in its tool-call log, so an agent switched to it routes every gateway tool through it:
+
+    * ``GET <base>/internal/v1/servers`` lists the servers the user may see;
+    * ``<base>/internal/mcp`` serves every server's tools, ``?server=<slug>`` one server's;
+      tools are named ``<slug>_<tool>`` on both (Gatana's shape), never sanitized;
+    * the user is identified by their own token for the service's audience (an RFC 8693
+      exchange by the agent, as for any bearer gateway), never by a shared service key;
+    * it holds the user's upstream logins itself (Nannos-held ones included), so an agent
+      forwards no upstream credential; a missing connection comes back as a tool error
+      carrying Contract 2's ``need_credentials`` envelope.
+
+    In-cluster only: the service answers these paths on its internal hosts, never on the
+    public mcp host.
+    """
+
+    name = "tool-gateway"
+    #: Calls carry the run's conversation id (:data:`CONVERSATION_HEADER`) for the log.
+    records_conversation = True
+
+    def __init__(self, *, url: str, audience: str = "tool-gateway", list_timeout: float = 20.0) -> None:
+        if not url:
+            raise GatewayConfigError("the tool-gateway service needs TOOL_GATEWAY_URL")
+        self.base_url = url.rstrip("/")
+        self.audience = audience
+        self.list_timeout = list_timeout
+
+    @property
+    def servers_url(self) -> str:
+        return f"{self.base_url}/internal/v1/servers"
+
+    @property
+    def mcp_url(self) -> str:
+        return f"{self.base_url}/internal/mcp"
+
+    @property
+    def has_aggregate_endpoint(self) -> bool:
+        return True
+
+    @property
+    def identity_audience(self) -> str | None:
+        return self.audience
+
+    async def list_servers(self, token_for: TokenSource) -> list[GatewayServer]:
+        token = await token_for(self.audience)
+        async with httpx.AsyncClient(timeout=self.list_timeout) as client:
+            response = await client.get(
+                self.servers_url, headers={"Authorization": f"Bearer {token}", **_entitlement_headers()}
+            )
+            response.raise_for_status()
+            data = response.json()
+        servers: list[GatewayServer] = []
+        for raw in data.get("servers", []) if isinstance(data, dict) else []:
+            if isinstance(raw, dict) and isinstance(raw.get("slug"), str) and raw["slug"]:
+                servers.append(GatewayServer(slug=raw["slug"], gateway=self.name, extra=raw))
+        return servers
+
+    def endpoint(self, server: str | None) -> McpEndpoint:
+        if server is None:
+            return McpEndpoint(url=self.mcp_url)
+        return McpEndpoint(url=f"{self.mcp_url}?{TOOL_GATEWAY_SERVER_PARAM}={server}")
+
+    async def auth_headers(self, server: str | None, token_for: TokenSource) -> dict[str, str]:
+        return {"Authorization": f"Bearer {await token_for(self.audience)}", **_entitlement_headers()}
+
+    def tool_ref(self, server: str, listed_name: str) -> ToolRef:
+        prefix = f"{server}_"
+        if listed_name.startswith(prefix) and len(listed_name) > len(prefix):
+            return ToolRef(server=server, tool=listed_name[len(prefix) :])
+        return ToolRef(server=server, tool=listed_name)
+
+    def listed_name(self, ref: ToolRef) -> str:
+        return f"{ref.server}_{ref.tool}"
+
+    def tool_ref_from_aggregate(self, listed_name: str, slugs: Iterable[str]) -> ToolRef | None:
+        return split_prefixed_name(listed_name, slugs)
+
+
+#: The switch of ADR-0018 Amendment 11 (default off): an agent reaches its gateway tools
+#: through the tool-gateway service instead of the gateways themselves.
+AGENT_TOOLS_VIA_TOOL_GATEWAY_ENV = "AGENT_TOOLS_VIA_TOOL_GATEWAY"
+
+
+def _env_on(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def agent_tools_via_tool_gateway() -> bool:
+    """Whether ``AGENT_TOOLS_VIA_TOOL_GATEWAY`` is on in this process."""
+    return _env_on(AGENT_TOOLS_VIA_TOOL_GATEWAY_ENV)
+
+
+def tool_gateway_audience() -> str:
+    """The tool-gateway service's audience (``TOOL_GATEWAY_AUDIENCE``, default ``tool-gateway``)."""
+    return os.getenv("TOOL_GATEWAY_AUDIENCE", "").strip() or "tool-gateway"
+
+
+def exchange_scopes_for(audience: str) -> list[str]:
+    """Extra scopes an RFC 8693 exchange for ``audience`` must request.
+
+    The identity provider adds the tool-gateway's audience only through an optional client
+    scope (``TOOL_GATEWAY_SCOPE``, default ``nannos-tool-gateway``) the agents' clients name
+    on that one exchange; every other audience needs none (existing tokens never change).
+    """
+    if audience != tool_gateway_audience():
+        return []
+    scope = os.getenv("TOOL_GATEWAY_SCOPE", "").strip() or "nannos-tool-gateway"
+    return [scope]
+
+
+def agent_gateways_from_env() -> GatewayRegistry | None:
+    """The agent's gateways when ``AGENT_TOOLS_VIA_TOOL_GATEWAY`` is on: the tool-gateway
+    service alone (``TOOL_GATEWAY_URL``, ``TOOL_GATEWAY_AUDIENCE``), whatever
+    ``TOOL_GATEWAYS`` says (the service reads that list itself). ``None`` when the switch is
+    off: the agent builds its gateways from ``TOOL_GATEWAYS`` as before.
+
+    Only agents ask this (orchestrator, agent-runner, the voice agent); console-backend and
+    the tool-gateway service build their gateways from ``TOOL_GATEWAYS`` alone, so the switch
+    can never route the service through itself.
+    """
+    if not agent_tools_via_tool_gateway():
+        return None
+    gateway = NannosToolGateway(url=os.getenv("TOOL_GATEWAY_URL", "").strip(), audience=tool_gateway_audience())
+    return GatewayRegistry([gateway])
+
+
 def build_gateways_from_env(
     *, gatana_url_default: str = "", gatana_audience_default: str = "gatana"
 ) -> GatewayRegistry:
     """:func:`build_gateways` from ``TOOL_GATEWAYS``, ``MCP_GATEWAY_URL`` and
-    ``MCP_GATEWAY_CLIENT_ID``."""
+    ``MCP_GATEWAY_CLIENT_ID`` — or the tool-gateway service alone when an agent's
+    ``AGENT_TOOLS_VIA_TOOL_GATEWAY`` is on (:func:`agent_gateways_from_env`)."""
+    if (via_service := agent_gateways_from_env()) is not None:
+        return via_service
     return build_gateways(
         names=os.getenv("TOOL_GATEWAYS") or None,
         gatana_url=os.getenv("MCP_GATEWAY_URL", gatana_url_default),

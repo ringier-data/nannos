@@ -1715,7 +1715,10 @@ class AgentRunner(BaseAgent):
         )
         if self.store is not None:
             # Consumed by IndexingStoreBackend and the document-store tools.
+            # Added to, never replaced: the run's conversation_id (and the rest
+            # create_runnable_config set) must stay for the tool-call log and tracing.
             parent_config["metadata"] = {
+                **(parent_config.get("metadata") or {}),
                 "user_id": docstore_user_id,
                 "assistant_id": docstore_user_id,
             }

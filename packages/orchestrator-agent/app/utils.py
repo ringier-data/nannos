@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 from agent_common.core.connect_placeholder import is_connect_placeholder
 from agent_common.core.tool_gateways import select_by_entries
+from ringier_a2a_sdk.tools import ToolRef
 from agent_common.utils import (  # noqa: F401
     LANGUAGE_NAMES,
     get_language_display_name,
@@ -81,7 +82,15 @@ def _pre_resolved_tools_for(config: Any, tool_registry: dict[str, Any]) -> dict[
     wanted = set(config.mcp_tools or []) | set(DynamicLocalAgentRunnable._CONSOLE_SELF_IMPROVEMENT_TOOLS)
     # Entries are stored keys ("<server>/<tool>") or console names; the registry is keyed by
     # the model-facing name, so match on identity rather than looking names up.
-    selected, _unmatched = select_by_entries(wanted, (t for t in tool_registry.values() if isinstance(t, BaseTool)))
+    tools = [t for t in tool_registry.values() if isinstance(t, BaseTool)]
+    selected, _unmatched = select_by_entries(wanted, tools)
+    # A connect stand-in has no stored identity, so no entry selects it: hand it over for every
+    # server the whitelist names, or the sub-agent sees neither the server's tools nor a way
+    # to ask the user to connect it ("Servers to connect first", ADR-0018 contracts).
+    named = {ref.server for e in wanted if (ref := ToolRef.try_parse(e)) is not None}
+    for tool in tools:
+        if is_connect_placeholder(tool) and (tool.metadata or {}).get("server_name") in named:
+            selected.setdefault(tool.name, tool)
     return selected
 
 

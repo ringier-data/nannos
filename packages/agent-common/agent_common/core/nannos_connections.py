@@ -13,7 +13,7 @@ import os
 from collections.abc import Callable
 
 from ringier_a2a_sdk.auth.need_credentials import HOLDER_NANNOS
-from ringier_a2a_sdk.tools import GatewayRegistry, UpstreamHeaders, parse_tool_gateways
+from ringier_a2a_sdk.tools import GatewayRegistry, UpstreamHeaders, agent_tools_via_tool_gateway, parse_tool_gateways
 from ringier_a2a_sdk.tools.gateway import GatewayConfigError
 from ringier_a2a_sdk.tools.nannos_connections import NannosConnectionsProvider, UpstreamCredentialsError
 
@@ -28,7 +28,11 @@ def uses_nannos_connections() -> bool:
     """Whether ``TOOL_GATEWAYS`` gives any gateway or server the ``nannos`` holder.
 
     An unreadable ``TOOL_GATEWAYS`` answers False: discovery refuses the same list loudly.
+    With ``AGENT_TOOLS_VIA_TOOL_GATEWAY`` on, False: the tool-gateway service holds the
+    upstream logins and forwards them itself (ADR-0018 Amendment 11).
     """
+    if agent_tools_via_tool_gateway():
+        return False
     try:
         specs = parse_tool_gateways(os.getenv("TOOL_GATEWAYS"))
     except GatewayConfigError:

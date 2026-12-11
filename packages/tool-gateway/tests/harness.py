@@ -27,12 +27,15 @@ from tool_gateway.app import Components, create_app
 from tool_gateway.config import Config
 from tool_gateway.gateways import ConsoleGateway, UpstreamCredentials, parse_envelope
 from tool_gateway.identity import Exchanger, FrontDoorTrade
+from tool_gateway.internal import AgentIdentities
 from tool_gateway.service import FrontDoorService
 from tool_gateway.tool_calls import ToolCallRecord
 
 CONSOLE = "https://console.example.test"
 CONSOLE_MCP = f"{CONSOLE}/mcp/"
 TRADE_URL = f"{CONSOLE}/api/v1/tool-gateway/front-door/token"
+ME_URL = f"{CONSOLE}/api/v1/auth/me"
+INTERNAL_ORIGIN = "http://tool-gateway:8080"
 MCP_ORIGIN = "https://mcp.example.test"
 RESOURCE = f"{MCP_ORIGIN}/mcp"
 METADATA = f"{MCP_ORIGIN}/.well-known/oauth-protected-resource/mcp"
@@ -57,6 +60,11 @@ def config(**overrides: Any) -> Config:
 
 def front_door_token(sub: str = "sub-a", azp: str = CHATGPT, aud: Any = RESOURCE, **extra: Any) -> str:
     return sign({"sub": sub, "azp": azp, "aud": aud, "sid": "s", **extra})
+
+
+def agent_token(sub: str = "sub-a", azp: str = "orchestrator", aud: Any = "tool-gateway", **extra: Any) -> str:
+    """A user's token exchanged for the gateway's audience by an agent."""
+    return sign({"sub": sub, "azp": azp, "aud": aud, "typ": "Bearer", "sid": "s", **extra})
 
 
 def _plain_jwt(claims: dict[str, Any]) -> str:
@@ -93,6 +101,7 @@ class Users:
     def __init__(self) -> None:
         self.known: dict[str, tuple[str, str]] = {"sub-a": ("user-a", "active"), "sub-b": ("user-b", "active")}
         self.trades: list[str] = []
+        self.lookups: list[str] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         assert request.headers["authorization"] == "Bearer cc-token"
@@ -109,6 +118,17 @@ class Users:
             return httpx.Response(403, json={"code": "user_inactive", "message": f"Your Nannos account is {status}."})
         minted = _plain_jwt({"sub": sub, "aud": "tool-gateway", "exp": int(time.time()) + 300})
         return httpx.Response(200, json={"access_token": minted, "expires_in": 300, "user_id": user_id})
+
+    def me(self, request: httpx.Request) -> httpx.Response:
+        """``GET /api/v1/auth/me`` with the user's ``agent-console`` token."""
+        token = request.headers["authorization"].removeprefix("Bearer ")
+        claims = jwt.decode(token, options={"verify_signature": False})
+        assert claims["aud"] == "agent-console"
+        self.lookups.append(claims["sub"])
+        known = self.known.get(claims["sub"])
+        if known is None or known[1] != "active":
+            return httpx.Response(401, json={"detail": "Unknown or inactive user"})
+        return httpx.Response(200, json={"id": known[0], "email": "someone@example.test"})
 
 
 class IdentityGateway(ToolGateway):
@@ -233,6 +253,7 @@ class Connections:
 
 def mock_console(router: respx.MockRouter, users: Users, connections: Connections | None = None) -> None:
     router.post(TRADE_URL).mock(side_effect=users.answer)
+    router.get(ME_URL).mock(side_effect=users.me)
     router.post(url__regex=rf"{CONSOLE}/api/v1/connections/[^/]+/access-token").mock(
         side_effect=(connections or Connections()).answer
     )
@@ -288,8 +309,13 @@ class Harness:
             http_client=self.http,
             sign_in_url=self.config.console_sign_in_url,
         )
+        self.agents = AgentIdentities(
+            console_backend_url=CONSOLE, console_audience="agent-console", exchanger=exchanger, http_client=self.http
+        )
         self.app = create_app(
-            Components(config=self.config, service=self.service, trade=self.trade, log=None, http=self.http),
+            Components(
+                config=self.config, service=self.service, trade=self.trade, log=None, http=self.http, agents=self.agents
+            ),
             retention=False,
         )
         self.door = self.app.state.front_door

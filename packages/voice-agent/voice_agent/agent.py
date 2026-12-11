@@ -52,7 +52,7 @@ from ringier_a2a_sdk.tools import (
     split_prefixed_name,
 )
 
-from voice_agent.tool_gateways import ServerEndpoint, UpstreamCredentialsAuth
+from voice_agent.tool_gateways import ServerEndpoint, UpstreamCredentialsAuth, endpoint_identity
 
 logger = logging.getLogger(__name__)
 
@@ -943,8 +943,11 @@ class GeminiLiveAgent:
             sessions.append(ToolSession(await stack.enter_async_context(mcp_client(connection))))
         for endpoint in self.mcp_endpoints:
             connection = {"url": endpoint.url, "headers": endpoint.headers or {}, "timeout": timeout}
-            if self.upstream_headers is not None:
-                connection["auth"] = UpstreamCredentialsAuth(endpoint.server, self.upstream_headers, self.user_ctx)
+            identity = endpoint_identity(endpoint, self.user_ctx)
+            if self.upstream_headers is not None or identity is not None:
+                connection["auth"] = UpstreamCredentialsAuth(
+                    endpoint.server, self.upstream_headers, self.user_ctx, identity=identity
+                )
             sessions.append(ToolSession(await stack.enter_async_context(mcp_client(connection)), endpoint))
         return sessions
 

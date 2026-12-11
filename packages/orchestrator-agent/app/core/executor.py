@@ -39,6 +39,7 @@ from agent_common.core.hitl_resume import (
 from agent_common.core.message_formatting import normalize_message_formatting
 from agent_common.models.base import ModelType, ThinkingLevel
 from pydantic import SecretStr
+from ringier_a2a_sdk.tools import current_entitlement_version
 from ringier_a2a_sdk.cost_tracking.logger import set_request_access_token
 from ringier_a2a_sdk.utils.mcp_client import mcp_run
 from ringier_a2a_sdk.server.executor import (
@@ -830,6 +831,9 @@ class OrchestratorDeepAgentExecutor(AgentExecutor):
         # inline call has no lifetime to manage across the raise paths above.
         stamps = resolve_user_stamps(user_sub, await self.registry_service.get_user_stamps(user_token))
         entitlement_version = stamps.entitlement if stamps else None
+        # The tool-gateway caches each user's listing per stamp (ADR-0018 Amendment 11): its
+        # requests in this turn name it, so a server connected since the last turn is listed.
+        current_entitlement_version.set(entitlement_version)
 
         # Fetch user from registry to get stable database ID (user.id). Memoized per-user
         # (keyed incl. groups + entitlement and settings stamps + policy_version) to avoid the

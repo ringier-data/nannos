@@ -125,7 +125,7 @@ def union_of(grants: Any) -> Union:
 
 _KEY_COLUMNS = """
     id, user_id, state, key_encrypted, key_alias, grant_digest, projected_at,
-    created_at, updated_at, revoke_requested_at, revoke_attempts
+    created_at, updated_at, revoke_requested_at, revoke_attempts, expires_at, revoke_not_before
 """
 
 
@@ -160,11 +160,13 @@ class UserGatewayKeyRepository:
         key_encrypted: bytes,
         key_alias: str,
         grant_digest: str,
+        expires_at: datetime | None = None,
     ) -> int:
         result = await db.execute(
             text("""
-                INSERT INTO user_gateway_keys (user_id, state, key_encrypted, key_alias, grant_digest, projected_at)
-                VALUES (:user_id, 'active', :key_encrypted, :key_alias, :grant_digest, NOW())
+                INSERT INTO user_gateway_keys
+                    (user_id, state, key_encrypted, key_alias, grant_digest, projected_at, expires_at)
+                VALUES (:user_id, 'active', :key_encrypted, :key_alias, :grant_digest, NOW(), :expires_at)
                 RETURNING id
             """),
             {
@@ -172,6 +174,7 @@ class UserGatewayKeyRepository:
                 "key_encrypted": key_encrypted,
                 "key_alias": key_alias,
                 "grant_digest": grant_digest,
+                "expires_at": expires_at,
             },
         )
         return int(result.scalar_one())
@@ -185,22 +188,54 @@ class UserGatewayKeyRepository:
             {"id": key_id, "digest": grant_digest},
         )
 
-    async def mark_revoking(self, db: AsyncSession, key_id: int) -> None:
+    async def mark_revoking(self, db: AsyncSession, key_id: int, *, not_before: datetime | None = None) -> None:
+        """Mark a key for deletion at the proxy: at once, or not before ``not_before`` (a key
+        replaced by its renewal stays valid for its holders until then)."""
         await db.execute(
             text("""
                 UPDATE user_gateway_keys
-                SET state = 'revoking', revoke_requested_at = NOW(), updated_at = NOW()
+                SET state = 'revoking', revoke_requested_at = NOW(), revoke_not_before = :not_before,
+                    updated_at = NOW()
                 WHERE id = :id AND state = 'active'
             """),
-            {"id": key_id},
+            {"id": key_id, "not_before": not_before},
         )
 
+    async def retire_renewed_now(self, db: AsyncSession, user_ids: list[str]) -> int:
+        """Delete at once (on the next revocation pass) the users' keys that renewal retired but
+        left to run out their margin (``revoke_not_before``). A rotation, a revocation or a
+        grant change must reach them too: such a key still works and still carries the grant
+        it was minted with. Holders that follow ``cache_seconds`` have already moved on."""
+        if not user_ids:
+            return 0
+        stmt = text("""
+            UPDATE user_gateway_keys SET revoke_not_before = NULL, updated_at = NOW()
+            WHERE user_id = ANY(:ids) AND state = 'revoking' AND revoke_not_before IS NOT NULL
+        """).bindparams(bindparam("ids", type_=ARRAY(TEXT)))
+        result = await db.execute(stmt, {"ids": list(user_ids)})
+        return result.rowcount or 0
+
+    async def retire_group_renewed_now(self, db: AsyncSession, group_id: int) -> int:
+        """:meth:`retire_renewed_now` for a group's members."""
+        result = await db.execute(
+            text("""
+                UPDATE user_gateway_keys k SET revoke_not_before = NULL, updated_at = NOW()
+                FROM user_group_members m
+                WHERE m.user_group_id = :group_id AND k.user_id = m.user_id
+                  AND k.state = 'revoking' AND k.revoke_not_before IS NOT NULL
+            """),
+            {"group_id": group_id},
+        )
+        return result.rowcount or 0
+
     async def revoke_user(self, db: AsyncSession, user_id: str) -> list[int]:
-        """Mark every active key of a user for revocation. Returns the ids."""
+        """Mark every active key of a user for revocation, and delete a renewed key still left to
+        expire at once too. Returns the ids of the keys that were active."""
+        await self.retire_renewed_now(db, [user_id])
         result = await db.execute(
             text("""
                 UPDATE user_gateway_keys
-                SET state = 'revoking', revoke_requested_at = NOW(), updated_at = NOW()
+                SET state = 'revoking', revoke_requested_at = NOW(), revoke_not_before = NULL, updated_at = NOW()
                 WHERE user_id = :user_id AND state = 'active'
                 RETURNING id
             """),
@@ -236,7 +271,7 @@ class UserGatewayKeyRepository:
         result = await db.execute(
             text(f"""
                 SELECT {_KEY_COLUMNS} FROM user_gateway_keys
-                WHERE state = 'active' AND grant_digest IS NULL
+                WHERE state = 'active' AND grant_digest IS NULL AND (expires_at IS NULL OR expires_at > NOW())
                 ORDER BY updated_at
                 LIMIT :limit
                 FOR UPDATE SKIP LOCKED
@@ -249,8 +284,8 @@ class UserGatewayKeyRepository:
         """A page of active keys, joined with their user's status, locked for this transaction."""
         result = await db.execute(
             text("""
-                SELECT k.id, k.user_id, k.key_encrypted, k.key_alias, k.grant_digest, u.status::text AS user_status,
-                       u.deleted_at AS user_deleted_at
+                SELECT k.id, k.user_id, k.key_encrypted, k.key_alias, k.grant_digest, k.expires_at,
+                       u.status::text AS user_status, u.deleted_at AS user_deleted_at
                 FROM user_gateway_keys k
                 LEFT JOIN users u ON u.id = k.user_id
                 WHERE k.state = 'active' AND k.id > :after
@@ -266,7 +301,7 @@ class UserGatewayKeyRepository:
         result = await db.execute(
             text(f"""
                 SELECT {_KEY_COLUMNS} FROM user_gateway_keys
-                WHERE state = 'revoking'
+                WHERE state = 'revoking' AND (revoke_not_before IS NULL OR revoke_not_before <= NOW())
                 ORDER BY revoke_requested_at
                 LIMIT :limit
                 FOR UPDATE SKIP LOCKED

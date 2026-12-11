@@ -48,3 +48,18 @@ def test_build_runtime_context_hands_sub_agents_the_unwrapped_skill_tools():
     snapshot_at = src.index("unwrapped_registry = dict(tool_registry)")
     handover_at = src.index("_pre_resolved_tools_for(config, unwrapped_registry)")
     assert snapshot_at < wrap_at < handover_at
+
+
+def test_a_connect_stand_in_is_handed_over_for_every_server_the_whitelist_names():
+    """A stand-in has no stored identity, so no entry selects it; without it the sub-agent
+    would see neither the server's tools nor a way to ask the user to connect it."""
+    from ringier_a2a_sdk.tools import CONNECT_FIRST_META_KEY
+
+    def stand_in(server: str) -> Tool:
+        tool = _tool(f"{server}_connect")
+        tool.metadata = {"server_name": server, "_meta": {CONNECT_FIRST_META_KEY: True}, "nannos_gateway": "tool-gateway"}
+        return tool
+
+    registry = {"jira_connect": stand_in("jira"), "github_connect": stand_in("github")}
+    handed = _pre_resolved_tools_for(SimpleNamespace(mcp_tools=["jira/search"]), registry)
+    assert "jira_connect" in handed and "github_connect" not in handed

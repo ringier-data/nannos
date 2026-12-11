@@ -41,6 +41,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ringier_a2a_sdk.tools import exchange_scopes_for
 from ringier_a2a_sdk.utils.mcp_client import McpAuth
 
 logger = logging.getLogger(__name__)
@@ -146,7 +147,9 @@ class UserTokenProvider:
             if token is not None:
                 return token
             token = await self._exchange(
-                subject_token=self._subject_token, target_client_id=audience, requested_scopes=_SCOPES
+                subject_token=self._subject_token,
+                target_client_id=audience,
+                requested_scopes=[*_SCOPES, *exchange_scopes_for(audience)],
             )
             exp = jwt_exp(token)
             subject_exp = jwt_exp(self._subject_token)

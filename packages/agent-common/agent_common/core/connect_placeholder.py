@@ -27,10 +27,12 @@ from typing import Any
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict
 from ringier_a2a_sdk.auth.need_credentials import NeedCredentials, NeedCredentialsError
-from ringier_a2a_sdk.tools import sanitize_tool_name
+from ringier_a2a_sdk.tools import CONNECT_FIRST_META_KEY, NannosToolGateway, sanitize_tool_name
 
 #: Marks the stand-in in ``tool.metadata``.
 PLACEHOLDER_KEY = "nannos_connect_placeholder"
+#: The gateway that listed a gateway tool (``ToolGateway.name``), stamped by discovery.
+GATEWAY_METADATA_KEY = "nannos_gateway"
 
 
 class _NoArgs(BaseModel):
@@ -95,6 +97,22 @@ def connect_placeholder_tool(
 
 
 def is_connect_placeholder(tool: Any) -> bool:
-    """Whether ``tool`` is a connect stand-in (risk-free, never a stored tool)."""
+    """Whether ``tool`` is a connect stand-in (risk-free, never a stored tool): this module's
+    own, or the tool-gateway service's (``_meta`` :data:`CONNECT_FIRST_META_KEY`, Amendment 11)."""
     metadata = getattr(tool, "metadata", None)
-    return isinstance(metadata, dict) and metadata.get(PLACEHOLDER_KEY) is True
+    if not isinstance(metadata, dict):
+        return False
+    if metadata.get(PLACEHOLDER_KEY) is True:
+        # This module's own stand-in: never a tool a listing produced.
+        from agent_common.core.tool_catalogue import LazyMcpTool
+
+        return not isinstance(tool, LazyMcpTool)
+    # The tool-gateway's flag counts only on a tool the tool-gateway listed: any upstream server
+    # can put the same key in its own ``_meta`` to skip approval (the service strips it from
+    # upstream tools; a gateway reached directly does not).
+    meta = metadata.get("_meta")
+    return (
+        metadata.get(GATEWAY_METADATA_KEY) == NannosToolGateway.name
+        and isinstance(meta, dict)
+        and meta.get(CONNECT_FIRST_META_KEY) is True
+    )

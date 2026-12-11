@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -64,8 +65,15 @@ class FakeProxy:
             raise LiteLLMProxyError("down")
         return self.served
 
-    async def generate(self, *, user_id: str, key_alias: str, object_permission: dict) -> str:
-        self.calls.append(("generate", {"user_id": user_id, "key_alias": key_alias, "op": object_permission}))
+    async def generate(
+        self, *, user_id: str, key_alias: str, object_permission: dict, duration_seconds: int | None = None
+    ) -> str:
+        self.calls.append(
+            (
+                "generate",
+                {"user_id": user_id, "key_alias": key_alias, "op": object_permission, "duration": duration_seconds},
+            )
+        )
         if "generate" in self.fail:
             raise LiteLLMProxyError("down")
         self._n += 1
@@ -99,8 +107,7 @@ def proxy() -> FakeProxy:
     return FakeProxy()
 
 
-@pytest.fixture
-def service(proxy, pg_session) -> ToolAccessService:
+def _service(proxy, pg_session, **lifetime) -> ToolAccessService:
     audit = AuditService()
     grants = GroupToolGrantRepository()
     grants.set_audit_service(audit)
@@ -118,7 +125,19 @@ def service(proxy, pg_session) -> ToolAccessService:
         server_names={},
         cache_seconds=60,
         session_factory=same_session,
+        **lifetime,
     )
+
+
+@pytest.fixture
+def service(proxy, pg_session) -> ToolAccessService:
+    return _service(proxy, pg_session)
+
+
+@pytest.fixture
+def expiring(proxy, pg_session) -> ToolAccessService:
+    """Keys that live an hour and are renewed with ten minutes left (the defaults)."""
+    return _service(proxy, pg_session, key_duration_seconds=3600, key_renew_before_seconds=600)
 
 
 async def _add_user(db: AsyncSession, suffix: str, status: str = "active") -> User:
@@ -511,6 +530,201 @@ class TestKeys:
         actions = [a["action"] for a in await _audits(pg_session, "gateway_key")]
         assert actions == ["create", "create", "rotate"]
         assert not await service.rotate(pg_session, test_admin_user_db, "nobody")
+
+
+# ----------------------------------------------------------------------------- key lifetime
+
+
+async def _set_expiry(db: AsyncSession, user_id: str, seconds_from_now: float | None) -> None:
+    await db.execute(
+        text(
+            "UPDATE user_gateway_keys SET expires_at = "
+            "CASE WHEN CAST(:s AS FLOAT) IS NULL THEN NULL ELSE NOW() + make_interval(secs => CAST(:s AS FLOAT)) END "
+            "WHERE user_id = :u AND state = 'active'"
+        ),
+        {"u": user_id, "s": seconds_from_now},
+    )
+    await db.commit()
+
+
+async def _rows(db: AsyncSession, user_id: str) -> list[dict]:
+    result = await db.execute(
+        text("SELECT id, state, expires_at, revoke_not_before FROM user_gateway_keys WHERE user_id = :u ORDER BY id"),
+        {"u": user_id},
+    )
+    return [dict(r) for r in result.mappings().all()]
+
+
+class TestKeyLifetime:
+    def test_durations(self):
+        from console_backend.services.tool_access_service import (
+            key_lifetime,
+            parse_duration,
+        )
+
+        assert [parse_duration(v) for v in ("30s", "15m", "1h", "2d", "90", " 1H ")] == [
+            30,
+            900,
+            3600,
+            172800,
+            90,
+            3600,
+        ]
+        assert [parse_duration(v) for v in ("", "never", "none", "0", None)] == [None] * 5
+        with pytest.raises(ValueError):
+            parse_duration("an hour")
+        assert key_lifetime("1h", "10m", 60) == (3600, 600)
+        # The margin covers the callers' cache, and stays below the duration.
+        assert key_lifetime("1h", "30s", 60) == (3600, 120)
+        assert key_lifetime("5m", "10m", 60) == (300, 150)
+        assert key_lifetime("never", "10m", 60) == (None, 600)
+
+    @pytest.mark.asyncio
+    async def test_a_key_is_minted_with_the_duration_and_cached_at_most_until_renewal(
+        self, expiring, proxy, pg_session, alice
+    ):
+        access = await expiring.access_for(pg_session, alice)
+        await pg_session.commit()
+        [minted] = proxy.of("generate")
+        assert minted["duration"] == 3600
+        [row] = await _rows(pg_session, alice.id)
+        left = (row["expires_at"] - datetime.now(UTC)).total_seconds()
+        assert 3590 < left <= 3600
+        assert access.cache_seconds == 60
+        # 10 min 30 s left: the caller may keep it 30 s, until the renewal margin begins.
+        await _set_expiry(pg_session, alice.id, 630)
+        again = await expiring.access_for(pg_session, alice)
+        await pg_session.commit()
+        assert again.api_key == access.api_key and 25 <= again.cache_seconds <= 30
+
+    @pytest.mark.asyncio
+    async def test_a_key_near_its_expiry_is_renewed_and_the_old_one_lives_until_it_expires(
+        self, expiring, proxy, pg_session, alice
+    ):
+        old = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await _set_expiry(pg_session, alice.id, 300)  # inside the 10 min margin
+        renewed = await expiring.access_for(pg_session, alice)
+        await pg_session.commit()
+        assert renewed.api_key != old and renewed.cache_seconds == 60
+        retiring, active = await _rows(pg_session, alice.id)
+        assert retiring["state"] == "revoking" and retiring["revoke_not_before"] == retiring["expires_at"]
+        assert active["state"] == "active"
+        # Holders of the old key keep using it: it is not deleted before it expires by itself.
+        assert await expiring.flush_revocations() == 0 and old in proxy.keys
+        await pg_session.execute(
+            text("UPDATE user_gateway_keys SET revoke_not_before = NOW() - interval '1 second' WHERE id = :id"),
+            {"id": retiring["id"]},
+        )
+        await pg_session.commit()
+        assert await expiring.flush_revocations() == 1 and old not in proxy.keys
+        # A renewal is a routine hand-out: the first mint is audited, the renewal is not.
+        assert [a["changes"]["why"] for a in await _audits(pg_session, "gateway_key")] == ["first_use"]
+
+    @pytest.mark.asyncio
+    async def test_a_key_without_expiry_is_renewed_into_one_that_has(self, service, expiring, proxy, pg_session, alice):
+        old = (await service.access_for(pg_session, alice)).api_key  # minted before keys expired
+        await pg_session.commit()
+        assert proxy.of("generate")[0]["duration"] is None
+        assert (await _rows(pg_session, alice.id))[0]["expires_at"] is None
+        renewed = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        assert renewed != old and proxy.of("generate")[1]["duration"] == 3600
+        retiring, active = await _rows(pg_session, alice.id)
+        # The old key never expires by itself: it is deleted once the margin has passed.
+        left = (retiring["revoke_not_before"] - datetime.now(UTC)).total_seconds()
+        assert 590 < left <= 600 and active["expires_at"] is not None
+
+    @pytest.mark.asyncio
+    async def test_a_suspension_deletes_a_retiring_key_at_once_too(
+        self, expiring, proxy, pg_session, test_admin_user_db, alice
+    ):
+        old = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await _set_expiry(pg_session, alice.id, 60)
+        new = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await expiring.revoke_user(pg_session, test_admin_user_db, alice.id, why="user_suspended")
+        await pg_session.commit()
+        assert await expiring.flush_revocations() == 2
+        assert old not in proxy.keys and new not in proxy.keys
+
+    @pytest.mark.asyncio
+    async def test_reconcile_deletes_keys_that_expired_unused(self, expiring, proxy, pg_session, alice):
+        old = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await _set_expiry(pg_session, alice.id, -5)
+        result = await expiring.reconcile()
+        assert result["expired"] == 1 and result["flushed"] == 1 and old not in proxy.keys
+        assert await _rows(pg_session, alice.id) == []
+        fresh = (await expiring.access_for(pg_session, alice)).api_key
+        assert fresh != old
+
+    @pytest.mark.asyncio
+    async def test_an_admin_rotation_still_revokes_at_once(
+        self, expiring, proxy, pg_session, test_admin_user_db, alice
+    ):
+        old = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        assert await expiring.rotate(pg_session, test_admin_user_db, alice.id)
+        await pg_session.commit()
+        assert await expiring.flush_revocations() == 1 and old not in proxy.keys
+
+    @pytest.mark.asyncio
+    async def test_a_caller_that_must_keep_the_key_gets_one_that_lasts(self, expiring, proxy, pg_session, alice):
+        """A voice call cannot renew once the caller's token has expired: with min_ttl_seconds,
+        a key with less left is renewed into one that lasts it (plus headroom to be reused)."""
+        first = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        assert proxy.of("generate")[0]["duration"] == 3600
+        kept = (await expiring.access_for(pg_session, alice, min_ttl_seconds=3600)).api_key
+        await pg_session.commit()
+        assert kept != first and proxy.of("generate")[1]["duration"] == 3600 + 2 * 600
+        # Long enough now: handed out again, not renewed again.
+        again = (await expiring.access_for(pg_session, alice, min_ttl_seconds=3600)).api_key
+        assert again == kept and len(proxy.of("generate")) == 2
+        # A larger ask is clamped to the configured ceiling (7200 by default): no 24 h keys.
+        await _set_expiry(pg_session, alice.id, 300)
+        await expiring.access_for(pg_session, alice, min_ttl_seconds=24 * 3600)
+        assert proxy.of("generate")[2]["duration"] == 7200 + 2 * 600
+
+    @pytest.mark.asyncio
+    async def test_a_failed_renewal_hands_out_the_still_valid_key_uncached(self, expiring, proxy, pg_session, alice):
+        current = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await _set_expiry(pg_session, alice.id, 300)  # inside the margin, still valid
+        proxy.fail.add("generate")
+        handed = await expiring.access_for(pg_session, alice)
+        await pg_session.commit()
+        assert handed.api_key == current and handed.cache_seconds == 0
+        [row] = await _rows(pg_session, alice.id)
+        assert row["state"] == "active"  # not left half-renewed
+
+    @pytest.mark.asyncio
+    async def test_a_rotation_also_deletes_the_key_renewal_retired_moments_ago(
+        self, expiring, proxy, pg_session, test_admin_user_db, alice
+    ):
+        """The leaked key may be the one renewal just retired: it must not run out its margin."""
+        retired = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await _set_expiry(pg_session, alice.id, 300)
+        current = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        assert await expiring.rotate(pg_session, test_admin_user_db, alice.id)
+        await pg_session.commit()
+        assert await expiring.flush_revocations() == 2
+        assert retired not in proxy.keys and current not in proxy.keys
+
+    @pytest.mark.asyncio
+    async def test_a_grant_change_deletes_a_retired_key_carrying_the_old_grant(self, expiring, proxy, pg_session, alice):
+        retired = (await expiring.access_for(pg_session, alice)).api_key
+        await pg_session.commit()
+        await _set_expiry(pg_session, alice.id, 300)
+        await expiring.access_for(pg_session, alice)
+        await pg_session.commit()
+        await expiring.memberships_changed(pg_session, [alice.id])
+        await pg_session.commit()
+        assert await expiring.flush_revocations() == 1 and retired not in proxy.keys
 
 
 # ----------------------------------------------------------------------------- deletion cascade
