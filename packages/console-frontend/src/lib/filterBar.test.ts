@@ -3,54 +3,52 @@ import { AUDIT_FILTERS } from './auditLog';
 import { TOOL_CALL_FILTERS } from './toolCalls';
 import {
   CHIP_VALUE_CHARS,
-  activeChips,
-  addableDimensions,
-  barGroups,
+  TIME_PRESETS,
+  addFilterLabel,
   chipFor,
   defineFilters,
+  filterLayout,
+  matchPreset,
+  pickerOptions,
+  presetRange,
+  timeLabel,
   valueLabel,
   type FilterDimension,
 } from './filterBar';
 
 const set = defineFilters([
-  { key: 'q', label: 'Search', kind: 'text', placement: 'bar' },
-  { key: 'server', label: 'Server', kind: 'select', placement: 'bar', clears: ['tool'] },
-  { key: 'tool', label: 'Tool', kind: 'select', placement: 'bar' },
-  { key: 'since', label: 'From', kind: 'datetime', placement: 'bar' },
-  { key: 'until', label: 'To', kind: 'datetime', placement: 'bar' },
-  { key: 'kind', label: 'Kind', kind: 'select', placement: 'bar', clears: ['ref'] },
-  {
-    key: 'ref',
-    label: 'Ref',
-    kind: 'id',
-    placement: 'chip',
-    editWith: 'kind',
-    chipName: (f) => (f.kind ? `Ref (${f.kind})` : 'Ref'),
-  },
-  { key: 'script', label: 'Script', kind: 'id', placement: 'chip' },
+  { key: 'q', label: 'Search', kind: 'text' },
+  { key: 'since', label: 'From', kind: 'datetime' },
+  { key: 'until', label: 'To', kind: 'datetime' },
+  { key: 'server', label: 'Server', kind: 'enum', clears: ['tool'] },
+  { key: 'tool', label: 'Tool', kind: 'enum' },
+  { key: 'kind', label: 'Kind', kind: 'enum' },
+  { key: 'ref', label: 'Ref', kind: 'id' },
+  { key: 'owner', label: 'Owner', kind: 'user', priority: 'more' },
+  { key: 'script', label: 'Script', kind: 'id', priority: 'more' },
 ]);
 
 const params = (query: string) => new URLSearchParams(query);
 
 describe('defineFilters', () => {
   it('derives the URL keys from the declarations', () => {
-    expect(set.keys).toEqual(['q', 'server', 'tool', 'since', 'until', 'kind', 'ref', 'script']);
+    expect(set.keys).toEqual(['q', 'since', 'until', 'server', 'tool', 'kind', 'ref', 'owner', 'script']);
     expect(set.filtersFromParams(params('q=a&script=s&page=2'))).toEqual({ q: 'a', script: 's' });
     expect(set.withoutFilters(params('q=a&script=s&page=2')).toString()).toBe('page=2');
     expect(set.dimension('tool').label).toBe('Tool');
   });
 
-  it('refuses a key declared twice or a link to an undeclared one', () => {
+  it('refuses a key declared twice, a link to an undeclared one, or more than a time range', () => {
     const dim = (key: string, extra: Partial<FilterDimension<string>> = {}): FilterDimension<string> => ({
       key,
       label: key,
       kind: 'id',
-      placement: 'chip',
       ...extra,
     });
     expect(() => defineFilters([dim('a'), dim('a')])).toThrow(/declared twice/);
     expect(() => defineFilters([dim('a', { clears: ['b'] })])).toThrow(/undeclared filter "b"/);
-    expect(() => defineFilters([dim('a', { editWith: 'b' })])).toThrow(/undeclared filter "b"/);
+    const time = { kind: 'datetime' } as const;
+    expect(() => defineFilters([dim('a', time), dim('b', time), dim('c', time)])).toThrow(/time filters/);
   });
 });
 
@@ -69,10 +67,13 @@ describe('withEdits', () => {
   });
 
   it('keeps a cleared dimension that is edited in the same step', () => {
-    expect(set.withEdits(params('kind=user&ref=u1'), { kind: 'group', ref: 'g1' }).toString()).toBe(
-      'kind=group&ref=g1',
+    expect(set.withEdits(params('server=jira&tool=a'), { server: 'gmail', tool: 'b' }).toString()).toBe(
+      'server=gmail&tool=b',
     );
-    expect(set.withEdits(params('kind=user&ref=u1'), { ref: 'u2', kind: '' }).toString()).toBe('ref=u2');
+  });
+
+  it('sets several fields in one step', () => {
+    expect(set.withEdits(params('kind=user&ref=u1'), { kind: 'group', ref: 'g1' }).toString()).toBe('kind=group&ref=g1');
   });
 
   it('removes a filter edited to empty, and leaves the input alone', () => {
@@ -81,34 +82,81 @@ describe('withEdits', () => {
     expect(set.withEdits(before, { script: '   ' }).toString()).toBe('q=a');
     expect(before.toString()).toBe('script=s1&q=a');
   });
+
+  it('sets a time range in one step, an open end removed', () => {
+    expect(set.withEdits(params('since=a&until=b'), { since: 'c', until: null }).toString()).toBe('since=c');
+  });
+});
+
+describe('filterLayout', () => {
+  const keys = (dims: FilterDimension<string>[]) => dims.map((d) => d.key);
+
+  it('splits search, time, fields in the row and fields behind "More filters"', () => {
+    const layout = filterLayout(set, {});
+    expect(keys(layout.search)).toEqual(['q']);
+    expect(keys(layout.time)).toEqual(['since', 'until']);
+    expect(keys(layout.fields)).toEqual(['server', 'tool', 'kind', 'ref']);
+    expect(keys(layout.more)).toEqual(['owner', 'script']);
+  });
+
+  it('brings a set field from "More filters" into the row, in declaration order', () => {
+    const layout = filterLayout(set, { script: 's1' });
+    expect(keys(layout.fields)).toEqual(['server', 'tool', 'kind', 'ref', 'script']);
+    expect(keys(layout.more)).toEqual(['owner']);
+  });
+
+  it('keeps an inline field in its place whether set or not', () => {
+    expect(keys(filterLayout(set, { tool: 't' }).fields)).toEqual(keys(filterLayout(set, {}).fields));
+  });
 });
 
 describe('chips', () => {
-  it('shows only set chip dimensions, in declaration order', () => {
-    const filters = set.filtersFromParams(params('script=s1&server=jira&ref=r1&kind=user'));
-    expect(activeChips(set, filters).map((c) => [c.name, c.text])).toEqual([
-      ['Ref (user)', 'r1'],
-      ['Script', 's1'],
-    ]);
+  it('reads Field is value, with accessible names for its two buttons', () => {
+    const chip = chipFor(set.dimension('kind'), { kind: 'user' }, { options: [{ value: 'user', label: 'User' }] })!;
+    expect(chip.operator).toBe('is');
+    expect(chip.values).toEqual(['user']);
+    expect(chip.text).toBe('User');
+    expect(chip.title).toBe('Kind is User (user)');
+    expect(chip.editLabel).toBe('Edit filter: Kind is User');
+    expect(chip.removeLabel).toBe('Remove kind filter');
+    expect(addFilterLabel(set.dimension('kind'))).toBe('Add kind filter');
   });
 
-  it('offers the chip dimensions not set yet', () => {
-    expect(addableDimensions(set, { script: 's1', server: 'jira' }).map((d) => d.key)).toEqual(['ref']);
-    expect(addableDimensions(set, { ref: 'r', script: 's' })).toEqual([]);
+  it('is absent while the field is unset', () => {
+    expect(chipFor(set.dimension('ref'), {})).toBeNull();
   });
 
   it('cuts a long value and keeps it whole on hover', () => {
     const route = `GET /api/v1/admin/service-accounts/${'x'.repeat(40)}`;
     const chip = chipFor(set.dimension('ref'), { ref: route })!;
     expect(chip.text).toBe(`${route.slice(0, CHIP_VALUE_CHARS)}…`);
-    expect(chip.title).toBe(`Ref: ${route}`);
-    expect(chipFor(set.dimension('ref'), {})).toBeNull();
+    expect(chip.title).toBe(`Ref is ${route}`);
   });
 
-  it('names a value by its source and shows the raw value on hover', () => {
+  it('names a value by its source, or by a label the caller knows better', () => {
     const chip = chipFor(set.dimension('script'), { script: 's1' }, { describe: () => 'Nightly export' })!;
     expect(chip.text).toBe('Nightly export');
-    expect(chip.title).toBe('Script: Nightly export (s1)');
+    expect(chip.title).toBe('Script is Nightly export (s1)');
+    expect(chipFor(set.dimension('owner'), { owner: 'u-1' }, undefined, 'Ada')!.editLabel).toBe('Edit filter: Owner is Ada');
+  });
+});
+
+describe('pickerOptions', () => {
+  const options = [
+    { value: 'a', label: 'A', count: 3 },
+    { value: 'b', label: 'B', count: 0 },
+  ];
+
+  it('lists the selected value first and the rest in order', () => {
+    expect(pickerOptions(set.dimension('kind'), 'b', { options })).toEqual({
+      selected: options[1],
+      rest: [options[0]],
+    });
+    expect(pickerOptions(set.dimension('kind'), undefined, { options })).toEqual({ selected: null, rest: options });
+  });
+
+  it('keeps a selected value the options lack', () => {
+    expect(pickerOptions(set.dimension('kind'), 'zzz', { options }).selected).toEqual({ value: 'zzz', label: 'zzz' });
   });
 });
 
@@ -122,7 +170,7 @@ describe('valueLabel', () => {
   });
 
   it('names a user and a time', () => {
-    const user: FilterDimension<string> = { key: 'u', label: 'User', kind: 'user', placement: 'bar' };
+    const user = set.dimension('owner');
     expect(valueLabel(user, 'sub-1', { user: { selectedLabel: 'Ada' } })).toBe('Ada');
     expect(valueLabel(user, 'sub-1', undefined)).toBe('sub-1');
     const since = set.dimension('since');
@@ -133,21 +181,44 @@ describe('valueLabel', () => {
   });
 });
 
-describe('barGroups', () => {
-  it('lays out bar dimensions, a time range as one group', () => {
-    expect(barGroups(set).map((g) => g.map((d) => d.key))).toEqual([['q'], ['server'], ['tool'], ['since', 'until'], ['kind']]);
+describe('time range', () => {
+  const now = Date.parse('2026-12-11T12:00:00.000Z');
+  const day = TIME_PRESETS.find((p) => p.id === '24h')!;
+
+  it('stores a preset as an absolute, open-ended start', () => {
+    expect(presetRange(day, now)).toEqual({ from: '2026-12-10T12:00:00.000Z', to: null });
+  });
+
+  it('reads as its preset while it has not drifted', () => {
+    const { from } = presetRange(day, now);
+    expect(matchPreset(from, undefined, now)).toBe(day);
+    expect(timeLabel(from, undefined, now)).toBe('Last 24 h');
+    // An hour later it is still "Last 24 h" (within 5%); two hours later it reads as its start.
+    expect(timeLabel(from, undefined, now + 3_600_000)).toBe('Last 24 h');
+    expect(matchPreset(from, undefined, now + 2 * 3_600_000)).toBeNull();
+    expect(timeLabel(from, undefined, now + 2 * 3_600_000)).toMatch(/^Since /);
+  });
+
+  it('reads a closed range as its bounds, and nothing as any time', () => {
+    const { from } = presetRange(day, now);
+    expect(matchPreset(from, '2026-12-11T11:00:00.000Z', now)).toBeNull();
+    expect(timeLabel(from, '2026-12-11T11:00:00.000Z', now)).toContain('→');
+    expect(timeLabel(undefined, '2026-12-11T11:00:00.000Z', now)).toMatch(/^Until /);
+    expect(timeLabel(undefined, undefined, now)).toBe('Any time');
+    expect(matchPreset('garbage', undefined, now)).toBeNull();
   });
 });
 
 describe('page declarations', () => {
-  it('audit log: the entity id is a chip edited with its type, which a new type clears', () => {
-    const entity = AUDIT_FILTERS.dimension('entity_id');
-    expect(entity.placement).toBe('chip');
-    expect(entity.editWith).toBe('entity_type');
-    expect(addableDimensions(AUDIT_FILTERS, {}).map((d) => d.key)).toEqual(['entity_id']);
+  it('audit log: entity type and entity id are independent fields, set together from a row', () => {
+    const layout = filterLayout(AUDIT_FILTERS, {});
+    expect(layout.fields.map((d) => d.key)).toEqual(['entity_type', 'action', 'actor', 'entity_id']);
+    expect(layout.more).toEqual([]);
+    expect(layout.time.map((d) => d.key)).toEqual(['from_date', 'to_date']);
+    // Another type keeps the id.
     expect(
       AUDIT_FILTERS.withEdits(params('entity_type=user&entity_id=u1'), { entity_type: 'group' }).toString(),
-    ).toBe('entity_type=group');
+    ).toBe('entity_type=group&entity_id=u1');
     expect(
       AUDIT_FILTERS.withEdits(params('entity_type=user&entity_id=u1'), {
         entity_type: 'api_request',
@@ -156,21 +227,15 @@ describe('page declarations', () => {
     ).toBe('entity_type=api_request&entity_id=GET+%2Fapi%2Fv1%2Fadmin%2Fusers');
   });
 
-  it('audit log: the entity chip is named by its type', () => {
-    const filters = { entity_type: 'api_request', entity_id: 'GET /api/v1/admin/service-accounts' } as const;
-    expect(activeChips(AUDIT_FILTERS, filters).map((c) => `${c.name}: ${c.text}`)).toEqual([
-      'API Request: GET /api/v1/admin/service-accounts',
-    ]);
-    expect(activeChips(AUDIT_FILTERS, { entity_id: 'abc' }).map((c) => c.name)).toEqual(['Entity']);
+  it('audit log: the entity id chip says which field it filters', () => {
+    const chip = chipFor(AUDIT_FILTERS.dimension('entity_id'), { entity_type: 'api_request', entity_id: 'GET /x' })!;
+    expect(chip.editLabel).toBe('Edit filter: Entity ID is GET /x');
   });
 
-  it('tool activity: the correlation ids are chips, everything else is in the bar', () => {
-    expect(addableDimensions(TOOL_CALL_FILTERS, {}).map((d) => d.key)).toEqual([
-      'conversation',
-      'client_request',
-      'script_id',
-    ]);
-    expect(barGroups(TOOL_CALL_FILTERS).flat()).toHaveLength(TOOL_CALL_FILTERS.keys.length - 3);
+  it('tool activity: four fields in the row, the rest behind "More filters"', () => {
+    const layout = filterLayout(TOOL_CALL_FILTERS, {});
+    expect(layout.fields.map((d) => d.key)).toEqual(['server', 'tool', 'outcome', 'user_id']);
+    expect(layout.more.map((d) => d.key)).toEqual(['channel', 'client', 'conversation', 'client_request', 'script_id']);
     expect(TOOL_CALL_FILTERS.withEdits(params('server=jira&tool=search'), { server: 'gmail' }).toString()).toBe(
       'server=gmail',
     );

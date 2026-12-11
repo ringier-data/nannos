@@ -319,10 +319,10 @@ export function ToolActivityPage() {
   const filters = filtersFromParams(searchParams);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
-  // Typed filters reach the server debounced; the rest (selects, clicks) at once.
+  // The search box reaches the server debounced; the rest (picks, clicks) at once.
   const q = useDebouncedValue((filters.q ?? '').trim());
-  const server = useDebouncedValue((filters.server ?? '').trim());
-  const tool = useDebouncedValue((filters.tool ?? '').trim());
+  const server = (filters.server ?? '').trim();
+  const tool = (filters.tool ?? '').trim();
 
   const byScript = !!filters.script_id;
   const query: ToolCallsQuery = {
@@ -428,7 +428,8 @@ export function ToolActivityPage() {
   const mono = (values: Iterable<string>): FilterOption[] => [...values].sort().map((v) => ({ value: v, label: v }));
   const filterSources: FilterSources<FilterKey> = {
     server: { options: mono(serverOptions) },
-    tool: { options: mono(toolOptions) },
+    // A tool belongs to its server: with a server picked, only its tools are offered.
+    tool: { options: mono(toolOptions), hint: filters.server ? `Tools of ${filters.server}` : undefined },
     outcome: { options: outcomeOptions },
     channel: { options: [...channelOptions].sort().map((c) => ({ value: c, label: channelLabel(c) })) },
     client: { options: [...clientOptions].map(([id, label]) => ({ value: id, label, title: id })) },

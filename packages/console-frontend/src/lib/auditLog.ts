@@ -7,27 +7,17 @@ import { defineFilters, type FilterKeyOf } from '@/lib/filterBar';
 import { shortId } from '@/lib/urlFilters';
 
 /**
- * The filters the page keeps in its URL; each is a query parameter of the list API. The entity
- * id has no control of its own (it is set from a row or through "Add filter" and shown as a
- * chip); it belongs to its type, so it is edited with it, and another type clears it.
+ * The filters the page keeps in its URL; each is a query parameter of the list API. Entity type
+ * and entity id are independent fields; a click on an entity in a row sets both in one step.
  */
 export const AUDIT_FILTERS = defineFilters([
-  { key: 'search', label: 'Search', kind: 'text', placement: 'bar', placeholder: 'Search actor or entity ID...', width: 'w-[240px]' },
-  { key: 'entity_type', label: 'Entity type', kind: 'select', placement: 'bar', placeholder: 'All types', clears: ['entity_id'], width: 'w-[220px]' },
-  { key: 'action', label: 'Action', kind: 'select', placement: 'bar', placeholder: 'All actions', width: 'w-[200px]' },
-  { key: 'actor', label: 'Actor', kind: 'user', placement: 'bar', placeholder: 'All actors', width: 'w-[220px]' },
-  { key: 'from_date', label: 'From', kind: 'datetime', placement: 'bar' },
-  { key: 'to_date', label: 'To', kind: 'datetime', placement: 'bar' },
-  {
-    key: 'entity_id',
-    label: 'Entity ID',
-    kind: 'id',
-    placement: 'chip',
-    mono: true,
-    placeholder: 'An entity ID, or "GET /api/v1/…"',
-    editWith: 'entity_type',
-    chipName: (filters) => (filters.entity_type ? entityTypeLabel(filters.entity_type) : 'Entity'),
-  },
+  { key: 'search', label: 'Search', kind: 'text', placeholder: 'Search actor or entity ID...', width: 'w-[240px]' },
+  { key: 'from_date', label: 'From', kind: 'datetime' },
+  { key: 'to_date', label: 'To', kind: 'datetime' },
+  { key: 'entity_type', label: 'Entity type', kind: 'enum' },
+  { key: 'action', label: 'Action', kind: 'enum' },
+  { key: 'actor', label: 'Actor', kind: 'user' },
+  { key: 'entity_id', label: 'Entity ID', kind: 'id', mono: true, placeholder: 'An entity ID, or "GET /api/v1/…"' },
 ]);
 
 export type AuditFilterKey = FilterKeyOf<typeof AUDIT_FILTERS>;

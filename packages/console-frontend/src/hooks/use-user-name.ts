@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { getUserApiV1AdminUsersUserIdGetOptions } from '@/api/generated/@tanstack/react-query.gen';
+import { shortId } from '@/lib/urlFilters';
 
 const USER_STALE_MS = 5 * 60_000;
 
@@ -14,4 +15,13 @@ export function useUserName(userId: string | null | undefined): string | null {
   if (!data) return null;
   const user = data.data;
   return `${user.first_name ?? ''} ${user.last_name ?? ''}`.trim() || user.email;
+}
+
+/**
+ * The current value of a user filter as a person reads it: the caller's name for it, else (for a
+ * console id) the user lookup's, else the start of the value.
+ */
+export function useUserFilterLabel(by: 'id' | 'sub', value: string, selectedLabel?: string | null): string {
+  const lookedUpName = useUserName(by === 'id' && !selectedLabel ? value || null : null);
+  return selectedLabel || lookedUpName || shortId(value);
 }
