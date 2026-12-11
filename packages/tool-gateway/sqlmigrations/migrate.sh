@@ -52,13 +52,16 @@ export RAMBLER_DIRECTORY="${RAMBLER_DIRECTORY:-/migrations}"
 # The schema is created only when it is missing: a deployed database role usually may not create
 # schemas (the infrastructure creates it for the role), and PostgreSQL checks that privilege even
 # for CREATE SCHEMA IF NOT EXISTS on an existing schema.
+# Debian's psql is pg_wrapper, which sets PGSYSCONFDIR and PGLOCALEDIR; the shell escape passes them
+# on and rambler's Postgres driver (lib/pq) panics on either ("setting PGSYSCONFDIR not supported"),
+# so rambler runs without them.
 MIGRATE_STATUS=$(mktemp)
 export MIGRATE_STATUS
 echo "Database is ready. Migrating schema $SCHEMA (one replica at a time)..."
 psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 -v schema="$SCHEMA" -qtA <<'SQL'
 SELECT pg_advisory_lock(hashtext('nannos:tool_gateway:migrations')) \g /dev/null
 SELECT format('CREATE SCHEMA %I', :'schema') WHERE NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = :'schema') \gexec
-\! rambler apply -a; echo $? > "$MIGRATE_STATUS"
+\! unset PGSYSCONFDIR PGLOCALEDIR; rambler apply -a; echo $? > "$MIGRATE_STATUS"
 SQL
 STATUS=$(cat "$MIGRATE_STATUS" 2>/dev/null)
 rm -f "$MIGRATE_STATUS"
