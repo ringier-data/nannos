@@ -3082,7 +3082,7 @@ wheels = [
 
 [[package]]
 name = "ringier-a2a-sdk"
-version = "2.0.1"
+version = "3.0.0"
 source = { editable = "../ringier-a2a-sdk" }
 dependencies = [
     { name = "a2a-sdk" },
