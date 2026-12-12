@@ -48,7 +48,10 @@ class PostgresConfig:
     password: str = field(default="", repr=False)
     #: The schema of the tool-call log (its own; migrations create it).
     schema: str = "tool_gateway"
+    #: libpq names (``require``, ``verify-full``, …); empty: ``verify-full`` with a CA, else the driver default.
     sslmode: str = ""
+    #: ``POSTGRES_SSL_CA``: the server's CA, PEM text or a file path.
+    ssl_ca: str = field(default="", repr=False)
 
     @property
     def url(self) -> str:
@@ -161,6 +164,7 @@ def load_config() -> Config:
             password=os.getenv("POSTGRES_PASSWORD", ""),
             schema=_env("TOOL_GATEWAY_DB_SCHEMA", "tool_gateway"),
             sslmode=_env("POSTGRES_SSLMODE"),
+            ssl_ca=os.getenv("POSTGRES_SSL_CA", ""),
         ),
         port=_int("API_PORT", 8080),
     )

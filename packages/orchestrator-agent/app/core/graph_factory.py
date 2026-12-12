@@ -354,14 +354,16 @@ class GraphFactory:
             return None  # transient — don't build/cache; ensure_store_ready() retries
 
         from langgraph.store.postgres.aio import AsyncPostgresStore
+        from psycopg.conninfo import make_conninfo
         from psycopg.rows import dict_row
         from psycopg_pool import AsyncConnectionPool
+        from ringier_a2a_sdk.utils.postgres_tls import libpq_params
 
         # Create connection pool for AsyncPostgresStore (create once and reuse)
         # Pool will be opened explicitly in ensure_store_ready()
         if self._connection_pool is None:
             self._connection_pool = AsyncConnectionPool(
-                self._postgres_conn,
+                make_conninfo(self._postgres_conn, **libpq_params()),
                 min_size=2,
                 max_size=10,
                 open=False,  # Don't open in constructor (deprecated)

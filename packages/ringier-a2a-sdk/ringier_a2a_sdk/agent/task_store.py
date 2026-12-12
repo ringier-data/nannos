@@ -21,6 +21,8 @@ from a2a.server.tasks import DatabaseTaskStore, InMemoryTaskStore, TaskStore
 from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from ringier_a2a_sdk.utils.postgres_tls import libpq_params
+
 logger = logging.getLogger(__name__)
 
 
@@ -89,7 +91,11 @@ def create_task_store(
         database=database,
     )
     engine = create_async_engine(
-        url, pool_size=5, max_overflow=5, pool_pre_ping=True, connect_args=schema_connect_args(schema)
+        url,
+        pool_size=5,
+        max_overflow=5,
+        pool_pre_ping=True,
+        connect_args={**schema_connect_args(schema), **libpq_params()},
     )
     logger.info(
         "Using PostgreSQL-backed A2A task store for %s (table=%s, schema=%s)",

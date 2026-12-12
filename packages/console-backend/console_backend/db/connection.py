@@ -12,6 +12,7 @@ Two separate connection pools are maintained:
 
 import os
 
+from ringier_a2a_sdk.utils.postgres_tls import asyncpg_ssl
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from ..config import config
@@ -46,6 +47,12 @@ def get_sync_session_factory() -> async_sessionmaker[AsyncSession]:
     return _sync_session_factory
 
 
+def postgres_ssl_args() -> dict:
+    """asyncpg's ``ssl`` argument from POSTGRES_SSLMODE / POSTGRES_SSL_CA; empty = driver default."""
+    ssl = asyncpg_ssl()
+    return {} if ssl is None else {"ssl": ssl}
+
+
 def _make_engine(*, pool_size: int, max_overflow: int) -> AsyncEngine:
     echo = os.getenv("SQL_ECHO", "false").lower() in ("1", "true", "yes")
     return create_async_engine(
@@ -57,7 +64,10 @@ def _make_engine(*, pool_size: int, max_overflow: int) -> AsyncEngine:
         pool_timeout=30,
         # Auto-terminate sessions stuck in "idle in transaction" for >5 min.
         # Prevents Ctrl+C during sync from leaving locks that block migrations.
-        connect_args={"server_settings": {"idle_in_transaction_session_timeout": "300000"}},
+        connect_args={
+            "server_settings": {"idle_in_transaction_session_timeout": "300000"},
+            **postgres_ssl_args(),
+        },
     )
 
 

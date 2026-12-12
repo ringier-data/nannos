@@ -445,7 +445,9 @@ def build_checkpointer_pool(
     from psycopg.rows import dict_row
     from psycopg_pool import AsyncConnectionPool
 
-    conninfo = make_conninfo(host=host, port=port, dbname=db, user=user, password=password)
+    from ringier_a2a_sdk.utils.postgres_tls import libpq_params
+
+    conninfo = make_conninfo(host=host, port=port, dbname=db, user=user, password=password, **libpq_params())
     conn_kwargs: dict[str, Any] = {
         "autocommit": True,
         "prepare_threshold": 0,

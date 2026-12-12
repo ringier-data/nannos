@@ -80,6 +80,7 @@ if TYPE_CHECKING:
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.store.postgres.aio import AsyncPostgresStore
+from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from ringier_a2a_sdk.agent import BaseAgent
@@ -88,6 +89,7 @@ from ringier_a2a_sdk.oauth import OidcOAuth2Client
 from ringier_a2a_sdk.tools import GatewayRegistry, normalize_tool_entry
 from ringier_a2a_sdk.utils.a2a_part_conversion import a2a_parts_to_content
 from ringier_a2a_sdk.utils.mcp_client import mcp_run
+from ringier_a2a_sdk.utils.postgres_tls import libpq_params
 
 logger = logging.getLogger(__name__)
 
@@ -752,7 +754,7 @@ class AgentRunner(BaseAgent):
 
         if self._connection_pool is None:
             self._connection_pool = AsyncConnectionPool(
-                self._postgres_conn,
+                make_conninfo(self._postgres_conn, **libpq_params()),
                 min_size=1,
                 max_size=5,
                 open=False,
