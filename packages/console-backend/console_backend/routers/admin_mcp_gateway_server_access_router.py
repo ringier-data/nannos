@@ -14,7 +14,8 @@ from ..models.mcp_gateway_server_access import (
 )
 from ..models.user import User
 from ..services.entitlement_version import touch_group_member_entitlements
-from ..services.mcp_gateway_server_access_service import McpGatewayServerAccessService
+from ..services.gatana_server_overview import RESTRICTED_HINT
+from ..services.mcp_gateway_server_access_service import GatanaReadRefused, McpGatewayServerAccessService
 from ..utils.gatana_auth import get_gatana_token
 
 logger = logging.getLogger(__name__)
@@ -101,6 +102,14 @@ async def list_mcp_gateway_servers(
         permissions = await service.list_server_access(gatana_token, group_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except GatanaReadRefused as e:
+        # 502: Gatana's answer, not the console's; never shown as an empty list.
+        detail = f"Gatana refused the read of this group's server access (HTTP {e.status_code})."
+        if e.status_code in (401, 403):
+            detail = f"{detail} {RESTRICTED_HINT}"
+        else:
+            detail = f"Gatana answered HTTP {e.status_code} for this group's server access."
+        raise HTTPException(status_code=502, detail=detail) from None
     return McpGatewayServerPermissionsResponse(permissions=permissions)
 
 
