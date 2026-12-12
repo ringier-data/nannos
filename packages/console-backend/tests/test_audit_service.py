@@ -154,7 +154,7 @@ class TestAuditService:
             changes={},
         )
 
-        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(entity_type=AuditEntityType.USER))
+        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(entity_type=(AuditEntityType.USER,)))
 
         assert len(logs) == 1
         assert logs[0].entity_type == AuditEntityType.USER
@@ -204,7 +204,7 @@ class TestAuditService:
             changes={},
         )
 
-        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(action=AuditAction.CREATE))
+        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(action=(AuditAction.CREATE,)))
 
         assert len(logs) == 1
         assert logs[0].action == AuditAction.CREATE
@@ -228,7 +228,7 @@ class TestAuditService:
             changes={},
         )
 
-        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(actor=test_user.sub))
+        logs, _ = await audit_service.list_logs(db_session, AuditLogFilters(actor=(test_user.sub,)))
 
         assert len(logs) == 2
         assert logs[0].actor_sub == test_user.sub
@@ -264,10 +264,10 @@ class TestAuditService:
         logs, _ = await audit_service.list_logs(
             db_session,
             AuditLogFilters(
-                entity_type=AuditEntityType.USER,
+                entity_type=(AuditEntityType.USER,),
                 entity_id="user-1",
-                action=AuditAction.UPDATE,
-                actor=test_user.sub,
+                action=(AuditAction.UPDATE,),
+                actor=(test_user.sub,),
             ),
         )
 

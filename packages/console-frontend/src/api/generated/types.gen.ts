@@ -16099,9 +16099,15 @@ export type ListAuditLogsApiV1AdminAuditLogsGetData = {
         /**
          * Entity Type
          *
-         * Only entries on this entity type
+         * Only entries on one of these entity types
          */
-        entity_type?: AuditEntityType | null;
+        entity_type?: Array<AuditEntityType>;
+        /**
+         * Entity Type  Not
+         *
+         * No entries on any of these entity types
+         */
+        entity_type__not?: Array<AuditEntityType>;
         /**
          * Entity Id
          *
@@ -16109,17 +16115,47 @@ export type ListAuditLogsApiV1AdminAuditLogsGetData = {
          */
         entity_id?: string | null;
         /**
+         * Entity Id  Contains
+         *
+         * Only entries whose entity ID contains this (case-insensitive)
+         */
+        entity_id__contains?: string | null;
+        /**
+         * Entity Id  Not
+         *
+         * No entries on this entity ID (exact)
+         */
+        entity_id__not?: string | null;
+        /**
+         * Entity Id  Not Contains
+         *
+         * No entries whose entity ID contains this (case-insensitive)
+         */
+        entity_id__not_contains?: string | null;
+        /**
          * Actor
          *
-         * Only entries by this actor subject (exact)
+         * Only entries by one of these actor subjects (exact)
          */
-        actor?: string | null;
+        actor?: Array<string>;
+        /**
+         * Actor  Not
+         *
+         * No entries by any of these actor subjects
+         */
+        actor__not?: Array<string>;
         /**
          * Action
          *
-         * Only entries of this action
+         * Only entries of one of these actions
          */
-        action?: AuditAction | null;
+        action?: Array<AuditAction>;
+        /**
+         * Action  Not
+         *
+         * No entries of any of these actions
+         */
+        action__not?: Array<AuditAction>;
         /**
          * From Date
          *
@@ -16171,9 +16207,15 @@ export type AuditLogFacetsApiV1AdminAuditLogsFacetsGetData = {
         /**
          * Entity Type
          *
-         * Only entries on this entity type
+         * Only entries on one of these entity types
          */
-        entity_type?: AuditEntityType | null;
+        entity_type?: Array<AuditEntityType>;
+        /**
+         * Entity Type  Not
+         *
+         * No entries on any of these entity types
+         */
+        entity_type__not?: Array<AuditEntityType>;
         /**
          * Entity Id
          *
@@ -16181,17 +16223,47 @@ export type AuditLogFacetsApiV1AdminAuditLogsFacetsGetData = {
          */
         entity_id?: string | null;
         /**
+         * Entity Id  Contains
+         *
+         * Only entries whose entity ID contains this (case-insensitive)
+         */
+        entity_id__contains?: string | null;
+        /**
+         * Entity Id  Not
+         *
+         * No entries on this entity ID (exact)
+         */
+        entity_id__not?: string | null;
+        /**
+         * Entity Id  Not Contains
+         *
+         * No entries whose entity ID contains this (case-insensitive)
+         */
+        entity_id__not_contains?: string | null;
+        /**
          * Actor
          *
-         * Only entries by this actor subject (exact)
+         * Only entries by one of these actor subjects (exact)
          */
-        actor?: string | null;
+        actor?: Array<string>;
+        /**
+         * Actor  Not
+         *
+         * No entries by any of these actor subjects
+         */
+        actor__not?: Array<string>;
         /**
          * Action
          *
-         * Only entries of this action
+         * Only entries of one of these actions
          */
-        action?: AuditAction | null;
+        action?: Array<AuditAction>;
+        /**
+         * Action  Not
+         *
+         * No entries of any of these actions
+         */
+        action__not?: Array<AuditAction>;
         /**
          * From Date
          *
@@ -17999,42 +18071,118 @@ export type ListToolCallsApiV1AdminToolCallsGetData = {
     query?: {
         /**
          * User Id
+         *
+         * Calls of one of these console users (repeat the key).
          */
-        user_id?: string | null;
+        user_id?: Array<string>;
+        /**
+         * User Id  Not
+         *
+         * Calls of none of these users.
+         */
+        user_id__not?: Array<string>;
         /**
          * Channel
          */
-        channel?: string | null;
+        channel?: Array<string>;
+        /**
+         * Channel  Not
+         */
+        channel__not?: Array<string>;
         /**
          * Client
          *
-         * The outside app's OAuth client id.
+         * The outside apps' OAuth client ids.
          */
-        client?: string | null;
+        client?: Array<string>;
+        /**
+         * Client  Not
+         */
+        client__not?: Array<string>;
         /**
          * Server
          */
-        server?: string | null;
+        server?: Array<string>;
+        /**
+         * Server  Not
+         */
+        server__not?: Array<string>;
         /**
          * Tool
          */
-        tool?: string | null;
+        tool?: Array<string>;
+        /**
+         * Tool  Not
+         */
+        tool__not?: Array<string>;
         /**
          * Outcome
          */
-        outcome?: string | null;
+        outcome?: Array<string>;
+        /**
+         * Outcome  Not
+         */
+        outcome__not?: Array<string>;
         /**
          * Conversation
          */
-        conversation?: string | null;
+        conversation?: Array<string>;
+        /**
+         * Conversation  Not
+         */
+        conversation__not?: Array<string>;
+        /**
+         * Conversation  Contains
+         *
+         * A substring of the conversation id.
+         */
+        conversation__contains?: string | null;
+        /**
+         * Conversation  Not Contains
+         *
+         * Not a substring of the conversation id.
+         */
+        conversation__not_contains?: string | null;
         /**
          * Client Request
          */
-        client_request?: string | null;
+        client_request?: Array<string>;
+        /**
+         * Client Request  Not
+         */
+        client_request__not?: Array<string>;
+        /**
+         * Client Request  Contains
+         *
+         * A substring of the app's request id.
+         */
+        client_request__contains?: string | null;
+        /**
+         * Client Request  Not Contains
+         *
+         * Not a substring of the app's request id.
+         */
+        client_request__not_contains?: string | null;
         /**
          * Script Id
          */
-        script_id?: string | null;
+        script_id?: Array<string>;
+        /**
+         * Script Id  Not
+         */
+        script_id__not?: Array<string>;
+        /**
+         * Script Id  Contains
+         *
+         * A substring of the code-mode script id.
+         */
+        script_id__contains?: string | null;
+        /**
+         * Script Id  Not Contains
+         *
+         * Not a substring of the code-mode script id.
+         */
+        script_id__not_contains?: string | null;
         /**
          * Since
          */

@@ -91,7 +91,18 @@ async def test_the_query_goes_through_with_consoles_own_token_and_the_json_comes
         )
         calls = router.get(CALLS_URL).mock(return_value=httpx.Response(200, json=PAGE))
         async with _app(log) as client:
-            first = await client.get(ROUTE, params={"server": "crm", "q": "acc", "limit": "20", "cursor": "xyz"})
+            first = await client.get(
+                ROUTE,
+                params=[
+                    ("server", "crm"),
+                    ("server", "jira"),
+                    ("outcome__not", "ok"),
+                    ("script_id__contains", "7f"),
+                    ("q", "acc"),
+                    ("limit", "20"),
+                    ("cursor", "xyz"),
+                ],
+            )
             second = await client.get(ROUTE)
 
     assert first.status_code == 200 and first.json() == PAGE
@@ -106,7 +117,9 @@ async def test_the_query_goes_through_with_consoles_own_token_and_the_json_comes
     request = calls.calls[0].request
     assert request.headers["authorization"] == "Bearer cc-token"
     assert parse_qs(request.url.query.decode()) == {
-        "server": ["crm"],
+        "server": ["crm", "jira"],
+        "outcome__not": ["ok"],
+        "script_id__contains": ["7f"],
         "q": ["acc"],
         "limit": ["20"],
         "cursor": ["xyz"],
@@ -190,7 +203,11 @@ def test_the_response_model_is_typed_in_openapi():
     ref = get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
     assert ref.endswith("/ToolCallPage")
     assert set(schema["components"]["schemas"]["ToolCall"]["properties"]) == set(PAGE["items"][0])
-    assert {p["name"] for p in get["parameters"]} >= {"user_id", "server", "tool", "since", "until", "limit", "cursor"}
+    names = {p["name"] for p in get["parameters"]}
+    assert names >= {"user_id", "server", "tool", "since", "until", "limit", "cursor"}
+    assert names >= {"server__not", "user_id__not", "conversation__contains", "script_id__contains"}
+    server = next(p for p in get["parameters"] if p["name"] == "server")
+    assert server["schema"]["type"] == "array"
 
 
 @pytest.mark.asyncio

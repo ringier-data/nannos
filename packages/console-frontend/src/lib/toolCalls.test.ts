@@ -4,14 +4,14 @@ import {
   serverLinks,
   channelLabel,
   clientLabel,
-  filtersFromParams,
   formatDuration,
   isScriptCall,
   isScriptRun,
   outcomeLabel,
   outcomeTone,
   scriptFirst,
-  withFilter,
+  readFilters,
+  withEdits,
   withoutFilters,
 } from './toolCalls';
 
@@ -79,13 +79,17 @@ describe('scripts', () => {
 describe('url filters', () => {
   it('reads only set, known filters', () => {
     const params = new URLSearchParams('q=jira+&server=&tool=+&outcome=ok&unrelated=1&since=2026-12-01T00:00:00.000Z');
-    expect(filtersFromParams(params)).toEqual({ q: 'jira ', outcome: 'ok', since: '2026-12-01T00:00:00.000Z' });
+    expect(readFilters(params)).toEqual({
+      q: { operator: 'is', values: ['jira '] },
+      outcome: { operator: 'any', values: ['ok'] },
+      since: { operator: 'is', values: ['2026-12-01T00:00:00.000Z'] },
+    });
   });
 
   it('sets, clears and resets', () => {
     const params = new URLSearchParams('q=jira&tab=1');
-    expect(withFilter(params, 'server', 'gmail').toString()).toBe('q=jira&tab=1&server=gmail');
-    expect(withFilter(params, 'q', '').toString()).toBe('tab=1');
+    expect(withEdits(params, { server: 'gmail' }).toString()).toBe('q=jira&tab=1&server=gmail');
+    expect(withEdits(params, { q: '' }).toString()).toBe('tab=1');
     expect(withoutFilters(new URLSearchParams('q=a&script_id=s&tab=1')).toString()).toBe('tab=1');
     expect(params.toString()).toBe('q=jira&tab=1');
   });

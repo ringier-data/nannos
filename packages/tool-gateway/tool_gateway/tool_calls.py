@@ -35,6 +35,7 @@ from sqlalchemy import (
     and_,
     delete,
     insert,
+    not_,
     or_,
     select,
     true,
@@ -75,7 +76,7 @@ tool_calls = Table(
     Column("code_chars", Integer),
 )
 
-#: The exact-match filters of the query API.
+#: The exact-match filters of the query API; each also takes ``<name>__not`` (none of the values).
 FILTERS = (
     "user_id",
     "channel",
@@ -87,6 +88,10 @@ FILTERS = (
     "client_request",
     "script_id",
 )
+
+#: The filters that also take ``<name>__contains`` (a case-insensitive substring) and
+#: ``<name>__not_contains`` (its exclusion).
+CONTAINS_FILTERS = ("conversation", "client_request", "script_id")
 
 
 @dataclass
@@ -112,7 +117,14 @@ class ToolCallRecord:
 
 @dataclass(frozen=True)
 class ToolCallQuery:
-    filters: dict[str, str] = field(default_factory=dict)
+    """``filters``: a row has one of the values; ``exclude``: none of them (a row without a value
+    is kept); ``contains``: its value contains the substring; ``not_contains``: it does not (a row
+    without a value is kept). Keys are names of :data:`FILTERS`."""
+
+    filters: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    exclude: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    contains: dict[str, str] = field(default_factory=dict)
+    not_contains: dict[str, str] = field(default_factory=dict)
     since: datetime | None = None
     until: datetime | None = None
     q: str | None = None
@@ -140,6 +152,10 @@ def decode_cursor(cursor: str) -> tuple[datetime, int]:
     if at.tzinfo is None:
         raise InvalidCursor("cursor is not valid")
     return at, row_id
+
+
+def _values(values: str | tuple[str, ...] | list[str]) -> list[str]:
+    return [values] if isinstance(values, str) else list(values)
 
 
 def _escape_like(value: str) -> str:
@@ -185,10 +201,26 @@ class ToolCallLog:
         """Rows matching ``query``, newest first, and the cursor of the next page (or None)."""
         limit = max(1, min(int(query.limit), MAX_LIMIT))
         conditions = []
-        for name, value in query.filters.items():
+        for name, values in query.filters.items():
             if name not in FILTERS:
                 raise ValueError(f"unknown filter {name}")
-            conditions.append(tool_calls.c[name] == value)
+            conditions.append(tool_calls.c[name].in_(_values(values)))
+        for name, values in query.exclude.items():
+            if name not in FILTERS:
+                raise ValueError(f"unknown filter {name}")
+            # Most of these columns are nullable: a bare NOT IN would drop the rows without a value.
+            column = tool_calls.c[name]
+            conditions.append(or_(column.is_(None), column.not_in(_values(values))))
+        for name, term in query.contains.items():
+            if name not in CONTAINS_FILTERS:
+                raise ValueError(f"unknown filter {name}__contains")
+            conditions.append(tool_calls.c[name].ilike(f"%{_escape_like(term)}%", escape="\\"))
+        for name, term in query.not_contains.items():
+            if name not in CONTAINS_FILTERS:
+                raise ValueError(f"unknown filter {name}__not_contains")
+            column = tool_calls.c[name]
+            match = column.ilike(f"%{_escape_like(term)}%", escape="\\")
+            conditions.append(or_(column.is_(None), not_(match)))
         if query.since is not None:
             conditions.append(tool_calls.c.at >= query.since)
         if query.until is not None:

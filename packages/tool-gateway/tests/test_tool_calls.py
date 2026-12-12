@@ -103,6 +103,71 @@ async def test_filters_q_and_time_window(tool_call_log):
     ]
 
 
+async def test_several_values_exclusion_and_substrings(tool_call_log):
+    await _seed(
+        tool_call_log,
+        [
+            _row(1, conversation="conv-7f3a"),
+            _row(2, server="github", tool="search_issues", client="https://claude.ai/x", conversation="conv-8b"),
+            _row(3, server="jira", tool="create", client=None, script_id="s_1"),
+            _row(4, server="gmail", tool="send", client="https://chatgpt.com/y", script_id="sx1"),
+        ],
+    )
+
+    async def tools(**kw) -> list[str]:
+        items, _ = await tool_call_log.query(ToolCallQuery(**kw))
+        return [i["tool"] for i in items]
+
+    assert await tools(filters={"server": ("github", "jira")}) == ["search_issues", "create"]
+    assert await tools(exclude={"server": ("crm", "gmail")}) == ["search_issues", "create"]
+    # Excluding a client keeps the rows that have none (NULL is not "one of" the values).
+    assert await tools(exclude={"client": ("https://claude.ai/x",)}) == ["list_accounts", "create", "send"]
+    assert await tools(filters={"server": ("github", "jira")}, exclude={"tool": ("create",)}) == ["search_issues"]
+    assert await tools(contains={"conversation": "7F3A"}) == ["list_accounts"]
+    # LIKE wildcards in a substring are literal.
+    assert await tools(contains={"script_id": "s_"}) == ["create"]
+    # Not containing keeps the rows that have no value, like an exclusion.
+    assert await tools(not_contains={"script_id": "S_"}) == ["list_accounts", "search_issues", "send"]
+    assert await tools(not_contains={"conversation": "conv"}) == ["create", "send"]
+
+
+async def test_the_query_api_reads_repeated_keys_and_twins(tool_call_log):
+    await _seed(
+        tool_call_log,
+        [_row(1), _row(2, server="github", tool="search"), _row(3, server="jira", tool="create", conversation="abc")],
+    )
+    token = _reader_token()
+
+    async def tools(query: str) -> list[str]:
+        response = await _api(tool_call_log, token, query)
+        assert response.status_code == 200, response.text
+        return [i["tool"] for i in response.json()["items"]]
+
+    assert await tools("?server=github&server=jira") == ["search", "create"]
+    assert await tools("?server__not=github&server__not=jira") == ["list_accounts"]
+    assert await tools("?conversation__contains=B") == ["create"]
+    assert await tools("?conversation__not_contains=B") == ["list_accounts", "search"]
+
+
+@pytest.mark.parametrize(
+    ("params", "named"),
+    [
+        ({"servr": "x"}, "unknown parameter servr"),
+        ({"server__contains": "x"}, "unknown parameter server__contains"),
+        ([("tool", f"t{i}") for i in range(51)], "tool: at most 50 values"),
+        ([("outcome__not", "secret-" + "x" * 200)], "outcome__not: at most 200 characters"),
+        ({"script_id__contains": "secret-" + "x" * 200}, "script_id__contains: at most 200 characters"),
+        ({"server__not_contains": "x"}, "unknown parameter server__not_contains"),
+        ({"conversation__not_contains": "secret-" + "x" * 200}, "conversation__not_contains: at most 200 characters"),
+    ],
+)
+async def test_the_query_api_refuses_unknown_params_and_overlong_filters(tool_call_log, params, named):
+    response = await _api(tool_call_log, _reader_token(), params=params)
+    assert response.status_code == 400
+    assert response.json()["message"].startswith(named)
+    assert "secret" not in response.text
+
+
 async def test_keyset_pagination_newest_first_with_ties(tool_call_log):
     # Three rows share one timestamp: the id breaks the tie, nothing is skipped or repeated.
     await _seed(tool_call_log, [_row(0, tool=f"t{i}") for i in range(3)] + [_row(5, tool=f"u{i}") for i in range(4)])
@@ -244,6 +309,7 @@ async def test_the_facets_api_needs_a_reader_and_defaults_to_the_retention_windo
     assert (await _api(tool_call_log, None, "/facets")).status_code == 401
     assert (await _api(tool_call_log, _reader_token(azp="orchestrator"), "/facets")).status_code == 403
     assert (await _api(tool_call_log, _reader_token(), "/facets?since=nope")).status_code == 400
+    assert (await _api(tool_call_log, _reader_token(), "/facets?server=x")).status_code == 400
     response = await _api(tool_call_log, _reader_token(), "/facets")
     assert response.status_code == 200 and response.json()["servers"] == ["recent"]
     since = (now - timedelta(days=100)).isoformat()

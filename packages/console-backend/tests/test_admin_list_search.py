@@ -154,7 +154,7 @@ class TestAuditLogSearch:
 
     async def test_search_combines_with_filters_and_paging(self, pg_session, logs):
         rows, next_cursor = await AuditService().list_logs(
-            pg_session, AuditLogFilters(search="lovelace", entity_type=AuditEntityType.USER), limit=1
+            pg_session, AuditLogFilters(search="lovelace", entity_type=(AuditEntityType.USER,)), limit=1
         )
         assert [log.entity_id for log in rows] == ["user_42"]
         assert next_cursor is None
