@@ -289,6 +289,8 @@ function GroupDetail() {
       return res.data as unknown as McpGatewayServerPermissionsResponse;
     },
     enabled: !isNaN(groupId) && isAdminView && gatewayStatus?.managed === true,
+    // A refusal is Gatana's settled answer: show it at once, don't ask Gatana three more times.
+    retry: false,
   });
 
   // Which gateways this deployment lists (is Gatana one of them?), and Gatana's own servers:

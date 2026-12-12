@@ -214,8 +214,9 @@ class GatanaServerOverview:
             status, detail = max((_status_of(f) for f in failures), key=lambda sd: sd[0] == "unauthorized")
             kinds = ", ".join(sorted({_failure(f) for f in failures}))
             if status == "unauthorized":
+                refused = sum(1 for f in failures if _status_of(f)[0] == "unauthorized")
                 detail = (
-                    f"Gatana refused the access preview for {len(failures)} of {len(teams)} synced groups "
+                    f"Gatana refused the access preview for {refused} of {len(teams)} synced groups "
                     f"({kinds}). {RESTRICTED_HINT}"
                 )
             logger.warning(
