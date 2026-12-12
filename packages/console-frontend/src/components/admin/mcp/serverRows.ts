@@ -43,7 +43,7 @@ export function gatanaAccessCell(
 ): { text: string; title?: string; failed: boolean } {
   if (server.visibility === 'organization') return { text: 'Everyone (set in Gatana)', failed: false };
   if (list?.access_status && list.access_status !== 'ok') {
-    return { text: "Couldn't load", title: list.access_detail ?? undefined, failed: true };
+    return { text: "Couldn't load", title: 'Why: see the notice above the table.', failed: true };
   }
   const groups = server.groups;
   if (groups === null || groups === undefined) {
@@ -67,14 +67,11 @@ export function gatanaListProblem(list: GatanaServerList | undefined): string | 
     : `Gatana's servers couldn't be loaded: ${list.detail ?? 'Gatana is unreachable.'}`;
 }
 
-/** Why group access isn't shown although the servers are, in words, or null when it is. A refusal
- * (401/403) usually means a restrictive Gatana profile narrows the admin's login: the servers listed
- * may then be only part of Gatana's. */
+/** Why group access isn't shown although the servers are, in words, or null when it is. The
+ * backend's detail says what was refused and, for a refusal, the restrictive-profile hint. */
 export function gatanaAccessProblem(list: GatanaServerList | undefined): string | null {
   if (!list?.available || !list.access_status || list.access_status === 'ok') return null;
-  return list.access_status === 'unauthorized'
-    ? `Group access couldn't be read from Gatana, and the servers below may be only those your Gatana login may see. ${list.access_detail ?? ''}`.trim()
-    : `Group access couldn't be read from Gatana: ${list.access_detail ?? 'Gatana is unreachable.'}`;
+  return `Group access couldn't be read from Gatana: ${list.access_detail ?? 'Gatana is unreachable.'}`;
 }
 
 export interface RowFilters {

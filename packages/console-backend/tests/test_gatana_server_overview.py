@@ -8,7 +8,7 @@ import pytest
 import respx
 from ringier_a2a_sdk.tools import GatanaGateway
 
-from console_backend.services.gatana_server_overview import GatanaServerOverview, map_authorization
+from console_backend.services.gatana_server_overview import RESTRICTED_HINT, GatanaServerOverview, map_authorization
 
 GATANA = GatanaGateway(url="https://gatana.test/mcp")
 SERVERS = "https://gatana.test/api/v1/mcp-servers"
@@ -140,23 +140,26 @@ async def test_a_failed_access_preview_leaves_every_servers_groups_unknown_not_e
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_names_the_restrictive_profile_and_the_log_names_the_http_status(caplog):
+async def test_a_refused_preview_names_the_restrictive_profile_and_the_log_names_each_team(caplog):
     overview, _ = _overview()
     with respx.mock() as mock:
         _servers(mock)
         _previews(mock, {"team-sales": ["id-jira"], "team-eng": 403, "team-fin": 401})
         with caplog.at_level("WARNING", logger="console_backend.services.gatana_server_overview"):
             result = await _read(overview)
-    assert "HTTP 403" in result.access_detail and "Assignments of each profile" in result.access_detail
+    assert result.access_detail == (
+        "Gatana refused the access preview for 2 of 3 synced groups (HTTP 401, HTTP 403). " + RESTRICTED_HINT
+    )
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert "2 of 3 synced groups" in logged and "HTTP 401, HTTP 403" in logged
+    assert "(team team-eng): HTTP 403" in logged and "(team team-fin): HTTP 401" in logged
     assert "gatana-token" not in logged
 
     overview, _ = _overview()
     with respx.mock() as mock, caplog.at_level("WARNING", logger="console_backend.services.gatana_server_overview"):
         mock.get(SERVERS).respond(403)
         result = await _read(overview, admin="admin-2")
-    assert result.status == "unauthorized" and "Assignments of each profile" in result.detail
+    assert result.status == "unauthorized" and result.detail == "Gatana refused the read (HTTP 403)."
     assert "Gatana server list for admin admin-2 failed: HTTP 403 (unauthorized)" in caplog.text
 
 

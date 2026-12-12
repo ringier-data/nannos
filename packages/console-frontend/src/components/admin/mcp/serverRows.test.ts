@@ -89,11 +89,11 @@ describe("a Gatana row's access", () => {
     const failed: GatanaServerList = {
       ...GATANA,
       access_status: 'unauthorized',
-      access_detail: 'Gatana refused your login (HTTP 403).',
+      access_detail: 'Gatana refused the access preview for 1 of 1 synced groups (HTTP 403).',
       servers: GATANA.servers!.map((s) => ({ ...s, groups: null })),
     };
     const cell = gatanaAccessCell(failed.servers![3], failed);
-    expect(cell).toEqual({ text: "Couldn't load", title: failed.access_detail, failed: true });
+    expect(cell).toEqual({ text: "Couldn't load", title: 'Why: see the notice above the table.', failed: true });
     expect(cell.text).not.toContain('No access');
     // Organization visibility needs no group read.
     expect(gatanaAccessCell(failed.servers![2], failed).text).toBe('Everyone (set in Gatana)');
@@ -117,18 +117,20 @@ describe('gatanaAccessProblem', () => {
     expect(gatanaAccessProblem({ available: false, status: 'unauthorized', servers: [] })).toBeNull();
   });
 
-  it("a refusal says the list may be narrowed, with the backend's reason", () => {
-    const notice = gatanaAccessProblem({
-      ...GATANA,
-      access_status: 'unauthorized',
-      access_detail: 'Gatana refused your login (HTTP 403). Check the Assignments of each profile in Gatana.',
-    });
-    expect(notice).toContain('may be only those your Gatana login may see');
-    expect(notice).toContain('HTTP 403');
+  it("a refusal shows the backend's reason once, as the backend words it", () => {
+    const detail =
+      'Gatana refused the access preview for 2 of 3 synced groups (HTTP 401, HTTP 403). A restrictive Gatana ' +
+      'profile assigned to your account or one of your teams can narrow what your login may read: check the ' +
+      'Assignments of each profile in Gatana.';
+    expect(gatanaAccessProblem({ ...GATANA, access_status: 'unauthorized', access_detail: detail })).toBe(
+      `Group access couldn't be read from Gatana: ${detail}`
+    );
   });
 
   it('an unreachable Gatana says so', () => {
-    expect(gatanaAccessProblem({ ...GATANA, access_status: 'unreachable' })).toContain('unreachable');
+    expect(gatanaAccessProblem({ ...GATANA, access_status: 'unreachable' })).toBe(
+      "Group access couldn't be read from Gatana: Gatana is unreachable."
+    );
   });
 });
 
