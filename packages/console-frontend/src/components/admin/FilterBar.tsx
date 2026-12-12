@@ -44,7 +44,6 @@ import {
   filterLayout,
   matchPreset,
   operatorsFor,
-  paramName,
   pickerOptions,
   presetRange,
   textOf,
@@ -820,17 +819,20 @@ export function FilterBar<K extends string>({
     const source = sources[key] ?? {};
     named[key] = { ...source, user: { ...source.user, labels: { ...learned[key], ...source.user?.labels } } };
   }
-  // The pinned field and the URL without it at pin time: the pin holds while nothing else has
-  // changed (a search, a link, Back, another filter all release it).
-  const [pin, setPin] = useState<{ key: K; rest: string } | null>(null);
-  const restOf = (key: K) => {
-    const rest = new URLSearchParams(params);
-    for (const op of operatorsFor(set.dimension(key).kind)) rest.delete(paramName(key, op));
-    rest.sort();
-    return rest.toString();
+  // The pinned field and the URL it was pinned at (kept up to date by its own editor's saves): the
+  // first URL change the editor did not make (a search, another filter, a link, Back) drops it.
+  // `from`: the URL before the editor's last save, while the router has not rendered `url` yet.
+  const [pin, setPin] = useState<{ key: K; url: string; from?: string } | null>(null);
+  const urlOf = (p: URLSearchParams) => {
+    const sorted = new URLSearchParams(p);
+    sorted.sort();
+    return sorted.toString();
   };
-  const pinned = pin && restOf(pin.key) === pin.rest ? pin.key : null;
-  const pinField = (key: K | null) => setPin(key === null ? null : { key, rest: restOf(key) });
+  const current = urlOf(params);
+  if (pin && current === pin.url && pin.from !== undefined) setPin({ key: pin.key, url: pin.url });
+  else if (pin && current !== pin.url && current !== pin.from) setPin(null);
+  const pinned = pin && (current === pin.url || current === pin.from) ? pin.key : null;
+  const pinField = (key: K | null) => setPin(key === null ? null : { key, url: current });
   const layout = filterLayout(set, filters, pinned);
   const anyFilter = Object.keys(filters).length > 0;
   // A save can replace the control that had focus (a chip for a dashed button, a chip that moves
@@ -855,7 +857,12 @@ export function FilterBar<K extends string>({
   });
   const save: OnSave<K> = (edits, focus, replace = false) => {
     if (focus) focusTarget.current = focus;
-    onParams(set.withEdits(params, edits), replace);
+    const next = set.withEdits(params, edits);
+    // The pinned field's own editor moves the pin's URL along; any other save drops it.
+    const keys = Object.keys(edits);
+    if (pin)
+      setPin(keys.length === 1 && keys[0] === pin.key ? { key: pin.key, url: urlOf(next), from: current } : null);
+    onParams(next, replace);
   };
   const moreFields = set.dimensions.filter((d) => d.priority === 'more' && d.kind !== 'text' && d.kind !== 'datetime');
 
