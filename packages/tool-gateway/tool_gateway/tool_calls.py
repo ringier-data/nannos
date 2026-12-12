@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ringier_a2a_sdk.utils.postgres_tls import asyncpg_ssl, resolve
+from ringier_a2a_sdk.utils.postgres_tls import asyncpg_connect_args, resolve
 from sqlalchemy import (
     ARRAY,
     BigInteger,
@@ -164,10 +164,10 @@ def _escape_like(value: str) -> str:
 
 
 def make_engine(cfg: PostgresConfig) -> AsyncEngine:
-    connect_args: dict[str, Any] = {"server_settings": {"application_name": "tool-gateway"}}
-    ssl = asyncpg_ssl(resolve(cfg.sslmode, cfg.ssl_ca))
-    if ssl is not None:
-        connect_args["ssl"] = ssl
+    connect_args: dict[str, Any] = {
+        "server_settings": {"application_name": "tool-gateway"},
+        **asyncpg_connect_args(resolve(cfg.sslmode, cfg.ssl_ca)),
+    }
     return create_async_engine(
         cfg.url,
         pool_pre_ping=True,

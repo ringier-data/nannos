@@ -9,7 +9,7 @@ import logging
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from ..config import config
-from .connection import postgres_ssl_args
+from ringier_a2a_sdk.utils.postgres_tls import asyncpg_connect_args
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ async def init_docstore() -> None:
         pool_size=2,
         max_overflow=3,
         pool_timeout=30,
-        connect_args=postgres_ssl_args(),
+        connect_args=asyncpg_connect_args(),
     )
     _docstore_session_factory = async_sessionmaker(
         bind=_docstore_engine,

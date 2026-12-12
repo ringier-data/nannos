@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import ssl
 import subprocess
 from pathlib import Path
@@ -9,7 +10,13 @@ from pathlib import Path
 import pytest
 
 from ringier_a2a_sdk.utils import postgres_tls
-from ringier_a2a_sdk.utils.postgres_tls import PostgresTlsError, asyncpg_ssl, libpq_params, resolve
+from ringier_a2a_sdk.utils.postgres_tls import (
+    PostgresTlsError,
+    asyncpg_connect_args,
+    asyncpg_ssl,
+    libpq_params,
+    resolve,
+)
 
 
 @pytest.fixture(scope="module")
@@ -59,6 +66,8 @@ def test_the_ca_may_be_a_file_path(monkeypatch, ca_pem, tmp_path):
     path.write_text(ca_pem)
     monkeypatch.setenv("POSTGRES_SSL_CA", str(path))
     assert resolve().ca_pem.strip() == ca_pem.strip()
+    # libpq reads the mounted file itself: no copy.
+    assert libpq_params(resolve())["sslrootcert"] == str(path.resolve())
 
 
 def test_verify_ca_checks_the_chain_but_not_the_host_name(ca_pem):
@@ -103,3 +112,16 @@ def test_the_ca_file_is_written_once_per_bundle(ca_pem):
     postgres_tls._ca_file.cache_clear()
     first = libpq_params(resolve(None, ca_pem))["sslrootcert"]
     assert libpq_params(resolve(None, ca_pem))["sslrootcert"] == first
+
+
+def test_pem_text_goes_to_a_private_folder_of_this_process(ca_pem):
+    postgres_tls._ca_file.cache_clear()
+    path = Path(libpq_params(resolve(None, ca_pem))["sslrootcert"])
+    folder = path.parent
+    assert folder.name.startswith("nannos-postgres-ca-")
+    assert folder.stat().st_uid == os.getuid() and folder.stat().st_mode & 0o077 == 0
+
+
+def test_asyncpg_connect_args():
+    assert asyncpg_connect_args(resolve("", "")) == {}
+    assert asyncpg_connect_args(resolve("require", "")) == {"ssl": "require"}

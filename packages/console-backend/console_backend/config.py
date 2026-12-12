@@ -102,11 +102,6 @@ class PostgresConfig(BaseModel):
         """Build async PostgreSQL connection URL for SQLAlchemy."""
         return f"postgresql+asyncpg://{self.user}:{self.password.get_secret_value()}@{self.host}:{self.port}/{self.database}"
 
-    @property
-    def sync_connection_url(self) -> str:
-        """Build sync PostgreSQL connection URL for SQLAlchemy."""
-        return f"postgresql://{self.user}:{self.password.get_secret_value()}@{self.host}:{self.port}/{self.database}"
-
 
 class DocstoreConfig(BaseModel):
     """Docstore (LangGraph store) database configuration.
