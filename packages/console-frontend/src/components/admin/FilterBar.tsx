@@ -44,6 +44,7 @@ import {
   filterLayout,
   matchPreset,
   operatorsFor,
+  paramName,
   pickerOptions,
   presetRange,
   textOf,
@@ -394,8 +395,8 @@ function useEditing<K extends string>(onSave: OnSave<K>, restoreFocus: RestoreFo
     saved.current = false;
     // Closed by a click into another control: focus is already where the admin put it.
     const active = document.activeElement;
-    const content = e.currentTarget instanceof Node ? e.currentTarget : null;
-    if (active && active !== document.body && !content?.contains(active)) return;
+    // (The editor's content is already detached here, so any focused element is outside it.)
+    if (active && active !== document.body) return;
     e.preventDefault();
     restoreFocus({ field: lastKey.current });
   };
@@ -414,22 +415,25 @@ function FieldFilter<K extends string>({
   source,
   onSave,
   restoreFocus,
-  onOpen,
+  pin,
 }: {
   dimension: FilterDimension<K>;
   filters: FilterValues<K>;
   source: FilterSource | undefined;
   onSave: OnSave<K>;
   restoreFocus: RestoreFocus<K>;
-  /** Told when the editor opens (the bar keeps the field in the row while it is edited). */
-  onOpen: (key: K) => void;
+  /**
+   * Keeps a set "more" field in the row while its editor works on it (`key`), or lets it go
+   * (`null`, on ×): unchecking its last value must not unmount the open editor.
+   */
+  pin: (key: K | null) => void;
 }) {
   const [open, setOpenState] = useState(false);
   const editing = useEditing(onSave, restoreFocus);
   const { key } = dimension;
   const setOpen = (next: boolean) => {
     setOpenState(next);
-    if (next) onOpen(key);
+    if (next && dimension.priority === 'more' && filters[key]) pin(key);
   };
   const value = filters[key];
   const userLabels = useUserFilterLabels(
@@ -480,7 +484,10 @@ function FieldFilter<K extends string>({
                 aria-label={chip.removeLabel}
                 title={chip.removeLabel}
                 className={cn(chipPartClass, 'mr-0.5 shrink-0 rounded p-1 hover:bg-secondary-foreground/10')}
-                onClick={() => onSave({ [key]: null } as FilterEdits<K>, { field: key })}
+                onClick={() => {
+                  pin(null);
+                  onSave({ [key]: null } as FilterEdits<K>, { field: key });
+                }}
               >
                 <X className="h-3 w-3" />
               </button>
@@ -530,6 +537,7 @@ function MoreFilters<K extends string>({
   sources,
   onSave,
   restoreFocus,
+  hidden,
 }: {
   /** Every field of priority `more`, set or not (the list offers the unset ones). */
   dimensions: FilterDimension<K>[];
@@ -537,12 +545,14 @@ function MoreFilters<K extends string>({
   sources: FilterSources<K>;
   onSave: OnSave<K>;
   restoreFocus: RestoreFocus<K>;
+  /** An unset field the row shows anyway (pinned): not offered here as well. */
+  hidden: K | null;
 }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<K | null>(null);
   const editing = useEditing(onSave, restoreFocus);
   const dimension = dimensions.find((d) => d.key === picked) ?? null;
-  const unset = dimensions.filter((d) => !filters[d.key]);
+  const unset = dimensions.filter((d) => !filters[d.key] && d.key !== hidden);
   const onOpenChange = (next: boolean) => {
     if (next) editing.begin();
     setOpen(next);
@@ -810,7 +820,17 @@ export function FilterBar<K extends string>({
     const source = sources[key] ?? {};
     named[key] = { ...source, user: { ...source.user, labels: { ...learned[key], ...source.user?.labels } } };
   }
-  const [pinned, setPinned] = useState<K | null>(null);
+  // The pinned field and the URL without it at pin time: the pin holds while nothing else has
+  // changed (a search, a link, Back, another filter all release it).
+  const [pin, setPin] = useState<{ key: K; rest: string } | null>(null);
+  const restOf = (key: K) => {
+    const rest = new URLSearchParams(params);
+    for (const op of operatorsFor(set.dimension(key).kind)) rest.delete(paramName(key, op));
+    rest.sort();
+    return rest.toString();
+  };
+  const pinned = pin && restOf(pin.key) === pin.rest ? pin.key : null;
+  const pinField = (key: K | null) => setPin(key === null ? null : { key, rest: restOf(key) });
   const layout = filterLayout(set, filters, pinned);
   const anyFilter = Object.keys(filters).length > 0;
   // A save can replace the control that had focus (a chip for a dashed button, a chip that moves
@@ -834,8 +854,6 @@ export function FilterBar<K extends string>({
     restoreFocus();
   });
   const save: OnSave<K> = (edits, focus, replace = false) => {
-    // A change to another filter releases the pinned field (it may go back behind "More filters").
-    if (pinned !== null && !(pinned in edits)) setPinned(null);
     if (focus) focusTarget.current = focus;
     onParams(set.withEdits(params, edits), replace);
   };
@@ -868,7 +886,7 @@ export function FilterBar<K extends string>({
               source={named[d.key]}
               onSave={save}
               restoreFocus={restoreFocus}
-              onOpen={setPinned}
+              pin={pinField}
             />
           ))}
           {moreFields.length > 0 && (
@@ -878,6 +896,7 @@ export function FilterBar<K extends string>({
               sources={named}
               onSave={save}
               restoreFocus={restoreFocus}
+              hidden={pinned}
             />
           )}
           {anyFilter && (
@@ -887,7 +906,7 @@ export function FilterBar<K extends string>({
               className="h-7 text-xs"
               onClick={() => {
                 focusTarget.current = 'first';
-                setPinned(null);
+                setPin(null);
                 onParams(set.withoutFilters(params), false);
               }}
             >

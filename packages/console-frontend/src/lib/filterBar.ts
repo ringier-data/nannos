@@ -274,10 +274,10 @@ export interface FilterLayout<K extends string> {
 }
 
 /**
- * How the bar lays out a set of dimensions under the current filters. `pinned` is the field last
- * opened from the row: it stays there even once its last value is unchecked, so its open editor
- * is not unmounted mid-edit and nothing shifts when it closes; the bar releases it on the next
- * change to another filter.
+ * How the bar lays out a set of dimensions under the current filters. `pinned` is a "more" field
+ * opened from its chip: it stays in the row even once its last value is unchecked, so its open
+ * editor is not unmounted mid-edit and nothing shifts when it closes. The bar releases it on any
+ * other change (another filter, a search, a link, Back) and on ×.
  */
 export function filterLayout<K extends string>(
   set: Pick<FilterSet<K>, 'dimensions'>,
