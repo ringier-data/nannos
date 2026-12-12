@@ -140,6 +140,27 @@ async def test_a_failed_access_preview_leaves_every_servers_groups_unknown_not_e
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_names_the_restrictive_profile_and_the_log_names_the_http_status(caplog):
+    overview, _ = _overview()
+    with respx.mock() as mock:
+        _servers(mock)
+        _previews(mock, {"team-sales": ["id-jira"], "team-eng": 403, "team-fin": 401})
+        with caplog.at_level("WARNING", logger="console_backend.services.gatana_server_overview"):
+            result = await _read(overview)
+    assert "HTTP 403" in result.access_detail and "Assignments of each profile" in result.access_detail
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "2 of 3 synced groups" in logged and "HTTP 401, HTTP 403" in logged
+    assert "gatana-token" not in logged
+
+    overview, _ = _overview()
+    with respx.mock() as mock, caplog.at_level("WARNING", logger="console_backend.services.gatana_server_overview"):
+        mock.get(SERVERS).respond(403)
+        result = await _read(overview, admin="admin-2")
+    assert result.status == "unauthorized" and "Assignments of each profile" in result.detail
+    assert "Gatana server list for admin admin-2 failed: HTTP 403 (unauthorized)" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_the_previews_run_at_bounded_concurrency():
     import asyncio
 

@@ -58,12 +58,27 @@ def map_authorization(raw: Any) -> McpServerAuth | None:
     return None
 
 
+#: Said with every refusal: a restrictive Gatana profile assigned to the admin, or to a team they
+#: are in, narrows every token of theirs (the console's included) to the profile's servers.
+RESTRICTED_HINT = (
+    "A restrictive Gatana profile assigned to your account or one of your teams can narrow what your "
+    "login may read: check the Assignments of each profile in Gatana."
+)
+
+
+def _failure(error: BaseException) -> str:
+    """What went wrong, for the log: the HTTP status or the error's type, never a body."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"HTTP {error.response.status_code}"
+    return type(error).__name__
+
+
 def _status_of(error: BaseException) -> tuple[GatanaReadStatus, str]:
     """``unauthorized`` for 401/403, else ``unreachable``, with a reason safe to show."""
     if isinstance(error, httpx.HTTPStatusError):
         code = error.response.status_code
         if code in (401, 403):
-            return "unauthorized", f"Your Gatana account isn't allowed to read this (HTTP {code})."
+            return "unauthorized", f"Gatana refused your login (HTTP {code}). {RESTRICTED_HINT}"
         return "unreachable", f"Gatana answered HTTP {code}."
     if isinstance(error, httpx.TimeoutException):
         return "unreachable", "Gatana didn't answer in time."
@@ -138,7 +153,7 @@ class GatanaServerOverview:
             listed: list[GatewayServer] = await gateway.list_servers_with_token(token)
         except Exception as e:  # noqa: BLE001 - reported as the read's status
             status, detail = _status_of(e)
-            logger.warning("Gatana server list for admin %s failed: %s", admin_id, status)
+            logger.warning("Gatana server list for admin %s failed: %s (%s)", admin_id, _failure(e), status)
             return GatanaServerList(available=False, status=status, detail=detail, fetched_at=now)
 
         groups_by_server: dict[str, list[GatanaServerGroup]] | None = None
@@ -198,10 +213,11 @@ class GatanaServerOverview:
             # One team unread means any server's list could be short: all of them are unknown.
             status, detail = max((_status_of(f) for f in failures), key=lambda sd: sd[0] == "unauthorized")
             logger.warning(
-                "Gatana access preview failed for %d of %d synced groups (admin %s): %s",
+                "Gatana access preview failed for %d of %d synced groups (admin %s): %s (%s)",
                 len(failures),
                 len(teams),
                 admin_id,
+                ", ".join(sorted({_failure(f) for f in failures})),
                 status,
             )
             return None, status, detail, len(teams)

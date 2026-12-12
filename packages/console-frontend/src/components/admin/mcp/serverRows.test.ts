@@ -5,6 +5,7 @@ import {
   buildServerRows,
   filterRows,
   gatanaAccessCell,
+  gatanaAccessProblem,
   gatanaListProblem,
   managedOf,
   type RowFilters,
@@ -88,7 +89,7 @@ describe("a Gatana row's access", () => {
     const failed: GatanaServerList = {
       ...GATANA,
       access_status: 'unauthorized',
-      access_detail: "Your Gatana account isn't allowed to read this (HTTP 403).",
+      access_detail: 'Gatana refused your login (HTTP 403).',
       servers: GATANA.servers!.map((s) => ({ ...s, groups: null })),
     };
     const cell = gatanaAccessCell(failed.servers![3], failed);
@@ -105,6 +106,29 @@ describe("a Gatana row's access", () => {
       'HTTP 403.'
     );
     expect(gatanaListProblem({ available: false, status: 'unreachable', servers: [] })).toContain('unreachable');
+  });
+});
+
+describe('gatanaAccessProblem', () => {
+  it('is null while access reads fine, or when the server list itself failed (that has its own notice)', () => {
+    expect(gatanaAccessProblem(undefined)).toBeNull();
+    expect(gatanaAccessProblem(GATANA)).toBeNull();
+    expect(gatanaAccessProblem({ ...GATANA, access_status: 'ok' })).toBeNull();
+    expect(gatanaAccessProblem({ available: false, status: 'unauthorized', servers: [] })).toBeNull();
+  });
+
+  it("a refusal says the list may be narrowed, with the backend's reason", () => {
+    const notice = gatanaAccessProblem({
+      ...GATANA,
+      access_status: 'unauthorized',
+      access_detail: 'Gatana refused your login (HTTP 403). Check the Assignments of each profile in Gatana.',
+    });
+    expect(notice).toContain('may be only those your Gatana login may see');
+    expect(notice).toContain('HTTP 403');
+  });
+
+  it('an unreachable Gatana says so', () => {
+    expect(gatanaAccessProblem({ ...GATANA, access_status: 'unreachable' })).toContain('unreachable');
   });
 });
 

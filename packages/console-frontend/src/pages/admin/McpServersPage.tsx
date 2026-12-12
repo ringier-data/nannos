@@ -41,6 +41,7 @@ import {
   buildServerRows,
   filterRows,
   gatanaAccessCell,
+  gatanaAccessProblem,
   gatanaListProblem,
   type Managed,
   type ServerRow,
@@ -164,6 +165,7 @@ export function McpServersPage() {
       return next;
     });
   const gatanaProblem = gatanaListProblem(gatana.data);
+  const gatanaAccessNotice = gatanaAccessProblem(gatana.data);
   const toggleFilter = (f: Filter) =>
     setFilters((prev) => {
       const next = new Set(prev);
@@ -319,6 +321,18 @@ export function McpServersPage() {
           <AlertTriangle className="h-4 w-4" />
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{gatanaProblem} The servers managed here are listed as usual.</span>
+            <Button size="sm" variant="outline" onClick={() => void gatana.refresh()} disabled={gatana.refreshing}>
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {gatanaAccessNotice && (
+        <Alert data-testid="gatana-access-problem">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{gatanaAccessNotice}</span>
             <Button size="sm" variant="outline" onClick={() => void gatana.refresh()} disabled={gatana.refreshing}>
               Retry
             </Button>
