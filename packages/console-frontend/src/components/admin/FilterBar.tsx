@@ -392,6 +392,10 @@ function useEditing<K extends string>(onSave: OnSave<K>, restoreFocus: RestoreFo
   const onCloseAutoFocus = (e: Event) => {
     if (!saved.current || lastKey.current === null) return;
     saved.current = false;
+    // Closed by a click into another control: focus is already where the admin put it.
+    const active = document.activeElement;
+    const content = e.currentTarget instanceof Node ? e.currentTarget : null;
+    if (active && active !== document.body && !content?.contains(active)) return;
     e.preventDefault();
     restoreFocus({ field: lastKey.current });
   };
@@ -417,15 +421,15 @@ function FieldFilter<K extends string>({
   source: FilterSource | undefined;
   onSave: OnSave<K>;
   restoreFocus: RestoreFocus<K>;
-  /** Told when the editor opens or closes (the bar keeps an open field in the row). */
-  onOpen: (key: K, open: boolean) => void;
+  /** Told when the editor opens (the bar keeps the field in the row while it is edited). */
+  onOpen: (key: K) => void;
 }) {
   const [open, setOpenState] = useState(false);
   const editing = useEditing(onSave, restoreFocus);
   const { key } = dimension;
   const setOpen = (next: boolean) => {
     setOpenState(next);
-    onOpen(key, next);
+    if (next) onOpen(key);
   };
   const value = filters[key];
   const userLabels = useUserFilterLabels(
@@ -806,8 +810,8 @@ export function FilterBar<K extends string>({
     const source = sources[key] ?? {};
     named[key] = { ...source, user: { ...source.user, labels: { ...learned[key], ...source.user?.labels } } };
   }
-  const [openField, setOpenField] = useState<K | null>(null);
-  const layout = filterLayout(set, filters, openField);
+  const [pinned, setPinned] = useState<K | null>(null);
+  const layout = filterLayout(set, filters, pinned);
   const anyFilter = Object.keys(filters).length > 0;
   // A save can replace the control that had focus (a chip for a dashed button, a chip that moves
   // back behind "More filters", "Clear all"): focus goes to the target once it is rendered.
@@ -829,12 +833,9 @@ export function FilterBar<K extends string>({
   useEffect(() => {
     restoreFocus();
   });
-  const onFieldOpen = (key: K, open: boolean) => {
-    // A "more" field closed unset leaves the row with its chip: focus goes to "More filters".
-    if (!open && !filters[key] && set.dimension(key).priority === 'more') focusTarget.current = { field: key };
-    setOpenField((prev) => (open ? key : prev === key ? null : prev));
-  };
   const save: OnSave<K> = (edits, focus, replace = false) => {
+    // A change to another filter releases the pinned field (it may go back behind "More filters").
+    if (pinned !== null && !(pinned in edits)) setPinned(null);
     if (focus) focusTarget.current = focus;
     onParams(set.withEdits(params, edits), replace);
   };
@@ -867,7 +868,7 @@ export function FilterBar<K extends string>({
               source={named[d.key]}
               onSave={save}
               restoreFocus={restoreFocus}
-              onOpen={onFieldOpen}
+              onOpen={setPinned}
             />
           ))}
           {moreFields.length > 0 && (
@@ -886,6 +887,7 @@ export function FilterBar<K extends string>({
               className="h-7 text-xs"
               onClick={() => {
                 focusTarget.current = 'first';
+                setPinned(null);
                 onParams(set.withoutFilters(params), false);
               }}
             >

@@ -185,7 +185,7 @@ describe('filterLayout', () => {
     expect(keys(layout.more)).toEqual(['owner']);
   });
 
-  it('keeps the field whose editor is open in the row, set or not', () => {
+  it('keeps the pinned field in the row, set or not', () => {
     const layout = filterLayout(set, {}, 'script');
     expect(keys(layout.fields)).toEqual(['server', 'tool', 'kind', 'ref', 'script']);
     expect(keys(layout.more)).toEqual(['owner']);

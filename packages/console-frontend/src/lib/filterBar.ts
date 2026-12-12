@@ -274,20 +274,21 @@ export interface FilterLayout<K extends string> {
 }
 
 /**
- * How the bar lays out a set of dimensions under the current filters. `open` is the field whose
- * editor is open: it stays in the row even once its last value is unchecked, so the editor (on
- * its chip) is not unmounted mid-edit; it moves behind "More filters" when the editor closes.
+ * How the bar lays out a set of dimensions under the current filters. `pinned` is the field last
+ * opened from the row: it stays there even once its last value is unchecked, so its open editor
+ * is not unmounted mid-edit and nothing shifts when it closes; the bar releases it on the next
+ * change to another filter.
  */
 export function filterLayout<K extends string>(
   set: Pick<FilterSet<K>, 'dimensions'>,
   filters: FilterValues<K>,
-  open: K | null = null
+  pinned: K | null = null
 ): FilterLayout<K> {
   const layout: FilterLayout<K> = { search: [], time: [], fields: [], more: [] };
   for (const d of set.dimensions) {
     if (d.kind === 'text') layout.search.push(d);
     else if (d.kind === 'datetime') layout.time.push(d);
-    else if (d.priority === 'more' && !filters[d.key] && d.key !== open) layout.more.push(d);
+    else if (d.priority === 'more' && !filters[d.key] && d.key !== pinned) layout.more.push(d);
     else layout.fields.push(d);
   }
   return layout;
