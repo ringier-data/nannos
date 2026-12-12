@@ -61,15 +61,24 @@ async def list_tool_calls(
     conversation_contains: str | None = Query(
         default=None, alias="conversation__contains", description="A substring of the conversation id."
     ),
+    conversation_not_contains: str | None = Query(
+        default=None, alias="conversation__not_contains", description="Not a substring of the conversation id."
+    ),
     client_request: list[str] = Query(default=[]),
     client_request_not: list[str] = Query(default=[], alias="client_request__not"),
     client_request_contains: str | None = Query(
         default=None, alias="client_request__contains", description="A substring of the app's request id."
     ),
+    client_request_not_contains: str | None = Query(
+        default=None, alias="client_request__not_contains", description="Not a substring of the app's request id."
+    ),
     script_id: list[str] = Query(default=[]),
     script_id_not: list[str] = Query(default=[], alias="script_id__not"),
     script_id_contains: str | None = Query(
         default=None, alias="script_id__contains", description="A substring of the code-mode script id."
+    ),
+    script_id_not_contains: str | None = Query(
+        default=None, alias="script_id__not_contains", description="Not a substring of the code-mode script id."
     ),
     since: datetime | None = Query(default=None),
     until: datetime | None = Query(default=None),
@@ -80,7 +89,7 @@ async def list_tool_calls(
     """Tool calls the tool-gateway served, newest first, filtered as the parameters say. The
     parameters are documented here and passed on unchanged; the gateway applies them: a filter
     repeats its key for several values (any matches), its ``__not`` twin excludes, and the ids'
-    ``__contains`` twin matches a substring. The gateway refuses an unknown parameter (400)."""
+    ``__contains`` twin matches a substring (``__not_contains`` leaves it out). The gateway refuses an unknown parameter (400)."""
     log = _client(request)
     try:
         answer = await log.list_tool_calls(list(request.query_params.multi_items()))

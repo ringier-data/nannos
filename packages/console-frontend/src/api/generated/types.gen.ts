@@ -16121,6 +16121,18 @@ export type ListAuditLogsApiV1AdminAuditLogsGetData = {
          */
         entity_id__contains?: string | null;
         /**
+         * Entity Id  Not
+         *
+         * No entries on this entity ID (exact)
+         */
+        entity_id__not?: string | null;
+        /**
+         * Entity Id  Not Contains
+         *
+         * No entries whose entity ID contains this (case-insensitive)
+         */
+        entity_id__not_contains?: string | null;
+        /**
          * Actor
          *
          * Only entries by one of these actor subjects (exact)
@@ -16216,6 +16228,18 @@ export type AuditLogFacetsApiV1AdminAuditLogsFacetsGetData = {
          * Only entries whose entity ID contains this (case-insensitive)
          */
         entity_id__contains?: string | null;
+        /**
+         * Entity Id  Not
+         *
+         * No entries on this entity ID (exact)
+         */
+        entity_id__not?: string | null;
+        /**
+         * Entity Id  Not Contains
+         *
+         * No entries whose entity ID contains this (case-insensitive)
+         */
+        entity_id__not_contains?: string | null;
         /**
          * Actor
          *
@@ -18114,6 +18138,12 @@ export type ListToolCallsApiV1AdminToolCallsGetData = {
          */
         conversation__contains?: string | null;
         /**
+         * Conversation  Not Contains
+         *
+         * Not a substring of the conversation id.
+         */
+        conversation__not_contains?: string | null;
+        /**
          * Client Request
          */
         client_request?: Array<string>;
@@ -18128,6 +18158,12 @@ export type ListToolCallsApiV1AdminToolCallsGetData = {
          */
         client_request__contains?: string | null;
         /**
+         * Client Request  Not Contains
+         *
+         * Not a substring of the app's request id.
+         */
+        client_request__not_contains?: string | null;
+        /**
          * Script Id
          */
         script_id?: Array<string>;
@@ -18141,6 +18177,12 @@ export type ListToolCallsApiV1AdminToolCallsGetData = {
          * A substring of the code-mode script id.
          */
         script_id__contains?: string | null;
+        /**
+         * Script Id  Not Contains
+         *
+         * Not a substring of the code-mode script id.
+         */
+        script_id__not_contains?: string | null;
         /**
          * Since
          */

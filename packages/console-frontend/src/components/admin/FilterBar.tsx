@@ -37,6 +37,7 @@ import { useUserFilterLabels } from '@/hooks/use-user-name';
 import { cn } from '@/lib/utils';
 import {
   OPERATOR_LABELS,
+  excludes,
   TIME_PRESETS,
   addFilterLabel,
   chipFor,
@@ -138,7 +139,7 @@ function OperatorSwitch({
             onKeyDown={(e) => onKeyDown(e, i)}
             className={cn(
               chipPartClass,
-              'flex-1 rounded-md px-2 py-1 text-xs',
+              'flex-1 whitespace-nowrap rounded-md px-2 py-1 text-xs',
               checked ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'
             )}
           >
@@ -272,7 +273,7 @@ function EnumList<K extends string>({
 }
 
 /**
- * An id field's editor: the operator switch (is / contains) and a monospace box. Enter applies,
+ * An id field's editor: the operator switch (is / is not / contains / doesn't contain) and a monospace box. Enter applies,
  * an empty value removes the filter, Escape (the popover) cancels.
  */
 function IdEditor<K extends string>({
@@ -312,7 +313,9 @@ function IdEditor<K extends string>({
             autoFocus
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder={operator === 'contains' ? 'A part of the ID' : dimension.placeholder}
+            placeholder={
+              operator === 'contains' || operator === 'not_contains' ? 'A part of the ID' : dimension.placeholder
+            }
             className="font-mono text-sm"
             autoComplete="off"
             spellCheck={false}
@@ -453,7 +456,7 @@ function FieldFilter<K extends string>({
                   <span className="text-muted-foreground">{dimension.label}</span>
                   <span className="text-muted-foreground">·</span>
                   <span
-                    className={cn('text-muted-foreground', chip.operator === 'none' && 'font-medium text-foreground')}
+                    className={cn('text-muted-foreground', excludes(chip.operator) && 'font-medium text-foreground')}
                   >
                     {chip.phrase}
                   </span>

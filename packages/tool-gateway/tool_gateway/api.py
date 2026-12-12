@@ -91,6 +91,7 @@ _QUERY_PARAMS = frozenset(
     | set(FILTERS)
     | {f"{name}__not" for name in FILTERS}
     | {f"{name}__contains" for name in CONTAINS_FILTERS}
+    | {f"{name}__not_contains" for name in CONTAINS_FILTERS}
 )
 _FACETS_PARAMS = frozenset({"since", "until"})
 
@@ -116,17 +117,20 @@ def parse_query(params: Any) -> ToolCallQuery:
     """The query of a request; raises ``ValueError`` naming the parameter (never its value).
 
     A filter repeats its key for several values (``?server=a&server=b``: either); its
-    ``__not`` twin excludes, and the id filters' ``__contains`` twin matches a substring."""
+    ``__not`` twin excludes, and the id filters' ``__contains`` twin matches a substring
+    (``__not_contains``: leaves it out)."""
     _refuse_unknown(params, _QUERY_PARAMS)
     filters = {name: values for name in FILTERS if (values := _filter_values(params, name))}
     exclude = {name: values for name in FILTERS if (values := _filter_values(params, f"{name}__not"))}
     contains: dict[str, str] = {}
+    not_contains: dict[str, str] = {}
     for name in CONTAINS_FILTERS:
-        term = (params.get(f"{name}__contains") or "").strip()
-        if len(term) > MAX_FILTER_CHARS:
-            raise ValueError(f"{name}__contains: at most {MAX_FILTER_CHARS} characters")
-        if term:
-            contains[name] = term
+        for suffix, terms in (("__contains", contains), ("__not_contains", not_contains)):
+            term = (params.get(f"{name}{suffix}") or "").strip()
+            if len(term) > MAX_FILTER_CHARS:
+                raise ValueError(f"{name}{suffix}: at most {MAX_FILTER_CHARS} characters")
+            if term:
+                terms[name] = term
     raw_limit = params.get("limit")
     if raw_limit in (None, ""):
         limit = DEFAULT_LIMIT
@@ -142,6 +146,7 @@ def parse_query(params: Any) -> ToolCallQuery:
         filters=filters,
         exclude=exclude,
         contains=contains,
+        not_contains=not_contains,
         since=_parse_time("since", params.get("since")),
         until=_parse_time("until", params.get("until")),
         q=q[:200] if q else None,

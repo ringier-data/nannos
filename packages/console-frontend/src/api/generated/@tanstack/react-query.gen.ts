@@ -5165,7 +5165,7 @@ export const listToolCallsApiV1AdminToolCallsGetQueryKey = (options?: Options<Li
  * Tool calls the tool-gateway served, newest first, filtered as the parameters say. The
  * parameters are documented here and passed on unchanged; the gateway applies them: a filter
  * repeats its key for several values (any matches), its ``__not`` twin excludes, and the ids'
- * ``__contains`` twin matches a substring. The gateway refuses an unknown parameter (400).
+ * ``__contains`` twin matches a substring (``__not_contains`` leaves it out). The gateway refuses an unknown parameter (400).
  */
 export const listToolCallsApiV1AdminToolCallsGetOptions = (options?: Options<ListToolCallsApiV1AdminToolCallsGetData>) => queryOptions<ListToolCallsApiV1AdminToolCallsGetResponse, ListToolCallsApiV1AdminToolCallsGetError, ListToolCallsApiV1AdminToolCallsGetResponse, ReturnType<typeof listToolCallsApiV1AdminToolCallsGetQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -5188,7 +5188,7 @@ export const listToolCallsApiV1AdminToolCallsGetInfiniteQueryKey = (options?: Op
  * Tool calls the tool-gateway served, newest first, filtered as the parameters say. The
  * parameters are documented here and passed on unchanged; the gateway applies them: a filter
  * repeats its key for several values (any matches), its ``__not`` twin excludes, and the ids'
- * ``__contains`` twin matches a substring. The gateway refuses an unknown parameter (400).
+ * ``__contains`` twin matches a substring (``__not_contains`` leaves it out). The gateway refuses an unknown parameter (400).
  */
 export const listToolCallsApiV1AdminToolCallsGetInfiniteOptions = (options?: Options<ListToolCallsApiV1AdminToolCallsGetData>) => infiniteQueryOptions<ListToolCallsApiV1AdminToolCallsGetResponse, ListToolCallsApiV1AdminToolCallsGetError, InfiniteData<ListToolCallsApiV1AdminToolCallsGetResponse>, QueryKey<Options<ListToolCallsApiV1AdminToolCallsGetData>>, string | null | Pick<QueryKey<Options<ListToolCallsApiV1AdminToolCallsGetData>>[0], 'body' | 'headers' | 'path' | 'query'>>(
 // @ts-ignore

@@ -59,6 +59,10 @@ def audit_log_filters(
     entity_id_contains: str | None = Query(
         None, alias="entity_id__contains", description="Only entries whose entity ID contains this (case-insensitive)"
     ),
+    entity_id_not: str | None = Query(None, alias="entity_id__not", description="No entries on this entity ID (exact)"),
+    entity_id_not_contains: str | None = Query(
+        None, alias="entity_id__not_contains", description="No entries whose entity ID contains this (case-insensitive)"
+    ),
     actor: list[str] = Query([], description="Only entries by one of these actor subjects (exact)"),
     actor_not: list[str] = Query([], alias="actor__not", description="No entries by any of these actor subjects"),
     action: list[AuditAction] = Query([], description="Only entries of one of these actions"),
@@ -68,7 +72,8 @@ def audit_log_filters(
     search: str | None = Query(None, description="A substring of the entity ID, actor subject, or actor name/email"),
 ) -> AuditLogFilters:
     """The filters the list and its facets share. A list filter repeats its key
-    (``?entity_type=user&entity_type=group``); its ``__not`` twin excludes."""
+    (``?entity_type=user&entity_type=group``); its ``__not`` twin excludes. The entity id is
+    exact (``entity_id``, ``entity_id__not``) or a substring (``__contains``, ``__not_contains``)."""
     return AuditLogFilters(
         entity_type=_capped_list("entity_type", entity_type),
         entity_type_not=_capped_list("entity_type__not", entity_type_not),
@@ -78,6 +83,8 @@ def audit_log_filters(
         actor_not=_capped_list("actor__not", actor_not),
         entity_id=_capped_text("entity_id", entity_id),
         entity_id_contains=_capped_text("entity_id__contains", (entity_id_contains or "").strip() or None),
+        entity_id_not=_capped_text("entity_id__not", entity_id_not),
+        entity_id_not_contains=_capped_text("entity_id__not_contains", (entity_id_not_contains or "").strip() or None),
         from_date=from_date,
         to_date=to_date,
         search=(search or "").strip() or None,

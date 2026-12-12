@@ -35,6 +35,7 @@ from sqlalchemy import (
     and_,
     delete,
     insert,
+    not_,
     or_,
     select,
     true,
@@ -88,7 +89,8 @@ FILTERS = (
     "script_id",
 )
 
-#: The filters that also take ``<name>__contains`` (a case-insensitive substring).
+#: The filters that also take ``<name>__contains`` (a case-insensitive substring) and
+#: ``<name>__not_contains`` (its exclusion).
 CONTAINS_FILTERS = ("conversation", "client_request", "script_id")
 
 
@@ -116,11 +118,13 @@ class ToolCallRecord:
 @dataclass(frozen=True)
 class ToolCallQuery:
     """``filters``: a row has one of the values; ``exclude``: none of them (a row without a value
-    is kept); ``contains``: its value contains the substring. Keys are names of :data:`FILTERS`."""
+    is kept); ``contains``: its value contains the substring; ``not_contains``: it does not (a row
+    without a value is kept). Keys are names of :data:`FILTERS`."""
 
     filters: dict[str, tuple[str, ...]] = field(default_factory=dict)
     exclude: dict[str, tuple[str, ...]] = field(default_factory=dict)
     contains: dict[str, str] = field(default_factory=dict)
+    not_contains: dict[str, str] = field(default_factory=dict)
     since: datetime | None = None
     until: datetime | None = None
     q: str | None = None
@@ -211,6 +215,12 @@ class ToolCallLog:
             if name not in CONTAINS_FILTERS:
                 raise ValueError(f"unknown filter {name}__contains")
             conditions.append(tool_calls.c[name].ilike(f"%{_escape_like(term)}%", escape="\\"))
+        for name, term in query.not_contains.items():
+            if name not in CONTAINS_FILTERS:
+                raise ValueError(f"unknown filter {name}__not_contains")
+            column = tool_calls.c[name]
+            match = column.ilike(f"%{_escape_like(term)}%", escape="\\")
+            conditions.append(or_(column.is_(None), not_(match)))
         if query.since is not None:
             conditions.append(tool_calls.c.at >= query.since)
         if query.until is not None:

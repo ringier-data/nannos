@@ -270,6 +270,19 @@ class TestFacets:
         facets = await AuditService().facets(pg_session, AuditLogFilters(entity_id_contains="7f3a"))
         assert facets.total == 2
 
+    async def test_entity_id_exclusions(self, pg_session: AsyncSession):
+        await _insert(pg_session, at=T0, entity_id="7f3a_b")
+        await _insert(pg_session, at=T0, entity_id="7f3axb")
+        await _insert(pg_session, at=T0, entity_id="other")
+        await pg_session.commit()
+        logs, _ = await AuditService().list_logs(pg_session, AuditLogFilters(entity_id_not="other"))
+        assert sorted(log.entity_id for log in logs) == ["7f3a_b", "7f3axb"]
+        # The wildcard is escaped: only the literal "_" is left out.
+        logs, _ = await AuditService().list_logs(pg_session, AuditLogFilters(entity_id_not_contains="A_"))
+        assert sorted(log.entity_id for log in logs) == ["7f3axb", "other"]
+        facets = await AuditService().facets(pg_session, AuditLogFilters(entity_id_not_contains="7f3a"))
+        assert facets.total == 1
+
     async def test_retired_types_are_dropped(self, pg_session: AsyncSession, entries):
         retired = AuditEntityType.FRONT_DOOR_PROFILE
         # Next to a live type it is dropped; on its own it leaves an include that matches nothing.
@@ -368,6 +381,10 @@ class TestRoutes:
             assert answer.json()["total"] == 1
             answer = await client.get("/api/v1/admin/audit-logs", params={"entity_type__not": "group"})
             assert {i["entity_type"] for i in answer.json()["items"]} == {"user"}
+            answer = await client.get("/api/v1/admin/audit-logs/facets", params={"entity_id__not_contains": "7F3A"})
+            assert answer.json()["total"] == 2
+            answer = await client.get("/api/v1/admin/audit-logs/facets", params={"entity_id__not": "g-7f3a"})
+            assert answer.json()["total"] == 2
 
     async def test_caps_name_the_parameter_only(self, pg_session: AsyncSession):
         secret = "s3cret-" + "x" * 200
@@ -377,6 +394,8 @@ class TestRoutes:
                 [("action__not", "read")] * 51,
                 {"entity_id": secret},
                 {"entity_id__contains": secret},
+                {"entity_id__not": secret},
+                {"entity_id__not_contains": secret},
             ):
                 answer = await client.get("/api/v1/admin/audit-logs", params=params)
                 assert answer.status_code == 422

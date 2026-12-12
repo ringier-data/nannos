@@ -37,8 +37,8 @@ class AuditLogFilters:
 
     Each faceted dimension (entity type, action, actor subject) takes any number of values to
     include (``entity_type``: the entry has one of them) and to exclude (``entity_type_not``: it
-    has none of them); empty means no filter. ``entity_id`` is exact, ``entity_id_contains`` a
-    substring; ``search`` a substring of the entity id, the actor subject, or the actor's name or
+    has none of them); empty means no filter. ``entity_id`` is exact and ``entity_id_not`` its
+    exclusion, ``entity_id_contains`` a substring and ``entity_id_not_contains`` its exclusion; ``search`` a substring of the entity id, the actor subject, or the actor's name or
     e-mail."""
 
     entity_type: tuple[AuditEntityType, ...] = ()
@@ -48,7 +48,9 @@ class AuditLogFilters:
     actor: tuple[str, ...] = ()
     actor_not: tuple[str, ...] = ()
     entity_id: str | None = None
+    entity_id_not: str | None = None
     entity_id_contains: str | None = None
+    entity_id_not_contains: str | None = None
     from_date: datetime | None = None
     to_date: datetime | None = None
     search: str | None = None
@@ -355,6 +357,12 @@ def _filter_sql(filters: AuditLogFilters) -> tuple[dict[str, str], list[str], di
     if filters.entity_id_contains:
         common.append(like_clause("entity_id", param="entity_id_contains"))
         params["entity_id_contains"] = like_contains(filters.entity_id_contains)
+    if filters.entity_id_not:
+        common.append("entity_id <> :entity_id_not")
+        params["entity_id_not"] = filters.entity_id_not
+    if filters.entity_id_not_contains:
+        common.append("NOT " + like_clause("entity_id", param="entity_id_not_contains"))
+        params["entity_id_not_contains"] = like_contains(filters.entity_id_not_contains)
     if filters.from_date:
         common.append("created_at >= :from_date")
         params["from_date"] = filters.from_date

@@ -2566,7 +2566,7 @@ export const getSystemStatusApiV1AdminSystemStatusGet = <ThrowOnError extends bo
  * Tool calls the tool-gateway served, newest first, filtered as the parameters say. The
  * parameters are documented here and passed on unchanged; the gateway applies them: a filter
  * repeats its key for several values (any matches), its ``__not`` twin excludes, and the ids'
- * ``__contains`` twin matches a substring. The gateway refuses an unknown parameter (400).
+ * ``__contains`` twin matches a substring (``__not_contains`` leaves it out). The gateway refuses an unknown parameter (400).
  */
 export const listToolCallsApiV1AdminToolCallsGet = <ThrowOnError extends boolean = false>(options?: Options<ListToolCallsApiV1AdminToolCallsGetData, ThrowOnError>) => (options?.client ?? client).get<ListToolCallsApiV1AdminToolCallsGetResponses, ListToolCallsApiV1AdminToolCallsGetErrors, ThrowOnError>({ url: '/api/v1/admin/tool-calls', ...options });
 

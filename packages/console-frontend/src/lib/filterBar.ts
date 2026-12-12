@@ -9,8 +9,8 @@
  * box, and the time dimensions form one range button with presets.
  *
  * In the URL (and the list API) a field is one parameter per operator: `k` (is any of, repeated
- * for several values: `?entity_type=user&entity_type=group`), `k__not` (is none of) and, for an
- * id, `k__contains`. A field holds one operator at a time.
+ * for several values: `?entity_type=user&entity_type=group`), `k__not` (is none of; for an id,
+ * is not) and, for an id, `k__contains` / `k__not_contains`. A field holds one operator at a time.
  */
 import { shortId } from '@/lib/urlFilters';
 
@@ -31,21 +31,23 @@ export type FilterPriority = 'inline' | 'more';
 
 /**
  * How a field relates to its values: an enum or user field matches any of them (`any`) or none
- * (`none`); an id field one exact id (`is`) or a substring (`contains`). Text and time are `is`.
+ * (`none`); an id field is one exact id (`is`), is not it (`not`), contains a substring
+ * (`contains`) or does not (`not_contains`). Text and time are `is`.
  */
-export type FilterOperator = 'any' | 'none' | 'is' | 'contains';
+export type FilterOperator = 'any' | 'none' | 'is' | 'not' | 'contains' | 'not_contains';
 
 /** The operators a kind offers, the default first. */
 export function operatorsFor(kind: FilterKind): readonly FilterOperator[] {
   if (kind === 'enum' || kind === 'user') return ['any', 'none'];
-  if (kind === 'id') return ['is', 'contains'];
+  if (kind === 'id') return ['is', 'not', 'contains', 'not_contains'];
   return ['is'];
 }
 
 /** The URL parameter of a dimension under an operator. */
 export function paramName(key: string, operator: FilterOperator): string {
-  if (operator === 'none') return `${key}__not`;
+  if (operator === 'none' || operator === 'not') return `${key}__not`;
   if (operator === 'contains') return `${key}__contains`;
+  if (operator === 'not_contains') return `${key}__not_contains`;
   return key;
 }
 
@@ -54,8 +56,15 @@ export const OPERATOR_LABELS: Record<FilterOperator, string> = {
   any: 'is any of',
   none: 'is none of',
   is: 'is',
+  not: 'is not',
   contains: 'contains',
+  not_contains: "doesn't contain",
 };
+
+/** Whether an operator leaves out what it names (the chip stresses it). */
+export function excludes(operator: FilterOperator): boolean {
+  return operator === 'none' || operator === 'not' || operator === 'not_contains';
+}
 
 /** An operator as a chip reads it, for `count` values: "is" / "is not" for one, else the list form. */
 export function operatorPhrase(operator: FilterOperator, count: number): string {
@@ -65,7 +74,7 @@ export function operatorPhrase(operator: FilterOperator, count: number): string 
 }
 
 export interface FilterDimension<K extends string> {
-  /** The URL query parameter (and list API parameter); `__not`/`__contains` twins derive from it. */
+  /** The URL query parameter (and list API parameter); `__not`/`__contains`/`__not_contains` twins derive from it. */
   key: K;
   /** Names the dimension: its button, chip, aria-labels. */
   label: string;
@@ -166,12 +175,7 @@ export function defineFilters<const K extends string>(dimensions: readonly Filte
   const readOne = (params: URLSearchParams, d: FilterDimension<K>): FilterValue | undefined => {
     for (const operator of operatorsFor(d.kind)) {
       const name = paramName(d.key, operator);
-      if (
-        d.kind === 'text' ||
-        d.kind === 'datetime' ||
-        operator === 'contains' ||
-        (d.kind === 'id' && operator === 'is')
-      ) {
+      if (d.kind === 'text' || d.kind === 'datetime' || d.kind === 'id') {
         const value = params.get(name);
         if (value && value.trim()) return { operator, values: [value] };
       } else {
@@ -247,8 +251,8 @@ export function includedOf<K extends string>(filters: FilterValues<K>, key: K): 
 }
 
 /**
- * The list API's query for the set fields: `k` / `k__not` as arrays (an id's `k` and
- * `k__contains` as one string). Text and time are left to the page (it debounces them).
+ * The list API's query for the set fields: `k` / `k__not` as arrays (an id's `k`, `k__not`,
+ * `k__contains` and `k__not_contains` as one string). Text and time are left to the page (it debounces them).
  */
 export function fieldQuery<K extends string>(
   set: Pick<FilterSet<K>, 'dimensions'>,
@@ -321,7 +325,7 @@ export function addFilterLabel<K extends string>(dimension: FilterDimension<K>):
 export interface FilterChip<K extends string> {
   dimension: FilterDimension<K>;
   operator: FilterOperator;
-  /** "is", "is not", "is any of", "is none of", "contains". */
+  /** "is", "is not", "is any of", "is none of", "contains", "doesn't contain". */
   phrase: string;
   values: string[];
   /** The values as shown: the first `CHIP_VALUES` names, "+N more", cut to `CHIP_VALUE_CHARS`. */

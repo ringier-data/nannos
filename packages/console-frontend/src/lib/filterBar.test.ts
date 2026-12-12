@@ -81,13 +81,15 @@ describe('defineFilters', () => {
   it('derives the parameter of each operator', () => {
     expect(operatorsFor('enum')).toEqual(['any', 'none']);
     expect(operatorsFor('user')).toEqual(['any', 'none']);
-    expect(operatorsFor('id')).toEqual(['is', 'contains']);
+    expect(operatorsFor('id')).toEqual(['is', 'not', 'contains', 'not_contains']);
     expect(operatorsFor('text')).toEqual(['is']);
-    expect(['any', 'none', 'is', 'contains'].map((op) => paramName('k', op as never))).toEqual([
+    expect(['any', 'none', 'is', 'not', 'contains', 'not_contains'].map((op) => paramName('k', op as never))).toEqual([
       'k',
       'k__not',
       'k',
+      'k__not',
       'k__contains',
+      'k__not_contains',
     ]);
   });
 });
@@ -105,6 +107,12 @@ describe('withEdits', () => {
     expect(decoded(next)).toBe('kind__not=user&kind__not=group');
     expect(decoded(set.withEdits(params('ref=abc'), { ref: { operator: 'contains', values: ['ab'] } }))).toBe(
       'ref__contains=ab'
+    );
+    expect(decoded(set.withEdits(params('ref=abc'), { ref: { operator: 'not', values: ['abc'] } }))).toBe(
+      'ref__not=abc'
+    );
+    expect(decoded(set.withEdits(params('ref__not=abc'), { ref: { operator: 'not_contains', values: ['ab'] } }))).toBe(
+      'ref__not_contains=ab'
     );
   });
 
@@ -194,6 +202,8 @@ describe('chips', () => {
     expect(operatorPhrase('any', 2)).toBe('is any of');
     expect(operatorPhrase('none', 3)).toBe('is none of');
     expect(operatorPhrase('contains', 1)).toBe('contains');
+    expect(operatorPhrase('not', 1)).toBe('is not');
+    expect(operatorPhrase('not_contains', 1)).toBe("doesn't contain");
   });
 
   it('names its values, with accessible names for its two buttons', () => {
@@ -329,6 +339,17 @@ describe('page declarations', () => {
         entity_id: 'GET /api/v1/admin/users',
       }).toString()
     ).toBe('entity_type=api_request&entity_id=GET+%2Fapi%2Fv1%2Fadmin%2Fusers');
+  });
+
+  it('audit log: an entity id exclusion reads back and reaches the API as one string', () => {
+    for (const [query, operator, name] of [
+      ['entity_id__not=7f', 'not', 'entity_id__not'],
+      ['entity_id__not_contains=7f', 'not_contains', 'entity_id__not_contains'],
+    ] as const) {
+      const filters = AUDIT_FILTERS.read(params(query));
+      expect(filters.entity_id).toEqual({ operator, values: ['7f'] });
+      expect(fieldQuery(AUDIT_FILTERS, filters)).toEqual({ [name]: '7f' });
+    }
   });
 
   it('audit log: the query matches the list API parameters', () => {

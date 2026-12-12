@@ -126,6 +126,9 @@ async def test_several_values_exclusion_and_substrings(tool_call_log):
     assert await tools(contains={"conversation": "7F3A"}) == ["list_accounts"]
     # LIKE wildcards in a substring are literal.
     assert await tools(contains={"script_id": "s_"}) == ["create"]
+    # Not containing keeps the rows that have no value, like an exclusion.
+    assert await tools(not_contains={"script_id": "S_"}) == ["list_accounts", "search_issues", "send"]
+    assert await tools(not_contains={"conversation": "conv"}) == ["create", "send"]
 
 
 async def test_the_query_api_reads_repeated_keys_and_twins(tool_call_log):
@@ -143,6 +146,7 @@ async def test_the_query_api_reads_repeated_keys_and_twins(tool_call_log):
     assert await tools("?server=github&server=jira") == ["search", "create"]
     assert await tools("?server__not=github&server__not=jira") == ["list_accounts"]
     assert await tools("?conversation__contains=B") == ["create"]
+    assert await tools("?conversation__not_contains=B") == ["list_accounts", "search"]
 
 
 @pytest.mark.parametrize(
@@ -153,6 +157,8 @@ async def test_the_query_api_reads_repeated_keys_and_twins(tool_call_log):
         ([("tool", f"t{i}") for i in range(51)], "tool: at most 50 values"),
         ([("outcome__not", "secret-" + "x" * 200)], "outcome__not: at most 200 characters"),
         ({"script_id__contains": "secret-" + "x" * 200}, "script_id__contains: at most 200 characters"),
+        ({"server__not_contains": "x"}, "unknown parameter server__not_contains"),
+        ({"conversation__not_contains": "secret-" + "x" * 200}, "conversation__not_contains: at most 200 characters"),
     ],
 )
 async def test_the_query_api_refuses_unknown_params_and_overlong_filters(tool_call_log, params, named):

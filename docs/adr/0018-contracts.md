@@ -509,7 +509,7 @@ of its own (ADR point 9). Research, design, configuration and the realm setup ar
   Bearer client-credentials token of a client in `TOOL_CALLS_READERS` (default `agent-console`)
   whose `aud` names `tool-gateway`. `?user_id, channel, client, server, tool, outcome,
   conversation, client_request, script_id` (repeatable, each with a `__not` twin; the three ids
-  also `__contains`), `since, until, q, limit (1–200, 50), cursor` (unknown parameters 400) →
+  also `__contains` and `__not_contains`), `since, until, q, limit (1–200, 50), cursor` (unknown parameters 400) →
   `{"items": [ToolCall], "next_cursor"}`, newest first, `id` a string; facets → `{"servers",
   "tools": [{server, tool}], "clients", "channels", "outcomes"}` in `since`/`until` (default the
   retention window). console-backend's `GET /api/v1/admin/tool-calls` passes its query through.
