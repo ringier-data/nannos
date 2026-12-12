@@ -244,12 +244,6 @@ export function textOf<K extends string>(filters: FilterValues<K>, key: K): stri
   return filters[key]?.values[0];
 }
 
-/** The values a field includes (`any` / `is`), or none while it excludes or matches a substring. */
-export function includedOf<K extends string>(filters: FilterValues<K>, key: K): string[] {
-  const value = filters[key];
-  return value && (value.operator === 'any' || value.operator === 'is') ? value.values : [];
-}
-
 /**
  * The list API's query for the set fields: `k` / `k__not` as arrays (an id's `k`, `k__not`,
  * `k__contains` and `k__not_contains` as one string). Text and time are left to the page (it debounces them).
@@ -279,16 +273,21 @@ export interface FilterLayout<K extends string> {
   more: FilterDimension<K>[];
 }
 
-/** How the bar lays out a set of dimensions under the current filters. */
+/**
+ * How the bar lays out a set of dimensions under the current filters. `open` is the field whose
+ * editor is open: it stays in the row even once its last value is unchecked, so the editor (on
+ * its chip) is not unmounted mid-edit; it moves behind "More filters" when the editor closes.
+ */
 export function filterLayout<K extends string>(
   set: Pick<FilterSet<K>, 'dimensions'>,
-  filters: FilterValues<K>
+  filters: FilterValues<K>,
+  open: K | null = null
 ): FilterLayout<K> {
   const layout: FilterLayout<K> = { search: [], time: [], fields: [], more: [] };
   for (const d of set.dimensions) {
     if (d.kind === 'text') layout.search.push(d);
     else if (d.kind === 'datetime') layout.time.push(d);
-    else if (d.priority === 'more' && !filters[d.key]) layout.more.push(d);
+    else if (d.priority === 'more' && !filters[d.key] && d.key !== open) layout.more.push(d);
     else layout.fields.push(d);
   }
   return layout;

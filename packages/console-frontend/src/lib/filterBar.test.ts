@@ -9,7 +9,6 @@ import {
   defineFilters,
   fieldQuery,
   filterLayout,
-  includedOf,
   matchPreset,
   operatorPhrase,
   operatorsFor,
@@ -163,10 +162,8 @@ describe('withEdits', () => {
 describe('reading values', () => {
   const filters = set.read(params('q=hi&server__not=a&tool=t&ref__contains=7f'));
 
-  it('gives text, included values and the API query', () => {
+  it('gives text and the API query', () => {
     expect(textOf(filters, 'q')).toBe('hi');
-    expect(includedOf(filters, 'tool')).toEqual(['t']);
-    expect(includedOf(filters, 'server')).toEqual([]);
     expect(fieldQuery(set, filters)).toEqual({ server__not: ['a'], tool: ['t'], ref__contains: '7f' });
   });
 });
@@ -184,6 +181,12 @@ describe('filterLayout', () => {
 
   it('brings a set field from "More filters" into the row, in declaration order', () => {
     const layout = filterLayout(set, set.read(params('script__contains=s')));
+    expect(keys(layout.fields)).toEqual(['server', 'tool', 'kind', 'ref', 'script']);
+    expect(keys(layout.more)).toEqual(['owner']);
+  });
+
+  it('keeps the field whose editor is open in the row, set or not', () => {
+    const layout = filterLayout(set, {}, 'script');
     expect(keys(layout.fields)).toEqual(['server', 'tool', 'kind', 'ref', 'script']);
     expect(keys(layout.more)).toEqual(['owner']);
   });

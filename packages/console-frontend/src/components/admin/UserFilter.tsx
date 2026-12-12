@@ -5,7 +5,7 @@ import { listUsersApiV1AdminUsersGetOptions } from '@/api/generated/@tanstack/re
 import { Checkbox } from '@/components/ui/checkbox';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
-import { useUserFilterLabels } from '@/hooks/use-user-name';
+import { useUserFilterLabels, userDisplayName } from '@/hooks/use-user-name';
 
 export interface UserOption {
   value: string;
@@ -64,7 +64,7 @@ export function UserPicker({
     listed.add(optionValue);
     options.push({
       value: optionValue,
-      label: `${u.first_name ?? ''} ${u.last_name ?? ''}`.trim() || u.email,
+      label: userDisplayName(u),
       hint: u.email,
     });
   }

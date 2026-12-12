@@ -410,16 +410,23 @@ function FieldFilter<K extends string>({
   source,
   onSave,
   restoreFocus,
+  onOpen,
 }: {
   dimension: FilterDimension<K>;
   filters: FilterValues<K>;
   source: FilterSource | undefined;
   onSave: OnSave<K>;
   restoreFocus: RestoreFocus<K>;
+  /** Told when the editor opens or closes (the bar keeps an open field in the row). */
+  onOpen: (key: K, open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
   const editing = useEditing(onSave, restoreFocus);
   const { key } = dimension;
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    onOpen(key, next);
+  };
   const value = filters[key];
   const userLabels = useUserFilterLabels(
     source?.user?.by ?? 'id',
@@ -799,7 +806,8 @@ export function FilterBar<K extends string>({
     const source = sources[key] ?? {};
     named[key] = { ...source, user: { ...source.user, labels: { ...learned[key], ...source.user?.labels } } };
   }
-  const layout = filterLayout(set, filters);
+  const [openField, setOpenField] = useState<K | null>(null);
+  const layout = filterLayout(set, filters, openField);
   const anyFilter = Object.keys(filters).length > 0;
   // A save can replace the control that had focus (a chip for a dashed button, a chip that moves
   // back behind "More filters", "Clear all"): focus goes to the target once it is rendered.
@@ -821,6 +829,11 @@ export function FilterBar<K extends string>({
   useEffect(() => {
     restoreFocus();
   });
+  const onFieldOpen = (key: K, open: boolean) => {
+    // A "more" field closed unset leaves the row with its chip: focus goes to "More filters".
+    if (!open && !filters[key] && set.dimension(key).priority === 'more') focusTarget.current = { field: key };
+    setOpenField((prev) => (open ? key : prev === key ? null : prev));
+  };
   const save: OnSave<K> = (edits, focus, replace = false) => {
     if (focus) focusTarget.current = focus;
     onParams(set.withEdits(params, edits), replace);
@@ -854,6 +867,7 @@ export function FilterBar<K extends string>({
               source={named[d.key]}
               onSave={save}
               restoreFocus={restoreFocus}
+              onOpen={onFieldOpen}
             />
           ))}
           {moreFields.length > 0 && (
