@@ -1,366 +1,689 @@
 /**
  * An admin list's filter bar, built from the page's dimension declarations (`@/lib/filterBar`):
- * the always-visible controls, then a row with the page's summary, a chip per set filter that
- * has no control of its own (click it to edit, × to remove), "Add filter" for the ones not set,
- * and "Clear filters". Everything reads and writes the URL through the filter set.
+ * the search box and the time range, then one button per field (dashed `+ Field` while unset, a
+ * chip `Field · operator · values` with × while set, both opening the same editor), "More
+ * filters" for the fields that wait behind it, "Clear all", and the page's summary (announced
+ * politely). Everything reads and writes the URL through the filter set.
+ *
+ * In an enum or user editor each toggle applies at once; while the editor is open, every toggle
+ * after the first replaces the history entry, so Back undoes the whole edit.
  */
-import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
-import { Calendar, Plus, Search, X } from 'lucide-react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
+import { Check, ChevronDown, Clock, ListFilter, Plus, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from '@/components/ui/command';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { UserFilter } from '@/components/admin/UserFilter';
+import { UserPicker } from '@/components/admin/UserFilter';
+import { useUserFilterLabels } from '@/hooks/use-user-name';
 import { cn } from '@/lib/utils';
 import {
-  activeChips,
-  addableDimensions,
-  barGroups,
-  valueLabel,
-  type FilterChip,
+  OPERATOR_LABELS,
+  excludes,
+  TIME_PRESETS,
+  addFilterLabel,
+  chipFor,
+  filterLayout,
+  matchPreset,
+  operatorsFor,
+  pickerOptions,
+  presetRange,
+  textOf,
+  timeLabel,
+  toggled,
   type FilterDimension,
   type FilterEdits,
+  type FilterOperator,
   type FilterOption,
   type FilterSet,
   type FilterSource,
   type FilterSources,
+  type FilterValue,
+  type FilterValues,
 } from '@/lib/filterBar';
-import { isoToLocalInput, localInputToIso, type UrlFilters } from '@/lib/urlFilters';
-
-/** A select's "any value" entry (Radix Select has no empty value). */
-const ALL = '__all__';
+import { isoToLocalInput, localInputToIso } from '@/lib/urlFilters';
 
 type OnParams = (next: URLSearchParams, replace: boolean) => void;
 
-/** Saves `edits`; `key` is the dimension the edit was made on (focus follows it). */
-type OnSave<K extends string> = (edits: FilterEdits<K>, key: K) => void;
+/**
+ * Saves `edits`; `focus` says where focus goes once they are rendered (null: nowhere yet, an
+ * editor stays open); `replace` when the save should replace the history entry (a later toggle
+ * of one editing).
+ */
+type OnSave<K extends string> = (edits: FilterEdits<K>, focus: FocusTarget<K> | null, replace?: boolean) => void;
 
-/** Where focus goes after a save: the chip of that dimension, else "Add filter". */
-const ADD_TARGET = '__add__';
+/** Focuses `target` (else the last save's target) once it is rendered. */
+type RestoreFocus<K extends string> = (target?: FocusTarget<K>) => void;
 
-function countBadge(n: number | undefined) {
-  return n === undefined ? null : <span className="ml-1 tabular-nums text-muted-foreground">({n.toLocaleString()})</span>;
-}
+/** After a save: a field's button (its chip, or the dashed button that replaced it), or a fixed control. */
+type FocusTarget<K extends string> = { field: K } | 'time' | 'first';
 
-/** `choices`, plus the current value when they lack it (an unknown value stays selectable). */
-function withCurrent<K extends string>(
-  choices: FilterOption[],
-  value: string,
-  dimension: FilterDimension<K>,
-  source: FilterSource,
-): FilterOption[] {
-  if (!value || choices.some((o) => o.value === value)) return choices;
-  return [...choices, { value, label: valueLabel(dimension, value, source) }];
-}
+/** One field's edit from its editor: the new value (null removes the filter); `close` ends the editing. */
+type OnFieldChange = (value: FilterValue | null, close: boolean) => void;
 
-/** A select over the source's options, with "All …" first; '' is "any value". */
-function FilterSelect<K extends string>({
-  dimension,
-  source,
-  value,
-  onChange,
-  className,
-}: {
-  dimension: FilterDimension<K>;
-  source: FilterSource | undefined;
-  value: string;
-  onChange: (value: string) => void;
-  className?: string;
-}) {
-  const options = source?.options ?? [];
+/**
+ * Names of user values picked in an editor (a subject the page cannot name, e.g. an actor with no
+ * entries under the other filters), so its chip names them too; kept until the page reloads.
+ */
+const LearnLabel = createContext<(key: string, value: string, label: string) => void>(() => {});
+
+const chipClass =
+  'inline-flex h-7 max-w-full items-center rounded-md border bg-secondary text-xs text-secondary-foreground';
+const chipPartClass = 'outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50';
+
+/** "1,204" with "entries" for screen readers. */
+function Count({ n }: { n: number }) {
   return (
-    <Select value={value || ALL} onValueChange={(v) => onChange(v === ALL ? '' : v)}>
-      <SelectTrigger className={cn(dimension.mono && 'font-mono text-sm', className)} aria-label={dimension.label}>
-        <SelectValue placeholder={dimension.label} />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value={ALL}>
-          {dimension.placeholder ?? `Any ${dimension.label.toLowerCase()}`}
-          {countBadge(source?.total)}
-        </SelectItem>
-        {options.map((o) => (
-          <SelectItem key={o.value} value={o.value} title={o.title} className={cn(dimension.mono && 'font-mono text-sm')}>
-            {o.label}
-            {countBadge(o.count)}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <span className="ml-auto pl-3 text-xs tabular-nums text-muted-foreground">
+      {n.toLocaleString()}
+      <span className="sr-only"> entries</span>
+    </span>
   );
 }
 
-function FilterUser<K extends string>({
-  dimension,
-  source,
+/** The operator switch: a radio group (arrow keys move and pick). */
+function OperatorSwitch({
+  operators,
   value,
   onChange,
-  className,
+  label,
 }: {
-  dimension: FilterDimension<K>;
-  source: FilterSource | undefined;
-  value: string;
-  onChange: (value: string) => void;
-  className?: string;
+  operators: readonly FilterOperator[];
+  value: FilterOperator;
+  onChange: (operator: FilterOperator) => void;
+  label: string;
 }) {
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+    const step =
+      e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = (i + step + operators.length) % operators.length;
+    onChange(operators[next]);
+    refs.current[next]?.focus();
+  };
   return (
-    <UserFilter
-      by={source?.user?.by}
-      value={value}
-      onChange={onChange}
-      selectedLabel={source?.user?.selectedLabel}
-      suggestions={source?.user?.suggestions}
-      placeholder={dimension.placeholder}
-      clearLabel={`Any ${dimension.label.toLowerCase()}`}
-      className={className}
-    />
-  );
-}
-
-/** One always-visible control (or a time range). Selects apply at once; typing replaces the history entry. */
-function BarControl<K extends string>({
-  group,
-  set,
-  params,
-  filters,
-  sources,
-  onParams,
-}: {
-  group: FilterDimension<K>[];
-  set: FilterSet<K>;
-  params: URLSearchParams;
-  filters: UrlFilters<K>;
-  sources: FilterSources<K>;
-  onParams: OnParams;
-}) {
-  const [dimension] = group;
-  const { key, kind } = dimension;
-  const value = filters[key] ?? '';
-  const edit = (edits: FilterEdits<K>, replace = false) => onParams(set.withEdits(params, edits), replace);
-  const width = dimension.width;
-
-  if (kind === 'datetime') {
-    return (
-      <div className="flex items-center gap-2">
-        <Calendar className="h-4 w-4 text-muted-foreground" aria-hidden />
-        {group.map((d, i) => (
-          <span key={d.key} className="contents">
-            {i > 0 && <span className="text-muted-foreground">to</span>}
-            <Input
-              type="datetime-local"
-              value={isoToLocalInput(filters[d.key])}
-              onChange={(e) => edit({ [d.key]: localInputToIso(e.target.value) } as FilterEdits<K>, true)}
-              className={d.width ?? 'w-[200px]'}
-              aria-label={d.label}
-            />
-          </span>
-        ))}
-      </div>
-    );
-  }
-  if (kind === 'select') {
-    return (
-      <FilterSelect
-        dimension={dimension}
-        source={sources[key]}
-        value={value}
-        onChange={(v) => edit({ [key]: v } as FilterEdits<K>)}
-        className={width}
-      />
-    );
-  }
-  if (kind === 'user') {
-    return (
-      <FilterUser
-        dimension={dimension}
-        source={sources[key]}
-        value={value}
-        onChange={(v) => edit({ [key]: v } as FilterEdits<K>)}
-        className={width}
-      />
-    );
-  }
-  // Free text or an id typed in place.
-  return (
-    <div className="relative">
-      {kind === 'text' && <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />}
-      <Input
-        placeholder={dimension.placeholder}
-        aria-label={dimension.label}
-        value={value}
-        onChange={(e) => edit({ [key]: e.target.value } as FilterEdits<K>, true)}
-        className={cn(width ?? 'w-[240px]', kind === 'text' && 'pl-9', dimension.mono && 'font-mono text-sm')}
-      />
+    <div role="radiogroup" aria-label={label} className="flex gap-1 border-b p-2">
+      {operators.map((op, i) => {
+        const checked = op === value;
+        return (
+          <button
+            key={op}
+            ref={(el) => {
+              refs.current[i] = el;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            tabIndex={checked ? 0 : -1}
+            onClick={() => onChange(op)}
+            onKeyDown={(e) => onKeyDown(e, i)}
+            className={cn(
+              chipPartClass,
+              'flex-1 whitespace-nowrap rounded-md px-2 py-1 text-xs',
+              checked ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'
+            )}
+          >
+            {OPERATOR_LABELS[op]}
+          </button>
+        );
+      })}
     </div>
   );
 }
 
 /**
- * The editor of one dimension (and the one it is edited with), pre-filled with the current
- * values. Enter or Apply saves, an empty value removes the filter; Escape (the popover) cancels.
+ * An enum or user field's editor: the operator switch, then the values to check. Toggling a value
+ * or switching the operator (with values set) applies at once; the operator alone, with nothing
+ * checked yet, waits for the first value.
  */
-function FilterEditor<K extends string>({
-  set,
+function MultiEditor<K extends string>({
   dimension,
-  filters,
-  sources,
-  onSave,
-  onCancel,
+  value,
+  source,
+  onChange,
 }: {
-  set: FilterSet<K>;
   dimension: FilterDimension<K>;
-  filters: UrlFilters<K>;
-  sources: FilterSources<K>;
-  onSave: (edits: FilterEdits<K>) => void;
-  onCancel: () => void;
+  value: FilterValue | undefined;
+  source: FilterSource | undefined;
+  onChange: OnFieldChange;
 }) {
-  const companion = dimension.editWith ? set.dimension(dimension.editWith) : null;
-  const initial = (d: FilterDimension<K>) =>
-    d.kind === 'datetime' ? isoToLocalInput(filters[d.key]) : (filters[d.key] ?? '');
-  const [draft, setDraft] = useState(() => initial(dimension));
-  const [companionDraft, setCompanionDraft] = useState(() => (companion ? initial(companion) : ''));
-  const isSet = !!filters[dimension.key];
-  const inputId = `filter-editor-${dimension.key}`;
-
-  const saved = (d: FilterDimension<K>, value: string) => (d.kind === 'datetime' ? localInputToIso(value) : value.trim());
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    const edits = { [dimension.key]: saved(dimension, draft) } as FilterEdits<K>;
-    if (companion) edits[companion.key] = saved(companion, companionDraft);
-    onSave(edits);
+  const values = value?.values ?? [];
+  const [operator, setOperator] = useState<FilterOperator>(value?.operator ?? 'any');
+  // The selection when the editor opened is listed first, and stays there while values toggle.
+  const [pinned] = useState(values);
+  const learn = useContext(LearnLabel);
+  const toggle = (v: string, label?: string) => {
+    if (label) learn(dimension.key, v, label);
+    const next = toggled(values, v);
+    onChange(next.length ? { operator, values: next } : null, false);
   };
-
-  const control = (d: FilterDimension<K>, value: string, onChange: (v: string) => void, id?: string) => {
-    switch (d.kind) {
-      case 'select': {
-        const source = sources[d.key];
-        const editorSource = source?.choices ? { options: withCurrent(source.choices, value, d, source) } : source;
-        return <FilterSelect dimension={d} source={editorSource} value={value} onChange={onChange} className="w-full" />;
-      }
-      case 'user':
-        return <FilterUser dimension={d} source={sources[d.key]} value={value} onChange={onChange} className="w-full" />;
-      case 'datetime':
-        return <Input id={id} type="datetime-local" value={value} onChange={(e) => onChange(e.target.value)} />;
-      default:
-        return (
-          <Input
-            id={id}
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            placeholder={d.placeholder}
-            className={cn(d.mono && 'font-mono text-sm')}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        );
-    }
+  const switchOperator = (op: FilterOperator) => {
+    setOperator(op);
+    if (values.length) onChange({ operator: op, values }, false);
   };
-
+  const name = dimension.label.toLowerCase();
   return (
-    <form onSubmit={submit} className="space-y-3">
-      <div className="space-y-1.5">
-        <label htmlFor={inputId} className="text-sm font-medium">
-          {dimension.label}
-        </label>
-        {control(dimension, draft, setDraft, inputId)}
-      </div>
-      {companion && (
-        <div className="space-y-1.5">
-          <span className="text-sm font-medium">{companion.label}</span>
-          {control(companion, companionDraft, setCompanionDraft)}
-        </div>
+    <>
+      <OperatorSwitch
+        operators={operatorsFor(dimension.kind)}
+        value={operator}
+        onChange={switchOperator}
+        label={`${dimension.label} filter operator`}
+      />
+      {dimension.kind === 'user' ? (
+        <UserPicker
+          label={dimension.label}
+          by={source?.user?.by}
+          values={values}
+          pinned={pinned}
+          onToggle={toggle}
+          labels={source?.user?.labels}
+          suggestions={source?.user?.suggestions}
+        />
+      ) : (
+        <EnumList dimension={dimension} values={values} pinned={pinned} source={source} onToggle={toggle} />
       )}
-      <div className="flex items-center justify-between gap-2">
-        {isSet ? (
+      {values.length > 0 && (
+        <div className="border-t p-1">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="text-muted-foreground"
-            onClick={() => onSave({ [dimension.key]: null } as FilterEdits<K>)}
+            className="h-7 w-full justify-start text-xs text-muted-foreground"
+            onClick={() => onChange(null, true)}
           >
-            Remove
+            <X className="h-3 w-3" aria-hidden />
+            Clear {name} filter
           </Button>
-        ) : (
-          <span />
-        )}
-        <div className="flex gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button type="submit" size="sm">
-            Apply
-          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** An enum field's values: type to narrow, counts where the page gives them (zero dims a value, it stays pickable). */
+function EnumList<K extends string>({
+  dimension,
+  values,
+  pinned,
+  source,
+  onToggle,
+}: {
+  dimension: FilterDimension<K>;
+  values: readonly string[];
+  pinned: readonly string[];
+  source: FilterSource | undefined;
+  onToggle: (value: string) => void;
+}) {
+  const list = pickerOptions(dimension, pinned, source);
+  const item = (o: FilterOption) => {
+    const checked = values.includes(o.value);
+    return (
+      <CommandItem
+        key={o.value}
+        value={o.value}
+        keywords={[o.label]}
+        title={o.title}
+        onSelect={() => onToggle(o.value)}
+        aria-checked={checked}
+        className={cn(o.count === 0 && !checked && 'text-muted-foreground opacity-70')}
+      >
+        <Checkbox checked={checked} tabIndex={-1} aria-hidden className="pointer-events-none" />
+        <span className={cn('truncate', dimension.mono && 'font-mono')}>{o.label}</span>
+        {o.count !== undefined && <Count n={o.count} />}
+      </CommandItem>
+    );
+  };
+  return (
+    <Command loop>
+      <CommandInput
+        autoFocus
+        placeholder={`Filter ${dimension.label.toLowerCase()}...`}
+        aria-label={`Filter ${dimension.label.toLowerCase()} values`}
+      />
+      {source?.hint && <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">{source.hint}</p>}
+      <CommandList>
+        <CommandEmpty>No values match</CommandEmpty>
+        {list.pinned.length > 0 && <CommandGroup heading="Selected">{list.pinned.map(item)}</CommandGroup>}
+        {list.pinned.length > 0 && list.rest.length > 0 && <CommandSeparator />}
+        {list.rest.length > 0 && <CommandGroup>{list.rest.map(item)}</CommandGroup>}
+      </CommandList>
+    </Command>
+  );
+}
+
+/**
+ * An id field's editor: the operator switch (is / is not / contains / doesn't contain) and a monospace box. Enter applies,
+ * an empty value removes the filter, Escape (the popover) cancels.
+ */
+function IdEditor<K extends string>({
+  dimension,
+  value,
+  onChange,
+  onCancel,
+}: {
+  dimension: FilterDimension<K>;
+  value: FilterValue | undefined;
+  onChange: OnFieldChange;
+  onCancel: () => void;
+}) {
+  const [operator, setOperator] = useState<FilterOperator>(value?.operator ?? 'is');
+  const [draft, setDraft] = useState(value?.values[0] ?? '');
+  const inputId = `filter-editor-${dimension.key}`;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const v = draft.trim();
+    onChange(v ? { operator, values: [v] } : null, true);
+  };
+  return (
+    <form onSubmit={submit}>
+      <OperatorSwitch
+        operators={operatorsFor(dimension.kind)}
+        value={operator}
+        onChange={setOperator}
+        label={`${dimension.label} filter operator`}
+      />
+      <div className="space-y-3 p-3">
+        <div className="space-y-1.5">
+          <label htmlFor={inputId} className="text-sm font-medium">
+            {dimension.label} {OPERATOR_LABELS[operator]}
+          </label>
+          <Input
+            id={inputId}
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={
+              operator === 'contains' || operator === 'not_contains' ? 'A part of the ID' : dimension.placeholder
+            }
+            className="font-mono text-sm"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={200}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          {value ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+              onClick={() => onChange(null, true)}
+            >
+              Remove
+            </Button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+              Cancel
+            </Button>
+            <Button type="submit" size="sm">
+              Apply
+            </Button>
+          </div>
         </div>
       </div>
     </form>
   );
 }
 
-/** Popover content holding an editor: wide enough for an id, focus on its first field. */
-function EditorContent({ children, ...props }: ComponentProps<typeof PopoverContent>) {
+/** The editor of one field, by its kind. */
+function FieldEditor<K extends string>({
+  dimension,
+  value,
+  source,
+  onChange,
+  onCancel,
+}: {
+  dimension: FilterDimension<K>;
+  value: FilterValue | undefined;
+  source: FilterSource | undefined;
+  onChange: OnFieldChange;
+  onCancel: () => void;
+}) {
+  if (dimension.kind === 'id')
+    return <IdEditor dimension={dimension} value={value} onChange={onChange} onCancel={onCancel} />;
+  return <MultiEditor dimension={dimension} value={value} source={source} onChange={onChange} />;
+}
+
+function editorWidth(kind: FilterDimension<string>['kind']): string {
+  return kind === 'id' ? 'w-96' : 'w-80';
+}
+
+/**
+ * One editing session of a popover: the first save adds a history entry, later ones replace it;
+ * focus follows the field once the popover closes after a save.
+ */
+function useEditing<K extends string>(onSave: OnSave<K>, restoreFocus: RestoreFocus<K>) {
+  const saved = useRef(false);
+  const lastKey = useRef<K | null>(null);
+  const begin = () => {
+    saved.current = false;
+  };
+  const save = (key: K, value: FilterValue | null) => {
+    // Focus stays in the open editor; it moves only once the editor closes.
+    onSave({ [key]: value } as FilterEdits<K>, null, saved.current);
+    saved.current = true;
+    lastKey.current = key;
+  };
+  const onCloseAutoFocus = (e: Event) => {
+    if (!saved.current || lastKey.current === null) return;
+    saved.current = false;
+    // Closed by a click into another control: focus is already where the admin put it.
+    const active = document.activeElement;
+    // (The editor's content is already detached here, so any focused element is outside it.)
+    if (active && active !== document.body) return;
+    e.preventDefault();
+    restoreFocus({ field: lastKey.current });
+  };
+  return { begin, save, onCloseAutoFocus };
+}
+
+/**
+ * One field: a dashed `+ Field` button while unset, a chip `Field · operator · values` while set
+ * (its body opens the editor, × removes it). Both carry `data-filter-field`, so focus can follow
+ * a save to whichever is rendered; the popover is anchored on their wrapper, which stays put
+ * when the first toggle turns the dashed button into a chip.
+ */
+function FieldFilter<K extends string>({
+  dimension,
+  filters,
+  source,
+  onSave,
+  restoreFocus,
+  pin,
+}: {
+  dimension: FilterDimension<K>;
+  filters: FilterValues<K>;
+  source: FilterSource | undefined;
+  onSave: OnSave<K>;
+  restoreFocus: RestoreFocus<K>;
+  /**
+   * Keeps a set "more" field in the row while its editor works on it (`key`), or lets it go
+   * (`null`, on ×): unchecking its last value must not unmount the open editor.
+   */
+  pin: (key: K | null) => void;
+}) {
+  const [open, setOpenState] = useState(false);
+  const editing = useEditing(onSave, restoreFocus);
+  const { key } = dimension;
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    if (next && dimension.priority === 'more' && filters[key]) pin(key);
+  };
+  const value = filters[key];
+  const userLabels = useUserFilterLabels(
+    source?.user?.by ?? 'id',
+    dimension.kind === 'user' ? (value?.values ?? []) : [],
+    source?.user?.labels
+  );
+  const chip = chipFor(dimension, filters, source, dimension.kind === 'user' ? userLabels : undefined);
+  const onOpenChange = (next: boolean) => {
+    if (next) editing.begin();
+    setOpen(next);
+  };
+  const onChange: OnFieldChange = (next, close) => {
+    if (close) setOpen(false);
+    editing.save(key, next);
+  };
+
   return (
-    <PopoverContent align="start" className="w-80" {...props}>
-      {children}
-    </PopoverContent>
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverAnchor asChild>
+        <span className="inline-flex max-w-full">
+          {chip ? (
+            <span data-slot="filter-chip" className={chipClass}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  data-filter-field={key}
+                  title={chip.title}
+                  aria-label={chip.editLabel}
+                  className={cn(
+                    chipPartClass,
+                    'flex min-w-0 items-center gap-1 rounded-l-md py-0.5 pl-2 pr-1 hover:bg-secondary-foreground/10'
+                  )}
+                >
+                  <span className="text-muted-foreground">{dimension.label}</span>
+                  <span className="text-muted-foreground">·</span>
+                  <span
+                    className={cn('text-muted-foreground', excludes(chip.operator) && 'font-medium text-foreground')}
+                  >
+                    {chip.phrase}
+                  </span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className={cn('truncate font-medium', dimension.mono && 'font-mono')}>{chip.text}</span>
+                </button>
+              </PopoverTrigger>
+              <button
+                type="button"
+                aria-label={chip.removeLabel}
+                title={chip.removeLabel}
+                className={cn(chipPartClass, 'mr-0.5 shrink-0 rounded p-1 hover:bg-secondary-foreground/10')}
+                onClick={() => {
+                  pin(null);
+                  onSave({ [key]: null } as FilterEdits<K>, { field: key });
+                }}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ) : (
+            <PopoverTrigger asChild>
+              <Button
+                data-filter-field={key}
+                variant="outline"
+                size="sm"
+                className="h-7 border-dashed text-xs"
+                aria-label={addFilterLabel(dimension)}
+              >
+                <Plus className="h-3 w-3" aria-hidden />
+                {dimension.label}
+              </Button>
+            </PopoverTrigger>
+          )}
+        </span>
+      </PopoverAnchor>
+      <PopoverContent
+        align="start"
+        className={cn('p-0', editorWidth(dimension.kind))}
+        aria-label={`${dimension.label} filter`}
+        onCloseAutoFocus={editing.onCloseAutoFocus}
+      >
+        <FieldEditor
+          dimension={dimension}
+          value={value}
+          source={source}
+          onChange={onChange}
+          onCancel={() => setOpen(false)}
+        />
+      </PopoverContent>
+    </Popover>
   );
 }
 
-/** A set filter as `Name: value`: the body opens its editor, × removes it. */
-function Chip<K extends string>({
-  chip,
-  set,
+/**
+ * "More filters": a list of the fields that wait behind it; picking one turns the same popover
+ * into that field's editor (no popover opened from a menu, which the closing menu would dismiss).
+ * Once set, the field is a chip in the row; the editor stays open on it until closed.
+ */
+function MoreFilters<K extends string>({
+  dimensions,
   filters,
   sources,
   onSave,
   restoreFocus,
+  hidden,
 }: {
-  chip: FilterChip<K>;
-  set: FilterSet<K>;
-  filters: UrlFilters<K>;
+  /** Every field of priority `more`, set or not (the list offers the unset ones). */
+  dimensions: FilterDimension<K>[];
+  filters: FilterValues<K>;
   sources: FilterSources<K>;
   onSave: OnSave<K>;
-  /** Focuses where the last save sends focus, once it is rendered. */
-  restoreFocus: () => void;
+  restoreFocus: RestoreFocus<K>;
+  /** An unset field the row shows anyway (pinned): not offered here as well. */
+  hidden: K | null;
 }) {
   const [open, setOpen] = useState(false);
-  const saved = useRef(false);
-  const { dimension } = chip;
-  const name = dimension.label.toLowerCase();
+  const [picked, setPicked] = useState<K | null>(null);
+  const editing = useEditing(onSave, restoreFocus);
+  const dimension = dimensions.find((d) => d.key === picked) ?? null;
+  const unset = dimensions.filter((d) => !filters[d.key] && d.key !== hidden);
+  const onOpenChange = (next: boolean) => {
+    if (next) editing.begin();
+    setOpen(next);
+    if (!next) setPicked(null);
+  };
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <span
-        data-slot="filter-chip"
-        className="inline-flex max-w-full items-center rounded-full border border-transparent bg-secondary text-xs font-medium text-secondary-foreground"
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild>
+        <Button data-filter-more variant="ghost" size="sm" className="h-7 text-xs">
+          <ListFilter className="h-3 w-3" aria-hidden />
+          More filters
+          <ChevronDown className="h-3 w-3" aria-hidden />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className={cn('p-0', dimension ? editorWidth(dimension.kind) : 'w-56')}
+        aria-label={dimension ? `${dimension.label} filter` : 'More filters'}
+        onCloseAutoFocus={editing.onCloseAutoFocus}
       >
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            title={chip.title}
-            aria-label={`Edit ${name} filter: ${chip.title}`}
-            data-filter-chip={dimension.key}
-            className="min-w-0 truncate rounded-l-full py-0.5 pl-2 pr-1 text-left outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          >
-            {chip.name}: <span className={cn(dimension.mono && 'font-mono')}>{chip.text}</span>
-          </button>
-        </PopoverTrigger>
-        <button
-          type="button"
-          aria-label={`Remove ${name} filter`}
-          title={`Remove ${name} filter`}
-          className="mr-1 shrink-0 rounded-full p-0.5 outline-none hover:bg-muted-foreground/20 focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          onClick={() => onSave({ [dimension.key]: null } as FilterEdits<K>, dimension.key)}
+        {dimension ? (
+          <>
+            <p className="border-b px-3 py-2 text-sm font-medium">{dimension.label}</p>
+            <FieldEditor
+              key={dimension.key}
+              dimension={dimension}
+              value={filters[dimension.key]}
+              source={sources[dimension.key]}
+              onChange={(next, close) => {
+                if (close) onOpenChange(false);
+                editing.save(dimension.key, next);
+              }}
+              onCancel={() => onOpenChange(false)}
+            />
+          </>
+        ) : (
+          <Command loop>
+            <CommandInput autoFocus placeholder="Filter fields..." aria-label="Filter fields" />
+            <CommandList>
+              <CommandEmpty>{unset.length ? 'No fields match' : 'Every field is in use'}</CommandEmpty>
+              {unset.length > 0 && (
+                <CommandGroup>
+                  {unset.map((d) => (
+                    <CommandItem key={d.key} value={d.key} keywords={[d.label]} onSelect={() => setPicked(d.key)}>
+                      {d.label}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+            </CommandList>
+          </Command>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
+ * The time range: one button reading the range ("Last 24 h", "Since 3 Dec, 10:00"), opening the
+ * presets and a custom range. A preset is stored as an absolute start (links stay reproducible).
+ */
+function TimeFilter<K extends string>({
+  dimensions,
+  filters,
+  onSave,
+  restoreFocus,
+}: {
+  dimensions: FilterDimension<K>[];
+  filters: FilterValues<K>;
+  onSave: OnSave<K>;
+  restoreFocus: RestoreFocus<K>;
+}) {
+  const [fromDim, toDim] = dimensions;
+  const from = textOf(filters, fromDim.key);
+  const to = toDim ? textOf(filters, toDim.key) : undefined;
+  const [open, setOpen] = useState(false);
+  const [custom, setCustom] = useState(false);
+  const [fromDraft, setFromDraft] = useState('');
+  const [toDraft, setToDraft] = useState('');
+  const saved = useRef(false);
+  const presets = useRef<HTMLDivElement>(null);
+  const label = timeLabel(from, to);
+  const preset = matchPreset(from, to);
+  const isSet = !!(from || to);
+
+  const onOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setCustom(isSet && !preset);
+      setFromDraft(isoToLocalInput(from));
+      setToDraft(isoToLocalInput(to));
+    }
+  };
+  const save = (nextFrom: string | null, nextTo: string | null) => {
+    saved.current = true;
+    setOpen(false);
+    const edits = { [fromDim.key]: nextFrom } as FilterEdits<K>;
+    if (toDim) edits[toDim.key] = nextTo;
+    onSave(edits, 'time');
+  };
+  const submitCustom = (e: FormEvent) => {
+    e.preventDefault();
+    save(localInputToIso(fromDraft) || null, localInputToIso(toDraft) || null);
+  };
+
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild>
+        <Button
+          data-filter-time
+          variant="outline"
+          size="sm"
+          className={cn('h-9', isSet && 'border-primary/40 bg-secondary')}
+          aria-label={`Time range: ${label}`}
         >
-          <X className="h-3 w-3" />
-        </button>
-      </span>
-      <EditorContent
-        // After a save the chip may be gone (an empty value removed it): focus follows the save.
+          <Clock className="h-4 w-4 text-muted-foreground" aria-hidden />
+          {label}
+          <ChevronDown className="h-3 w-3 text-muted-foreground" aria-hidden />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className={cn('p-0', custom ? 'w-80' : 'w-56')}
+        aria-label="Time range"
+        // The preset list has no search box to take focus: focus the list itself, so the arrow
+        // keys and Enter reach it.
+        onOpenAutoFocus={(e) => {
+          const list = presets.current;
+          if (!list) return;
+          e.preventDefault();
+          list.focus();
+        }}
         onCloseAutoFocus={(e) => {
           if (!saved.current) return;
           saved.current = false;
@@ -368,107 +691,106 @@ function Chip<K extends string>({
           restoreFocus();
         }}
       >
-        <FilterEditor
-          set={set}
-          dimension={dimension}
-          filters={filters}
-          sources={sources}
-          onSave={(edits) => {
-            saved.current = true;
-            setOpen(false);
-            onSave(edits, dimension.key);
-          }}
-          onCancel={() => setOpen(false)}
-        />
-      </EditorContent>
+        {custom ? (
+          <form onSubmit={submitCustom} className="space-y-3 p-3">
+            {[
+              { dim: fromDim, value: fromDraft, set: setFromDraft },
+              ...(toDim ? [{ dim: toDim, value: toDraft, set: setToDraft }] : []),
+            ].map(({ dim, value, set }, i) => (
+              <div key={dim.key} className="space-y-1.5">
+                <label htmlFor={`filter-time-${dim.key}`} className="text-sm font-medium">
+                  {dim.label}
+                </label>
+                <Input
+                  id={`filter-time-${dim.key}`}
+                  type="datetime-local"
+                  autoFocus={i === 0}
+                  value={value}
+                  onChange={(e) => set(e.target.value)}
+                />
+              </div>
+            ))}
+            <div className="flex items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground"
+                onClick={() => {
+                  setCustom(false);
+                  requestAnimationFrame(() => presets.current?.focus());
+                }}
+              >
+                Presets
+              </Button>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm">
+                  Apply
+                </Button>
+              </div>
+            </div>
+          </form>
+        ) : (
+          <Command loop ref={presets} tabIndex={-1} label="Time range presets" className="outline-none">
+            <CommandList>
+              <CommandGroup>
+                {isSet && (
+                  <CommandItem value="any" onSelect={() => save(null, null)}>
+                    <Check className="opacity-0" aria-hidden />
+                    Any time
+                  </CommandItem>
+                )}
+                {TIME_PRESETS.map((p) => (
+                  <CommandItem
+                    key={p.id}
+                    value={p.id}
+                    onSelect={() => {
+                      const range = presetRange(p);
+                      save(range.from, range.to);
+                    }}
+                  >
+                    <Check className={preset?.id === p.id ? 'opacity-100' : 'opacity-0'} aria-hidden />
+                    {p.label}
+                  </CommandItem>
+                ))}
+                <CommandItem value="custom" onSelect={() => setCustom(true)}>
+                  <Check className={isSet && !preset ? 'opacity-100' : 'opacity-0'} aria-hidden />
+                  Custom range...
+                </CommandItem>
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        )}
+      </PopoverContent>
     </Popover>
   );
 }
 
-/** "Add filter": a menu of the chip dimensions not set yet, each opening its editor. */
-function AddFilter<K extends string>({
-  dimensions,
-  set,
-  filters,
-  sources,
-  onSave,
-  restoreFocus,
+/** A free-text box: typing replaces the history entry. */
+function SearchBox<K extends string>({
+  dimension,
+  value,
+  onChange,
 }: {
-  dimensions: FilterDimension<K>[];
-  set: FilterSet<K>;
-  filters: UrlFilters<K>;
-  sources: FilterSources<K>;
-  onSave: OnSave<K>;
-  restoreFocus: () => void;
+  dimension: FilterDimension<K>;
+  value: string;
+  onChange: (value: string) => void;
 }) {
-  const [adding, setAdding] = useState<K | null>(null);
-  // The entry picked in the menu: its editor opens once the menu has closed. Opened any earlier,
-  // the closing menu's focus handling counts as an outside interaction and dismisses it at once.
-  const picked = useRef<K | null>(null);
-  const saved = useRef(false);
-  const button = useRef<HTMLButtonElement>(null);
-  const dimension = adding ? set.dimension(adding) : null;
   return (
-    <Popover open={!!dimension} onOpenChange={(open) => !open && setAdding(null)}>
-      <DropdownMenu>
-        <PopoverAnchor asChild>
-          <DropdownMenuTrigger asChild>
-            <Button ref={button} data-filter-add variant="outline" size="sm" className="h-7 border-dashed text-xs">
-              <Plus className="mr-1 h-3 w-3" />
-              Add filter
-            </Button>
-          </DropdownMenuTrigger>
-        </PopoverAnchor>
-        <DropdownMenuContent
-          align="start"
-          // The editor opens as the menu closes: focus goes to it, not back to the button.
-          onCloseAutoFocus={(e) => {
-            const key = picked.current;
-            picked.current = null;
-            if (key === null) return;
-            e.preventDefault();
-            setAdding(key);
-          }}
-        >
-          {dimensions.map((d) => (
-            <DropdownMenuItem
-              key={d.key}
-              onSelect={() => {
-                picked.current = d.key;
-              }}
-            >
-              {d.label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {dimension && (
-        <EditorContent
-          onCloseAutoFocus={(e) => {
-            // No trigger to return to (the popover is anchored): after a save focus follows it,
-            // after a cancel it goes back to the button.
-            e.preventDefault();
-            if (saved.current) restoreFocus();
-            else button.current?.focus();
-            saved.current = false;
-          }}
-        >
-          <FilterEditor
-            key={dimension.key}
-            set={set}
-            dimension={dimension}
-            filters={filters}
-            sources={sources}
-            onSave={(edits) => {
-              saved.current = true;
-              setAdding(null);
-              onSave(edits, dimension.key);
-            }}
-            onCancel={() => setAdding(null)}
-          />
-        </EditorContent>
-      )}
-    </Popover>
+    <div className="relative">
+      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+      <Input
+        type="search"
+        placeholder={dimension.placeholder}
+        aria-label={dimension.label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={cn(dimension.width ?? 'w-[240px]', 'pl-9', dimension.mono && 'font-mono text-sm')}
+      />
+    </div>
   );
 }
 
@@ -484,23 +806,48 @@ export function FilterBar<K extends string>({
   /** The new URL params; `replace` when they should not add a history entry (typing). */
   onParams: OnParams;
   sources?: FilterSources<K>;
-  /** Shown first on the chips row, e.g. the result count. */
+  /** Shown under the filters and announced politely, e.g. the result count. */
   summary?: ReactNode;
 }) {
-  const filters = set.filtersFromParams(params);
-  const chips = activeChips(set, filters, sources);
-  const addable = addableDimensions(set, filters);
+  const filters = set.read(params);
+  const [learned, setLearned] = useState<Record<string, Record<string, string>>>({});
+  const learn = (key: string, value: string, label: string) =>
+    setLearned((prev) => (prev[key]?.[value] === label ? prev : { ...prev, [key]: { ...prev[key], [value]: label } }));
+  // The page's sources, with the names learned from the editors under the page's own.
+  const named: FilterSources<K> = { ...sources };
+  for (const key of Object.keys(learned) as K[]) {
+    const source = sources[key] ?? {};
+    named[key] = { ...source, user: { ...source.user, labels: { ...learned[key], ...source.user?.labels } } };
+  }
+  // The pinned field and the URL it was pinned at (kept up to date by its own editor's saves): the
+  // first URL change the editor did not make (a search, another filter, a link, Back) drops it.
+  // `from`: the URL before the editor's last save, while the router has not rendered `url` yet.
+  const [pin, setPin] = useState<{ key: K; url: string; from?: string } | null>(null);
+  const urlOf = (p: URLSearchParams) => {
+    const sorted = new URLSearchParams(p);
+    sorted.sort();
+    return sorted.toString();
+  };
+  const current = urlOf(params);
+  if (pin && current === pin.url && pin.from !== undefined) setPin({ key: pin.key, url: pin.url });
+  else if (pin && current !== pin.url && current !== pin.from) setPin(null);
+  const pinned = pin && (current === pin.url || current === pin.from) ? pin.key : null;
+  const pinField = (key: K | null) => setPin(key === null ? null : { key, url: current });
+  const layout = filterLayout(set, filters, pinned);
   const anyFilter = Object.keys(filters).length > 0;
-  // A save can remove the control that had focus (a chip, "Add filter" once nothing is left to
-  // add): focus moves to the edited dimension's chip, else to "Add filter", once it is rendered.
+  // A save can replace the control that had focus (a chip for a dashed button, a chip that moves
+  // back behind "More filters", "Clear all"): focus goes to the target once it is rendered.
   const root = useRef<HTMLDivElement>(null);
-  const focusTarget = useRef<string | null>(null);
-  const restoreFocus = () => {
+  const focusTarget = useRef<FocusTarget<K> | null>(null);
+  const restoreFocus: RestoreFocus<K> = (next) => {
+    if (next) focusTarget.current = next;
     const target = focusTarget.current;
-    if (!target) return;
-    const el = root.current?.querySelector<HTMLElement>(
-      target === ADD_TARGET ? '[data-filter-add]' : `[data-filter-chip="${CSS.escape(target)}"]`,
-    );
+    if (!target || !root.current) return;
+    const find = (selector: string) => root.current?.querySelector<HTMLElement>(selector) ?? null;
+    let el: HTMLElement | null;
+    if (target === 'time') el = find('[data-filter-time]');
+    else if (target === 'first') el = find('[data-filter-field]') ?? find('input');
+    else el = find(`[data-filter-field="${CSS.escape(target.field)}"]`) ?? find('[data-filter-more]');
     if (!el) return;
     focusTarget.current = null;
     el.focus();
@@ -508,55 +855,76 @@ export function FilterBar<K extends string>({
   useEffect(() => {
     restoreFocus();
   });
-  const save: OnSave<K> = (edits, key) => {
-    focusTarget.current = edits[key]?.trim() ? key : ADD_TARGET;
-    onParams(set.withEdits(params, edits), false);
+  const save: OnSave<K> = (edits, focus, replace = false) => {
+    if (focus) focusTarget.current = focus;
+    const next = set.withEdits(params, edits);
+    // The pinned field's own editor moves the pin's URL along; any other save drops it.
+    const keys = Object.keys(edits);
+    if (pin)
+      setPin(keys.length === 1 && keys[0] === pin.key ? { key: pin.key, url: urlOf(next), from: current } : null);
+    onParams(next, replace);
   };
+  const moreFields = set.dimensions.filter((d) => d.priority === 'more' && d.kind !== 'text' && d.kind !== 'datetime');
 
   return (
-    <div ref={root} className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3">
-        {barGroups(set).map((group) => (
-          <BarControl
-            key={group[0].key}
-            group={group}
-            set={set}
-            params={params}
-            filters={filters}
-            sources={sources}
-            onParams={onParams}
-          />
-        ))}
-      </div>
-      <div className="flex min-h-7 flex-wrap items-center gap-2">
-        {summary}
-        {chips.map((chip) => (
-          <Chip
-            key={chip.dimension.key}
-            chip={chip}
-            set={set}
-            filters={filters}
-            sources={sources}
-            onSave={save}
-            restoreFocus={restoreFocus}
-          />
-        ))}
-        {addable.length > 0 && (
-          <AddFilter
-            dimensions={addable}
-            set={set}
-            filters={filters}
-            sources={sources}
-            onSave={save}
-            restoreFocus={restoreFocus}
-          />
+    <LearnLabel.Provider value={learn}>
+      <div ref={root} className="space-y-3">
+        {(layout.search.length > 0 || layout.time.length > 0) && (
+          <div className="flex flex-wrap items-center gap-3">
+            {layout.search.map((d) => (
+              <SearchBox
+                key={d.key}
+                dimension={d}
+                value={textOf(filters, d.key) ?? ''}
+                onChange={(v) => onParams(set.withEdits(params, { [d.key]: v } as FilterEdits<K>), true)}
+              />
+            ))}
+            {layout.time.length > 0 && (
+              <TimeFilter dimensions={layout.time} filters={filters} onSave={save} restoreFocus={restoreFocus} />
+            )}
+          </div>
         )}
-        {anyFilter && (
-          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => onParams(set.withoutFilters(params), false)}>
-            Clear filters
-          </Button>
-        )}
+        <div className="flex min-h-7 flex-wrap items-center gap-2">
+          {layout.fields.map((d) => (
+            <FieldFilter
+              key={d.key}
+              dimension={d}
+              filters={filters}
+              source={named[d.key]}
+              onSave={save}
+              restoreFocus={restoreFocus}
+              pin={pinField}
+            />
+          ))}
+          {moreFields.length > 0 && (
+            <MoreFilters
+              dimensions={moreFields}
+              filters={filters}
+              sources={named}
+              onSave={save}
+              restoreFocus={restoreFocus}
+              hidden={pinned}
+            />
+          )}
+          {anyFilter && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => {
+                focusTarget.current = 'first';
+                setPin(null);
+                onParams(set.withoutFilters(params), false);
+              }}
+            >
+              Clear all
+            </Button>
+          )}
+        </div>
+        <div role="status" aria-live="polite" className="min-h-5 text-sm text-muted-foreground">
+          {summary}
+        </div>
       </div>
-    </div>
+    </LearnLabel.Provider>
   );
 }

@@ -33,13 +33,24 @@ MAX_ACTOR_FACETS = 500
 
 @dataclass(frozen=True)
 class AuditLogFilters:
-    """The filters of the audit log list and its facets. ``actor`` is an exact actor subject;
-    ``search`` a substring of the entity id, the actor subject, or the actor's name or e-mail."""
+    """The filters of the audit log list and its facets.
 
-    entity_type: AuditEntityType | None = None
+    Each faceted dimension (entity type, action, actor subject) takes any number of values to
+    include (``entity_type``: the entry has one of them) and to exclude (``entity_type_not``: it
+    has none of them); empty means no filter. ``entity_id`` is exact and ``entity_id_not`` its
+    exclusion, ``entity_id_contains`` a substring and ``entity_id_not_contains`` its exclusion; ``search`` a substring of the entity id, the actor subject, or the actor's name or
+    e-mail."""
+
+    entity_type: tuple[AuditEntityType, ...] = ()
+    entity_type_not: tuple[AuditEntityType, ...] = ()
+    action: tuple[AuditAction, ...] = ()
+    action_not: tuple[AuditAction, ...] = ()
+    actor: tuple[str, ...] = ()
+    actor_not: tuple[str, ...] = ()
     entity_id: str | None = None
-    actor: str | None = None
-    action: AuditAction | None = None
+    entity_id_not: str | None = None
+    entity_id_contains: str | None = None
+    entity_id_not_contains: str | None = None
     from_date: datetime | None = None
     to_date: datetime | None = None
     search: str | None = None
@@ -292,32 +303,66 @@ class AuditService:
         return AuditLogFacets(entity_types=entity_types, actions=actions, actors=actors, total=total)
 
 
+def _in_list(column: str, name: str, values: list[str], params: dict[str, Any], negate: bool = False) -> str:
+    """``column IN (:name_0, :name_1, …)`` (or ``NOT IN``) with each value bound on its own: an
+    enum column compares as the enum, so ``idx_audit_entity`` still serves an include filter."""
+    keys = [f"{name}_{i}" for i in range(len(values))]
+    params.update(zip(keys, values, strict=True))
+    return f"{column} {'NOT IN' if negate else 'IN'} ({', '.join(':' + k for k in keys)})"
+
+
+def _dimension_sql(
+    column: str, name: str, include: list[str] | None, exclude: list[str], params: dict[str, Any]
+) -> str | None:
+    """One faceted dimension's condition: its include list AND its exclude list (columns are
+    NOT NULL, so a bare NOT IN is exact). ``include`` None means no include filter; an empty
+    list means one whose every value was dropped, which matches nothing."""
+    parts: list[str] = []
+    if include is not None:
+        parts.append(_in_list(column, name, include, params) if include else "FALSE")
+    if exclude:
+        parts.append(_in_list(column, f"{name}_not", exclude, params, negate=True))
+    return " AND ".join(parts) if parts else None
+
+
 def _filter_sql(filters: AuditLogFilters) -> tuple[dict[str, str], list[str], dict[str, Any]]:
     """The SQL conditions of ``filters`` on ``audit_logs`` (unqualified columns): those on a
-    faceted dimension by name (``entity_type``, ``action``, ``actor``), the rest as a list,
-    and the bound parameters of both."""
+    faceted dimension by name (``entity_type``, ``action``, ``actor``; include and exclude
+    together, so a facet ignores both), the rest as a list, and the bound parameters of both."""
     dimensions: dict[str, str] = {}
     common: list[str] = []
     params: dict[str, Any] = {}
 
-    if filters.entity_type in _RETIRED_ENTITY_TYPES:
-        # The model still knows it (old rows read) but a fresh database enum does not: binding it
-        # would fail the query, and no row of a fresh database can have it.
-        dimensions["entity_type"] = "FALSE"
-    elif filters.entity_type:
-        # Compared as the enum, so idx_audit_entity(entity_type, entity_id) serves "only this entity".
-        dimensions["entity_type"] = "entity_type = :entity_type"
-        params["entity_type"] = filters.entity_type.value
-    if filters.action:
-        dimensions["action"] = "action = :action"
-        params["action"] = filters.action.value
-    if filters.actor:
-        dimensions["actor"] = "actor_sub = :actor"
-        params["actor"] = filters.actor
+    def live_types(types: tuple[AuditEntityType, ...]) -> list[str]:
+        # A retired type is known to the model (old rows read) but not to a fresh database enum:
+        # binding it would fail the query, and no row of a fresh database can have it.
+        return [t.value for t in dict.fromkeys(types) if t not in _RETIRED_ENTITY_TYPES]
+
+    def values(items: tuple[Any, ...]) -> list[str]:
+        return [getattr(v, "value", v) for v in dict.fromkeys(items)]
+
+    for name, column, include, exclude in (
+        ("entity_type", "entity_type", live_types(filters.entity_type), live_types(filters.entity_type_not)),
+        ("action", "action", values(filters.action), values(filters.action_not)),
+        ("actor", "actor_sub", values(filters.actor), values(filters.actor_not)),
+    ):
+        asked = bool(getattr(filters, name))
+        condition = _dimension_sql(column, name, include if asked else None, exclude, params)
+        if condition:
+            dimensions[name] = condition
 
     if filters.entity_id:
         common.append("entity_id = :entity_id")
         params["entity_id"] = filters.entity_id
+    if filters.entity_id_contains:
+        common.append(like_clause("entity_id", param="entity_id_contains"))
+        params["entity_id_contains"] = like_contains(filters.entity_id_contains)
+    if filters.entity_id_not:
+        common.append("entity_id <> :entity_id_not")
+        params["entity_id_not"] = filters.entity_id_not
+    if filters.entity_id_not_contains:
+        common.append("NOT " + like_clause("entity_id", param="entity_id_not_contains"))
+        params["entity_id_not_contains"] = like_contains(filters.entity_id_not_contains)
     if filters.from_date:
         common.append("created_at >= :from_date")
         params["from_date"] = filters.from_date

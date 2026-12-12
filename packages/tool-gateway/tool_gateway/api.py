@@ -29,7 +29,7 @@ from starlette.responses import JSONResponse
 
 from .config import Config
 from .identity import SERVICE_ACCOUNT_PREFIX, audiences, is_access_token, validators
-from .tool_calls import DEFAULT_LIMIT, FILTERS, MAX_LIMIT, InvalidCursor, ToolCallLog, ToolCallQuery
+from .tool_calls import CONTAINS_FILTERS, DEFAULT_LIMIT, FILTERS, MAX_LIMIT, InvalidCursor, ToolCallLog, ToolCallQuery
 
 logger = logging.getLogger(__name__)
 
@@ -82,9 +82,55 @@ def _parse_time(name: str, value: str | None) -> datetime | None:
     return parsed
 
 
+#: Most values one filter takes, and the longest value or substring.
+MAX_FILTER_VALUES = 50
+MAX_FILTER_CHARS = 200
+
+_QUERY_PARAMS = frozenset(
+    {"since", "until", "q", "limit", "cursor"}
+    | set(FILTERS)
+    | {f"{name}__not" for name in FILTERS}
+    | {f"{name}__contains" for name in CONTAINS_FILTERS}
+    | {f"{name}__not_contains" for name in CONTAINS_FILTERS}
+)
+_FACETS_PARAMS = frozenset({"since", "until"})
+
+
+def _refuse_unknown(params: Any, known: frozenset[str]) -> None:
+    """A parameter this API does not know is refused, not ignored: an older gateway ignoring a
+    newer filter would answer unfiltered rows as if they matched."""
+    for name in params:
+        if name not in known:
+            raise ValueError(f"unknown parameter {name[:40]}")
+
+
+def _filter_values(params: Any, name: str) -> tuple[str, ...]:
+    values = [v for v in params.getlist(name) if v]
+    if len(values) > MAX_FILTER_VALUES:
+        raise ValueError(f"{name}: at most {MAX_FILTER_VALUES} values")
+    if any(len(v) > MAX_FILTER_CHARS for v in values):
+        raise ValueError(f"{name}: at most {MAX_FILTER_CHARS} characters per value")
+    return tuple(dict.fromkeys(values))
+
+
 def parse_query(params: Any) -> ToolCallQuery:
-    """The query of a request; raises ``ValueError`` naming the parameter (never its value)."""
-    filters = {name: params[name] for name in FILTERS if params.get(name)}
+    """The query of a request; raises ``ValueError`` naming the parameter (never its value).
+
+    A filter repeats its key for several values (``?server=a&server=b``: either); its
+    ``__not`` twin excludes, and the id filters' ``__contains`` twin matches a substring
+    (``__not_contains``: leaves it out)."""
+    _refuse_unknown(params, _QUERY_PARAMS)
+    filters = {name: values for name in FILTERS if (values := _filter_values(params, name))}
+    exclude = {name: values for name in FILTERS if (values := _filter_values(params, f"{name}__not"))}
+    contains: dict[str, str] = {}
+    not_contains: dict[str, str] = {}
+    for name in CONTAINS_FILTERS:
+        for suffix, terms in (("__contains", contains), ("__not_contains", not_contains)):
+            term = (params.get(f"{name}{suffix}") or "").strip()
+            if len(term) > MAX_FILTER_CHARS:
+                raise ValueError(f"{name}{suffix}: at most {MAX_FILTER_CHARS} characters")
+            if term:
+                terms[name] = term
     raw_limit = params.get("limit")
     if raw_limit in (None, ""):
         limit = DEFAULT_LIMIT
@@ -98,6 +144,9 @@ def parse_query(params: Any) -> ToolCallQuery:
     q = (params.get("q") or "").strip() or None
     return ToolCallQuery(
         filters=filters,
+        exclude=exclude,
+        contains=contains,
+        not_contains=not_contains,
         since=_parse_time("since", params.get("since")),
         until=_parse_time("until", params.get("until")),
         q=q[:200] if q else None,
@@ -134,6 +183,7 @@ def facets_endpoint(config: Config, log: ToolCallLog | None):
         if log is None:
             return _error(503, "unavailable", "The tool-call log is not configured.")
         try:
+            _refuse_unknown(request.query_params, _FACETS_PARAMS)
             since = _parse_time("since", request.query_params.get("since"))
             until = _parse_time("until", request.query_params.get("until"))
         except ValueError as e:

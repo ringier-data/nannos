@@ -318,12 +318,17 @@ in `TOOL_CALLS_READERS` (default `agent-console`), whose `aud` names `tool-gatew
 (console-backend asks for it with the optional scope `nannos-tool-gateway`), issued by
 `OIDC_ISSUER`, without a user session (`sid`) and with the client's own service account as
 subject; anything else 401/403. Query: `user_id, channel, client, server, tool, outcome,
-conversation, client_request, script_id` (exact), `since` (inclusive) / `until` (exclusive, ISO
-8601 with a zone), `q` (case-insensitive substring of server or tool), `limit` (1–200, default 50),
-`cursor` (opaque). Answer `{"items": [ToolCall], "next_cursor": str | null}`, newest first (keyset
-over `(at, id)`), `id` as a string. A bad parameter is 400 `{code, message}`.
+conversation, client_request, script_id` (exact; repeat a key for several values, any of which
+matches), each with a `<name>__not` twin (none of the values; a row without a value is kept),
+`conversation__contains`, `client_request__contains`, `script_id__contains` (case-insensitive
+substring), each with a `<name>__not_contains` twin (a row without a value is kept), `since` (inclusive) / `until` (exclusive, ISO 8601 with a zone), `q` (case-insensitive
+substring of server or tool), `limit` (1–200, default 50), `cursor` (opaque). At most 50 values
+per filter and 200 characters per value. Answer `{"items": [ToolCall], "next_cursor": str | null}`,
+newest first (keyset over `(at, id)`), `id` as a string. A bad or unknown parameter is 400
+`{code, message}` naming the parameter (an unknown one is refused, not ignored, so a gateway older
+than its caller cannot answer unfiltered rows).
 
-**`GET /api/v1/tool-calls/facets`** (same auth): `since`/`until` (default: the retention window) →
+**`GET /api/v1/tool-calls/facets`** (same auth): `since`/`until` only (default: the retention window) →
 `{"servers", "tools": [{"server", "tool"}], "clients", "channels", "outcomes"}`, the distinct
 values in the window, sorted, at most 500 each, for a page's filter lists.
 

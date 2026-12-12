@@ -7,7 +7,7 @@ import {
   auditLogFacetsApiV1AdminAuditLogsFacetsGetOptions,
   listAuditLogsApiV1AdminAuditLogsGetQueryKey,
 } from '@/api/generated/@tanstack/react-query.gen';
-import type { AuditAction, AuditEntityType, AuditLog, ListAuditLogsApiV1AdminAuditLogsGetData } from '@/api/generated';
+import type { AuditLog, ListAuditLogsApiV1AdminAuditLogsGetData } from '@/api/generated';
 import { httpStatusOf } from '@/api/setupClient';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -33,14 +33,13 @@ import {
   changeSummary,
   entityLink,
   entityTypeLabel,
-  filtersFromParams,
+  readFilters,
   parseApiRequest,
-  withFilter,
   withEdits,
   withoutFilters,
   type AuditFilterKey,
 } from '@/lib/auditLog';
-import type { FilterOption, FilterSources } from '@/lib/filterBar';
+import { fieldQuery, textOf, type FilterOption, type FilterSources } from '@/lib/filterBar';
 
 const PAGE_SIZE = 50;
 const COLUMNS = 7;
@@ -221,30 +220,19 @@ function EntryDetails({
 
 export function AuditPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const filters = filtersFromParams(searchParams);
+  const filters = readFilters(searchParams);
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
 
-  // Typed filters reach the server debounced (dates too: each keyboard step on a set date is
-  // a valid value); the rest (selects, clicks) at once.
-  const search = useDebouncedValue((filters.search ?? '').trim());
-  // Only while a value is being typed: clearing a date applies at once.
-  const typedFrom = useDebouncedValue(filters.from_date);
-  const typedTo = useDebouncedValue(filters.to_date);
-  const fromDate = filters.from_date ? typedFrom : undefined;
-  const toDate = filters.to_date ? typedTo : undefined;
-  // Sent as given, even a value this build has no label for (a newer backend's type): the
-  // backend filters on it, or refuses an unknown one with a 422 the page shows.
-  const entityType = filters.entity_type as AuditEntityType | undefined;
-  const action = filters.action as AuditAction | undefined;
-
+  // The search box reaches the server debounced; the rest (picks, the time range, clicks) at once.
+  const search = useDebouncedValue((textOf(filters, 'search') ?? '').trim());
+  // The fields as the API takes them (`entity_type`, `entity_type__not`, …). Values are sent as
+  // given, even one this build has no label for (a newer backend's type): the backend filters on
+  // it, or refuses an unknown one with a 422 the page shows.
   const filterQuery = {
+    ...(fieldQuery(AUDIT_FILTERS, filters) as Partial<AuditQuery>),
     search: search || undefined,
-    entity_type: entityType,
-    entity_id: filters.entity_id,
-    action,
-    actor: filters.actor,
-    from_date: fromDate,
-    to_date: toDate,
+    from_date: textOf(filters, 'from_date'),
+    to_date: textOf(filters, 'to_date'),
   };
   const query: AuditQuery = { ...filterQuery, limit: PAGE_SIZE };
 
@@ -321,10 +309,9 @@ export function AuditPage() {
   const anyFilter = Object.keys(filters).length > 0;
 
   const update = (next: URLSearchParams, replace = false) => setSearchParams(next, { replace });
-  const setFilter = (key: AuditFilterKey, value: string | null | undefined, replace = false) =>
-    update(withFilter(searchParams, key, value), replace);
-  const onFilter: OnFilter = (key, value) => setFilter(key, value);
-  // An entity id belongs to its type: both are set together.
+  // "Only this …" in a row: that one value, replacing the field's filter.
+  const onFilter: OnFilter = (key, value) => update(withEdits(searchParams, { [key]: value }));
+  // An entity in a row: its type and id are set together (one history entry).
   const onEntity = (log: AuditLog) =>
     update(withEdits(searchParams, { entity_type: log.entity_type, entity_id: log.entity_id }));
 
@@ -340,20 +327,22 @@ export function AuditPage() {
   const typeOptions: FilterOption[] = facets
     ? facets.entity_types.map((f) => ({ value: f.value, label: entityTypeLabel(f.value), count: counted && f.count }))
     : ENTITY_TYPE_OPTIONS.map(([value, label]) => ({ value, label }));
-  if (entityType && !typeOptions.some((o) => o.value === entityType)) {
-    typeOptions.push({ value: entityType, label: entityTypeLabel(entityType), count: counted ? 0 : undefined });
+  for (const type of filters.entity_type?.values ?? []) {
+    if (!typeOptions.some((o) => o.value === type)) {
+      typeOptions.push({ value: type, label: entityTypeLabel(type), count: counted ? 0 : undefined });
+    }
   }
   typeOptions.sort((a, b) => a.label.localeCompare(b.label));
 
   const actionOptions: FilterOption[] = facets
     ? facets.actions.map((f) => ({ value: f.value, label: actionLabel(f.value), count: counted && f.count }))
     : ACTION_OPTIONS.map(([value, label]) => ({ value, label }));
-  if (action && !actionOptions.some((o) => o.value === action)) {
-    actionOptions.push({ value: action, label: actionLabel(action), count: counted ? 0 : undefined });
+  for (const value of filters.action?.values ?? []) {
+    if (!actionOptions.some((o) => o.value === value)) {
+      actionOptions.push({ value, label: actionLabel(value), count: counted ? 0 : undefined });
+    }
   }
   actionOptions.sort((a, b) => a.label.localeCompare(b.label));
-
-  const sum = (options: FilterOption[]) => options.reduce((total, o) => total + (o.count ?? 0), 0);
 
   const actorSuggestions = (facets?.actors ?? []).map((a) => ({
     value: a.sub,
@@ -362,19 +351,18 @@ export function AuditPage() {
       .filter(Boolean)
       .join(' · '),
   }));
-  const actorRow = filters.actor ? items.find((log) => log.actor_sub === filters.actor) : undefined;
-  const actorName =
-    actorSuggestions.find((a) => a.value === filters.actor)?.label ?? (actorRow ? actorLabel(actorRow) : null);
+  // Names of the selected actors: from the facets, else from a loaded row (the rest show their subject).
+  const actorNames: Record<string, string> = {};
+  for (const sub of filters.actor?.values ?? []) {
+    const row = items.find((log) => log.actor_sub === sub);
+    const name = actorSuggestions.find((a) => a.value === sub)?.label ?? (row ? actorLabel(row) : null);
+    if (name) actorNames[sub] = name;
+  }
 
   const filterSources: FilterSources<AuditFilterKey> = {
-    entity_type: {
-      options: typeOptions,
-      total: counted ? sum(typeOptions) : undefined,
-      // The entity id editor sets the type too, whatever the current id narrows the facets to.
-      choices: ENTITY_TYPE_OPTIONS.map(([value, label]) => ({ value, label })),
-    },
-    action: { options: actionOptions, total: counted ? sum(actionOptions) : undefined },
-    actor: { user: { by: 'sub', suggestions: actorSuggestions, selectedLabel: actorName } },
+    entity_type: { options: typeOptions },
+    action: { options: actionOptions },
+    actor: { user: { by: 'sub', suggestions: actorSuggestions, labels: actorNames } },
   };
 
   const showSkeleton = isLoading || (isPlaceholderData && items.length === 0);

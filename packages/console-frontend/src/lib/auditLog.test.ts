@@ -8,24 +8,30 @@ import {
   changeSummary,
   entityLink,
   entityTypeLabel,
-  filtersFromParams,
   parseApiRequest,
   recordsChange,
   splitDiffFields,
-  withFilter,
+  readFilters,
+  withEdits,
   withoutFilters,
 } from './auditLog';
 
 describe('url filters', () => {
   it('reads the audit filters only', () => {
     const params = new URLSearchParams('actor=sub-1&entity_type=user&entity_id=u1&server=x&search=+');
-    expect(filtersFromParams(params)).toEqual({ actor: 'sub-1', entity_type: 'user', entity_id: 'u1' });
+    expect(readFilters(params)).toEqual({
+      actor: { operator: 'any', values: ['sub-1'] },
+      entity_type: { operator: 'any', values: ['user'] },
+      entity_id: { operator: 'is', values: ['u1'] },
+    });
   });
 
   it('sets and clears', () => {
     const params = new URLSearchParams('actor=sub-1&tab=2');
-    expect(withFilter(params, 'action', 'delete').toString()).toBe('actor=sub-1&tab=2&action=delete');
-    expect(withoutFilters(new URLSearchParams('actor=a&from_date=x&tab=2')).toString()).toBe('tab=2');
+    expect(withEdits(params, { action: 'delete' }).toString()).toBe('actor=sub-1&tab=2&action=delete');
+    expect(withoutFilters(new URLSearchParams('actor=a&actor__not=b&entity_id__contains=x&from_date=x&tab=2')).toString()).toBe(
+      'tab=2',
+    );
   });
 });
 

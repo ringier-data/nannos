@@ -8,28 +8,28 @@ import type { ToolCall } from '@/api/generated';
 import { defineFilters, type FilterKeyOf } from '@/lib/filterBar';
 
 /**
- * The filters the page keeps in its URL; each is a query parameter of the list API. The
- * correlation ids have no control of their own: they are set from a row or through "Add filter"
- * and shown as chips.
+ * The filters the page keeps in its URL; each is a query parameter of the list API. Server,
+ * tool, outcome and user are in the row; the rest wait behind "More filters" until set. A tool
+ * belongs to its server: another server clears it.
  */
 export const TOOL_CALL_FILTERS = defineFilters([
-  { key: 'q', label: 'Search', kind: 'text', placement: 'bar', placeholder: 'Search server or tool...', width: 'w-[240px]' },
-  { key: 'server', label: 'Server', kind: 'select', placement: 'bar', placeholder: 'All servers', clears: ['tool'], mono: true, width: 'w-[170px]' },
-  { key: 'tool', label: 'Tool', kind: 'select', placement: 'bar', placeholder: 'All tools', mono: true, width: 'w-[200px]' },
-  { key: 'outcome', label: 'Outcome', kind: 'select', placement: 'bar', placeholder: 'All outcomes', width: 'w-[170px]' },
-  { key: 'channel', label: 'Channel', kind: 'select', placement: 'bar', placeholder: 'All channels', width: 'w-[150px]' },
-  { key: 'client', label: 'App', kind: 'select', placement: 'bar', placeholder: 'All apps', width: 'w-[160px]' },
-  { key: 'user_id', label: 'User', kind: 'user', placement: 'bar', placeholder: 'All users', width: 'w-[200px]' },
-  { key: 'since', label: 'From', kind: 'datetime', placement: 'bar' },
-  { key: 'until', label: 'To', kind: 'datetime', placement: 'bar' },
-  { key: 'conversation', label: 'Conversation', kind: 'id', placement: 'chip', mono: true, placeholder: 'A conversation (context) ID' },
-  { key: 'client_request', label: 'Client request', kind: 'id', placement: 'chip', mono: true, placeholder: "The app's request ID" },
-  { key: 'script_id', label: 'Script', kind: 'id', placement: 'chip', mono: true, placeholder: 'A code-mode script ID' },
+  { key: 'q', label: 'Search', kind: 'text', placeholder: 'Search server or tool...', width: 'w-[240px]' },
+  { key: 'since', label: 'From', kind: 'datetime' },
+  { key: 'until', label: 'To', kind: 'datetime' },
+  { key: 'server', label: 'Server', kind: 'enum', clears: ['tool'], mono: true },
+  { key: 'tool', label: 'Tool', kind: 'enum', mono: true },
+  { key: 'outcome', label: 'Outcome', kind: 'enum' },
+  { key: 'user_id', label: 'User', kind: 'user' },
+  { key: 'channel', label: 'Channel', kind: 'enum', priority: 'more' },
+  { key: 'client', label: 'App', kind: 'enum', priority: 'more' },
+  { key: 'conversation', label: 'Conversation', kind: 'id', priority: 'more', mono: true, placeholder: 'A conversation (context) ID' },
+  { key: 'client_request', label: 'Client request', kind: 'id', priority: 'more', mono: true, placeholder: "The app's request ID" },
+  { key: 'script_id', label: 'Script', kind: 'id', priority: 'more', mono: true, placeholder: 'A code-mode script ID' },
 ]);
 
 export type FilterKey = FilterKeyOf<typeof TOOL_CALL_FILTERS>;
 
-export const { filtersFromParams, withFilter, withoutFilters } = TOOL_CALL_FILTERS;
+export const { read: readFilters, withoutFilters, withEdits } = TOOL_CALL_FILTERS;
 
 /** The code-mode script itself: one row per `execute`, its calls carry the same `script_id`. */
 export function isScriptRun(call: Pick<ToolCall, 'server' | 'tool'>): boolean {
