@@ -274,15 +274,23 @@ function GroupDetail() {
     enabled: !isNaN(groupId) && isAdminView,
   });
 
-  const { data: gatewayServers, isLoading: gatewayServersLoading } = useQuery<McpGatewayServerPermissionsResponse>({
+  const {
+    data: gatewayServers,
+    isLoading: gatewayServersLoading,
+    error: gatewayServersError,
+  } = useQuery<McpGatewayServerPermissionsResponse>({
     queryKey: ['mcpGatewayServers', groupId],
     queryFn: async () => {
+      // A refused Gatana read is a 502 with its reason: an error to show, never "no servers".
       const res = await client.get<McpGatewayServerPermissionsResponse>({
         url: `/api/v1/admin/groups/${groupId}/mcp-gateway-servers`,
       });
+      if (res.error) throw res.error;
       return res.data as unknown as McpGatewayServerPermissionsResponse;
     },
     enabled: !isNaN(groupId) && isAdminView && gatewayStatus?.managed === true,
+    // A refusal is Gatana's settled answer: show it at once, don't ask Gatana three more times.
+    retry: false,
   });
 
   // Which gateways this deployment lists (is Gatana one of them?), and Gatana's own servers:
@@ -1170,6 +1178,11 @@ function GroupDetail() {
             {gatanaServers.data && !gatanaServers.data.available && (
               <p className="text-sm text-amber-700">Gatana's servers couldn't be listed: {gatanaServers.data.detail}</p>
             )}
+            {gatewayServersError && (
+              <p className="text-sm text-amber-700" data-testid="gatana-group-access-problem">
+                This group's Gatana access couldn't be read: {getErrorMessage(gatewayServersError)}
+              </p>
+            )}
             <div className="border rounded-lg">
               <Table>
                 <TableHeader>
@@ -1184,6 +1197,12 @@ function GroupDetail() {
                     <TableRow>
                       <TableCell colSpan={3} className="text-center py-8">
                         Loading...
+                      </TableCell>
+                    </TableRow>
+                  ) : gatewayServersError && orgServers.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={3} className="text-center py-8 text-muted-foreground">
+                        Couldn't load this group's server access.
                       </TableCell>
                     </TableRow>
                   ) : gatewayPermissions.length === 0 && orgServers.length === 0 ? (

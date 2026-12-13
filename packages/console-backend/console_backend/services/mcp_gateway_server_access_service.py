@@ -17,6 +17,14 @@ from ..models.mcp_gateway_server_access import McpGatewayServerPermission
 logger = logging.getLogger(__name__)
 
 
+class GatanaReadRefused(Exception):
+    """Gatana answered a read with something other than 200: the status, never the body."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"Gatana answered HTTP {status_code}")
+        self.status_code = status_code
+
+
 class McpGatewayServerAccessService:
     """Manages MCP gateway server access permissions for groups."""
 
@@ -139,6 +147,7 @@ class McpGatewayServerAccessService:
 
         Raises:
             ValueError: If group is not managed by the MCP gateway
+            GatanaReadRefused: If Gatana answers anything but 200 (a refusal is not "no servers")
         """
         team_id = await self.resolve_gateway_team_id(group_id)
         if not team_id:
@@ -147,10 +156,16 @@ class McpGatewayServerAccessService:
         from gatana_client.api.teams import get_teams_team_id_servers
 
         client = self._make_client(gatana_token)
-        response = await get_teams_team_id_servers.asyncio(team_id=team_id, client=client)
-
-        if response is None:
-            return []
+        detailed = await get_teams_team_id_servers.asyncio_detailed(team_id=team_id, client=client)
+        response = detailed.parsed
+        if int(detailed.status_code) != 200 or response is None:
+            logger.warning(
+                "Gatana server access read for group %s (team %s) failed: HTTP %s",
+                group_id,
+                team_id,
+                int(detailed.status_code),
+            )
+            raise GatanaReadRefused(int(detailed.status_code))
 
         permissions: list[McpGatewayServerPermission] = []
         for item in response.permissions:

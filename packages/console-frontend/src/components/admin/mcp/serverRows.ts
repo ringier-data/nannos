@@ -43,7 +43,7 @@ export function gatanaAccessCell(
 ): { text: string; title?: string; failed: boolean } {
   if (server.visibility === 'organization') return { text: 'Everyone (set in Gatana)', failed: false };
   if (list?.access_status && list.access_status !== 'ok') {
-    return { text: "Couldn't load", title: list.access_detail ?? undefined, failed: true };
+    return { text: "Couldn't load", title: 'Why: see the notice above the table.', failed: true };
   }
   const groups = server.groups;
   if (groups === null || groups === undefined) {
@@ -65,6 +65,13 @@ export function gatanaListProblem(list: GatanaServerList | undefined): string | 
   return list.status === 'unauthorized'
     ? `Gatana's servers couldn't be loaded: ${list.detail ?? 'your Gatana account has no rights to read them.'}`
     : `Gatana's servers couldn't be loaded: ${list.detail ?? 'Gatana is unreachable.'}`;
+}
+
+/** Why group access isn't shown although the servers are, in words, or null when it is. The
+ * backend's detail says what was refused and, for a refusal, the restrictive-profile hint. */
+export function gatanaAccessProblem(list: GatanaServerList | undefined): string | null {
+  if (!list?.available || !list.access_status || list.access_status === 'ok') return null;
+  return `Group access couldn't be read from Gatana: ${list.access_detail ?? 'Gatana is unreachable.'}`;
 }
 
 export interface RowFilters {

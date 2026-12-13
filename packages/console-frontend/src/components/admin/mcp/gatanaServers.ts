@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { formatApiError } from '@/api/scheduler';
 import type { GatanaServerList } from '@/api/generated';
 import { listGatanaServersApiV1AdminMcpServersGatanaServersGet } from '@/api/generated';
 import {
@@ -13,7 +15,8 @@ import {
  * deployment lists the Gatana gateway. `access` adds which synced Nannos groups may use each
  * server (one Gatana call per synced group, backend-side). `names` is empty while loading or
  * when Gatana could not be listed — read `data.available` before treating an empty list as
- * "Gatana serves nothing". `refresh()` reads Gatana again, past the backend's cache.
+ * "Gatana serves nothing". `refresh()` reads Gatana again, past the backend's cache; a failed
+ * request shows a toast and leaves the data as it was.
  */
 /** What is known about Gatana's servers: not configured (`none`), still being read (`loading`,
  * also while the caller's own gateway list is unresolved), read (`known`), or not readable. */
@@ -56,6 +59,9 @@ export function useGatanaServers(
         throwOnError: true,
       });
       queryClient.setQueryData(listGatanaServersApiV1AdminMcpServersGatanaServersGetQueryKey(options), data);
+    } catch (error) {
+      // Gatana's own failures come back as a 200 with a status; this is the console's request failing.
+      toast.error("Couldn't read Gatana again", { description: formatApiError(error) });
     } finally {
       setRefreshing(false);
     }
