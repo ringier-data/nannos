@@ -158,3 +158,58 @@ async def test_a_conversion_the_worker_died_on_is_not_retried(tmp_path, monkeypa
     with pytest.raises(ExtractionResourceError, match="dropped the connection"):
         await soffice_client.convert_pdf(str(src), str(tmp_path / "out.pdf"))
     assert calls == 1
+
+
+def test_package_absolute_targets_are_resolved(tmp_path):
+    path = tmp_path / "abs.pptx"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "ppt/presentation.xml",
+            f'<p:presentation {NS}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+        )
+        zf.writestr("ppt/_rels/presentation.xml.rels", _rels(("rId1", SLIDE_T, "/ppt/slides/slide1.xml")))
+        zf.writestr("ppt/slides/slide1.xml", _slide(_sp("Absolute", "title")))
+        zf.writestr("ppt/slides/_rels/slide1.xml.rels", _rels(("rId2", NOTES_T, "/ppt/notesSlides/notesSlide1.xml")))
+        zf.writestr(
+            "ppt/notesSlides/notesSlide1.xml",
+            f"<p:notes {NS}><p:cSld><p:spTree>{_sp('Absolute notes', 'body')}</p:spTree></p:cSld></p:notes>",
+        )
+    [page] = pptx_text.extract_slides(str(path), "f")
+    assert page.title == "Absolute" and page.speaker_notes == "Absolute notes"
+
+
+def test_markup_compatibility_fallback_is_not_read_twice(tmp_path):
+    mc = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+    shapes = (
+        f"<mc:AlternateContent {mc}><mc:Choice Requires='x'>{_sp('Formula', 'title')}</mc:Choice>"
+        f"<mc:Fallback>{_sp('Formula', 'title')}</mc:Fallback></mc:AlternateContent>"
+    )
+    deck = _deck(tmp_path / "d.pptx", [_slide(shapes)])
+    [page] = pptx_text.extract_slides(deck, "f")
+    assert page.title == "Formula" and page.text_content == ""
+
+
+def test_a_free_text_box_on_the_notes_page_is_part_of_the_notes(tmp_path):
+    path = tmp_path / "n.pptx"
+    _deck(path, [_slide(_sp("T", "title"))], notes={1: "Body notes"})
+    with zipfile.ZipFile(path) as zf:
+        parts = {n: zf.read(n) for n in zf.namelist()}
+    notes_part = next(n for n in parts if n.startswith("ppt/notesSlides/"))
+    parts[notes_part] = parts[notes_part].replace(
+        b"</p:spTree>", _sp("Box on the notes page").encode() + b"</p:spTree>"
+    )
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in parts.items():
+            zf.writestr(name, data)
+    [page] = pptx_text.extract_slides(str(path), "f")
+    assert page.speaker_notes == "Body notes\nBox on the notes page"
+
+
+def test_a_damaged_part_is_a_resource_error(tmp_path):
+    path = Path(_deck(tmp_path / "d.pptx", [_slide(_sp("x", "title"))]))
+    data = bytearray(path.read_bytes())
+    marker = data.find(b"ppt/presentation.xml")  # first local header's name; corrupt the data after it
+    data[marker + 40 : marker + 60] = b"\xff" * 20
+    path.write_bytes(bytes(data))
+    with pytest.raises(ExtractionResourceError):
+        pptx_text.extract_slides(str(path), "f")

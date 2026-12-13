@@ -70,7 +70,7 @@ def _reset_client() -> httpx.AsyncClient:
 
 def _check_configured() -> None:
     if not _SOFFICE_WORKER_URL:
-        raise ExtractionResourceError("SOFFICE_WORKER_URL is not set — cannot perform PPTX extraction")
+        raise ExtractionResourceError("SOFFICE_WORKER_URL is not set — cannot render PPTX thumbnails")
 
 
 async def convert_pdf(pptx_path: str, output_pdf_path: str) -> None:

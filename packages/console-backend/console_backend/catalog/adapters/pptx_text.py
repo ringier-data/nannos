@@ -16,6 +16,7 @@ from __future__ import annotations
 import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 from .base import ExtractedPage, ExtractionResourceError
 
@@ -24,9 +25,11 @@ _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _REL = "http://schemas.openxmlformats.org/package/2006/relationships"
 _NOTES_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
+_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 
-#: An XML part bigger than this uncompressed is refused (a zip bomb, not a slide).
-MAX_PART_BYTES = 64 * 1024 * 1024
+#: An XML part bigger than this uncompressed is refused. Real slide and notes parts are well under
+#: 1 MB; the parsed tree takes about ten times the XML, so this bounds one part's tree near 160 MB.
+MAX_PART_BYTES = 16 * 1024 * 1024
 _TITLE_TYPES = {"title", "ctrTitle"}
 #: Placeholders with no content of their own (slide number, date, footer, the slide image on a
 #: notes page).
@@ -54,7 +57,10 @@ def _rels(zf: zipfile.ZipFile, part: str) -> dict[str, tuple[str, str]]:
     for rel in root.findall(f"{{{_REL}}}Relationship"):
         if rel.get("TargetMode") == "External":
             continue
-        target = posixpath.normpath(posixpath.join(folder, rel.get("Target", "")))
+        raw = rel.get("Target", "")
+        # OPC allows package-absolute targets ("/ppt/slides/slide1.xml"); zip member names have no
+        # leading slash.
+        target = raw.lstrip("/") if raw.startswith("/") else posixpath.normpath(posixpath.join(folder, raw))
         out[rel.get("Id", "")] = (rel.get("Type", ""), target)
     return out
 
@@ -76,13 +82,23 @@ def _paragraphs(element: ET.Element) -> str:
     return "\n".join(lines)
 
 
+def _walk(element: ET.Element):
+    """Every descendant, in document order, without entering ``mc:Fallback`` (a duplicate of the
+    ``mc:Choice`` content for older readers)."""
+    for child in element:
+        if child.tag == _MC_FALLBACK:
+            continue
+        yield child
+        yield from _walk(child)
+
+
 def _frames(tree: ET.Element) -> list[tuple[str | None, str]]:
     """(placeholder type, text) of every text frame and table on a slide, in document order."""
     out: list[tuple[str | None, str]] = []
     tree_el = tree.find(f"./{{{_P}}}cSld/{{{_P}}}spTree")
     if tree_el is None:
         return out
-    for el in tree_el.iter():
+    for el in _walk(tree_el):
         if el.tag == f"{{{_P}}}sp":
             kind = _placeholder_type(el)
             body = el.find(f"./{{{_P}}}txBody")
@@ -110,6 +126,9 @@ def extract_slides(pptx_path: str, file_id: str) -> list[ExtractedPage]:
             return _extract(zf, file_id)
         except ET.ParseError as e:
             raise ExtractionResourceError(f"malformed .pptx XML: {e}") from None
+        except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as e:
+            # A part whose data is damaged or uses an unsupported compression: skip the file.
+            raise ExtractionResourceError(f"unreadable .pptx part: {e}") from None
 
 
 def _extract(zf: zipfile.ZipFile, file_id: str) -> list[ExtractedPage]:
@@ -128,9 +147,11 @@ def _extract(zf: zipfile.ZipFile, file_id: str) -> list[ExtractedPage]:
         if slide is None or slide.get("show") in ("0", "false"):
             continue
         visible += 1
+        frames = _frames(slide)
+        del slide  # only its text is kept; the tree is not alive while the notes part is parsed
         title = ""
         body: list[str] = []
-        for kind, text in _frames(slide):
+        for kind, text in frames:
             if kind in _TITLE_TYPES and not title:
                 title = text
             else:
@@ -140,7 +161,8 @@ def _extract(zf: zipfile.ZipFile, file_id: str) -> list[ExtractedPage]:
             if rel_type == _NOTES_TYPE:
                 notes_tree = _read_xml(zf, notes_part)
                 if notes_tree is not None:
-                    notes = "\n".join(text for kind, text in _frames(notes_tree) if kind == "body")
+                    # The notes body placeholder plus any free text box on the notes page.
+                    notes = "\n".join(text for kind, text in _frames(notes_tree) if kind in ("body", None))
                 break
         pages.append(
             ExtractedPage(
