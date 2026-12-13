@@ -366,7 +366,7 @@ mcp host and are never routed publicly. Contract 6 (ADR-0018 contracts) has the 
 | `TOOL_CALL_RETENTION_DAYS` | `90` | Rows kept (0: never deleted) |
 | `TOOL_CALL_RETENTION_INTERVAL_SECONDS` | `3600` | How often each replica deletes expired rows |
 | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | `localhost`, `5432`, `nannos`, `tool_gateway`, — | The shared PostgreSQL |
-| `PGSSLMODE`, `PGSSLROOTCERT` | driver default (`prefer`), — | TLS to PostgreSQL, libpq's own variables, read by asyncpg itself (e.g. `verify-full` and the CA file's path). Migrations: `PGSSLMODE`, else `RAMBLER_SSLMODE`, default `require` |
+| `PGSSLMODE`, `PGSSLROOTCERT` | unset (the driver's own default), — | TLS to PostgreSQL, libpq's own variables, read by asyncpg itself and by the migration step (psql, rambler). Set `PGSSLMODE` to `disable`, `require`, `verify-ca` or `verify-full` only: the migrations' driver rejects `prefer` and `allow`, and the container then exits before serving. `PGSSLROOTCERT` must be a file path to the CA bundle (asyncpg does not support libpq's `system` keyword). Example: `verify-full` and a mounted CA file. Unset `PGSSLMODE`: the migrations use `RAMBLER_SSLMODE` (image default `require`) |
 | `TOOL_GATEWAY_DB_SCHEMA` | `tool_gateway` | The log's schema |
 | `API_PORT` | `8080` | The listening port |
 
