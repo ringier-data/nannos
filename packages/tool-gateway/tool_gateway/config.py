@@ -48,7 +48,7 @@ class PostgresConfig:
     password: str = field(default="", repr=False)
     #: The schema of the tool-call log (its own; migrations create it).
     schema: str = "tool_gateway"
-    sslmode: str = ""
+    # TLS is libpq's own environment, read by asyncpg itself: PGSSLMODE, PGSSLROOTCERT.
 
     @property
     def url(self) -> str:
@@ -160,7 +160,6 @@ def load_config() -> Config:
             user=_env("POSTGRES_USER", "tool_gateway"),
             password=os.getenv("POSTGRES_PASSWORD", ""),
             schema=_env("TOOL_GATEWAY_DB_SCHEMA", "tool_gateway"),
-            sslmode=_env("POSTGRES_SSLMODE"),
         ),
         port=_int("API_PORT", 8080),
     )

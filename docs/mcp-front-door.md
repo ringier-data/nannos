@@ -365,7 +365,8 @@ mcp host and are never routed publicly. Contract 6 (ADR-0018 contracts) has the 
 | `TOOL_GATEWAY_AGENT_IDENTITY_TTL_SECONDS` | `300` | How long a user's Nannos id, looked up at console-backend for an agent's token, is reused |
 | `TOOL_CALL_RETENTION_DAYS` | `90` | Rows kept (0: never deleted) |
 | `TOOL_CALL_RETENTION_INTERVAL_SECONDS` | `3600` | How often each replica deletes expired rows |
-| `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SSLMODE` | `localhost`, `5432`, `nannos`, `tool_gateway`, —, — | The shared PostgreSQL (migrations: `RAMBLER_SSLMODE`, default `require`) |
+| `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | `localhost`, `5432`, `nannos`, `tool_gateway`, — | The shared PostgreSQL |
+| `PGSSLMODE`, `PGSSLROOTCERT` | driver default (`prefer`), — | TLS to PostgreSQL, libpq's own variables, read by asyncpg itself (e.g. `verify-full` and the CA file's path). Migrations: `PGSSLMODE`, else `RAMBLER_SSLMODE`, default `require` |
 | `TOOL_GATEWAY_DB_SCHEMA` | `tool_gateway` | The log's schema |
 | `API_PORT` | `8080` | The listening port |
 
