@@ -1,10 +1,11 @@
 """Async HTTP client for the soffice-worker pod.
 
 The soffice-worker service is a separate K8s pod that owns all LibreOffice
-operations.  Isolating soffice in its own cgroup means an OOMKill there does
-NOT restart the catalog-worker pod — the request simply receives a
-connection error, which is converted to ExtractionResourceError so the file
-is marked skipped and processing continues.
+operations. The catalog uses it only for .pptx thumbnails (``CATALOG_PPTX_THUMBNAILS=1``);
+slide text is read from the .pptx XML directly (``pptx_text``). Isolating soffice in its own
+cgroup means an OOMKill there does NOT restart the catalog-worker pod: the request receives a
+connection error, which becomes ExtractionResourceError, so the file is skipped and processing
+continues. A connection dropped mid-request (the worker died on this file) is not retried.
 
 Configuration
 -------------
@@ -25,7 +26,7 @@ import os
 
 import httpx
 
-from .base import ExtractedPage, ExtractionResourceError
+from .base import ExtractionResourceError
 
 logger = logging.getLogger(__name__)
 
@@ -72,62 +73,6 @@ def _check_configured() -> None:
         raise ExtractionResourceError("SOFFICE_WORKER_URL is not set — cannot perform PPTX extraction")
 
 
-async def extract_text(pptx_path: str, file_id: str) -> list[ExtractedPage]:
-    """POST a PPTX file to ``/extract-text`` and return per-slide ExtractedPage objects.
-
-    Retries up to ``_CONNECT_RETRY_ATTEMPTS`` times on connection errors
-    (e.g. soffice-worker pod restart) with exponential backoff.
-
-    Args:
-        pptx_path: Absolute path to the downloaded PPTX on disk.
-        file_id:   Drive file ID embedded in each page's ``source_ref``.
-
-    Raises:
-        ExtractionResourceError: on any HTTP or transport failure.
-    """
-    _check_configured()
-    last_exc: Exception | None = None
-    for attempt in range(1, _CONNECT_RETRY_ATTEMPTS + 1):
-        try:
-            with open(pptx_path, "rb") as f:
-                response = await _get_client().post(
-                    "/extract-text",
-                    files={"file": ("input.pptx", f, "application/octet-stream")},
-                    data={"file_id": file_id},
-                )
-            if response.status_code != 200:
-                raise ExtractionResourceError(
-                    f"soffice-worker /extract-text returned HTTP {response.status_code}: {response.text[:300]}"
-                )
-            slides: list[dict] = response.json()
-            logger.info(
-                "soffice-worker extract-text: file_id=%s slides=%d",
-                file_id,
-                len(slides),
-            )
-            return [ExtractedPage(**s) for s in slides]
-        except ExtractionResourceError:
-            raise
-        except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
-            last_exc = exc
-            _reset_client()
-            if attempt < _CONNECT_RETRY_ATTEMPTS:
-                delay = _CONNECT_RETRY_DELAYS[attempt - 1]
-                logger.warning(
-                    "soffice-worker /extract-text connection failed (attempt %d/%d), retrying in %.0fs: %s",
-                    attempt,
-                    _CONNECT_RETRY_ATTEMPTS,
-                    delay,
-                    exc,
-                )
-                await asyncio.sleep(delay)
-        except Exception as exc:
-            raise ExtractionResourceError(f"soffice-worker /extract-text failed: {exc}") from exc
-    raise ExtractionResourceError(
-        f"soffice-worker /extract-text failed after {_CONNECT_RETRY_ATTEMPTS} attempts: {last_exc}"
-    ) from last_exc
-
-
 async def convert_pdf(pptx_path: str, output_pdf_path: str) -> None:
     """POST a PPTX file to ``/convert-pdf`` and write the returned PDF to disk.
 
@@ -163,7 +108,14 @@ async def convert_pdf(pptx_path: str, output_pdf_path: str) -> None:
             return
         except ExtractionResourceError:
             raise
-        except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+        except httpx.RemoteProtocolError as exc:
+            # The worker dropped the connection mid-request: soffice was OOM-killed on this very
+            # file. Sending it again only kills the worker again; fail this file instead.
+            _reset_client()
+            raise ExtractionResourceError(
+                f"soffice-worker /convert-pdf dropped the connection (likely out of memory on this file): {exc}"
+            ) from exc
+        except httpx.ConnectError as exc:
             last_exc = exc
             _reset_client()
             if attempt < _CONNECT_RETRY_ATTEMPTS:

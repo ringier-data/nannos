@@ -28,7 +28,7 @@ from pdf2image import convert_from_path
 from pdf2image.pdf2image import pdfinfo_from_path
 
 from ..executor import get_io_executor, run_in_sync_executor
-from . import soffice_client
+from . import pptx_text, soffice_client
 from .base import (
     CatalogSourceAdapter,
     ChangeSet,
@@ -960,22 +960,18 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
         return pages
 
     async def _extract_pptx(self, file: SourceFile, credentials: Credentials) -> list[ExtractedPage]:
-        """Extract pages from a PPTX file via the soffice-worker pod.
+        """Extract pages from a PPTX file, reading its slide XML directly (:mod:`.pptx_text`).
 
-        Pipeline (all heavy work inside the soffice-worker cgroup):
-          1. Download .pptx to disk in the catalog-worker (streaming, no heap spike)
-          2. POST to soffice-worker /extract-text — worker runs soffice→ODP→stdlib
-             XML and returns picklable slide dicts
-          3. Convert dicts → ExtractedPage objects
-
-        An OOMKill in soffice-worker is received as a transport error here,
-        which becomes ExtractionResourceError → file skipped, pod continues.
+        The download streams to disk; only the slide and notes XML is read, never the embedded
+        images, so memory stays at a few MB whatever the deck weighs. (Converting the deck with
+        LibreOffice in soffice-worker decoded every image and OOM-killed that pod on image-heavy
+        decks.)
         """
         tmpdir = tempfile.mkdtemp(prefix="catalog-pptx-", dir="/tmp/catalog-render")
         pptx_path = os.path.join(tmpdir, "input.pptx")
         try:
             await self._download_file_to_path(file.id, credentials, pptx_path)
-            return await soffice_client.extract_text(pptx_path, file.id)
+            return await run_in_sync_executor(pptx_text.extract_slides, pptx_path, file.id)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
