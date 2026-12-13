@@ -163,9 +163,8 @@ def _escape_like(value: str) -> str:
 
 
 def make_engine(cfg: PostgresConfig) -> AsyncEngine:
+    # No `ssl` argument: asyncpg then reads PGSSLMODE / PGSSLROOTCERT itself (libpq's variables).
     connect_args: dict[str, Any] = {"server_settings": {"application_name": "tool-gateway"}}
-    if cfg.sslmode and cfg.sslmode != "disable":
-        connect_args["ssl"] = cfg.sslmode
     return create_async_engine(
         cfg.url,
         pool_pre_ping=True,
