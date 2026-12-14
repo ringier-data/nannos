@@ -960,12 +960,12 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
         return pages
 
     async def _extract_pptx(self, file: SourceFile, credentials: Credentials) -> list[ExtractedPage]:
-        """Extract pages from a PPTX file, reading its slide XML directly (:mod:`.pptx_text`).
+        """Extract pages from a PPTX file with python-pptx (:mod:`.pptx_text`).
 
-        The download streams to disk; only the slide and notes XML is read, never the embedded
-        images, so memory stays at a few MB whatever the deck weighs. (Converting the deck with
-        LibreOffice in soffice-worker decoded every image and OOM-killed that pod on image-heavy
-        decks.)
+        The download streams to disk. python-pptx holds the deck's parts in memory, images as
+        compressed bytes never decoded, so memory follows the deck's uncompressed size (bounded by
+        ``pptx_text._check_parts``). (Converting the deck with LibreOffice in soffice-worker decoded
+        every image and OOM-killed that pod on image-heavy decks.)
         """
         tmpdir = tempfile.mkdtemp(prefix="catalog-pptx-", dir="/tmp/catalog-render")
         pptx_path = os.path.join(tmpdir, "input.pptx")

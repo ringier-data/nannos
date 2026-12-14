@@ -1,9 +1,10 @@
 """Per-slide text of a .pptx, read with python-pptx.
 
-python-pptx reads the slide and notes XML and keeps embedded images as their compressed bytes,
-never decoding them, so memory follows the file size (the catalog skips files over
-``CATALOG_MAX_FILE_SIZE_MB``). Converting the deck with LibreOffice decoded every embedded image
-and pushed image-heavy decks past the soffice-worker pod's memory limit.
+python-pptx reads every part of the package into memory on open (images as their compressed
+bytes, never decoded) and parses every XML part, so memory follows the deck's *uncompressed* size.
+``_check_parts`` bounds that before python-pptx opens the file: the catalog's file-size limit counts
+compressed bytes, and a zip inflates. Converting the deck with LibreOffice decoded every embedded
+image and pushed image-heavy decks past the soffice-worker pod's memory limit.
 
 The result has the shape soffice-worker's ``/extract-text`` returned: one entry per visible slide,
 numbered by visible position, ``title`` from the title placeholder (else ``Slide N``),
@@ -13,41 +14,113 @@ notes text, and ``source_ref`` ``{"type": "pptx", "file_id", "slide_index"}``.
 
 from __future__ import annotations
 
+import logging
+import posixpath
+import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Iterator
 
 from pptx import Presentation
-from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
+from pptx.enum.shapes import PP_PLACEHOLDER
+from pptx.shapes.autoshape import Shape
+from pptx.shapes.graphfrm import GraphicFrame
+from pptx.shapes.shapetree import BaseShapeFactory
 
 from .base import ExtractedPage, ExtractionResourceError
 
-#: python-pptx inflates every part on open; an XML part bigger than this uncompressed is refused
-#: before it does (a zip bomb, not a slide: real slide and notes parts are well under 1 MB).
+logger = logging.getLogger(__name__)
+
+#: One XML part, uncompressed: real slide, notes and master parts are well under 1 MB, and a parsed
+#: tree takes about ten times its XML.
 MAX_XML_PART_BYTES = 16 * 1024 * 1024
+#: Every XML part together (python-pptx parses them all on open).
+MAX_XML_TOTAL_BYTES = 64 * 1024 * 1024
+#: Every part together, uncompressed (python-pptx holds them all in memory; images barely compress,
+#: so a real deck's total is close to its file size, which the catalog caps at 100 MB).
+MAX_TOTAL_BYTES = 300 * 1024 * 1024
+_CT_NS = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+_CONTENT_TYPES_MAX = 1024 * 1024
+
+_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+_GROUP = f"{{{_P}}}grpSp"
+_ALTERNATE = f"{{{_MC}}}AlternateContent"
+_CHOICE = f"{{{_MC}}}Choice"
+_SHAPE_TAGS = {f"{{{_P}}}{t}" for t in ("sp", "grpSp", "graphicFrame", "cxnSp", "pic", "contentPart")}
+
 _TITLES = {PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE}
 #: Placeholders with no content of their own.
 _SKIPPED = {PP_PLACEHOLDER.SLIDE_NUMBER, PP_PLACEHOLDER.DATE, PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.HEADER}
+#: What holds the notes text: the body placeholder (OBJECT when a producer writes it without a
+#: type) and free text boxes; never the slide image or slide number.
+_NOTES_KINDS = {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT, None}
+
+
+def _xml_members(zf: zipfile.ZipFile) -> set[str]:
+    """The members python-pptx will parse as XML, by their content type (not their name)."""
+    try:
+        info = zf.getinfo("[Content_Types].xml")
+    except KeyError:
+        raise ExtractionResourceError("not a .pptx: no [Content_Types].xml") from None
+    if info.file_size > _CONTENT_TYPES_MAX:
+        raise ExtractionResourceError("[Content_Types].xml over the limit")
+    with zf.open(info) as f:
+        root = ET.parse(f).getroot()
+    defaults = {d.get("Extension", "").lower(): d.get("ContentType", "") for d in root.iter(f"{_CT_NS}Default")}
+    overrides = {o.get("PartName", "").lstrip("/"): o.get("ContentType", "") for o in root.iter(f"{_CT_NS}Override")}
+
+    def is_xml(name: str) -> bool:
+        ext = posixpath.splitext(name)[1].lstrip(".").lower()
+        content_type = overrides.get(name, defaults.get(ext, ""))
+        return content_type.endswith("+xml") or content_type.endswith("/xml")
+
+    return {i.filename for i in zf.infolist() if is_xml(i.filename)}
 
 
 def _check_parts(pptx_path: str) -> None:
+    """Refuse a package whose parts would inflate past what python-pptx should hold in memory."""
     try:
         with zipfile.ZipFile(pptx_path) as zf:
+            xml_parts = _xml_members(zf)
+            total = xml_total = 0
             for info in zf.infolist():
-                if info.filename.endswith((".xml", ".rels")) and info.file_size > MAX_XML_PART_BYTES:
-                    raise ExtractionResourceError(
-                        f"{info.filename}: {info.file_size} bytes uncompressed, over the limit"
-                    )
+                total += info.file_size
+                if info.filename in xml_parts or info.filename.endswith(".rels"):
+                    if info.file_size > MAX_XML_PART_BYTES:
+                        raise ExtractionResourceError(
+                            f"{info.filename}: {info.file_size} bytes uncompressed, over the limit"
+                        )
+                    xml_total += info.file_size
+            if xml_total > MAX_XML_TOTAL_BYTES:
+                raise ExtractionResourceError(f"XML parts total {xml_total} bytes uncompressed, over the limit")
+            if total > MAX_TOTAL_BYTES:
+                raise ExtractionResourceError(f"parts total {total} bytes uncompressed, over the limit")
     except zipfile.BadZipFile as e:
         raise ExtractionResourceError(f"not a readable .pptx: {e}") from None
+    except ET.ParseError as e:
+        raise ExtractionResourceError(f"malformed [Content_Types].xml: {e}") from None
+
+
+def _shape_elements(container) -> Iterator:
+    """The shape elements of a shape tree or group, in document order: groups opened, and of an
+    ``mc:AlternateContent`` the first ``mc:Choice`` (what PowerPoint shows; the fallback is a copy
+    for older readers, e.g. a picture of an equation)."""
+    for child in container:
+        if child.tag == _ALTERNATE:
+            choice = child.find(_CHOICE)
+            if choice is not None:
+                yield from _shape_elements(choice)
+        elif child.tag == _GROUP:
+            yield from _shape_elements(child)
+        elif child.tag in _SHAPE_TAGS:
+            yield child
 
 
 def _shapes(shapes) -> Iterator:
-    """Every shape, groups opened, in document order."""
-    for shape in shapes:
-        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-            yield from _shapes(shape.shapes)
-        else:
-            yield shape
+    """python-pptx shapes for every shape element, by class, never by ``shape_type`` (which raises
+    for a shape without geometry)."""
+    for elm in _shape_elements(shapes._spTree):
+        yield BaseShapeFactory(elm, shapes)
 
 
 def _placeholder_type(shape):
@@ -55,9 +128,9 @@ def _placeholder_type(shape):
 
 
 def _text(shape) -> str:
-    if shape.has_text_frame:
+    if isinstance(shape, Shape) and shape.has_text_frame:
         return "\n".join(p.text.strip() for p in shape.text_frame.paragraphs if p.text.strip())
-    if getattr(shape, "has_table", False) and shape.has_table:
+    if isinstance(shape, GraphicFrame) and shape.has_table:
         return "\n".join(cell.text.strip() for row in shape.table.rows for cell in row.cells if cell.text.strip())
     return ""
 
@@ -67,9 +140,7 @@ def _notes(slide) -> str:
         return ""
     parts: list[str] = []
     for shape in _shapes(slide.notes_slide.shapes):
-        kind = _placeholder_type(shape)
-        # The notes body placeholder plus any free text box; not the slide image or slide number.
-        if kind in (PP_PLACEHOLDER.BODY, None):
+        if _placeholder_type(shape) in _NOTES_KINDS:
             text = _text(shape)
             if text:
                 parts.append(text)
@@ -78,7 +149,7 @@ def _notes(slide) -> str:
 
 def extract_slides(pptx_path: str, file_id: str) -> list[ExtractedPage]:
     """Per visible slide, its title, text and speaker notes. Raises ExtractionResourceError when the
-    file is not a readable .pptx."""
+    file is not a readable .pptx (the file is then skipped for this sync)."""
     _check_parts(pptx_path)
     try:
         prs = Presentation(pptx_path)
@@ -111,7 +182,8 @@ def extract_slides(pptx_path: str, file_id: str) -> list[ExtractedPage]:
                 )
             )
         return pages
-    except ExtractionResourceError:
-        raise
-    except Exception as e:  # noqa: BLE001 - any unreadable deck: skip the file, never retry it
+    except Exception as e:  # noqa: BLE001 - an unreadable deck is skipped, not a failed sync
+        # Logged with the traceback, so a bug of ours (or a python-pptx change) that hits every deck
+        # shows as an error here, not only as skipped files.
+        logger.exception("python-pptx could not read file_id=%s", file_id)
         raise ExtractionResourceError(f"not a readable .pptx: {type(e).__name__}: {e}") from None
