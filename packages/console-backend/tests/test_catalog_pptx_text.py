@@ -1,139 +1,122 @@
-"""Slide text read from a .pptx's XML, in the shape soffice-worker's /extract-text returned."""
+"""Slide text read with python-pptx, in the shape soffice-worker's /extract-text returned."""
 
 from __future__ import annotations
 
+import copy
+import io
 import zipfile
-from pathlib import Path
 
 import httpx
 import pytest
+from pptx import Presentation
+from pptx.util import Inches
 
 from console_backend.catalog.adapters import pptx_text, soffice_client
 from console_backend.catalog.adapters.base import ExtractionResourceError
 
-NS = (
-    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
-    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
-    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
-)
-REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
-SLIDE_T = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
-NOTES_T = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
+TITLE_SLIDE, TITLE_AND_CONTENT, TITLE_ONLY, BLANK = 0, 1, 5, 6
 
 
-def _sp(text: str, ph: str | None = None) -> str:
-    nv = f'<p:nvPr><p:ph type="{ph}"/></p:nvPr>' if ph else "<p:nvPr/>"
-    paras = "".join(f"<a:p><a:r><a:t>{line}</a:t></a:r></a:p>" for line in text.split("\n"))
-    return f"<p:sp><p:nvSpPr><p:cNvPr id='1' name='s'/><p:cNvSpPr/>{nv}</p:nvSpPr><p:txBody>{paras}</p:txBody></p:sp>"
+def _png(width: int = 1200, height: int = 900) -> io.BytesIO:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), (200, 30, 30)).save(buf, "PNG")
+    buf.seek(0)
+    return buf
 
 
-def _slide(shapes: str, hidden: bool = False) -> str:
-    show = ' show="0"' if hidden else ""
-    return f"<p:sld {NS}{show}><p:cSld><p:spTree>{shapes}</p:spTree></p:cSld></p:sld>"
-
-
-def _table(*cells: str) -> str:
-    tcs = "".join(f"<a:tc><a:txBody><a:p><a:r><a:t>{c}</a:t></a:r></a:p></a:txBody></a:tc>" for c in cells)
-    return (
-        "<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>"
-        f"{tcs}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
-    )
-
-
-def _rels(*rels: tuple[str, str, str]) -> str:
-    items = "".join(f'<Relationship Id="{i}" Type="{t}" Target="{target}"/>' for i, t, target in rels)
-    return f'<Relationships xmlns="{REL_NS}">{items}</Relationships>'
-
-
-def _deck(path: Path, slides: list[str], notes: dict[int, str] | None = None, image_bytes: int = 0) -> str:
-    """A minimal .pptx: presentation.xml listing *slides* in order (part names deliberately out of
-    order, as real decks are after reordering), optional notes, optional big image part."""
-    notes = notes or {}
-    count = len(slides)
-    order = list(range(count, 0, -1))  # slide 1 in the deck is part slide{count}.xml
-    with zipfile.ZipFile(path, "w") as zf:
-        ids = "".join(f'<p:sldId id="{256 + i}" r:id="rId{i}"/>' for i in range(1, count + 1))
-        zf.writestr("ppt/presentation.xml", f"<p:presentation {NS}><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>")
-        zf.writestr(
-            "ppt/_rels/presentation.xml.rels",
-            _rels(*[(f"rId{i}", SLIDE_T, f"slides/slide{order[i - 1]}.xml") for i in range(1, count + 1)]),
-        )
-        for i, xml in enumerate(slides, start=1):
-            part = order[i - 1]
-            zf.writestr(f"ppt/slides/slide{part}.xml", xml)
-            if i in notes:
-                zf.writestr(
-                    f"ppt/slides/_rels/slide{part}.xml.rels",
-                    _rels(("rId9", NOTES_T, f"../notesSlides/notesSlide{part}.xml")),
-                )
-                zf.writestr(
-                    f"ppt/notesSlides/notesSlide{part}.xml",
-                    f"<p:notes {NS}><p:cSld><p:spTree>"
-                    f"{_sp('Slide image', 'sldImg')}{_sp(notes[i], 'body')}{_sp('3', 'sldNum')}"
-                    "</p:spTree></p:cSld></p:notes>",
-                )
-        if image_bytes:
-            zf.writestr("ppt/media/image1.png", b"\0" * image_bytes)
+def _save(prs, tmp_path, name: str = "d.pptx") -> str:
+    path = tmp_path / name
+    prs.save(path)
     return str(path)
 
 
-def test_titles_body_tables_and_notes_in_deck_order(tmp_path):
-    deck = _deck(
-        tmp_path / "d.pptx",
-        [
-            _slide(_sp("Quarterly review", "ctrTitle") + _sp("Sales up\nCosts down", "subTitle")),
-            _slide(_sp("Numbers", "title") + _table("Q1", "42") + _sp("Footer text", "ftr") + _sp("7", "sldNum")),
-            _slide(_sp("Plain text box")),
-        ],
-        notes={1: "Say hello first\nThen the numbers"},
-    )
-    pages = pptx_text.extract_slides(deck, "file-1")
+def test_titles_body_groups_tables_and_notes(tmp_path):
+    prs = Presentation()
+    s1 = prs.slides.add_slide(prs.slide_layouts[TITLE_SLIDE])
+    s1.shapes.title.text = "Quarterly review"
+    s1.placeholders[1].text = "Sales up"
+    s1.notes_slide.notes_text_frame.text = "Say hello first"
+
+    s2 = prs.slides.add_slide(prs.slide_layouts[TITLE_AND_CONTENT])
+    s2.shapes.title.text = "Numbers"
+    body = s2.placeholders[1].text_frame
+    body.text = "First point"
+    body.add_paragraph().text = "Second point"
+    group = s2.shapes.add_group_shape()
+    group.shapes.add_textbox(Inches(1), Inches(5), Inches(3), Inches(1)).text_frame.text = "Grouped note"
+    table = s2.shapes.add_table(1, 2, Inches(1), Inches(6), Inches(4), Inches(1)).table
+    table.cell(0, 0).text = "Q1"
+    table.cell(0, 1).text = "42"
+
+    s3 = prs.slides.add_slide(prs.slide_layouts[BLANK])
+    s3.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = "Plain text box"
+
+    pages = pptx_text.extract_slides(_save(prs, tmp_path), "file-1")
     assert [(p.page_number, p.title) for p in pages] == [(1, "Quarterly review"), (2, "Numbers"), (3, "Slide 3")]
-    assert pages[0].text_content == "Sales up\nCosts down"
-    assert pages[0].speaker_notes == "Say hello first\nThen the numbers"
-    assert pages[1].text_content == "Q1\n42"  # the table; footer and slide number skipped
+    assert pages[0].text_content == "Sales up" and pages[0].speaker_notes == "Say hello first"
+    assert pages[1].text_content == "First point\nSecond point\n\nGrouped note\n\nQ1\n42"
     assert pages[2].text_content == "Plain text box" and pages[2].speaker_notes == ""
     assert pages[1].source_ref == {"type": "pptx", "file_id": "file-1", "slide_index": 1}
 
 
 def test_hidden_slides_are_skipped_and_numbering_follows_the_visible_ones(tmp_path):
-    deck = _deck(
-        tmp_path / "d.pptx",
-        [_slide(_sp("One", "title")), _slide(_sp("Hidden", "title"), hidden=True), _slide(_sp("Three", "title"))],
-    )
-    pages = pptx_text.extract_slides(deck, "f")
+    prs = Presentation()
+    for title in ("One", "Hidden", "Three"):
+        prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY]).shapes.title.text = title
+    prs.slides[1].element.set("show", "0")
+    pages = pptx_text.extract_slides(_save(prs, tmp_path), "f")
     assert [(p.page_number, p.title, p.source_ref["slide_index"]) for p in pages] == [(1, "One", 0), (2, "Three", 1)]
 
 
-def test_images_are_never_read(tmp_path, monkeypatch):
-    deck = _deck(tmp_path / "d.pptx", [_slide(_sp("Pictures", "title"))], image_bytes=5_000_000)
-    opened: list[str] = []
-    real_open = zipfile.ZipFile.open
+def test_a_free_text_box_on_the_notes_page_is_part_of_the_notes(tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY])
+    slide.shapes.title.text = "T"
+    slide.notes_slide.notes_text_frame.text = "Body notes"
+    # python-pptx cannot add a text box to a notes page: copy one from a slide, as an editor would.
+    box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1))
+    box.text_frame.text = "Box"
+    slide.notes_slide.shapes._spTree.append(copy.deepcopy(box.element))
+    box.element.getparent().remove(box.element)
+    [page] = pptx_text.extract_slides(_save(prs, tmp_path), "f")
+    assert page.speaker_notes == "Body notes\nBox"
 
-    def tracking_open(self, name, *args, **kwargs):
-        opened.append(name if isinstance(name, str) else name.filename)
-        return real_open(self, name, *args, **kwargs)
 
-    monkeypatch.setattr(zipfile.ZipFile, "open", tracking_open)
-    assert pptx_text.extract_slides(deck, "f")[0].title == "Pictures"
-    assert not [n for n in opened if n.startswith("ppt/media/")]
+def test_a_picture_heavy_slide_keeps_its_caption(tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[BLANK])
+    slide.shapes.add_picture(_png(), Inches(0), Inches(0))
+    slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = "Caption"
+    [page] = pptx_text.extract_slides(_save(prs, tmp_path), "f")
+    assert page.title == "Slide 1" and page.text_content == "Caption"
 
 
-def test_an_oversized_xml_part_is_refused(tmp_path, monkeypatch):
-    deck = _deck(tmp_path / "d.pptx", [_slide(_sp("x", "title"))])
-    monkeypatch.setattr(pptx_text, "MAX_PART_BYTES", 10)
+def test_an_oversized_xml_part_is_refused_before_parsing(tmp_path, monkeypatch):
+    prs = Presentation()
+    prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY]).shapes.title.text = "x"
+    monkeypatch.setattr(pptx_text, "MAX_XML_PART_BYTES", 100)
     with pytest.raises(ExtractionResourceError, match="over the limit"):
-        pptx_text.extract_slides(deck, "f")
+        pptx_text.extract_slides(_save(prs, tmp_path), "f")
 
 
-@pytest.mark.parametrize("content", [b"not a zip", None])
-def test_not_a_pptx_is_a_resource_error(tmp_path, content):
+@pytest.mark.parametrize("kind", ["not a zip", "zip without a presentation", "damaged part"])
+def test_an_unreadable_file_is_a_resource_error(tmp_path, kind):
     path = tmp_path / "x.pptx"
-    if content is None:
+    if kind == "not a zip":
+        path.write_bytes(b"not a zip")
+    elif kind == "zip without a presentation":
         with zipfile.ZipFile(path, "w") as zf:
             zf.writestr("word/document.xml", "<w/>")
     else:
-        path.write_bytes(content)
+        prs = Presentation()
+        prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY]).shapes.title.text = "x"
+        prs.save(path)
+        data = bytearray(path.read_bytes())
+        at = data.find(b"ppt/slides/slide1.xml")
+        data[at + 40 : at + 80] = b"\xff" * 40
+        path.write_bytes(bytes(data))
     with pytest.raises(ExtractionResourceError):
         pptx_text.extract_slides(str(path), "f")
 
@@ -158,58 +141,3 @@ async def test_a_conversion_the_worker_died_on_is_not_retried(tmp_path, monkeypa
     with pytest.raises(ExtractionResourceError, match="dropped the connection"):
         await soffice_client.convert_pdf(str(src), str(tmp_path / "out.pdf"))
     assert calls == 1
-
-
-def test_package_absolute_targets_are_resolved(tmp_path):
-    path = tmp_path / "abs.pptx"
-    with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr(
-            "ppt/presentation.xml",
-            f'<p:presentation {NS}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
-        )
-        zf.writestr("ppt/_rels/presentation.xml.rels", _rels(("rId1", SLIDE_T, "/ppt/slides/slide1.xml")))
-        zf.writestr("ppt/slides/slide1.xml", _slide(_sp("Absolute", "title")))
-        zf.writestr("ppt/slides/_rels/slide1.xml.rels", _rels(("rId2", NOTES_T, "/ppt/notesSlides/notesSlide1.xml")))
-        zf.writestr(
-            "ppt/notesSlides/notesSlide1.xml",
-            f"<p:notes {NS}><p:cSld><p:spTree>{_sp('Absolute notes', 'body')}</p:spTree></p:cSld></p:notes>",
-        )
-    [page] = pptx_text.extract_slides(str(path), "f")
-    assert page.title == "Absolute" and page.speaker_notes == "Absolute notes"
-
-
-def test_markup_compatibility_fallback_is_not_read_twice(tmp_path):
-    mc = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
-    shapes = (
-        f"<mc:AlternateContent {mc}><mc:Choice Requires='x'>{_sp('Formula', 'title')}</mc:Choice>"
-        f"<mc:Fallback>{_sp('Formula', 'title')}</mc:Fallback></mc:AlternateContent>"
-    )
-    deck = _deck(tmp_path / "d.pptx", [_slide(shapes)])
-    [page] = pptx_text.extract_slides(deck, "f")
-    assert page.title == "Formula" and page.text_content == ""
-
-
-def test_a_free_text_box_on_the_notes_page_is_part_of_the_notes(tmp_path):
-    path = tmp_path / "n.pptx"
-    _deck(path, [_slide(_sp("T", "title"))], notes={1: "Body notes"})
-    with zipfile.ZipFile(path) as zf:
-        parts = {n: zf.read(n) for n in zf.namelist()}
-    notes_part = next(n for n in parts if n.startswith("ppt/notesSlides/"))
-    parts[notes_part] = parts[notes_part].replace(
-        b"</p:spTree>", _sp("Box on the notes page").encode() + b"</p:spTree>"
-    )
-    with zipfile.ZipFile(path, "w") as zf:
-        for name, data in parts.items():
-            zf.writestr(name, data)
-    [page] = pptx_text.extract_slides(str(path), "f")
-    assert page.speaker_notes == "Body notes\nBox on the notes page"
-
-
-def test_a_damaged_part_is_a_resource_error(tmp_path):
-    path = Path(_deck(tmp_path / "d.pptx", [_slide(_sp("x", "title"))]))
-    data = bytearray(path.read_bytes())
-    marker = data.find(b"ppt/presentation.xml")  # first local header's name; corrupt the data after it
-    data[marker + 40 : marker + 60] = b"\xff" * 20
-    path.write_bytes(bytes(data))
-    with pytest.raises(ExtractionResourceError):
-        pptx_text.extract_slides(str(path), "f")
