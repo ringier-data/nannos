@@ -1,7 +1,8 @@
 """Per-slide text of a .pptx, read with python-pptx.
 
 python-pptx reads every part of the package into memory on open (images as their compressed
-bytes, never decoded) and parses every XML part, so memory follows the deck's *uncompressed* size.
+bytes, never decoded) and parses the slide-related XML parts, so memory follows the deck's
+*uncompressed* size.
 ``_check_parts`` bounds that before python-pptx opens the file: the catalog's file-size limit counts
 compressed bytes, and a zip inflates. Converting the deck with LibreOffice decoded every embedded
 image and pushed image-heavy decks past the soffice-worker pod's memory limit.
@@ -18,10 +19,12 @@ import logging
 import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from collections.abc import Iterator
 
 from pptx import Presentation
 from pptx.enum.shapes import PP_PLACEHOLDER
+from pptx.oxml.ns import qn
 from pptx.shapes.autoshape import Shape
 from pptx.shapes.graphfrm import GraphicFrame
 from pptx.shapes.shapetree import BaseShapeFactory
@@ -30,23 +33,23 @@ from .base import ExtractedPage, ExtractionResourceError
 
 logger = logging.getLogger(__name__)
 
-#: One XML part, uncompressed: real slide, notes and master parts are well under 1 MB, and a parsed
-#: tree takes about ten times its XML.
+#: Measured with python-pptx 1.0.2: a parsed XML part takes about fifteen times its size, a raw
+#: part about twice. One crafted deck at these caps peaks near 16 MB x 15 x 2 + 150 MB x 2, well
+#: inside catalog-worker's 2Gi; a real deck has a few MB of XML and a total near its file size.
+#: One XML part, uncompressed (real slide, notes and master parts are well under 1 MB).
 MAX_XML_PART_BYTES = 16 * 1024 * 1024
-#: Every XML part together (python-pptx parses them all on open).
-MAX_XML_TOTAL_BYTES = 64 * 1024 * 1024
-#: Every part together, uncompressed (python-pptx holds them all in memory; images barely compress,
-#: so a real deck's total is close to its file size, which the catalog caps at 100 MB).
-MAX_TOTAL_BYTES = 300 * 1024 * 1024
-_CT_NS = "{http://schemas.openxmlformats.org/package/2006/content-types}"
-_CONTENT_TYPES_MAX = 1024 * 1024
+#: Every XML part together.
+MAX_XML_TOTAL_BYTES = 32 * 1024 * 1024
+#: Every part together, uncompressed (images barely compress, so a real deck's total is close to
+#: its file size, which the catalog caps at 100 MB).
+MAX_TOTAL_BYTES = 150 * 1024 * 1024
 
-_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
-_MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
-_GROUP = f"{{{_P}}}grpSp"
-_ALTERNATE = f"{{{_MC}}}AlternateContent"
-_CHOICE = f"{{{_MC}}}Choice"
-_SHAPE_TAGS = {f"{{{_P}}}{t}" for t in ("sp", "grpSp", "graphicFrame", "cxnSp", "pic", "contentPart")}
+_GROUP = qn("p:grpSp")
+# python-pptx registers the markup-compatibility namespace under its legacy prefix "ve".
+_ALTERNATE = qn("ve:AlternateContent")
+_CHOICE = qn("ve:Choice")
+#: Shapes python-pptx wraps in a class of its own. Ink (p:contentPart) has none and carries no text.
+_SHAPE_TAGS = {qn(f"p:{t}") for t in ("sp", "grpSp", "graphicFrame", "cxnSp", "pic")}
 
 _TITLES = {PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE}
 #: Placeholders with no content of their own.
@@ -62,16 +65,19 @@ def _xml_members(zf: zipfile.ZipFile) -> set[str]:
         info = zf.getinfo("[Content_Types].xml")
     except KeyError:
         raise ExtractionResourceError("not a .pptx: no [Content_Types].xml") from None
-    if info.file_size > _CONTENT_TYPES_MAX:
+    if info.file_size > MAX_XML_PART_BYTES:
         raise ExtractionResourceError("[Content_Types].xml over the limit")
     with zf.open(info) as f:
         root = ET.parse(f).getroot()
-    defaults = {d.get("Extension", "").lower(): d.get("ContentType", "") for d in root.iter(f"{_CT_NS}Default")}
-    overrides = {o.get("PartName", "").lstrip("/"): o.get("ContentType", "") for o in root.iter(f"{_CT_NS}Override")}
+    # Matched case-insensitively, as python-pptx matches them (a part name in OPC is case-insensitive).
+    defaults = {d.get("Extension", "").lower(): d.get("ContentType", "") for d in root.iter(qn("ct:Default"))}
+    overrides = {
+        o.get("PartName", "").lstrip("/").lower(): o.get("ContentType", "") for o in root.iter(qn("ct:Override"))
+    }
 
     def is_xml(name: str) -> bool:
         ext = posixpath.splitext(name)[1].lstrip(".").lower()
-        content_type = overrides.get(name, defaults.get(ext, ""))
+        content_type = overrides.get(name.lower(), defaults.get(ext, ""))
         return content_type.endswith("+xml") or content_type.endswith("/xml")
 
     return {i.filename for i in zf.infolist() if is_xml(i.filename)}
@@ -95,10 +101,11 @@ def _check_parts(pptx_path: str) -> None:
                 raise ExtractionResourceError(f"XML parts total {xml_total} bytes uncompressed, over the limit")
             if total > MAX_TOTAL_BYTES:
                 raise ExtractionResourceError(f"parts total {total} bytes uncompressed, over the limit")
-    except zipfile.BadZipFile as e:
-        raise ExtractionResourceError(f"not a readable .pptx: {e}") from None
     except ET.ParseError as e:
         raise ExtractionResourceError(f"malformed [Content_Types].xml: {e}") from None
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, EOFError, OSError) as e:
+        # Damaged, encrypted, or an unsupported compression: skip the file.
+        raise ExtractionResourceError(f"not a readable .pptx: {type(e).__name__}: {e}") from None
 
 
 def _shape_elements(container) -> Iterator:

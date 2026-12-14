@@ -9,6 +9,7 @@ import zipfile
 import httpx
 import pytest
 from pptx import Presentation
+from pptx.oxml.ns import qn
 from pptx.util import Inches
 
 from console_backend.catalog.adapters import pptx_text, soffice_client
@@ -145,7 +146,9 @@ def test_a_large_non_xml_member_counts_towards_the_total(tmp_path, monkeypatch):
         pptx_text.extract_slides(path, "f")
 
 
-def test_an_xml_part_is_capped_by_its_content_type_not_its_name(tmp_path, monkeypatch):
+@pytest.mark.parametrize("override_name", [b"/ppt/slides/slide1.bin", b"/PPT/SLIDES/SLIDE1.BIN"])
+def test_an_xml_part_is_capped_by_its_content_type_not_its_name(tmp_path, monkeypatch, override_name):
+    # OPC part names are case-insensitive, and python-pptx matches the override that way too.
     path = _one_slide(tmp_path)
 
     def rename(parts):
@@ -155,7 +158,7 @@ def test_an_xml_part_is_capped_by_its_content_type_not_its_name(tmp_path, monkey
         rels = parts["ppt/_rels/presentation.xml.rels"]
         parts["ppt/_rels/presentation.xml.rels"] = rels.replace(b"slides/slide1.xml", b"slides/slide1.bin")
         ct = parts["[Content_Types].xml"]
-        parts["[Content_Types].xml"] = ct.replace(b"/ppt/slides/slide1.xml", b"/ppt/slides/slide1.bin")
+        parts["[Content_Types].xml"] = ct.replace(b"/ppt/slides/slide1.xml", override_name)
         return parts
 
     _rewrite(path, rename)
@@ -233,6 +236,25 @@ def test_a_python_pptx_failure_is_logged_with_its_traceback(tmp_path, monkeypatc
     with caplog.at_level("ERROR", logger=pptx_text.__name__), pytest.raises(ExtractionResourceError):
         pptx_text.extract_slides(path, "file-9")
     assert "file_id=file-9" in caplog.text and caplog.records[-1].exc_info is not None
+
+
+def test_ink_annotations_do_not_lose_the_deck(tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY])
+    slide.shapes.title.text = "With ink"
+    box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(3), Inches(1))
+    box.text_frame.text = "Body"
+    tree = box.element.getparent()
+    p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+    alt = tree.makeelement(qn("ve:AlternateContent"), {})
+    choice = alt.makeelement(qn("ve:Choice"), {"Requires": "p14"})
+    choice.append(choice.makeelement(qn("p:contentPart"), {qn("r:id"): "rId99", f"{{{p14}}}bwMode": "auto"}))
+    alt.append(choice)
+    alt.append(alt.makeelement(qn("ve:Fallback"), {}))
+    tree.append(alt)
+    tree.append(tree.makeelement(qn("p:contentPart"), {qn("r:id"): "rId98"}))  # the bare form too
+    [page] = pptx_text.extract_slides(_save(prs, tmp_path), "f")
+    assert page.title == "With ink" and page.text_content == "Body"
 
 
 @pytest.mark.asyncio
