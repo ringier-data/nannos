@@ -323,9 +323,14 @@ async def test_a_tool_outside_the_set_is_unknown_even_when_a_gateway_did_not_lis
             _, unchecked = await rpc(
                 http, "tools/call", {"name": "crm_list_accounts", "arguments": {}}, token, path=SALES
             )
+            # Never listed, and no name the set could serve: unknown too, although crm (down)
+            # is a server the set names tools of.
+            _, never = await rpc(http, "tools/call", {"name": "crm_delete_account", "arguments": {}}, token, path=SALES)
+            _, nonsense = await rpc(http, "tools/call", {"name": "whatever", "arguments": {}}, token, path=SALES)
     assert outside["error"]["code"] == -32602
     assert unchecked["result"]["isError"] is True and "Try again" in unchecked["result"]["content"][0]["text"]
-    assert [r.outcome for r in harness.log.rows] == ["refused_unknown", "failed"]
+    assert never["error"]["code"] == -32602 and nonsense["error"]["code"] == -32602
+    assert [r.outcome for r in harness.log.rows] == ["refused_unknown", "failed", "refused_unknown", "refused_unknown"]
 
 
 async def test_requests_arriving_together_read_a_set_once():
@@ -502,3 +507,18 @@ async def test_the_full_code_mode_endpoint_is_unchanged_by_sets():
         harness, _sets(), ("tools/call", {"name": "search", "arguments": {}}, token, "/mcp/code")
     )
     assert _structured(services)["total"] == 7
+
+
+def test_a_set_knows_the_names_its_tools_can_have():
+    tool_set = ToolSet.from_entries("s", ["okrs/okrs.v1.search", "console_list_models", "scheduler_get_job", "held/*"])
+    for name in (
+        "okrs_okrs_v1_search",
+        "console_list_models",
+        "console_scheduler_get_job",
+        "held_anything_at_all",
+        "connect_held",
+        "connect_okrs",
+    ):
+        assert tool_set.may_name(name), name
+    for name in ("okrs_okrs_v1_update", "console_list_catalogs", "crm_list_accounts", "connect_crm", "held", ""):
+        assert not tool_set.may_name(name), name

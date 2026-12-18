@@ -9,8 +9,9 @@ Administrators (``/api/v1/admin/tool-sets``, audited):
   DELETE /{id}     — remove; its URL then lists no tools
 
 Users, and the tool-gateway with a user's token (``/api/v1/tool-sets``):
-  GET    ""        — the sets assigned to one of my groups
-  GET    /{slug}   — one of them; 404 for a set that does not exist or is not mine alike
+  GET    ""        — the sets assigned to one of my groups (name, URL, entry count)
+  GET    /{slug}   — one of them; 404 for a set that does not exist or is not mine alike. The
+                     entries are returned to the tool-gateway only
 
 A set only narrows what a user already has, so nothing here checks the tools themselves.
 """
@@ -23,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from ..config import config
 from ..db.session import DbSession
-from ..dependencies import require_admin, require_auth_or_bearer_token
+from ..dependencies import get_token_claims_from_request, require_admin, require_auth_or_bearer_token
 from ..models.tool_set import (
     ToolSet,
     ToolSetCreate,
@@ -113,13 +114,25 @@ async def delete_tool_set(set_id: int, request: Request, db: DbSession, admin: U
 # --------------------------------------------------------------------------------- users
 
 
+async def _for_the_gateway(request: Request) -> bool:
+    """Whether the tool-gateway is asking, for the user whose token it exchanged (``azp`` is
+    its client). It needs a set's entries to filter that user's tools; a person, or any other
+    client acting for one, gets the set without them."""
+    claims = await get_token_claims_from_request(request)
+    return bool(claims) and claims.get("azp") in config.tool_gateway.front_door_token_callers
+
+
+def _without_entries(tool_set: UserToolSet) -> UserToolSet:
+    return tool_set.model_copy(update={"tools": []})
+
+
 @router.get("", response_model=UserToolSetListResponse, operation_id="list_my_tool_sets")
 async def list_my_tool_sets(
     request: Request, db: DbSession, user: User = Depends(require_auth_or_bearer_token)
 ) -> UserToolSetListResponse:
-    """The tool sets assigned to one of the caller's groups."""
+    """The tool sets assigned to one of the caller's groups: what each is and its URL."""
     sets = await _repository(request).list_for_user(db, user.id)
-    return UserToolSetListResponse(tool_sets=[_with_url(s) for s in sets])
+    return UserToolSetListResponse(tool_sets=[_with_url(_without_entries(s)) for s in sets])
 
 
 @router.get("/{slug}", response_model=UserToolSet, operation_id="get_my_tool_set")
@@ -134,4 +147,6 @@ async def get_my_tool_set(
         found = None
     if found is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    if not await _for_the_gateway(request):
+        found = _without_entries(found)
     return _with_url(found)

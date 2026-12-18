@@ -10995,7 +10995,9 @@ export type UserStatusUpdate = {
 /**
  * UserToolSet
  *
- * A tool set as one of its users (and the tool-gateway, with that user's token) reads it.
+ * A tool set as one of its users reads it: what it is and where to connect. The entries
+ * themselves go to the tool-gateway only (it filters the user's own tools with them): a
+ * member is not told the names of tools on servers they may not have.
  */
 export type UserToolSet = {
     /**
@@ -11010,6 +11012,10 @@ export type UserToolSet = {
      * Description
      */
     description?: string | null;
+    /**
+     * Tool Count
+     */
+    tool_count?: number;
     /**
      * Tools
      */

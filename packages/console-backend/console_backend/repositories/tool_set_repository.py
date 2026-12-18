@@ -56,8 +56,9 @@ def _row_to_set(row: Any) -> ToolSet:
 
 
 def _row_to_user_set(row: Any) -> UserToolSet:
+    tools = list(row["tools"] or [])
     return UserToolSet(
-        slug=row["slug"], name=row["name"], description=row["description"], tools=list(row["tools"] or [])
+        slug=row["slug"], name=row["name"], description=row["description"], tool_count=len(tools), tools=tools
     )
 
 

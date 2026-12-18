@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from ringier_a2a_sdk.tools import CONSOLE_SERVER, ToolRef, sanitize_tool_name
 
+from .gateways import console_tool_name
 from .identity import UserIdentity
 from .single_flight import SingleFlight
 
@@ -74,6 +75,10 @@ class ToolSet:
     whole_servers: frozenset[str]
     #: The servers the set names anything of (their connect stand-ins stay).
     servers: frozenset[str]
+    #: The front-door names the set's entries can be listed under, and the name prefixes of
+    #: its whole servers (:meth:`may_name`).
+    _names_served: frozenset[str] = frozenset()
+    _whole_prefixes: tuple[str, ...] = ()
 
     @classmethod
     def from_entries(cls, slug: str, entries: list[str]) -> ToolSet:
@@ -90,13 +95,25 @@ class ToolSet:
             except ValueError:
                 names.add(sanitize_tool_name(entry))
         servers = whole | {key.partition("/")[0] for key in keys}
+        served = {console_tool_name(n) for n in names} | {sanitize_tool_name(k.replace("/", "_", 1)) for k in keys}
+        served |= {sanitize_tool_name(f"connect_{server}") for server in servers}
         return cls(
             slug=slug,
             keys=frozenset(keys),
             names=frozenset(names),
             whole_servers=frozenset(whole),
             servers=frozenset(servers),
+            _names_served=frozenset(served),
+            _whole_prefixes=tuple(sanitize_tool_name(f"{server}_") for server in sorted(whole)),
         )
+
+    def may_name(self, name: str) -> bool:
+        """Whether a tool of this set could be listed under the front-door ``name`` at all:
+        a console tool the set names, ``<server>_<tool>`` of one of its keys, anything of a
+        server taken whole, or the connect stand-in of one of its servers."""
+        if name in self._names_served:
+            return True
+        return any(name.startswith(prefix) for prefix in self._whole_prefixes)
 
     def selects(self, tool: ListedTool) -> bool:
         if tool.connect_first is not None:

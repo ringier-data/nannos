@@ -494,7 +494,9 @@ of its own (ADR point 9). Research, design, configuration and the realm setup ar
   same token, audience and scope as `/mcp`. Metadata and challenge are served for every slug.
   The gateway reads the set at console-backend as the user: `GET
   {CONSOLE_BACKEND_URL}/api/v1/tool-sets/<slug>`, `Authorization: Bearer <the user's
-  agent-console token>` → `200 {"slug", "name", "description", "tools": [entry], "url"}` when
+  agent-console token>` → `200 {"slug", "name", "description", "tool_count", "tools": [entry], "url"}` (`tools` is
+  filled for the gateway's client only, `azp` in `FRONT_DOOR_TOKEN_CALLERS`; a person reading
+  the route gets it empty) when
   the set is assigned to one of the user's groups, `404` otherwise (no such set and not
   assigned alike); cached per (user, slug) for `FRONT_DOOR_TOOL_SET_TTL_SECONDS`. An entry is
   `<server>/<tool>` (matched with the tool in its exposed form), `<server>/*` (every tool of

@@ -545,7 +545,7 @@ class _ToolSetMiddleware(Middleware):
             return await _refuse_set(self._door, caller, tool_set, name, arguments)
         try:
             result = await with_progress_keepalive(
-                self._door.service.call_tool(caller, name, arguments, allowed=tool_set.selects), fastmcp_ping(context)
+                self._door.service.call_tool(caller, name, arguments, view=tool_set), fastmcp_ping(context)
             )
         except FrontDoorUnknownTool:
             raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {name}") from None
@@ -576,7 +576,7 @@ class _ToolSetCodeModeMiddleware(Middleware):
             # As the set's direct endpoint: nothing, not two tools that can do nothing.
             logger.info("Front door: tool set %s (code mode) lists nothing for user %s", slug, caller.user_id)
             return []
-        tools = await self._door.code_mode.tools(caller, allowed=tool_set.selects)
+        tools = await self._door.code_mode.tools(caller, view=tool_set)
         logger.info("Front door code-mode listing of tool set %s for user %s", slug, caller.user_id)
         return [_wire_tool(t) for t in tools]
 
@@ -595,11 +595,9 @@ class _ToolSetCodeModeMiddleware(Middleware):
             return await _refuse_set(self._door, caller, tool_set, name, {}, server="code")
         code = self._door.code_mode
         if name == SEARCH:
-            run = code.search(
-                caller, str(arguments.get("query") or ""), arguments.get("limit"), allowed=tool_set.selects
-            )
+            run = code.search(caller, str(arguments.get("query") or ""), arguments.get("limit"), view=tool_set)
         elif name == EXECUTE:
-            run = code.execute(caller, arguments.get("code"), allowed=tool_set.selects)
+            run = code.execute(caller, arguments.get("code"), view=tool_set)
         else:
             raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {name}")
         result = await with_progress_keepalive(run, fastmcp_ping(context))

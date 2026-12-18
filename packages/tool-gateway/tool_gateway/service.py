@@ -30,7 +30,7 @@ import logging
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 import mcp.types as mcp_types
@@ -94,6 +94,20 @@ class _Listing(list):
     def __init__(self, tools: Iterable[Any], *, failed: tuple[str, ...] = ()) -> None:
         super().__init__(tools)
         self.failed = failed
+
+
+class ToolView(Protocol):
+    """The part of a caller's tools an endpoint works on (a tool set). ``None`` where one is
+    taken means all of the caller's tools."""
+
+    def selects(self, tool: ListedTool) -> bool:
+        """Whether the listed tool is in the view."""
+        ...
+
+    def may_name(self, name: str) -> bool:
+        """Whether a tool in the view could be listed under ``name``, whatever the gateways
+        answer: false means the name is unknown here even when a listing is incomplete."""
+        ...
 
 
 class FrontDoorUnknownTool(Exception):
@@ -461,12 +475,12 @@ class FrontDoorService:
         *,
         script_id: str | None = None,
         server: str | None = None,
-        allowed: Callable[[ListedTool], bool] | None = None,
+        view: ToolView | None = None,
     ) -> mcp_types.CallToolResult:
         """Run one call for ``caller`` and record it. A refused call is a tool error; only a
         name the caller is not listed raises (:class:`FrontDoorUnknownTool`, after the record).
         ``server`` narrows the lookup to one server (an agent's per-server endpoint), and
-        ``allowed`` to the tools it accepts (a tool set's: any other name is unknown there)."""
+        ``view`` to the tools an endpoint works on (a tool set's: any other name is unknown there)."""
         started = time.perf_counter()
         record = ToolCallRecord(
             channel=caller.channel,
@@ -488,9 +502,10 @@ class FrontDoorService:
 
         listed = await self._call_listing(caller, name, server)
         tool = next((t for t in listed if t.name == name), None)
-        if tool is not None and allowed is not None and not allowed(tool):
-            # Listed for the caller, but not on this endpoint (outside its tool set): unknown
-            # here for good, whatever else failed to list.
+        if view is not None and (not view.selects(tool) if tool is not None else not view.may_name(name)):
+            # Not on this endpoint: listed for the caller but outside its tool set, or a name
+            # nothing in the set could have under any listing. Unknown here for good, whatever
+            # else failed to list (only a name the set could select can be "not checked").
             await finish("refused_unknown", tool_error(f"Unknown tool: {name}"))
             raise FrontDoorUnknownTool(name)
         if tool is None and isinstance(listed, _Listing) and listed.failed:

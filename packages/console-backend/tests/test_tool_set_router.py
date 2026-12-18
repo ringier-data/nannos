@@ -109,7 +109,9 @@ async def test_a_taken_slug_is_409_and_an_unknown_group_422(request_, pg_session
     ]
 
 
-@pytest.mark.parametrize("slug", ["", "Catalogs", "a/b", "a--b", "-a", "a b", "x" * 49, "sales\n", " sales", "sales ", "code"])
+@pytest.mark.parametrize(
+    "slug", ["", "Catalogs", "a/b", "a--b", "-a", "a b", "x" * 49, "sales\n", " sales", "sales ", "code"]
+)
 def test_a_slug_is_one_plain_path_segment(slug):
     with pytest.raises(ValidationError):
         _body(slug=slug)
@@ -131,7 +133,9 @@ def test_tools_are_stripped_deduplicated_and_never_blank():
 
 
 @pytest.mark.asyncio
-async def test_only_a_member_of_an_assigned_group_reads_a_set(request_, pg_session, test_admin_user_db, test_user_db):
+async def test_only_a_member_of_an_assigned_group_reads_a_set(
+    request_, pg_session, test_admin_user_db, test_user_db, monkeypatch
+):
     members = await _group(pg_session, "members", test_user_db.id)
     others = await _group(pg_session, "others")
     mine = await router.create_tool_set(_body(group_ids=[members]), request_, pg_session, test_admin_user_db)
@@ -140,10 +144,28 @@ async def test_only_a_member_of_an_assigned_group_reads_a_set(request_, pg_sessi
     )
     await router.create_tool_set(_body(slug="unassigned", name="Nobody's"), request_, pg_session, test_admin_user_db)
 
+    # A person reads what the set is and how many entries it has, not the entries: those name
+    # tools on servers a member may never have been granted.
+    request_.headers = {}
     listed = await router.list_my_tool_sets(request_, pg_session, test_user_db)
-    assert [s.slug for s in listed.tool_sets] == ["catalogs"]
+    assert [(s.slug, s.tool_count, s.tools) for s in listed.tool_sets] == [("catalogs", 2, [])]
     found = await router.get_my_tool_set("catalogs", request_, pg_session, test_user_db)
-    assert found.tools == TOOLS and found.name == "Catalogs"
+    assert (found.name, found.tool_count, found.tools) == ("Catalogs", 2, [])
+
+    # The tool-gateway, acting for that member, gets the entries it filters with; another
+    # client acting for them does not.
+    async def claims_of(azp):
+        async def claims(request):
+            return {"sub": test_user_db.sub, "azp": azp}
+
+        return claims
+
+    monkeypatch.setattr(router, "get_token_claims_from_request", await claims_of("tool-gateway"))
+    assert (await router.get_my_tool_set("catalogs", request_, pg_session, test_user_db)).tools == TOOLS
+    assert (await router.list_my_tool_sets(request_, pg_session, test_user_db)).tool_sets[0].tools == []
+    monkeypatch.setattr(router, "get_token_claims_from_request", await claims_of("orchestrator"))
+    assert (await router.get_my_tool_set("catalogs", request_, pg_session, test_user_db)).tools == []
+    monkeypatch.undo()
 
     # The same 404 for a set that is someone else's, nobody's, missing or not a slug at all;
     # an administrator who is in none of its groups gets no more than anyone else.

@@ -309,7 +309,7 @@ its own to the groups it is assigned to) are managed from the CLI too (`nannos t
 | `get_tool_set` | `GET /api/v1/admin/tool-sets/{id}` | platform administrator |
 | `update_tool_set` | `PATCH /api/v1/admin/tool-sets/{id}` | platform administrator |
 | `delete_tool_set` | `DELETE /api/v1/admin/tool-sets/{id}` | platform administrator |
-| `list_my_tool_sets` | `GET /api/v1/tool-sets` | anyone: the sets assigned to one of the caller's groups |
+| `list_my_tool_sets` | `GET /api/v1/tool-sets` | anyone: the sets assigned to one of the caller's groups (name, URL, entry count; never the entries) |
 | `get_my_tool_set` | `GET /api/v1/tool-sets/{slug}` | anyone, for a set of theirs (the tool-gateway reads a set here as the user) |
 
 "Platform administrator" is what `require_admin` admits (above): an administrator's session, a

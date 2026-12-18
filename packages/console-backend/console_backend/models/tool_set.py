@@ -136,11 +136,16 @@ class ToolSetUpdate(BaseModel):
 
 
 class UserToolSet(BaseModel):
-    """A tool set as one of its users (and the tool-gateway, with that user's token) reads it."""
+    """A tool set as one of its users reads it: what it is and where to connect. The entries
+    themselves go to the tool-gateway only (it filters the user's own tools with them): a
+    member is not told the names of tools on servers they may not have."""
 
     slug: str
     name: str
     description: str | None = None
+    #: How many entries the set holds (a whole server counts as one).
+    tool_count: int = 0
+    #: The entries, for the tool-gateway acting for the user; empty for anyone else.
     tools: list[str] = Field(default_factory=list)
     url: str | None = None
 

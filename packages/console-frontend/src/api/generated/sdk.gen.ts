@@ -644,7 +644,7 @@ export const updateToolSet = <ThrowOnError extends boolean = false>(options: Opt
 /**
  * List My Tool Sets
  *
- * The tool sets assigned to one of the caller's groups.
+ * The tool sets assigned to one of the caller's groups: what each is and its URL.
  */
 export const listMyToolSets = <ThrowOnError extends boolean = false>(options?: Options<ListMyToolSetsData, ThrowOnError>) => (options?.client ?? client).get<ListMyToolSetsResponses, unknown, ThrowOnError>({ url: '/api/v1/tool-sets', ...options });
 

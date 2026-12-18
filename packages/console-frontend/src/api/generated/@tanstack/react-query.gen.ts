@@ -1175,7 +1175,7 @@ export const listMyToolSetsQueryKey = (options?: Options<ListMyToolSetsData>) =>
 /**
  * List My Tool Sets
  *
- * The tool sets assigned to one of the caller's groups.
+ * The tool sets assigned to one of the caller's groups: what each is and its URL.
  */
 export const listMyToolSetsOptions = (options?: Options<ListMyToolSetsData>) => queryOptions<ListMyToolSetsResponse, DefaultError, ListMyToolSetsResponse, ReturnType<typeof listMyToolSetsQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
