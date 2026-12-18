@@ -38,7 +38,8 @@ from ..repositories.tool_set_repository import ToolSetRepository, UnknownGroups
 
 logger = logging.getLogger(__name__)
 
-# Part of the supported API subset (ADR-0019): the `nannos` CLI manages tool sets with these.
+# Part of the supported API subset (ADR-0019, amendment of 2026-12-18): the `nannos` CLI
+# manages tool sets with these.
 admin_router = APIRouter(prefix="/api/v1/admin/tool-sets", tags=["admin-tool-sets", "public"])
 router = APIRouter(prefix="/api/v1/tool-sets", tags=["tool-sets", "public"])
 
@@ -49,11 +50,9 @@ def _repository(request: Request) -> ToolSetRepository:
     return request.app.state.tool_set_repository
 
 
-def tool_set_url(slug: str) -> str | None:
-    """Where the front door serves the set: ``<front door URL>/sets/<slug>``. The front door's
-    URL is known here as its tokens' audience; an audience that is not a URL names none."""
-    front_door = config.front_door_audience.rstrip("/")
-    return f"{front_door}/sets/{slug}" if front_door.startswith(("https://", "http://")) else None
+def tool_set_url(slug: str) -> str:
+    """Where the front door serves the set: ``<front door URL>/sets/<slug>``."""
+    return f"{config.front_door_resource_url.rstrip('/')}/sets/{slug}"
 
 
 def _with_url[T: (ToolSet, UserToolSet)](tool_set: T) -> T:

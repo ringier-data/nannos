@@ -210,7 +210,9 @@ def test_entries_match_keys_in_exposed_form_and_console_tools_by_name():
     from tests.harness import CONSOLE_MCP, IdentityGateway
     from tool_gateway.gateways import ConsoleGateway
 
-    tool_set = ToolSet.from_entries("s", "S", ["okrs/okrs_v1_search", "console_list_models", "scheduler_get_job"])
+    tool_set = ToolSet.from_entries(
+        "s", ["okrs/okrs_v1_search", "console_list_models", "scheduler_get_job", "crm_list_accounts", "held/*"]
+    )
     gateway = IdentityGateway([])
     console = ConsoleGateway(url=CONSOLE_MCP, audience="agent-console")
 
@@ -225,5 +227,109 @@ def test_entries_match_keys_in_exposed_form_and_console_tools_by_name():
     assert not tool_set.selects(tool("other", "okrs.v1.search"))
     assert tool_set.selects(tool("console", "console_list_models", gw=console, listed_as="console_list_models"))
     assert tool_set.selects(tool("console", "scheduler_get_job", gw=console, listed_as="console_scheduler_get_job"))
-    # A bare name never selects a gateway tool that happens to share it.
-    assert not tool_set.selects(tool("crm", "console_list_models", listed_as="console_list_models"))
+    # An entry without a "/" also names a gateway tool by its "<server>_<tool>" name, as a
+    # sub-agent's whitelist does (a name stored before keys existed); nothing else of it.
+    assert tool_set.selects(tool("crm", "list_accounts"))
+    assert not tool_set.selects(tool("crm", "delete_account"))
+    # A whole server: every tool it serves, whatever it is called.
+    assert tool_set.selects(tool("held", "search_issues")) and tool_set.selects(tool("held", "added.later"))
+    assert tool_set.servers == {"okrs", "held"}
+
+
+def test_the_console_is_never_taken_whole():
+    from ringier_a2a_sdk.tools import ToolRef
+
+    from tests.harness import CONSOLE_MCP
+    from tool_gateway.gateways import ConsoleGateway
+
+    console = ConsoleGateway(url=CONSOLE_MCP, audience="agent-console")
+    tool_set = ToolSet.from_entries("s", ["console/*"])
+    listed = ListedTool(
+        name="console_list_models", ref=ToolRef(server="console", tool="console_list_models"), gateway=console, raw={}
+    )
+    assert not tool_set.selects(listed) and tool_set.whole_servers == frozenset()
+
+
+async def test_a_whole_server_serves_every_tool_of_it_and_its_connect_stand_in():
+    token = front_door_token()
+    sets = Sets({"crm-all": (["crm/*", "held/*"], {"sub-a"})})
+    (_, listed), (_, called) = await _run(
+        Harness(),
+        sets,
+        ("tools/list", None, token, "/mcp/sets/crm-all"),
+        ("tools/call", {"name": "crm_delete_account", "arguments": {}}, token, "/mcp/sets/crm-all"),
+        connections=Connections(connected=False),
+    )
+    assert _names(listed) == [
+        "connect_held",
+        "crm_delete_account",
+        "crm_getReport",
+        "crm_list_accounts",
+        "crm_update_account",
+    ]
+    assert called["result"]["isError"] is False
+
+
+async def test_a_tool_outside_the_set_is_unknown_even_when_a_gateway_did_not_list():
+    """The user has the tool on /mcp and the set does not name it: unknown on this URL for
+    good, not the retryable failure a missed listing gives a tool that could not be checked."""
+    import httpx
+
+    from tests.harness import TOOLS_URL
+
+    harness = Harness()
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    token = front_door_token()
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users(), None, _sets())
+        mock_tools(router, [])
+        router.post(TOOLS_URL).mock(side_effect=down)
+        async with harness.client() as http:
+            # Listed (the console answered), but not in the set.
+            _, outside = await rpc(
+                http, "tools/call", {"name": "console_scheduler_delete_job", "arguments": {}}, token, path=SALES
+            )
+            # In the set, but its gateway did not answer the listing: that one may come back.
+            _, unchecked = await rpc(
+                http, "tools/call", {"name": "crm_list_accounts", "arguments": {}}, token, path=SALES
+            )
+    assert outside["error"]["code"] == -32602
+    assert unchecked["result"]["isError"] is True and "Try again" in unchecked["result"]["content"][0]["text"]
+    assert [r.outcome for r in harness.log.rows] == ["refused_unknown", "failed"]
+
+
+async def test_requests_arriving_together_read_a_set_once():
+    import asyncio
+
+    sets = _sets()
+    harness = Harness()
+    token = front_door_token()
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users(), None, sets)
+        mock_tools(router, [])
+        async with harness.client() as http:
+            await asyncio.gather(*(rpc(http, "tools/list", None, token, path=SALES) for _ in range(5)))
+    assert sets.asked == [("sub-a", "sales")]
+
+
+async def test_misses_are_kept_too_and_the_cache_is_bounded(monkeypatch):
+    import tool_gateway.tool_sets as tool_sets
+
+    monkeypatch.setattr(tool_sets, "CACHE_MAX_ENTRIES", 3)
+    sets = _sets()
+    harness = Harness()
+    token = front_door_token()
+    slugs = [f"nope-{i}" for i in range(6)]
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users(), None, sets)
+        mock_tools(router, [])
+        async with harness.client() as http:
+            for slug in [*slugs, slugs[-1]]:
+                await rpc(http, "tools/list", None, token, path=f"/mcp/sets/{slug}")
+    # Six different slugs were asked once each (the repeat was answered from the kept miss),
+    # and no more than the cap is held.
+    assert len(sets.asked) == 6
+    assert len(harness.tool_sets._cache._entries) <= 3

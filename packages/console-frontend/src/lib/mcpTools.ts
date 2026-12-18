@@ -43,6 +43,50 @@ export function formatToolEntry(entry: string): string {
   return parts ? `${parts.tool} (${parts.server})` : entry;
 }
 
+/** The server every console tool is listed under. */
+export const CONSOLE_SERVER = 'console';
+
+/**
+ * A tool set's "whole server" entry, `<server>/*`: every tool the server has, including
+ * tools it adds later. `*` is no tool name, so the entry can only mean the whole server.
+ */
+export function isWholeServer(entry: string): boolean {
+  return splitToolKey(entry)?.tool === '*';
+}
+
+/** The whole-server entry of `server`. */
+export function wholeServerEntry(server: string): string {
+  return `${server}/*`;
+}
+
+/** One server's share of a list of stored entries. */
+export interface ServerEntries {
+  server: string;
+  /** The list holds the server's whole-server entry. */
+  whole: boolean;
+  /** The server's individually named tools, as stored (`<server>/<tool>`, or a console name). */
+  tools: string[];
+}
+
+/**
+ * Stored entries by server, in the order each server first appears. A key belongs to its
+ * server; anything else (a console tool's name) to `console`.
+ */
+export function groupEntriesByServer(entries: readonly string[]): ServerEntries[] {
+  const byServer = new Map<string, ServerEntries>();
+  for (const entry of entries) {
+    const server = splitToolKey(entry)?.server ?? CONSOLE_SERVER;
+    let group = byServer.get(server);
+    if (!group) {
+      group = { server, whole: false, tools: [] };
+      byServer.set(server, group);
+    }
+    if (isWholeServer(entry)) group.whole = true;
+    else if (!group.tools.includes(entry)) group.tools.push(entry);
+  }
+  return [...byServer.values()];
+}
+
 /** The PTC-safe folding the backend applies to every exposed tool name. */
 function sanitizeToolName(name: string): string {
   let safe = name.replace(/[^A-Za-z0-9_-]/g, '_');

@@ -283,6 +283,24 @@ export const adminObjectTypes = {
       requireBindingSecret: 'Require binding secret',
     },
   },
+  // A tool set (Tool Sets page). Its tools and groups are not fields: they are picked on
+  // the set's page (a server rail, a group list), not typed.
+  ToolSet: {
+    singular: 'Tool set',
+    idShape: 'simple-numeric',
+    schema: z.object({
+      name: z.string().min(1).describe('Name people see, e.g. "Catalog search"'),
+      slug: z
+        .string()
+        .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/)
+        .describe(
+          'Last part of the set\'s MCP URL: lowercase letters, digits and single hyphens, at most 48 characters. ' +
+            'Fixed once created: ignored when editing',
+        ),
+      description: z.string().describe('What the set is for (optional; empty clears it)'),
+    }),
+    highlightLabels: { name: 'Name', slug: 'Slug', description: 'Description' },
+  },
   // A tool server (MCP Servers page). Secrets (client secret, shared header values) are
   // deliberately absent: credentials never go through the assistant. Access is not a
   // field here — grants are edited in the access table, one grant at a time.

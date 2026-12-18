@@ -1,7 +1,8 @@
 """Tool sets: a named selection of tools the MCP front door serves at its own URL.
 
 A set names tools across servers the way a sub-agent's whitelist does: ``<server>/<tool>``
-for a gateway tool, the tool's own name for a console tool (``console_catalog_search``). It
+for a gateway tool, the tool's own name for a console tool (``console_catalog_search``); and
+``<server>/*`` for every tool of a server, including tools it adds later. It
 is assigned to groups; their members may use it. A set only narrows: a member gets the
 set's tools they already have, never one they do not (ADR-0018 Amendment 12).
 """
@@ -17,6 +18,11 @@ from pydantic import BaseModel, Field, field_validator
 _SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SLUG_MAX_LENGTH = 48
 MAX_TOOLS = 500
+#: The tool part of an entry that stands for every tool of its server, including tools the
+#: server adds later.
+WHOLE_SERVER = "*"
+#: The console's own tools have no server prefix and are never taken whole.
+CONSOLE_SERVER = "console"
 _MAX_ENTRY_LENGTH = 300
 
 
@@ -27,15 +33,30 @@ def check_slug(value: str) -> str:
     return slug
 
 
+def whole_server(entry: str) -> str | None:
+    """The server an entry takes whole (``<server>/*``), or None for any other entry."""
+    server, separator, tool = entry.partition("/")
+    return server if separator and tool == WHOLE_SERVER else None
+
+
 def check_tools(values: list[str]) -> list[str]:
-    """The entries stripped and deduplicated, in the order given."""
+    """The entries stripped and deduplicated, in the order given. A server taken whole
+    (``<server>/*``) replaces that server's individual tools, so it counts as one entry."""
     tools: list[str] = []
     for value in values:
         entry = (value or "").strip()
         if not entry or len(entry) > _MAX_ENTRY_LENGTH or any(c.isspace() for c in entry):
             raise ValueError("each tool must be '<server>/<tool>' or a console tool name, without spaces")
+        if WHOLE_SERVER in entry:
+            server = whole_server(entry)
+            if not server or WHOLE_SERVER in server or "/" in server:
+                raise ValueError("'*' is only allowed as '<server>/*', for every tool of a server")
+            if server == CONSOLE_SERVER:
+                raise ValueError("the console's tools are picked one by one; 'console/*' is not allowed")
         if entry not in tools:
             tools.append(entry)
+    whole = {server for entry in tools if (server := whole_server(entry))}
+    tools = [e for e in tools if whole_server(e) or e.partition("/")[0] not in whole or "/" not in e]
     if len(tools) > MAX_TOOLS:
         raise ValueError(f"at most {MAX_TOOLS} tools")
     return tools

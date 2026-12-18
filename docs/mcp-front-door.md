@@ -283,6 +283,13 @@ selection of tools, across servers, with a URL of its own.
   members may use it. The page shows the set's URL, `https://mcp.<env domain>/mcp/sets/<slug>`.
 - **Connect the app** with that URL exactly as with `/mcp`: same sign-in, same consent, same
   realm setup (§3). No client or realm change is needed per set.
+- **A whole server:** in the picker, a server can be set to "All tools, including ones added
+  later" instead of chosen tools (stored as `<server>/*`). Every tool that server serves is then
+  in the set, and so is any tool it adds, including ones that change or delete data. The
+  console's own tools are always picked one by one.
+- **Tools that disappear:** a reference to a tool that was removed or renamed upstream serves
+  nothing and stays in the set. The set's page lists the references it does not find among your
+  own tools, to review and remove; it is a hint, because a member may have a tool you do not.
 - **What a member sees:** the set's tools that they already have. A set never gives anyone a
   tool: a member who lacks one of its tools does not see it, and a tool outside the set is
   unknown on this URL even though `/mcp` would serve it. If the set names tools of a server the
@@ -291,6 +298,14 @@ selection of tools, across servers, with a URL of its own.
   list, and a call answers "This tool set does not exist or is not assigned to you".
 - **Changes** to a set's tools or groups apply within `FRONT_DOOR_TOOL_SET_TTL_SECONDS` (plus
   the app's own listing cache, `FRONT_DOOR_LISTING_TTL_SECONDS`).
+
+Tool sets need the audience-mapper realm setup (§3.1, steps 1 to 3). With Keycloak's
+`resource-indicators` feature (§3.1 step 4) a token asked for a set's URL carries that URL as its
+only audience and is refused; do not combine the two.
+
+console-backend builds the URL it shows for a set from `FRONT_DOOR_RESOURCE_URL` (default
+`https://mcp.<console host>/mcp`, the tool-gateway's own default): set it on console-backend too
+where the tool-gateway's differs.
 
 Not served per set: code mode, and the set's name in the tool-call log (calls are recorded as
 on `/mcp`, by tool and server).
@@ -431,6 +446,8 @@ registration instead of pre-registered clients (ADR-0018 Amendment 5).
 4. **Alternative, not recommended while experimental:** start Keycloak with
    `--features=resource-indicators` and leave `FRONT_DOOR_AUDIENCE` at the resource URL.
    Both clients send `resource`, and `aud` then holds only the resource.
+   Tool sets (§2) do not work with this alternative: a set's URL would be the token's only
+   audience, which the front door refuses.
 
 ### 3.2 Dynamic client registration (only if chosen): only the allowed clients' redirect URIs
 

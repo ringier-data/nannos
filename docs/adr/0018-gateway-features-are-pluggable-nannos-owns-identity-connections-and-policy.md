@@ -22,8 +22,13 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 > only a few (catalog search in a chat product, without the rest of the user's tools).
 >
 > - **A tool set** is a name, a slug and a list of tool references across servers, written as a
->   sub-agent's whitelist is (`<server>/<tool>`, or a console tool's name). Administrators manage
->   sets in the console (audited); console-backend stores them.
+>   sub-agent's whitelist is (`<server>/<tool>`, or a console tool's name), or `<server>/*` for
+>   every tool of a server, including tools it adds later (never the console's). Administrators
+>   manage sets in the console (audited); console-backend stores them.
+> - **A reference to a tool that no longer exists serves nothing and stays stored**, so the tool
+>   is back in the set if it returns. The console marks references it does not find among the
+>   administrator's own tools; that is a hint, since a member may have a tool the administrator
+>   lacks.
 > - **Served at `<front door URL>/sets/<slug>`**, with its own RFC 9728 metadata (`resource` is
 >   that URL) and the same token, audience and scope as `/mcp`. An app is connected to one set
 >   by being given its URL.

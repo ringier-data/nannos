@@ -103,21 +103,27 @@ class ToolSetRepository(AuditedRepository):
 
     async def update_set(self, db: AsyncSession, actor: User, set_id: int, data: ToolSetUpdate) -> ToolSet | None:
         """Partial update. None when the set does not exist; unknown groups, UnknownGroups."""
-        if await self.get_by_id(db, set_id) is None:
+        current = await self.get_by_id(db, set_id)
+        if current is None:
             return None
         group_ids = None if data.group_ids is None else await self._existing_groups(db, data.group_ids)
-        fields: dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+        # Only what differs is written: the console's form sends every field on each save, and
+        # a save that changes nothing must leave no audit record.
+        fields: dict[str, Any] = {}
         for attr in ("name", "tools"):
             value = getattr(data, attr)
-            if value is not None:
+            if value is not None and value != getattr(current, attr):
                 fields[attr] = value
         # The one nullable field: an explicit null clears it, an omitted field keeps it.
-        if "description" in data.model_fields_set:
+        if "description" in data.model_fields_set and data.description != current.description:
             fields["description"] = data.description
-        if len(fields) > 1 or group_ids is not None:
+        groups_changed = group_ids is not None and group_ids != sorted(g.id for g in current.groups)
+        if fields or groups_changed:
+            fields["updated_at"] = datetime.now(timezone.utc)
             await self.update(db=db, actor=actor, entity_id=set_id, fields=fields)
-        if group_ids is not None:
-            await self._set_groups(db, actor, set_id, group_ids)
+        if groups_changed:
+            assert group_ids is not None
+            await self._set_groups(db, actor, set_id, group_ids, before=sorted(g.id for g in current.groups))
         return await self.get_by_id(db, set_id)
 
     async def delete_set(self, db: AsyncSession, actor: User, set_id: int) -> bool:
@@ -139,20 +145,21 @@ class ToolSetRepository(AuditedRepository):
             raise UnknownGroups(f"Unknown group ids: {', '.join(str(g) for g in missing)}")
         return wanted
 
-    async def _set_groups(self, db: AsyncSession, actor: User, set_id: int, group_ids: list[int]) -> None:
-        """Replace the set's groups; a change is one audit record of its own."""
-        result = await db.execute(
-            text("SELECT user_group_id FROM tool_set_groups WHERE tool_set_id = :id ORDER BY user_group_id"),
-            {"id": set_id},
-        )
-        before = [row[0] for row in result.all()]
-        if before == group_ids:
-            return
+    async def _set_groups(
+        self, db: AsyncSession, actor: User, set_id: int, group_ids: list[int], *, before: list[int] | None = None
+    ) -> None:
+        """Replace the set's groups; the change is one audit record of its own. ``before`` is
+        what the set showed (its groups that still exist): rows of groups deleted since go too."""
+        if not group_ids and before is None:
+            return  # a new set with no group: nothing to write
         await db.execute(text("DELETE FROM tool_set_groups WHERE tool_set_id = :id"), {"id": set_id})
-        for group_id in group_ids:
+        if group_ids:
             await db.execute(
-                text("INSERT INTO tool_set_groups (tool_set_id, user_group_id) VALUES (:id, :group_id)"),
-                {"id": set_id, "group_id": group_id},
+                text(
+                    "INSERT INTO tool_set_groups (tool_set_id, user_group_id) "
+                    "SELECT :id, group_id FROM unnest(CAST(:group_ids AS INTEGER[])) AS g(group_id)"
+                ),
+                {"id": set_id, "group_ids": group_ids},
             )
         await self.audit_service.log_action(
             db=db,
@@ -160,7 +167,7 @@ class ToolSetRepository(AuditedRepository):
             entity_type=self.entity_type,
             entity_id=str(set_id),
             action=AuditAction.UPDATE,
-            changes={"before": {"group_ids": before}, "after": {"group_ids": group_ids}},
+            changes={"before": {"group_ids": before or []}, "after": {"group_ids": group_ids}},
         )
 
     # ------------------------------------------------------------------------- users

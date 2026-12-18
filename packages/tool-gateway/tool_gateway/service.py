@@ -487,7 +487,12 @@ class FrontDoorService:
             return result
 
         listed = await self._call_listing(caller, name, server)
-        tool = next((t for t in listed if t.name == name and (allowed is None or allowed(t))), None)
+        tool = next((t for t in listed if t.name == name), None)
+        if tool is not None and allowed is not None and not allowed(tool):
+            # Listed for the caller, but not on this endpoint (outside its tool set): unknown
+            # here for good, whatever else failed to list.
+            await finish("refused_unknown", tool_error(f"Unknown tool: {name}"))
+            raise FrontDoorUnknownTool(name)
         if tool is None and isinstance(listed, _Listing) and listed.failed:
             # The listing missed a gateway, which may serve this tool: a retryable failure,
             # not the permanent "Unknown tool" a client would stop calling it for.

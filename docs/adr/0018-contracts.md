@@ -497,10 +497,14 @@ of its own (ADR point 9). Research, design, configuration and the realm setup ar
   agent-console token>` → `200 {"slug", "name", "description", "tools": [entry], "url"}` when
   the set is assigned to one of the user's groups, `404` otherwise (no such set and not
   assigned alike); cached per (user, slug) for `FRONT_DOOR_TOOL_SET_TTL_SECONDS`. An entry is
-  `<server>/<tool>` (matched with the tool in its exposed form) or a console tool's name.
+  `<server>/<tool>` (matched with the tool in its exposed form), `<server>/*` (every tool of
+  that server; never `console/*`), or a name without a `/`: a console tool's, or a gateway
+  tool's `<server>_<tool>` name as a sub-agent's whitelist also accepts it. A kept answer,
+  a miss included, is one of at most 4096; concurrent reads of one (user, slug) are one request.
   `tools/list` is the user's `/mcp` listing filtered by the entries, plus the `connect_<server>`
   stand-in of a server the set names a tool of; `tools/call` accepts only those (any other name
-  is `-32602`). A set that is not the user's: an empty `tools/list` and a tool error, recorded
+  is `-32602`, also when a gateway did not answer the listing: only a name the set selects can
+  be "could not be checked"). A set that is not the user's: an empty `tools/list` and a tool error, recorded
   with outcome `refused_tool_set`; console-backend not answering: an empty `tools/list` and a
   retryable tool error (`failed`), never cached. Administrators manage sets at
   `/api/v1/admin/tool-sets` (audited, entity `tool_set`); a set's slug never changes.

@@ -227,7 +227,10 @@ class FrontDoorMcp:
                 Route(
                     self.sets_path + "/{slug}",
                     endpoint=_ToolSetEndpoint(
-                        self._sets_endpoint, path=self.sets_path, metadata_url=f"{self.origin}{metadata_path}"
+                        self._sets_endpoint,
+                        path=self.sets_path,
+                        # As the challenge spells it (the same normalization), so the rewrite finds it.
+                        metadata_url=str(build_resource_metadata_url(AnyHttpUrl(f"{self.origin}{self.sets_path}"))),
                     ),
                 )
             )

@@ -360,6 +360,8 @@ Route map (navigate only to these; an :id is a real numeric id or uuid from a li
   broker-clients, outbound-scim, tool-sets
 - /app/admin/users/:id, /app/admin/groups/:id (a group's members, default agents and
   jobs; from the groups list, invoke its `open` action with the group's name)
+- /app/admin/tool-sets/:id (one tool set: its tools per server, its groups, its MCP URL;
+  from the list, invoke `create` for a new one)
 
 ## Which tool for what
 

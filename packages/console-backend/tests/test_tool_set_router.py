@@ -45,7 +45,9 @@ def _body(**overrides) -> ToolSetCreate:
 
 @pytest.mark.asyncio
 async def test_create_list_update_delete(request_, pg_session, test_admin_user_db, monkeypatch):
-    monkeypatch.setattr(config.tool_gateway, "front_door_audience_override", "https://mcp.example.test/mcp")
+    # The URL comes from where the front door is served, not from its tokens' audience.
+    monkeypatch.setattr(config.tool_gateway, "front_door_resource_url_override", "https://mcp.example.test/mcp")
+    monkeypatch.setattr(config.tool_gateway, "front_door_audience_override", "nannos-front-door")
     sales = await _group(pg_session, "sales")
     ops = await _group(pg_session, "ops")
 
@@ -150,3 +152,45 @@ async def test_only_a_member_of_an_assigned_group_reads_a_set(request_, pg_sessi
     with pytest.raises(HTTPException):
         await router.get_my_tool_set("catalogs", request_, pg_session, test_user_db)
     assert (await router.get_tool_set(mine.id, request_, pg_session, test_admin_user_db)).groups == []
+
+
+def test_a_whole_server_replaces_its_tools_and_is_the_only_wildcard():
+    tools = _body(tools=["crm/list_accounts", "github/search", "crm/*", "console_list_catalogs", "crm/delete"]).tools
+    assert tools == ["github/search", "crm/*", "console_list_catalogs"]
+    for refused in ("*", "crm/list_*", "*/search", "console/*", "a/b/*"):
+        with pytest.raises(ValidationError):
+            _body(tools=[refused])
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_changes_nothing_leaves_no_audit_record(request_, pg_session, test_admin_user_db):
+    sales = await _group(pg_session, "sales")
+    gone = await _group(pg_session, "gone")
+    created = await router.create_tool_set(_body(group_ids=[sales, gone]), request_, pg_session, test_admin_user_db)
+
+    async def audits() -> int:
+        return (
+            await pg_session.execute(text("SELECT count(*) FROM audit_logs WHERE entity_type = 'tool_set'"))
+        ).scalar_one()
+
+    before = await audits()
+    # What the console's form sends on every save: every field, unchanged.
+    same = ToolSetUpdate(name=created.name, description=None, tools=created.tools, group_ids=[gone, sales])
+    unchanged = await router.update_tool_set(created.id, same, request_, pg_session, test_admin_user_db)
+    assert await audits() == before and unchanged.updated_at == created.updated_at
+
+    # A group deleted since is not a change either: the set no longer shows it, and saving what
+    # it shows writes nothing.
+    await pg_session.execute(text("UPDATE user_groups SET deleted_at = NOW() WHERE id = :id"), {"id": gone})
+    shown = await router.get_tool_set(created.id, request_, pg_session, test_admin_user_db)
+    assert [g.id for g in shown.groups] == [sales]
+    await router.update_tool_set(created.id, ToolSetUpdate(group_ids=[sales]), request_, pg_session, test_admin_user_db)
+    assert await audits() == before
+
+    # A real change is one record for the row and one for the groups.
+    await router.update_tool_set(
+        created.id, ToolSetUpdate(name="Renamed", group_ids=[]), request_, pg_session, test_admin_user_db
+    )
+    assert await audits() == before + 2
+    left = (await pg_session.execute(text("SELECT count(*) FROM tool_set_groups"))).scalar_one()
+    assert left == 0
