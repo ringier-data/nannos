@@ -24,7 +24,6 @@ from ringier_a2a_sdk.tools import CONSOLE_SERVER, ToolRef, sanitize_tool_name
 
 from .gateways import console_tool_name
 from .identity import UserIdentity
-from .service import front_door_tool_name
 from .single_flight import SingleFlight
 
 if TYPE_CHECKING:
@@ -76,33 +75,27 @@ class ToolSet:
     whole_servers: frozenset[str]
     #: The servers the set names anything of (their connect stand-ins stay).
     servers: frozenset[str]
-    #: The front-door names the set's entries can be listed under, and the name prefixes of
-    #: its whole servers (:meth:`may_name`).
+    #: The front-door names of its console tools and connect stand-ins, and the name prefix
+    #: of every gateway server it names anything of (:meth:`may_name`).
     _names_served: frozenset[str] = frozenset()
-    _whole_prefixes: tuple[str, ...] = ()
+    _server_prefixes: tuple[str, ...] = ()
 
     @classmethod
     def from_entries(cls, slug: str, entries: list[str]) -> ToolSet:
         keys: set[str] = set()
         names: set[str] = set()
         whole: set[str] = set()
-        served: set[str] = set()
         for entry in entries:
             server, separator, tool = entry.partition("/")
             if separator and tool == WHOLE_SERVER and server and server != CONSOLE_SERVER:
                 whole.add(server)
                 continue
             try:
-                ref = ToolRef.parse(entry)
+                keys.add(ToolRef.parse(entry).match_key)
             except ValueError:
                 names.add(sanitize_tool_name(entry))
-                continue
-            keys.add(ref.match_key)
-            # Named as the listing names it, from the tool as stored, never from the
-            # match key: sanitizing twice turns ``srv/1lookup`` into ``srv__1lookup``.
-            served.add(front_door_tool_name(ref))
         servers = whole | {key.partition("/")[0] for key in keys}
-        served |= {console_tool_name(n) for n in names}
+        served = {console_tool_name(n) for n in names}
         served |= {sanitize_tool_name(f"connect_{server}") for server in servers}
         return cls(
             slug=slug,
@@ -111,16 +104,19 @@ class ToolSet:
             whole_servers=frozenset(whole),
             servers=frozenset(servers),
             _names_served=frozenset(served),
-            _whole_prefixes=tuple(sanitize_tool_name(f"{server}_") for server in sorted(whole)),
+            _server_prefixes=tuple(sanitize_tool_name(f"{server}_") for server in sorted(servers)),
         )
 
     def may_name(self, name: str) -> bool:
-        """Whether a tool of this set could be listed under the front-door ``name`` at all:
-        a console tool the set names, ``<server>_<tool>`` of one of its keys, anything of a
-        server taken whole, or the connect stand-in of one of its servers."""
+        """Whether a tool of this set could be listed under the front-door ``name`` at all,
+        decided before listing and so deliberately loose: a console tool the set names, the
+        connect stand-in of one of its servers, or any name of a server it names anything of.
+        Which tool of such a server the set takes is :meth:`selects`'s, on the listed tool:
+        a stored entry has more than one spelling (``srv/1lookup`` and ``srv/_1lookup`` are
+        one key), so no name derived from it can be trusted to be the listed one."""
         if name in self._names_served:
             return True
-        return any(name.startswith(prefix) for prefix in self._whole_prefixes)
+        return any(name.startswith(prefix) for prefix in self._server_prefixes)
 
     def selects(self, tool: ListedTool) -> bool:
         if tool.connect_first is not None:

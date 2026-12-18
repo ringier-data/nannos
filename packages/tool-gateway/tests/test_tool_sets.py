@@ -6,6 +6,7 @@ tools) is mocked like its other routes.
 
 from __future__ import annotations
 
+import pytest
 import respx
 
 from tests.harness import (
@@ -326,14 +327,18 @@ async def test_a_tool_outside_the_set_is_unknown_even_when_a_gateway_did_not_lis
             _, unchecked = await rpc(
                 http, "tools/call", {"name": "crm_list_accounts", "arguments": {}}, token, path=SALES
             )
-            # Never listed, and no name the set could serve: unknown too, although crm (down)
-            # is a server the set names tools of.
-            _, never = await rpc(http, "tools/call", {"name": "crm_delete_account", "arguments": {}}, token, path=SALES)
+            # A name of crm (down), which the set names tools of: it cannot be told apart from
+            # one of the set's own before the listing, so it may come back too.
+            _, unlisted = await rpc(
+                http, "tools/call", {"name": "crm_delete_account", "arguments": {}}, token, path=SALES
+            )
+            # No name any server of the set could have: unknown for good, without a listing.
             _, nonsense = await rpc(http, "tools/call", {"name": "whatever", "arguments": {}}, token, path=SALES)
     assert outside["error"]["code"] == -32602
     assert unchecked["result"]["isError"] is True and "Try again" in unchecked["result"]["content"][0]["text"]
-    assert never["error"]["code"] == -32602 and nonsense["error"]["code"] == -32602
-    assert [r.outcome for r in harness.log.rows] == ["refused_unknown", "failed", "refused_unknown", "refused_unknown"]
+    assert unlisted["result"]["isError"] is True and "Try again" in unlisted["result"]["content"][0]["text"]
+    assert nonsense["error"]["code"] == -32602
+    assert [r.outcome for r in harness.log.rows] == ["refused_unknown", "failed", "failed", "refused_unknown"]
 
 
 async def test_a_name_the_set_cannot_have_is_refused_without_listing_any_gateway():
@@ -584,6 +589,8 @@ def test_a_set_knows_the_names_its_tools_can_have():
     tool_set = ToolSet.from_entries("s", ["okrs/okrs.v1.search", "console_list_models", "scheduler_get_job", "held/*"])
     for name in (
         "okrs_okrs_v1_search",
+        # Any name of a server the set names something of: selects decides on the listing.
+        "okrs_okrs_v1_update",
         "console_list_models",
         "console_scheduler_get_job",
         "held_anything_at_all",
@@ -591,22 +598,30 @@ def test_a_set_knows_the_names_its_tools_can_have():
         "connect_okrs",
     ):
         assert tool_set.may_name(name), name
-    for name in ("okrs_okrs_v1_update", "console_list_catalogs", "crm_list_accounts", "connect_crm", "held", ""):
+    for name in ("console_list_catalogs", "crm_list_accounts", "connect_crm", "held", "gmail_search_threads", ""):
         assert not tool_set.may_name(name), name
 
 
-def test_a_tool_whose_name_is_sanitized_is_named_as_the_listing_names_it():
-    """``srv/1lookup`` is listed as ``srv_1lookup``; its match key is already sanitized
-    (``srv/_1lookup``), and naming it from the key gave ``srv__1lookup``, so every call was
-    refused before listing while ``tools/list`` showed the tool."""
-    from ringier_a2a_sdk.tools import ToolRef
+@pytest.mark.parametrize("entry", ["crm/1lookup", "crm/_1lookup"])
+async def test_the_name_a_set_lists_is_the_name_it_lets_you_call(entry, monkeypatch):
+    """Whatever spelling the set stores (``crm/1lookup`` or its exposed form ``crm/_1lookup``,
+    one key), the name ``tools/list`` returns is callable on the set's URL."""
+    from tests import harness as harness_module
 
-    from tests.harness import IdentityGateway
-    from tool_gateway.service import front_door_tool_name
-
-    tool_set = ToolSet.from_entries("s", ["srv/1lookup", "srv/-dash"])
-    for tool in ("1lookup", "-dash"):
-        ref = ToolRef(server="srv", tool=tool)
-        listed = ListedTool(name=front_door_tool_name(ref), ref=ref, gateway=IdentityGateway([]), raw={})
-        assert tool_set.selects(listed), tool
-        assert tool_set.may_name(listed.name), listed.name
+    monkeypatch.setattr(
+        harness_module, "CRM_TOOLS", [{"name": "1lookup", "description": "Look up", "inputSchema": {"type": "object"}}]
+    )
+    harness = Harness()
+    calls: list[dict] = []
+    token = front_door_token()
+    sets = Sets({"lookups": ([entry], {"sub-a"})})
+    path = "/mcp/sets/lookups"
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users(), None, sets)
+        mock_tools(router, calls)
+        async with harness.client() as http:
+            _, listed = await rpc(http, "tools/list", None, token, path=path)
+            [name] = _names(listed)
+            _, called = await rpc(http, "tools/call", {"name": name, "arguments": {}}, token, path=path)
+    assert called["result"]["isError"] is False
+    assert [c["params"]["name"] for c in calls] == ["1lookup"]
