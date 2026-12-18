@@ -100,6 +100,9 @@ class ToolView(Protocol):
     """The part of a caller's tools an endpoint works on (a tool set). ``None`` where one is
     taken means all of the caller's tools."""
 
+    #: The set's slug, recorded on every call made through it.
+    slug: str
+
     def selects(self, tool: ListedTool) -> bool:
         """Whether the listed tool is in the view."""
         ...
@@ -492,6 +495,7 @@ class FrontDoorService:
             script_id=script_id,
             tool=name,
             arg_keys=sorted(str(k) for k in arguments),
+            tool_set=view.slug if view is not None else None,
         )
 
         async def finish(outcome: str, result: mcp_types.CallToolResult) -> mcp_types.CallToolResult:
@@ -620,10 +624,11 @@ class FrontDoorService:
         if self._log is not None:
             await self._log.write(record)
         logger.info(
-            "Tool call (%s) by user %s via client %s: %s/%s -> %s",
+            "Tool call (%s) by user %s via client %s%s: %s/%s -> %s",
             record.channel,
             record.user_id,
             record.client,
+            f" in tool set {record.tool_set}" if record.tool_set else "",
             record.server,
             record.tool,
             record.outcome,

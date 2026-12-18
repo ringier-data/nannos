@@ -74,6 +74,7 @@ tool_calls = Table(
     Column("arg_keys", ARRAY(Text)),
     Column("calls_started", Integer),
     Column("code_chars", Integer),
+    Column("tool_set", Text),
 )
 
 #: The exact-match filters of the query API; each also takes ``<name>__not`` (none of the values).
@@ -87,11 +88,12 @@ FILTERS = (
     "conversation",
     "client_request",
     "script_id",
+    "tool_set",
 )
 
 #: The filters that also take ``<name>__contains`` (a case-insensitive substring) and
 #: ``<name>__not_contains`` (its exclusion).
-CONTAINS_FILTERS = ("conversation", "client_request", "script_id")
+CONTAINS_FILTERS = ("conversation", "client_request", "script_id", "tool_set")
 
 
 @dataclass
@@ -112,6 +114,8 @@ class ToolCallRecord:
     arg_keys: list[str] | None = None
     calls_started: int | None = None
     code_chars: int | None = None
+    #: The slug of the tool set the call came through; None off a set's URL.
+    tool_set: str | None = None
     at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 

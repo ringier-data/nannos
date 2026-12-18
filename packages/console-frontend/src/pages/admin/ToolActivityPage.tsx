@@ -239,6 +239,11 @@ function CallDetails({ call, onFilter }: { call: ToolCall; onFilter: (key: Filte
         value={call.script_id}
         action={filterButton('script_id', call.script_id, 'Show script')}
       />
+      <IdField
+        label="Tool set"
+        value={call.tool_set}
+        action={filterButton('tool_set', call.tool_set, 'Only this set')}
+      />
     </div>
   );
 }

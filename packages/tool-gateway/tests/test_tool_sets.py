@@ -122,6 +122,8 @@ async def test_a_call_outside_the_set_is_unknown_and_one_inside_runs_as_the_user
     ok, refused = harness.log.rows
     assert (ok.outcome, ok.user_id, ok.client, ok.server) == ("ok", "user-a", CHATGPT, "crm")
     assert refused.outcome == "refused_unknown"
+    # Both rows name the set they came through.
+    assert [r.tool_set for r in (ok, refused)] == ["sales", "sales"]
 
 
 async def test_a_set_that_is_not_the_users_lists_nothing_and_says_why_on_a_call():
@@ -141,11 +143,12 @@ async def test_a_set_that_is_not_the_users_lists_nothing_and_says_why_on_a_call(
     assert result["isError"] is True and "not assigned to you" in result["content"][0]["text"]
     assert calls == []
     [row] = harness.log.rows
-    assert (row.outcome, row.user_id, row.tool, row.arg_keys) == (
+    assert (row.outcome, row.user_id, row.tool, row.arg_keys, row.tool_set) == (
         "refused_tool_set",
         "user-b",
         "crm_list_accounts",
         ["q"],
+        "sales",
     )
 
 
@@ -473,6 +476,8 @@ async def test_code_mode_on_a_set_searches_and_calls_the_sets_tools_only():
     outcomes = [(r.server, r.tool, r.outcome) for r in harness.log.rows if r.server == "crm"]
     assert outcomes == [("crm", "list_accounts", "ok")]
     assert "refused_unknown" in [r.outcome for r in harness.log.rows]
+    # Every row, the scripts' own included, names the set they ran on.
+    assert {r.tool_set for r in harness.log.rows} == {"sales"}
 
 
 async def test_code_mode_on_a_set_that_is_not_the_users_serves_nothing():
@@ -497,7 +502,10 @@ async def test_code_mode_on_a_set_that_is_not_the_users_serves_nothing():
         assert answer["result"]["isError"] is True
         assert "not assigned to you" in answer["result"]["content"][0]["text"]
     assert calls == []
-    assert [r.outcome for r in harness.log.rows] == ["refused_tool_set", "refused_tool_set"]
+    assert [(r.outcome, r.tool_set) for r in harness.log.rows] == [
+        ("refused_tool_set", "sales"),
+        ("refused_tool_set", "sales"),
+    ]
 
 
 async def test_the_full_code_mode_endpoint_is_unchanged_by_sets():
@@ -507,6 +515,7 @@ async def test_the_full_code_mode_endpoint_is_unchanged_by_sets():
         harness, _sets(), ("tools/call", {"name": "search", "arguments": {}}, token, "/mcp/code")
     )
     assert _structured(services)["total"] == 7
+    assert all(r.tool_set is None for r in harness.log.rows)
 
 
 def test_a_set_knows_the_names_its_tools_can_have():

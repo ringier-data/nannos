@@ -481,10 +481,17 @@ async def _requested_set(door: FrontDoorMcp, caller: Caller, slug: str) -> ToolS
 
 
 async def _refuse_set(
-    door: FrontDoorMcp, caller: Caller, reason: str, name: str, arguments: dict[str, Any], *, server: str | None = None
+    door: FrontDoorMcp,
+    caller: Caller,
+    slug: str,
+    reason: str,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    server: str | None = None,
 ) -> ToolResult:
     """A call on a set that is not the caller's, or that could not be checked: a tool error
-    saying which, and its row in the log."""
+    saying which, and its row in the log (with the slug asked for)."""
     await door.service.record(
         ToolCallRecord(
             channel=CHANNEL_FRONT_DOOR,
@@ -496,6 +503,7 @@ async def _refuse_set(
             server=server,
             tool=name,
             arg_keys=sorted(str(k) for k in arguments),
+            tool_set=slug,
         )
     )
     return _refused(reason)
@@ -540,9 +548,10 @@ class _ToolSetMiddleware(Middleware):
         caller = await self._door.caller(context)
         if isinstance(caller, str):
             return await self._door.refuse(caller, name, arguments, context)
-        tool_set = await _requested_set(self._door, caller, _requested_tool_set())
+        slug = _requested_tool_set()
+        tool_set = await _requested_set(self._door, caller, slug)
         if isinstance(tool_set, str):
-            return await _refuse_set(self._door, caller, tool_set, name, arguments)
+            return await _refuse_set(self._door, caller, slug, tool_set, name, arguments)
         try:
             result = await with_progress_keepalive(
                 self._door.service.call_tool(caller, name, arguments, view=tool_set), fastmcp_ping(context)
@@ -590,9 +599,10 @@ class _ToolSetCodeModeMiddleware(Middleware):
         caller = await self._door.caller(context)
         if isinstance(caller, str):
             return await self._door.refuse(caller, name, {}, context, server="code")
-        tool_set = await _requested_set(self._door, caller, _requested_tool_set())
+        slug = _requested_tool_set()
+        tool_set = await _requested_set(self._door, caller, slug)
         if isinstance(tool_set, str):
-            return await _refuse_set(self._door, caller, tool_set, name, {}, server="code")
+            return await _refuse_set(self._door, caller, slug, tool_set, name, {}, server="code")
         code = self._door.code_mode
         if name == SEARCH:
             run = code.search(caller, str(arguments.get("query") or ""), arguments.get("limit"), view=tool_set)

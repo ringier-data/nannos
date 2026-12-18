@@ -332,6 +332,7 @@ class CodeModeService:
                 code_chars=len(code),
                 calls_started=outcome["calls_started"],
                 elapsed_ms=int((time.perf_counter() - started) * 1000),
+                tool_set=view.slug if view is not None else None,
             )
         )
         calls = outcome["calls_started"]
