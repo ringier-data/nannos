@@ -37,6 +37,7 @@ from .repositories.skill_registry_repository import SkillRegistryRepository
 from .repositories.sub_agent_repository import SubAgentRepository
 from .repositories.tool_access_repository import GroupToolGrantRepository, UserGatewayKeyRepository
 from .repositories.tool_risk_repository import ToolRiskRepository
+from .repositories.tool_set_repository import ToolSetRepository
 from .repositories.usage_repository import UsageRepository
 from .repositories.user_group_repository import UserGroupRepository
 from .repositories.user_repository import UserRepository
@@ -432,6 +433,9 @@ async def initialize_services(app: "FastAPI") -> None:
     # audience-scoped tokens minted from it (routers/broker_router.py).
     app.state.broker_client_repository = BrokerClientRepository()
     app.state.broker_client_repository.set_audit_service(app.state.audit_service)
+    # Tool sets served by the MCP front door (routers/tool_set_router.py).
+    app.state.tool_set_repository = ToolSetRepository()
+    app.state.tool_set_repository.set_audit_service(app.state.audit_service)
     app.state.broker_service = BrokerService(
         client_repo=app.state.broker_client_repository,
         login_request_repo=BrokerLoginRequestRepository(),

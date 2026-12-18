@@ -461,10 +461,12 @@ class FrontDoorService:
         *,
         script_id: str | None = None,
         server: str | None = None,
+        allowed: Callable[[ListedTool], bool] | None = None,
     ) -> mcp_types.CallToolResult:
         """Run one call for ``caller`` and record it. A refused call is a tool error; only a
         name the caller is not listed raises (:class:`FrontDoorUnknownTool`, after the record).
-        ``server`` narrows the lookup to one server (an agent's per-server endpoint)."""
+        ``server`` narrows the lookup to one server (an agent's per-server endpoint), and
+        ``allowed`` to the tools it accepts (a tool set's: any other name is unknown there)."""
         started = time.perf_counter()
         record = ToolCallRecord(
             channel=caller.channel,
@@ -485,7 +487,7 @@ class FrontDoorService:
             return result
 
         listed = await self._call_listing(caller, name, server)
-        tool = next((t for t in listed if t.name == name), None)
+        tool = next((t for t in listed if t.name == name and (allowed is None or allowed(t))), None)
         if tool is None and isinstance(listed, _Listing) and listed.failed:
             # The listing missed a gateway, which may serve this tool: a retryable failure,
             # not the permanent "Unknown tool" a client would stop calling it for.

@@ -43,6 +43,7 @@ class AuditEntityType(str, Enum):
     SERVICE_ACCOUNT = "service_account"  # Service accounts (ADR-0019)
     RESOURCE_GRANT = "resource_grant"  # Resource-scoped role grants (ADR-0019)
     API_REQUEST = "api_request"  # A service account's write, or a CLI admin call (ADR-0019)
+    TOOL_SET = "tool_set"  # A tool set served by the MCP front door (ADR-0018 Amendment 12)
 
 
 class AuditAction(str, Enum):

@@ -100,6 +100,8 @@ from console_backend.routers.secrets_router import router as secrets_router
 from console_backend.routers.skill_activations_router import router as skill_activations_router
 from console_backend.routers.skills_registry_router import router as skills_registry_router
 from console_backend.routers.sub_agent_router import router as sub_agent_router
+from console_backend.routers.tool_set_router import admin_router as admin_tool_set_router
+from console_backend.routers.tool_set_router import router as tool_set_router
 from console_backend.routers.tool_risk_router import router as tool_risk_router
 from console_backend.routers.usage_router import router as usage_router
 from console_backend.routers.voice_agent_router import router as voice_agent_router
@@ -486,6 +488,8 @@ app.include_router(connection_router)
 app.include_router(admin_connection_server_router)
 app.include_router(tool_gateway_router)
 app.include_router(admin_tool_access_router)
+app.include_router(admin_tool_set_router)
+app.include_router(tool_set_router)
 app.include_router(admin_mcp_server_router)
 app.include_router(service_account_router)
 app.include_router(conversation_router)

@@ -10,6 +10,11 @@ door's host and path; the app routes that host here (:mod:`tool_gateway.app`), a
   401 challenge points at; also at ``/.well-known/oauth-protected-resource``. CORS-readable.
 * ``POST <path>/code`` and ``/.well-known/oauth-protected-resource<path>/code``: code mode
   (Amendment 9, :mod:`tool_gateway.code_mode`). Same token, audience and scope.
+* ``POST <path>/sets/<slug>`` and ``/.well-known/oauth-protected-resource<path>/sets/<slug>``:
+  a tool set (Amendment 12, :mod:`tool_gateway.tool_sets`): the user's tools narrowed to the
+  set's. Same token, audience and scope; ``resource`` is the set's own URL. Every slug is
+  served alike (metadata, challenge): whether the set exists for the user is only known once
+  they are, and then a set that does not lists nothing.
 * ``GET /health``; anything else on the host: 404.
 
 **Auth** is FastMCP's resource-server auth (``RemoteAuthProvider``): the metadata, the 401
@@ -37,7 +42,7 @@ from typing import Any
 import mcp.types as mcp_types
 from fastmcp import FastMCP
 from fastmcp.server.auth import RemoteAuthProvider
-from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.dependencies import get_access_token, get_http_request
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import Tool, ToolResult
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -45,7 +50,8 @@ from mcp.server.auth.routes import build_resource_metadata_url
 from mcp.shared.exceptions import MCPError
 from pydantic import AnyHttpUrl
 from starlette.middleware import Middleware as AsgiMiddleware
-from starlette.responses import JSONResponse
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -56,6 +62,7 @@ from .identity import FrontDoorTokenVerifier, FrontDoorTrade, IdentityRefusal, i
 from .keepalive import fastmcp_ping, with_progress_keepalive
 from .service import Caller, FrontDoorService, FrontDoorUnknownTool, ListedTool, client_correlation
 from .tool_calls import ToolCallRecord
+from .tool_sets import ToolSet, ToolSets, ToolSetsUnavailable, is_slug
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +70,13 @@ logger = logging.getLogger(__name__)
 WELL_KNOWN_PROTECTED_RESOURCE = "/.well-known/oauth-protected-resource"
 
 _SERVER_NAME = "nannos-front-door"
+#: The ASGI scope key the tool set of a ``<path>/sets/<slug>`` request is carried under.
+TOOL_SET_SCOPE_KEY = "nannos.tool_set"
+_NO_SUCH_SET = (
+    "This tool set does not exist or is not assigned to you. Ask a Nannos administrator to assign it to "
+    "one of your groups."
+)
+_SET_UNAVAILABLE = "Nannos could not check this tool set right now; try again shortly."
 
 
 class _RefuseServiceAccounts:
@@ -92,19 +106,59 @@ class _RefuseServiceAccounts:
         await self.app(scope, receive, send)
 
 
-class FrontDoorMcp:
-    """The front door's FastMCP servers (``/mcp`` and ``/mcp/code``), their paths and the
-    per-request caller."""
+class _ToolSetEndpoint:
+    """``<path>/sets/<slug>``: one MCP endpoint for every tool set. The request is handed to
+    the endpoint built for ``<path>/sets`` with the slug in its scope, and a challenge it
+    answers names the set's own metadata (RFC 9728: ``resource`` is the URL the client uses)."""
 
-    def __init__(self, config: Config, service: FrontDoorService, trade: FrontDoorTrade) -> None:
+    def __init__(self, app: ASGIApp, *, path: str, metadata_url: str) -> None:
+        self._app = app
+        self._path = path
+        self._metadata = f'resource_metadata="{metadata_url}"'.encode()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        slug = str((scope.get("path_params") or {}).get("slug") or "")
+        if scope["type"] != "http" or not is_slug(slug):
+            await Response(status_code=404)(scope, receive, send)
+            return
+        inner = dict(scope)
+        inner["path"] = self._path
+        inner["raw_path"] = self._path.encode()
+        inner[TOOL_SET_SCOPE_KEY] = slug
+        own_metadata = self._metadata[:-1] + b"/" + slug.encode() + b'"'
+
+        async def send_with_own_metadata(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                message = {
+                    **message,
+                    "headers": [
+                        (k, v.replace(self._metadata, own_metadata) if k.lower() == b"www-authenticate" else v)
+                        for k, v in message.get("headers", [])
+                    ],
+                }
+            await send(message)
+
+        await self._app(inner, receive, send_with_own_metadata)
+
+
+class FrontDoorMcp:
+    """The front door's FastMCP servers (``/mcp``, ``/mcp/code`` and ``/mcp/sets/<slug>``),
+    their paths and the per-request caller."""
+
+    def __init__(
+        self, config: Config, service: FrontDoorService, trade: FrontDoorTrade, tool_sets: ToolSets | None = None
+    ) -> None:
         self._config = config
         self.service = service
         self.trade = trade
+        self.tool_sets = tool_sets
         self.code_mode = CodeModeService(service)
         self.host = config.front_door_host
         self.origin = config.front_door_origin
         self.path = config.front_door_path
         self.code_path = self.path.rstrip("/") + "/code"
+        self.sets_path = self.path.rstrip("/") + "/sets"
+        self._sets_endpoint: Any = None
         self.configured = bool(config.oidc_issuer and self.host)
         if not self.configured:
             logger.error("MCP front door not served: OIDC_ISSUER or FRONT_DOOR_RESOURCE_URL is missing")
@@ -114,6 +168,10 @@ class FrontDoorMcp:
         self.code_auth, self.code_server, self._code_endpoint = self._build(
             self.code_path, _CodeModeMiddleware(self), instructions=CODE_MODE_INSTRUCTIONS
         )
+        if tool_sets is not None:
+            self.sets_auth, self.sets_server, self._sets_endpoint = self._build(
+                self.sets_path, _ToolSetMiddleware(self)
+            )
         self._router = Router(routes=self._routes(), redirect_slashes=False)
 
     def _build(
@@ -163,7 +221,42 @@ class FrontDoorMcp:
             routes.append(
                 Route(WELL_KNOWN_PROTECTED_RESOURCE, endpoint=well_known[0].endpoint, methods=["GET", "OPTIONS"])
             )
+        if self._sets_endpoint is not None:
+            metadata_path = WELL_KNOWN_PROTECTED_RESOURCE + self.sets_path
+            routes.append(
+                Route(
+                    self.sets_path + "/{slug}",
+                    endpoint=_ToolSetEndpoint(
+                        self._sets_endpoint, path=self.sets_path, metadata_url=f"{self.origin}{metadata_path}"
+                    ),
+                )
+            )
+            routes.append(Route(metadata_path + "/{slug}", endpoint=self._set_metadata, methods=["GET", "OPTIONS"]))
         return routes
+
+    async def _set_metadata(self, request: Request) -> Response:
+        """RFC 9728 metadata of one tool set: the front door's own, with the set's URL as
+        ``resource``. Served for every slug (see the module's note), CORS-readable."""
+        slug = request.path_params["slug"]
+        if not is_slug(slug):
+            return Response(status_code=404)
+        cors = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+            "Access-Control-Allow-Headers": "*",
+        }
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=cors)
+        return JSONResponse(
+            {
+                "resource": f"{self.origin}{self.sets_path}/{slug}",
+                "authorization_servers": [self._config.oidc_issuer],
+                "scopes_supported": self._config.announced_scopes,
+                "bearer_methods_supported": ["header"],
+                "resource_name": "Nannos",
+            },
+            headers={**cors, "Cache-Control": "public, max-age=3600"},
+        )
 
     @property
     def routes(self) -> list[Any]:
@@ -182,6 +275,8 @@ class FrontDoorMcp:
         async with contextlib.AsyncExitStack() as stack:
             await stack.enter_async_context(self._endpoint.lifespan(self._endpoint))
             await stack.enter_async_context(self._code_endpoint.lifespan(self._code_endpoint))
+            if self._sets_endpoint is not None:
+                await stack.enter_async_context(self._sets_endpoint.lifespan(self._sets_endpoint))
             yield
 
     async def caller(self, context: Any = None) -> Caller | str:
@@ -330,4 +425,85 @@ class _CodeModeMiddleware(Middleware):
         else:
             raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {name}")
         result = await with_progress_keepalive(run, fastmcp_ping(context))
+        return ToolResult.from_mcp_result(result)
+
+
+def _requested_tool_set() -> str:
+    try:
+        return str(get_http_request().scope.get(TOOL_SET_SCOPE_KEY) or "")
+    except RuntimeError:
+        return ""
+
+
+class _ToolSetMiddleware(Middleware):
+    """A tool set (Amendment 12): ``tools/list`` is the caller's own tools the set names, and
+    ``tools/call`` runs only those. A set that does not exist, or is not assigned to one of
+    the caller's groups, lists nothing and answers a call with a tool error saying so."""
+
+    def __init__(self, door: FrontDoorMcp) -> None:
+        self._door = door
+
+    async def _tool_set(self, caller: Caller, slug: str) -> ToolSet | str:
+        assert self._door.tool_sets is not None
+        try:
+            found = await self._door.tool_sets.get(caller.identity, slug)
+        except ToolSetsUnavailable as e:
+            logger.warning("Front door: tool set %s could not be read for user %s (%s)", slug, caller.user_id, e)
+            return _SET_UNAVAILABLE
+        return found if found is not None else _NO_SUCH_SET
+
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[mcp_types.ListToolsRequest],
+        call_next: CallNext[mcp_types.ListToolsRequest, Sequence[Tool]],
+    ) -> Sequence[Tool]:
+        caller = await self._door.caller(context)
+        if isinstance(caller, str):
+            return []
+        slug = _requested_tool_set()
+        tool_set = await self._tool_set(caller, slug)
+        if isinstance(tool_set, str):
+            logger.info("Front door: tool set %s lists nothing for user %s", slug, caller.user_id)
+            return []
+        listed = [t for t in await self._door.service.list_tools(caller) if tool_set.selects(t)]
+        logger.info(
+            "Front door listing of tool set %s for user %s via client %s: %d tools",
+            slug,
+            caller.user_id,
+            caller.oauth_client_id,
+            len(listed),
+        )
+        return [_as_tool(t) for t in listed]
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mcp_types.CallToolRequestParams],
+        call_next: CallNext[mcp_types.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        name = context.message.name
+        arguments = dict(context.message.arguments or {})
+        caller = await self._door.caller(context)
+        if isinstance(caller, str):
+            return await self._door.refuse(caller, name, arguments, context)
+        tool_set = await self._tool_set(caller, _requested_tool_set())
+        if isinstance(tool_set, str):
+            await self._door.service.record(
+                ToolCallRecord(
+                    channel=CHANNEL_FRONT_DOOR,
+                    outcome="failed" if tool_set == _SET_UNAVAILABLE else "refused_tool_set",
+                    user_id=caller.user_id,
+                    client=caller.oauth_client_id,
+                    conversation=caller.conversation,
+                    client_request=caller.client_request,
+                    tool=name,
+                    arg_keys=sorted(str(k) for k in arguments),
+                )
+            )
+            return _refused(tool_set)
+        try:
+            result = await with_progress_keepalive(
+                self._door.service.call_tool(caller, name, arguments, allowed=tool_set.selects), fastmcp_ping(context)
+            )
+        except FrontDoorUnknownTool:
+            raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {name}") from None
         return ToolResult.from_mcp_result(result)

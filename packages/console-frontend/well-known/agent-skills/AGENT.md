@@ -357,7 +357,7 @@ Route map (navigate only to these; an :id is a real numeric id or uuid from a li
 - /app/groups, /app/groups/:id — group managers
 - /app/admin/: users, groups, audit, analytics, rate-cards, model-gateway,
   budget-guard, tool-risk-scores, bug-reports, system-status, scim-tokens,
-  broker-clients, outbound-scim
+  broker-clients, outbound-scim, tool-sets
 - /app/admin/users/:id, /app/admin/groups/:id (a group's members, default agents and
   jobs; from the groups list, invoke its `open` action with the group's name)
 

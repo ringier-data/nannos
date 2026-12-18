@@ -35,6 +35,7 @@ import { BugReportsPage } from './pages/admin/BugReportsPage';
 import { ScimTokensPage } from './pages/admin/ScimTokensPage';
 import { ServiceAccountsPage } from './pages/admin/ServiceAccountsPage';
 import { BrokerClientsPage } from './pages/admin/BrokerClientsPage';
+import { ToolSetsPage } from './pages/admin/ToolSetsPage';
 import { OutboundScimPage } from './pages/admin/OutboundScimPage';
 import { ToolRiskScoresPage } from './pages/admin/ToolRiskScoresPage';
 import { McpServersPage } from './pages/admin/McpServersPage';
@@ -215,6 +216,14 @@ function App() {
           element={
             <AdminRoute>
               <ServiceAccountsPage />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path="admin/tool-sets"
+          element={
+            <AdminRoute>
+              <ToolSetsPage />
             </AdminRoute>
           }
         />

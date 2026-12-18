@@ -16,6 +16,27 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
 
+> **Amendment 12 (2026-12-18) — Tool sets: the front door serves a named selection of tools at
+> a URL of its own.**
+> `/mcp` lists every tool a user has, and `/mcp/code` reaches all of them. Some apps should see
+> only a few (catalog search in a chat product, without the rest of the user's tools).
+>
+> - **A tool set** is a name, a slug and a list of tool references across servers, written as a
+>   sub-agent's whitelist is (`<server>/<tool>`, or a console tool's name). Administrators manage
+>   sets in the console (audited); console-backend stores them.
+> - **Served at `<front door URL>/sets/<slug>`**, with its own RFC 9728 metadata (`resource` is
+>   that URL) and the same token, audience and scope as `/mcp`. An app is connected to one set
+>   by being given its URL.
+> - **A set only narrows.** Its listing is the user's own listing filtered by the set, and a
+>   call to any other tool is unknown there. A set never grants a tool, so Amendment 8 stands:
+>   what a user may use is still decided per user, not per app. A server the user must connect
+>   first keeps its connect stand-in in a set that names one of its tools.
+> - **Assigned to groups.** Only members of a group the set is assigned to may use it; for
+>   anyone else, as for a slug that does not exist, the URL lists nothing and a call answers a
+>   tool error saying so. This is about the set (who is offered this selection), not about the
+>   tools. console-backend decides it: the gateway reads a set there with the user's own token.
+> - **Not in this amendment:** code mode per set, and the set's name in the tool-call log.
+>
 > **Amendment 11 (2026-12-08) — Nannos's agents reach their tools through `tool-gateway`.**
 > Amendment 10 made the service the place every outside app's tool call passes. Nannos's own
 > agents (orchestrator, agent-runner, the voice agent) still called Gatana and LiteLLM

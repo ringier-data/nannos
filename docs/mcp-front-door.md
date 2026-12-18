@@ -273,6 +273,28 @@ alphabetically, without counts, so the definitions change only when the services
 client's prompt cache keeps them. Intermediate results stay in the script. A new task costs a
 search and a script, two round trips.
 
+### Tool sets: `/mcp/sets/<slug>` (ADR-0018 Amendment 12)
+
+An app that should see only a few tools is connected to a tool set instead of `/mcp`: a named
+selection of tools, across servers, with a URL of its own.
+
+- **Create one** in the console under Administration → Tool Sets: a name, a slug (the last part
+  of the URL; it cannot change later, because apps store the URL), the tools, and the groups whose
+  members may use it. The page shows the set's URL, `https://mcp.<env domain>/mcp/sets/<slug>`.
+- **Connect the app** with that URL exactly as with `/mcp`: same sign-in, same consent, same
+  realm setup (§3). No client or realm change is needed per set.
+- **What a member sees:** the set's tools that they already have. A set never gives anyone a
+  tool: a member who lacks one of its tools does not see it, and a tool outside the set is
+  unknown on this URL even though `/mcp` would serve it. If the set names tools of a server the
+  member has not connected yet, they see that server's `connect_<server>` stand-in.
+- **Anyone else** (not in an assigned group, or a slug that does not exist) gets an empty tool
+  list, and a call answers "This tool set does not exist or is not assigned to you".
+- **Changes** to a set's tools or groups apply within `FRONT_DOOR_TOOL_SET_TTL_SECONDS` (plus
+  the app's own listing cache, `FRONT_DOOR_LISTING_TTL_SECONDS`).
+
+Not served per set: code mode, and the set's name in the tool-call log (calls are recorded as
+on `/mcp`, by tool and server).
+
 ### The console's own tools
 
 The front door also serves the console's own MCP tools (`console_*`, `scheduler_*`: the
@@ -352,6 +374,7 @@ mcp host and are never routed publicly. Contract 6 (ADR-0018 contracts) has the 
 | `FRONT_DOOR_AUDIENCE` | the resource URL | The exact `aud` a front-door token must carry (same value on console-backend) |
 | `FRONT_DOOR_SCOPES` | `nannos-front-door` | `scopes_supported`, and the 401's `scope` (`offline_access` dropped). Deployed: `nannos-front-door-<env>` |
 | `FRONT_DOOR_LISTING_TTL_SECONDS` | `60` | Listing cache per user, and the listing's `ttlMs` |
+| `FRONT_DOOR_TOOL_SET_TTL_SECONDS` | `60` | How long a tool set read at console-backend (its tools, and that the user may use it) is reused; `0`: read on every request |
 | `FRONT_DOOR_CALL_TIMEOUT_SECONDS` | `120` | One forwarded call |
 | `TOOL_GATEWAY_CLIENT_ID` | `tool-gateway` | The service's own client (client credentials, token exchange), and the audience the query API requires |
 | `TOOL_GATEWAY_CLIENT_SECRET` | — (secret) | Its secret |
@@ -485,7 +508,8 @@ documents now and then (the reference provisioning does it on every run).
 ### 3.6 Routing
 
 The front door has a host of its own (§2, "Where it lives"): the load balancer forwards
-`mcp.<env domain>`'s exact front-door paths, and nothing else of that host, to the `tool-gateway`
+`mcp.<env domain>`'s exact front-door paths and the two tool-set prefixes (`/mcp/sets/` and
+`/.well-known/oauth-protected-resource/mcp/sets/`), and nothing else of that host, to the `tool-gateway`
 Service's port 8080 with the `Host` header kept (`example-k8s-deployment/base/gateway.yaml`,
 `front-door-route`). The console's host needs no front-door route.
 
