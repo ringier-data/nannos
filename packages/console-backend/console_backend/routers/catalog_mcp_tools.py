@@ -22,7 +22,8 @@ from ringier_a2a_sdk.embeddings import GatewayEmbeddings
 
 from ..catalog.search import search_catalogs
 from ..db.session import DbSession
-from ..dependencies import require_auth_or_bearer_token
+from ..config import config
+from ..dependencies import get_token_claims_from_request, require_auth_or_bearer_token
 from ..models.catalog import Catalog
 from ..models.user import User
 from ..services.feature_status import get_embedding_readiness
@@ -68,6 +69,14 @@ class CatalogSearchRequest(BaseModel):
             "slides through the Google Slides API (a .pptx or PDF page cannot be)."
         ),
     )
+    include_thumbnails: bool = Field(
+        False,
+        description=(
+            "Add a preview image link to each result. Ask for it only when the images are needed (to show "
+            "slide previews to the user, or to inspect a slide visually): each link is long and works for "
+            "one hour for anyone who has it. Not available to outside apps."
+        ),
+    )
     catalog_ids: list[str] | None = Field(
         None,
         description="Search only these catalogs (ids from console_list_catalogs). Omit to search all of yours.",
@@ -86,7 +95,9 @@ class CatalogSearchResult(BaseModel):
     title: str
     content: str = Field(description="The start of the page's text.")
     distance: float = Field(description="Cosine distance to the query: lower is closer.")
-    thumbnail_url: str | None = Field(None, description="Preview image of the page; the link works for one hour.")
+    thumbnail_url: str | None = Field(
+        None, description="Preview image of the page, with include_thumbnails; the link works for one hour."
+    )
     source_ref: dict[str, Any] = Field(
         default_factory=dict, description="Where the page lives in its source file, for extracting the original."
     )
@@ -114,6 +125,14 @@ async def _provider_of(alias: str) -> str | None:
     if provider:
         _providers[alias] = (time.monotonic() + _PROVIDER_TTL_SECONDS, provider)
     return provider
+
+
+async def _from_outside_app(request: Request) -> bool:
+    """Whether the call comes through the tool-gateway, which is how an outside app (the MCP
+    front door) reaches console tools: the user's token was exchanged by the gateway's client.
+    Nannos's own agents and a browser session call this backend themselves."""
+    claims = await get_token_claims_from_request(request)
+    return bool(claims) and claims.get("azp") in config.tool_gateway.front_door_token_callers
 
 
 async def _own_catalogs(request: Request, db: DbSession, user: User) -> list[Catalog]:
@@ -167,7 +186,7 @@ async def list_catalogs_mcp(
     description=(
         "Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and "
         "documents). Each result names its file and folder, the page number and title, the start of the "
-        "page's text, a thumbnail link and a source reference for extracting the original page."
+        "page's text and a source reference for extracting the original page."
     ),
 )
 async def catalog_search_mcp(
@@ -208,6 +227,13 @@ async def catalog_search_mcp(
         )
     embeddings = GatewayEmbeddings(role="query", model_id=alias, provider=await _provider_of(alias), user_sub=user.sub)
 
+    # A signed link is a credential of its own (no sign-in, one hour): never handed to an
+    # outside app, whatever its model asks for. A server-side rule, not the caller's choice.
+    thumbnails = body.include_thumbnails
+    if thumbnails and await _from_outside_app(request):
+        thumbnails = False
+        notes.append("Thumbnail links are not available to outside apps.")
+
     started = time.monotonic()
     # The caller's forwarded context, not a console scope of our own: the search is a step in
     # an agent's turn that this service hosts (see services/spend_attribution). The identity
@@ -220,6 +246,7 @@ async def catalog_search_mcp(
                 embeddings=embeddings,
                 top_k=body.top_k,
                 slides_only=body.slides_only,
+                thumbnails=thumbnails,
             )
         except Exception:
             logger.exception("console_catalog_search: the query could not be embedded (model=%s)", alias)

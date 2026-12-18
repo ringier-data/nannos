@@ -169,12 +169,15 @@ async def search_catalogs(
     embeddings: Embeddings,
     top_k: int = 10,
     slides_only: bool = False,
+    thumbnails: bool = False,
 ) -> CatalogSearchRun:
     """The ``top_k`` pages nearest to ``query`` across ``catalog_ids``, nearest first.
 
     ``embeddings`` must be the query-role embeddings of the model the indexes were built
     with. A catalog without an index contributes nothing and is reported in
     ``missing_catalog_ids``; one whose index cannot be queried in ``failed_catalog_ids``.
+    ``thumbnails`` signs a preview link per hit (see :data:`THUMBNAIL_URL_SECONDS`): a link
+    anyone holding it can open, and close to 2,000 characters each, so only on request.
     Raises only when the query cannot be embedded.
     """
     if not catalog_ids:
@@ -201,6 +204,7 @@ async def search_catalogs(
     # Cosine distance: lower is nearer.
     found.sort(key=lambda hit: hit.distance)
     run.hits = found[:top_k]
-    # Off the event loop: building the S3 client and refreshing credentials both block.
-    await asyncio.to_thread(_sign_thumbnails, run.hits)
+    if thumbnails:
+        # Off the event loop: building the S3 client and refreshing credentials both block.
+        await asyncio.to_thread(_sign_thumbnails, run.hits)
     return run

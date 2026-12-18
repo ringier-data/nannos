@@ -98,7 +98,7 @@ async def test_search_caps_text_signs_thumbnails_and_filters_slides():
         {"catalog-a": [_vector(0.3, content="x" * 2000, thumbnail_s3_key="t/a.png", page_number=3.0), _vector(0.4)]}
     )
     with patched:
-        run = await search.search_catalogs("q", ["a"], embeddings=_Embeddings(), slides_only=True)
+        run = await search.search_catalogs("q", ["a"], embeddings=_Embeddings(), slides_only=True, thumbnails=True)
 
     first, second = run.hits
     assert len(first.content) == search.CONTENT_CHARS and first.content.endswith("…")
@@ -314,10 +314,59 @@ async def test_a_result_carries_every_field_of_a_hit_but_the_storage_key():
     readiness, provider = _ready()
     with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
         out = await endpoint.catalog_search_mcp(
-            _req(_Service([_catalog("a")])), endpoint.CatalogSearchRequest(query="q"), db=None, user=_USER
+            _req(_Service([_catalog("a")])),
+            endpoint.CatalogSearchRequest(query="q", include_thumbnails=True),
+            db=None,
+            user=_USER,
         )
     [result] = out.results
     assert result.thumbnail_url.endswith("/t/a.png?for=3600") and result.title == "T" and result.mime_type == "m"
     assert "thumbnail_key" not in result.model_dump()
     hit_fields = {f.name for f in dataclasses.fields(search.CatalogHit)} - {"thumbnail_key"}
     assert hit_fields <= set(endpoint.CatalogSearchResult.model_fields), "a new hit field must reach the result"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "azp", "linked", "noted"),
+    [
+        (False, None, False, False),  # not asked for: nothing is signed
+        (True, None, True, False),  # a browser session
+        (True, "orchestrator", True, False),  # one of Nannos's own agents
+        (True, "tool-gateway", False, True),  # an outside app, through the front door
+        (False, "tool-gateway", False, False),
+    ],
+)
+async def test_thumbnail_links_are_on_request_and_never_for_an_outside_app(asked, azp, linked, noted, monkeypatch):
+    signed: list[str] = []
+
+    class Aws(_FakeAws):
+        def generate_presigned_url(self, operation, Params, ExpiresIn):
+            signed.append(Params["Key"])
+            return super().generate_presigned_url(operation, Params, ExpiresIn)
+
+    fake = Aws({"catalog-a": [_vector(0.2, thumbnail_s3_key="t/a.png")]})
+
+    async def claims(request):
+        return {"sub": "real-user", "azp": azp} if azp else None
+
+    monkeypatch.setattr(endpoint, "get_token_claims_from_request", claims)
+    readiness, provider = _ready()
+    with (
+        patch.object(search, "_client", lambda service: fake),
+        readiness,
+        provider,
+        patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()),
+    ):
+        out = await endpoint.catalog_search_mcp(
+            _req(_Service([_catalog("a")])),
+            endpoint.CatalogSearchRequest(query="q", include_thumbnails=asked),
+            db=None,
+            user=_USER,
+        )
+    [result] = out.results
+    assert (result.thumbnail_url is not None) is linked
+    assert bool(signed) is linked
+    assert ("not available to outside apps" in (out.note or "")) is noted
+    # An absent link is left out of the answer, not sent as null.
+    assert ("thumbnail_url" in result.model_dump(exclude_none=True)) is linked

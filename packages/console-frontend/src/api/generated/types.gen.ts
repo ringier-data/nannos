@@ -1609,6 +1609,12 @@ export type CatalogSearchRequest = {
      */
     slides_only?: boolean;
     /**
+     * Include Thumbnails
+     *
+     * Add a preview image link to each result. Ask for it only when the images are needed (to show slide previews to the user, or to inspect a slide visually): each link is long and works for one hour for anyone who has it. Not available to outside apps.
+     */
+    include_thumbnails?: boolean;
+    /**
      * Catalog Ids
      *
      * Search only these catalogs (ids from console_list_catalogs). Omit to search all of yours.
@@ -1689,7 +1695,7 @@ export type CatalogSearchResult = {
     /**
      * Thumbnail Url
      *
-     * Preview image of the page; the link works for one hour.
+     * Preview image of the page, with include_thumbnails; the link works for one hour.
      */
     thumbnail_url?: string | null;
     /**

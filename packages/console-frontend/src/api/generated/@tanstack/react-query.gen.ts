@@ -6911,7 +6911,7 @@ export const consoleListCatalogsOptions = (options?: Options<ConsoleListCatalogs
 /**
  * Search your document catalogs for relevant slides, pages and content.
  *
- * Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and documents). Each result names its file and folder, the page number and title, the start of the page's text, a thumbnail link and a source reference for extracting the original page.
+ * Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and documents). Each result names its file and folder, the page number and title, the start of the page's text and a source reference for extracting the original page.
  */
 export const consoleCatalogSearchMutation = (options?: Partial<Options<ConsoleCatalogSearchData>>): UseMutationOptions<ConsoleCatalogSearchResponse, ConsoleCatalogSearchError, Options<ConsoleCatalogSearchData>> => {
     const mutationOptions: UseMutationOptions<ConsoleCatalogSearchResponse, ConsoleCatalogSearchError, Options<ConsoleCatalogSearchData>> = {

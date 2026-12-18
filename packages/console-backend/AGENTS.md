@@ -789,7 +789,9 @@ model's query profile, queries each catalog's S3 Vectors index (`catalog-<id>`) 
 cosine distance. Agents use the same route (the orchestrator binds it as `catalog_search`,
 `agent_common/core/catalog_tools.py`), so this service needs `CATALOG_VECTOR_BUCKET_NAME`,
 `CATALOG_THUMBNAILS_S3_BUCKET` and permission to query the vector bucket and sign thumbnail
-links; the agents need neither. The embedding call is billed to the caller with the forwarded
+links; the agents need neither. A thumbnail link is signed only with `include_thumbnails` (each
+is close to 2,000 characters and opens for anyone for an hour), and never for a caller that
+comes through the tool-gateway (an outside app): that rule is the route's, not the caller's. The embedding call is billed to the caller with the forwarded
 `X-Nannos-Context`. Only catalogs with indexed pages are searched, so an index that is missing
 or cannot be queried is a fault (S3 Vectors answers a wrong bucket name exactly as it answers a
 missing index): one such catalog among others is a note, all of them a 502, never "nothing found".

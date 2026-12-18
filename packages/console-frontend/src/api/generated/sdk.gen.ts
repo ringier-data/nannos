@@ -3238,7 +3238,7 @@ export const consoleListCatalogs = <ThrowOnError extends boolean = false>(option
 /**
  * Search your document catalogs for relevant slides, pages and content.
  *
- * Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and documents). Each result names its file and folder, the page number and title, the start of the page's text, a thumbnail link and a source reference for extracting the original page.
+ * Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and documents). Each result names its file and folder, the page number and title, the start of the page's text and a source reference for extracting the original page.
  */
 export const consoleCatalogSearch = <ThrowOnError extends boolean = false>(options: Options<ConsoleCatalogSearchData, ThrowOnError>) => (options.client ?? client).post<ConsoleCatalogSearchResponses, ConsoleCatalogSearchErrors, ThrowOnError>({
     url: '/api/v1/catalog-tools/search',

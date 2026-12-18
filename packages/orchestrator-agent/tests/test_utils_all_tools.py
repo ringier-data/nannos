@@ -130,10 +130,11 @@ async def test_catalog_search_is_the_console_tool_under_its_old_name():
     assert "catalog_search" in context.whitelisted_tool_names
     assert "console_catalog_search" not in context.whitelisted_tool_names
     tool = context.tool_registry["catalog_search"]
-    assert set(tool.args) == {"query", "top_k", "slides_only"}
+    assert set(tool.args) == {"query", "top_k", "slides_only", "include_thumbnails"}
     answer = await tool.ainvoke({"query": "revenue", "slides_only": True})
     assert answer == '{"results": []}'
-    assert calls == [{"query": "revenue", "top_k": 10, "slides_only": True}]
+    # Thumbnail links are asked for, never sent by default.
+    assert calls == [{"query": "revenue", "top_k": 10, "slides_only": True, "include_thumbnails": False}]
 
 
 def test_no_catalog_search_without_catalogs_or_embeddings():

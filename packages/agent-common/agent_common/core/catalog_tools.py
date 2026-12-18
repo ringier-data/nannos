@@ -38,6 +38,13 @@ class CatalogSearchArgs(BaseModel):
             "reconstructed as editable slides."
         ),
     )
+    include_thumbnails: bool = Field(
+        default=False,
+        description=(
+            "Add a preview image link (thumbnail_url) to each result. Ask for it only when you need the "
+            "images, e.g. to show slide previews to the user: each link is long and works for one hour."
+        ),
+    )
 
 
 def create_catalog_search_tool(console_search_tool: Any) -> BaseTool | None:
@@ -62,8 +69,10 @@ def create_catalog_search_tool(console_search_tool: Any) -> BaseTool | None:
         logger.info("catalog_search tool disabled: no default embedding model configured")
         return None
 
-    async def catalog_search(query: str, top_k: int = 10, slides_only: bool = False) -> Any:
-        return await call(query=query, top_k=top_k, slides_only=slides_only)
+    async def catalog_search(
+        query: str, top_k: int = 10, slides_only: bool = False, include_thumbnails: bool = False
+    ) -> Any:
+        return await call(query=query, top_k=top_k, slides_only=slides_only, include_thumbnails=include_thumbnails)
 
     return StructuredTool(
         name=CATALOG_SEARCH_TOOL,
@@ -71,8 +80,8 @@ def create_catalog_search_tool(console_search_tool: Any) -> BaseTool | None:
             "Search across your document catalogs for relevant slides, pages, and content. "
             "Use for finding specific presentations, slides, or document pages. "
             "Returns JSON results with file and folder, page number and title, the start of the page's "
-            "text, a distance (lower is closer), a thumbnail URL and a source reference (source_ref) for "
-            "extracting the original page. Pass slides_only=true to restrict results to native Google "
+            "text, a distance (lower is closer) and a source reference (source_ref) for extracting the "
+            "original page; a preview image link only with include_thumbnails=true. Pass slides_only=true to restrict results to native Google "
             "Slides decks (required when reconstructing slides programmatically via the Google Slides API)."
         ),
         args_schema=CatalogSearchArgs,
