@@ -106,13 +106,14 @@ seam, service swapped in later with no client change. See ADR-0002 Amendment 2.
 ### Product KB = a Catalog
 The category-1 product/help knowledge base is **not** a new pipeline and **not** a
 content-pinned skill — it is an instance of the existing **Catalog** subsystem
-(`console-backend/console_backend/catalog/`, `agent_common/core/catalog_tools.py`).
+(`console-backend/console_backend/catalog/`, searched through `routers/catalog_mcp_tools.py`).
 A Catalog is a named document collection with its own S3-Vectors index
 (`catalog-{id}`), fed by a pluggable **source adapter** (`CatalogSourceAdapter`;
 Google Drive today), through a sync pipeline with **two-pass contextual retrieval**
 (doc summary → contextualized page), **incremental sync**, content-hash dedup, and
-deletion handling. Retrieval is the ready-made `catalog_search` tool built by
-`create_catalog_search_tool(accessible_catalog_ids)`.
+deletion handling. Retrieval is console-backend's `console_catalog_search` MCP tool
+(`catalog/search.py`, the one search implementation, formerly the agent-side
+`catalog_search`); agents call that tool directly.
 
 Consequences:
 - **Freshness is already engineered** (incremental sync + content-hash). The
@@ -150,19 +151,20 @@ Consequences:
 
 **Binding (v1, decided 2026-07-07): reuse existing catalog access, group-scoped,
 manually aligned.** No new adapter-declared auto-binding. Because the embedded agent
-runs on-behalf-of the user, its `catalog_search` resolves through the *same*
+runs on-behalf-of the user, its `console_catalog_search` resolves through the *same*
 `get_accessible_catalogs(user)` path (RBAC `catalogs:{read}` + per-catalog
 permissions). Ops: grant the embedded users' **group** read on the KB catalog and
-equip the sub-agent with `catalog_search`; the two are aligned by hand. The
+equip the sub-agent with `console_catalog_search`; the two are aligned by hand. The
 app-scoped `knowledge_catalog_ids`-on-the-Domain-Adapter binding (automatic, no
 per-group grant) is deferred — revisit when embedding scales past manual alignment.
 Safe to defer precisely because product docs are non-sensitive and identical per
 user, so group-read is not a privacy boundary here.
 
-**Retrieval wiring = already done.** `catalog_search` is an *essential tool* every
+**Retrieval wiring = already done.** `console_catalog_search` is an *essential tool* every
+orchestrator-hosted
 dynamic agent gets by default (`dynamic_agent._get_effective_tools`), appended even
 under a scoped tool allowlist. So the embedded domain agent already has it; no new
-tool wiring. Known v1 over-reach (accepted): `catalog_search` sees *all* the user's
+tool wiring. Known v1 over-reach (accepted): `console_catalog_search` sees *all* the user's
 accessible catalogs, not just the app KB — read-only over the user's own catalogs,
 tightened later by the deferred app-scoped binding. Net new build for tier B is at
 most a **web-docs `CatalogSourceAdapter`** (only if the host's docs aren't already

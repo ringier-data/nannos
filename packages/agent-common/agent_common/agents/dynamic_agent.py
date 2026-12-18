@@ -174,6 +174,11 @@ _SUB_AGENT_MAX_MODEL_CALLS = resolve_max_model_calls(
 # ``MCP``): the ``console_*`` tools AND the ``scheduler_*`` scheduler tools.
 # Everything else is a gateway tool. Single source of truth: ``ringier_a2a_sdk.tools``.
 CONSOLE_BACKEND_TOOL_PREFIXES = CONSOLE_TOOL_PREFIXES
+#: console-backend's catalog search (the one implementation) and its list of the user's
+#: catalogs. The search is an essential tool of every agent the orchestrator hosts, when the
+#: user has catalogs (an agent-runner run has it only through its whitelist).
+CONSOLE_CATALOG_SEARCH_TOOL = "console_catalog_search"
+CONSOLE_LIST_CATALOGS_TOOL = "console_list_catalogs"
 
 
 def is_console_backend_tool(name: str) -> bool:
@@ -1344,7 +1349,8 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
         - read_personal_file: For accessing personal workspace files
         - docstore_export: For exporting files to S3
         - create_presigned_url: For creating S3 presigned URLs
-        - catalog_search: For searching Google Drive catalogs
+        - console_catalog_search: For searching the user's document catalogs (console-backend's
+          tool; the orchestrator leaves it out of orchestrator_tools when the user has none)
 
         All tools are validated to ensure they have proper OpenAI schema format.
 
@@ -1358,7 +1364,7 @@ class DynamicLocalAgentRunnable(StructuredResponseMixin, LocalA2ARunnable):
             "semantic_search_file",
             "docstore_export",
             "create_presigned_url",
-            "catalog_search",
+            CONSOLE_CATALOG_SEARCH_TOOL,
         ]
         essential_tools = [tool for tool in self.orchestrator_tools if tool.name in essential_tool_names]
 

@@ -26,6 +26,7 @@ from console_backend.routers.console_mcp import TRIAGE_ONLY_TOOLS, ConsoleMcp, t
 #: name them: a rename breaks every stored reference, so this list changes only on purpose.
 CONSOLE_TOOL_NAMES = [
     "console_activate_skill",
+    "console_catalog_search",
     "console_create_bug_report",
     "console_create_skill",
     "console_create_sub_agent",
@@ -33,6 +34,7 @@ CONSOLE_TOOL_NAMES = [
     "console_grep_mcp_tools",
     "console_import_skill",
     "console_list_bug_reports",
+    "console_list_catalogs",
     "console_list_delivery_channels",
     "console_list_mcp_servers",
     "console_list_models",
@@ -116,7 +118,9 @@ async def test_the_wire_listing_is_the_catalogue():
 
 #: The console tools that only read: every GET route, and the POSTs whose body is a query.
 READ_ONLY_TOOLS = {
+    "console_catalog_search",
     "console_list_bug_reports",
+    "console_list_catalogs",
     "console_list_delivery_channels",
     "console_list_mcp_servers",
     "console_list_models",
@@ -157,6 +161,7 @@ def test_every_tool_says_whether_it_reads_writes_or_destroys():
         ("anything", "GET", True, False),
         ("console_web_search", "POST", True, False),
         ("console_search_skills", "POST", True, False),
+        ("console_catalog_search", "POST", True, False),
         ("anything", "DELETE", False, True),
         ("console_delete_skill_file", "POST", False, True),
         ("anything", "POST", False, False),

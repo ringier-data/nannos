@@ -64,7 +64,7 @@ The GP agent is a `DynamicLocalAgentRunnable` (from `agent-common`) registered a
 
 Built dynamically at runtime in `build_runtime_context()`:
 
-- **tool_registry**: `{name: BaseTool}` — all discovered MCP tools + document store tools + catalog tools
+- **tool_registry**: `{name: BaseTool}` — all discovered MCP tools + document store tools + nothing else for catalogs: catalog search is the console's `console_catalog_search`, kept in the registry only when the user has catalogs and auto-included for the orchestrator and every sub-agent
 - **subagent_registry**: `{name: CompiledSubAgent}` — file-analyzer, remote A2A agents, dynamic local agents (incl. task-scheduler), GP agent
 - Built-in sub-agents: `file-analyzer` (system, code-instantiated)
 - Dynamic local sub-agents from user configuration (loaded from DB) — includes the pre-seeded system agents `general-purpose`, `skill-assessor`, `agent-creator` and `task-scheduler`

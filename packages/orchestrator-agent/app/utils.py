@@ -174,6 +174,7 @@ def build_runtime_context(
     from agent_common.a2a.models import LocalFoundrySubAgentConfig, LocalLangGraphSubAgentConfig
     from agent_common.agents.dynamic_agent import create_dynamic_local_subagent
     from agent_common.agents.foundry_agent import create_foundry_local_subagent
+    from agent_common.agents.dynamic_agent import CONSOLE_CATALOG_SEARCH_TOOL, CONSOLE_LIST_CATALOGS_TOOL
     from agent_common.core.document_store_tools import create_document_store_tools
     from agent_common.core.graph_utils import code_interpreter_ptc_enabled
     from agent_common.core.model_factory import (
@@ -214,30 +215,24 @@ def build_runtime_context(
             tool_registry[tool.name] = tool
         logger.info(f"Added {len(doc_tools)} document store tools: {[t.name for t in doc_tools]}")
 
-    # Add catalog search tool if user has accessible catalogs
-    logger.debug(
-        f"User has {len(user_config.accessible_catalog_ids or [])} accessible catalogs for catalog_search tool"
-    )
-    if user_config.accessible_catalog_ids:
-        from agent_common.core.catalog_tools import create_catalog_search_tool
+    # Catalog search is console-backend's console_catalog_search (the one implementation), an
+    # essential tool of the agents this orchestrator hosts. Here it is offered only where it
+    # can work: without a catalog both catalog tools leave this turn's registry, and with no
+    # default embedding model the search does (listing needs none). "No model" means known
+    # absent, not a defaults fetch that is cold or failed: that must not hide the search for a
+    # turn. An agent that gets the tool another way (a whitelist resolved at console-backend,
+    # an agent-runner run, an outside app) is answered by the tool itself: "no catalogs" or 422.
+    if CONSOLE_CATALOG_SEARCH_TOOL in tool_registry:
+        from agent_common.core.model_factory import embedding_default_known_absent
 
-        catalog_vector_bucket = os.environ.get("CATALOG_VECTOR_BUCKET_NAME", "")
-        catalog_thumbnails_bucket = os.environ.get("CATALOG_THUMBNAILS_S3_BUCKET", "")
-        if catalog_vector_bucket:
-            catalog_tool = create_catalog_search_tool(
-                accessible_catalog_ids=user_config.accessible_catalog_ids,
-                thumbnails_s3_bucket=catalog_thumbnails_bucket,
-                vector_bucket_name=catalog_vector_bucket,
-                cost_logger=cost_logger,
-            )
-            if catalog_tool:
-                tool_registry[catalog_tool.name] = catalog_tool
-                logger.info(
-                    "Added catalog_search tool for %d catalogs",
-                    len(user_config.accessible_catalog_ids),
-                )
+        if not user_config.accessible_catalog_ids:
+            del tool_registry[CONSOLE_CATALOG_SEARCH_TOOL]
+            tool_registry.pop(CONSOLE_LIST_CATALOGS_TOOL, None)
+        elif embedding_default_known_absent(multimodal=True):
+            logger.info("%s not offered: no default embedding model is set", CONSOLE_CATALOG_SEARCH_TOOL)
+            del tool_registry[CONSOLE_CATALOG_SEARCH_TOOL]
         else:
-            logger.warning("CATALOG_VECTOR_BUCKET_NAME not set, skipping catalog_search tool")
+            logger.info("%s offered for %d catalogs", CONSOLE_CATALOG_SEARCH_TOOL, len(user_config.accessible_catalog_ids))
 
     # Start with built-in local sub-agents (like file-analyzer)
     # These run in-process but use the same registry as remote A2A agents.
@@ -309,9 +304,11 @@ def build_runtime_context(
     # calls one itself to raise the connect card — a sub-agent delegation for that would
     # only end in the same question. Risk 0, never stored (agent_common.core.connect_placeholder).
     orchestrator_auto_tools.update(name for name, tool in tool_registry.items() if is_connect_placeholder(tool))
-    # Auto-include catalog_search — always available if user has accessible catalogs
-    if "catalog_search" in tool_registry:
-        orchestrator_auto_tools.add("catalog_search")
+    # Catalog search and the list of catalogs to narrow it to: there whenever the user has
+    # catalogs (see above), with no whitelist entry needed.
+    orchestrator_auto_tools.update(
+        name for name in (CONSOLE_CATALOG_SEARCH_TOOL, CONSOLE_LIST_CATALOGS_TOOL) if name in tool_registry
+    )
     # Auto-include document store tools so the orchestrator can search/read its own
     # durable memory and JIT-index evicted tool results. ``read_personal_file`` is
     # deliberately excluded here — it is conversation-context-gated (channel-only)

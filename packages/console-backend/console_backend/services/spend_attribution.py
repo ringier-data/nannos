@@ -27,6 +27,10 @@ spend, it loses it, because the proxy discards a record carrying no subject. Per
 ``metadata`` is for the exception — a call billed to someone other than whoever the
 enclosing block runs as, which today means ``console_web_search``: a step in an agent's
 turn that this service merely hosts, carrying the caller's forwarded context.
+``console_catalog_search`` is the same kind of step, but its gateway call is made by
+``GatewayEmbeddings``, which takes no metadata and reads the scope: its route opens a scope
+with the forwarded context and the token's subject around the one embedding call, and
+declares no service of its own.
 """
 
 import logging
