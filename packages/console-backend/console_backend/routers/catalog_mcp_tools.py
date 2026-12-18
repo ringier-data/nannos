@@ -203,21 +203,29 @@ async def catalog_search_mcp(
         except Exception:
             logger.exception("console_catalog_search: the query could not be embedded (model=%s)", alias)
             raise HTTPException(status_code=502, detail="Catalog search failed: the query could not be embedded.")
+    # Every catalog searched has indexed pages, so an index that is missing is a fault too (the
+    # index was removed, or this service points at the wrong vector bucket), not "nothing yet".
+    unavailable = len(run.failed_catalog_ids) + len(run.missing_catalog_ids)
     logger.info(
-        "console_catalog_search user=%s catalogs=%d failed=%d results=%d ms=%d",
+        "console_catalog_search user=%s catalogs=%d failed=%d missing=%d results=%d ms=%d",
         user.id,
         len(searchable),
         len(run.failed_catalog_ids),
+        len(run.missing_catalog_ids),
         len(run.hits),
         int((time.monotonic() - started) * 1000),
     )
-    if len(run.failed_catalog_ids) == len(searchable):
+    if run.missing_catalog_ids:
+        logger.warning(
+            "console_catalog_search: %d catalog(s) with indexed pages have no index in the vector bucket",
+            len(run.missing_catalog_ids),
+        )
+    if unavailable == len(searchable):
         # Not "nothing found": the caller must be able to tell an outage from an empty result.
         raise HTTPException(status_code=502, detail="Catalog search failed: no catalog index could be queried.")
-    if run.failed_catalog_ids:
+    if unavailable:
         notes.append(
-            f"{len(run.failed_catalog_ids)} of {len(searchable)} catalogs could not be searched; "
-            "the results come from the others."
+            f"{unavailable} of {len(searchable)} catalogs could not be searched; the results come from the others."
         )
     if not run.hits:
         notes.append("No relevant pages found.")

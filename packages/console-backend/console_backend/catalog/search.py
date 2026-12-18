@@ -69,10 +69,14 @@ class CatalogSearchRun:
     hits: list[CatalogHit] = field(default_factory=list)
     #: Catalogs whose index could not be queried (the search of the others still counts).
     failed_catalog_ids: list[str] = field(default_factory=list)
+    #: Catalogs that have no index. The store gives the same answer for a vector bucket that
+    #: does not exist, so the caller decides what it means: nothing indexed yet, or a fault.
+    missing_catalog_ids: list[str] = field(default_factory=list)
 
 
 def _is_missing_index(error: Exception) -> bool:
-    """Whether ``error`` says the catalog has no index yet (nothing was ever indexed)."""
+    """Whether ``error`` says the index does not exist. A missing vector bucket is the same
+    ``NotFoundException`` with the same message (checked against S3 Vectors, 2026-12-18)."""
     code = (getattr(error, "response", None) or {}).get("Error", {}).get("Code", "")
     return code in ("NotFoundException", "ResourceNotFoundException")
 
@@ -156,9 +160,9 @@ async def search_catalogs(
     """The ``top_k`` pages nearest to ``query`` across ``catalog_ids``, nearest first.
 
     ``embeddings`` must be the query-role embeddings of the model the indexes were built
-    with. A catalog without an index yet contributes nothing; one whose index cannot be
-    queried is reported in ``failed_catalog_ids``. Raises only when the query cannot be
-    embedded.
+    with. A catalog without an index contributes nothing and is reported in
+    ``missing_catalog_ids``; one whose index cannot be queried in ``failed_catalog_ids``.
+    Raises only when the query cannot be embedded.
     """
     if not catalog_ids:
         return CatalogSearchRun()
@@ -174,6 +178,7 @@ async def search_catalogs(
     for catalog_id, answer in zip(catalog_ids, answers):
         if isinstance(answer, BaseException):
             if isinstance(answer, Exception) and _is_missing_index(answer):
+                run.missing_catalog_ids.append(catalog_id)
                 continue
             logger.warning("Catalog search failed for catalog %s: %s", catalog_id, answer)
             run.failed_catalog_ids.append(catalog_id)

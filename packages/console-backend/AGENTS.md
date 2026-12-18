@@ -790,8 +790,9 @@ cosine distance. Agents use the same route (the orchestrator binds it as `catalo
 `agent_common/core/catalog_tools.py`), so this service needs `CATALOG_VECTOR_BUCKET_NAME`,
 `CATALOG_THUMBNAILS_S3_BUCKET` and permission to query the vector bucket and sign thumbnail
 links; the agents need neither. The embedding call is billed to the caller with the forwarded
-`X-Nannos-Context`. A missing index is an empty result; every index failing is a 502, never
-"nothing found".
+`X-Nannos-Context`. Only catalogs with indexed pages are searched, so an index that is missing
+or cannot be queried is a fault (S3 Vectors answers a wrong bucket name exactly as it answers a
+missing index): one such catalog among others is a note, all of them a 502, never "nothing found".
 
 ### MCP Tool Endpoints (routers/playbook_router.py)
 

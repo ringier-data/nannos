@@ -108,7 +108,7 @@ async def test_search_caps_text_signs_thumbnails_and_filters_slides():
 
 
 @pytest.mark.asyncio
-async def test_a_missing_index_is_empty_and_a_refused_one_is_reported():
+async def test_a_missing_index_and_a_refused_one_are_reported_apart():
     refused = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "QueryVectors")
     _, patched = _aws({"catalog-new": _missing_index(), "catalog-bad": refused, "catalog-ok": [_vector(0.2)]})
     with patched:
@@ -116,6 +116,7 @@ async def test_a_missing_index_is_empty_and_a_refused_one_is_reported():
 
     assert len(run.hits) == 1
     assert run.failed_catalog_ids == ["bad"]
+    assert run.missing_catalog_ids == ["new"]
 
 
 @pytest.mark.asyncio
@@ -243,6 +244,29 @@ async def test_an_outage_is_an_error_and_a_partial_one_a_note():
     assert failed.value.status_code == 502
 
     _, patched = _aws({"catalog-a": refused, "catalog-b": [_vector(0.2)]})
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        out = await endpoint.catalog_search_mcp(
+            _req(_Service([_catalog("a"), _catalog("b")])), request, db=None, user=_USER
+        )
+    assert len(out.results) == 1 and "1 of 2 catalogs could not be searched" in out.note
+
+
+@pytest.mark.asyncio
+async def test_indexed_catalogs_without_an_index_are_a_fault_not_an_empty_result():
+    """A wrong vector bucket answers "index not found" for every catalog: the catalogs searched
+    have indexed pages, so that is an outage (502), and one such catalog among others a note."""
+    readiness, provider = _ready()
+    request = endpoint.CatalogSearchRequest(query="q")
+
+    _, patched = _aws({"catalog-a": _missing_index(), "catalog-b": _missing_index()})
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        with pytest.raises(HTTPException) as failed:
+            await endpoint.catalog_search_mcp(
+                _req(_Service([_catalog("a"), _catalog("b")])), request, db=None, user=_USER
+            )
+    assert failed.value.status_code == 502
+
+    _, patched = _aws({"catalog-a": _missing_index(), "catalog-b": [_vector(0.2)]})
     with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
         out = await endpoint.catalog_search_mcp(
             _req(_Service([_catalog("a"), _catalog("b")])), request, db=None, user=_USER
