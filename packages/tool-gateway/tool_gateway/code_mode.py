@@ -44,8 +44,9 @@ import mcp.types as mcp_types
 
 from .config import CHANNEL_FRONT_DOOR
 from .ranking import Candidate, rank_tools
-from .service import Caller, FrontDoorService, FrontDoorUnknownTool, ListedTool, tool_error
+from .service import Caller, FrontDoorService, FrontDoorUnknownTool, ListedTool, ToolView, tool_error
 from .tool_calls import ToolCallRecord
+
 
 logger = logging.getLogger(__name__)
 
@@ -191,16 +192,25 @@ class CodeModeService:
 
     # ---------------------------------------------------------------------- listing
 
-    async def tools(self, caller: Caller) -> list[mcp_types.Tool]:
+    async def _view(self, caller: Caller, view: ToolView | None) -> tuple[list[ListedTool], tuple[str, ...]]:
+        """The caller's tools this endpoint works on (all of them, or a tool set's: ``view``),
+        and the gateways that did not answer the listing."""
         listed = await self._service.list_tools(caller)
-        return code_mode_tools(sorted({t.ref.server for t in listed}), tuple(getattr(listed, "failed", ())))
+        failed = tuple(getattr(listed, "failed", ()))
+        return [t for t in listed if view is None or view.selects(t)], failed
+
+    async def tools(self, caller: Caller, *, view: ToolView | None = None) -> list[mcp_types.Tool]:
+        listed, failed = await self._view(caller, view)
+        return code_mode_tools(sorted({t.ref.server for t in listed}), failed)
 
     # ----------------------------------------------------------------------- search
 
-    async def search(self, caller: Caller, query: str, limit: int | None) -> mcp_types.CallToolResult:
-        listed = await self._service.list_tools(caller)
+    async def search(
+        self, caller: Caller, query: str, limit: int | None, *, view: ToolView | None = None
+    ) -> mcp_types.CallToolResult:
+        listed, failed = await self._view(caller, view)
         # A listing that missed a gateway says so: its tools are not "missing", just not listed now.
-        unavailable = list(getattr(listed, "failed", ()))
+        unavailable = list(failed)
         missing = (
             f" {', '.join(unavailable)} did not answer: its tools are missing from this result; try again shortly."
             if unavailable
@@ -263,18 +273,21 @@ class CodeModeService:
 
     # ------------------------------------------------------------------------- call
 
-    async def call(self, caller: Caller, name: str, arguments: Any, *, script_id: str) -> mcp_types.CallToolResult:
-        """One tool call of script ``script_id``, as :meth:`FrontDoorService.call_tool` runs it."""
+    async def call(
+        self, caller: Caller, name: str, arguments: Any, *, script_id: str, view: ToolView | None = None
+    ) -> mcp_types.CallToolResult:
+        """One tool call of script ``script_id``, as :meth:`FrontDoorService.call_tool` runs it
+        (within ``view``: a script on a tool set's endpoint calls that set's tools only)."""
         if not isinstance(arguments, dict):
             return tool_error("arguments must be an object.")
         try:
-            return await self._service.call_tool(caller, name, arguments, script_id=script_id)
+            return await self._service.call_tool(caller, name, arguments, script_id=script_id, view=view)
         except FrontDoorUnknownTool:
             return tool_error(f"Unknown tool '{name}'. Find tools with search and use the name it returns.")
 
     # ---------------------------------------------------------------------- execute
 
-    async def execute(self, caller: Caller, code: Any) -> mcp_types.CallToolResult:
+    async def execute(self, caller: Caller, code: Any, *, view: ToolView | None = None) -> mcp_types.CallToolResult:
         """Run one script; ``{output, error, calls_started}``. Recorded with its length and the
         calls it started, never its code."""
         started = time.perf_counter()
@@ -295,7 +308,7 @@ class CodeModeService:
         async with self._scripts:
             try:
                 outcome = await asyncio.wait_for(
-                    self._run(caller, code, progress, script_id), timeout=LIMITS.timeout_seconds
+                    self._run(caller, code, progress, script_id, view), timeout=LIMITS.timeout_seconds
                 )
             except TimeoutError:
                 calls = progress["calls"]
@@ -319,6 +332,7 @@ class CodeModeService:
                 code_chars=len(code),
                 calls_started=outcome["calls_started"],
                 elapsed_ms=int((time.perf_counter() - started) * 1000),
+                tool_set=view.slug if view is not None else None,
             )
         )
         calls = outcome["calls_started"]
@@ -329,7 +343,9 @@ class CodeModeService:
         )
         return _result(outcome, summary, is_error=bool(outcome["error"]))
 
-    async def _run(self, caller: Caller, code: str, progress: dict[str, int], script_id: str) -> dict[str, Any]:
+    async def _run(
+        self, caller: Caller, code: str, progress: dict[str, int], script_id: str, view: ToolView | None = None
+    ) -> dict[str, Any]:
         import quickjs_rs as qjs
 
         in_flight = asyncio.Semaphore(LIMITS.max_concurrent_calls)
@@ -343,7 +359,7 @@ class CodeModeService:
             except ValueError:
                 arguments = None
             async with in_flight:
-                result = await self.call(caller, name, arguments, script_id=script_id)
+                result = await self.call(caller, name, arguments, script_id=script_id, view=view)
             payload = json.dumps(result.model_dump(mode="json", by_alias=True, exclude_none=True), default=str)
             if len(payload.encode()) > LIMITS.result_bytes:
                 payload = json.dumps(

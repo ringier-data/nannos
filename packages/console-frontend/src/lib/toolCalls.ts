@@ -25,6 +25,7 @@ export const TOOL_CALL_FILTERS = defineFilters([
   { key: 'conversation', label: 'Conversation', kind: 'id', priority: 'more', mono: true, placeholder: 'A conversation (context) ID' },
   { key: 'client_request', label: 'Client request', kind: 'id', priority: 'more', mono: true, placeholder: "The app's request ID" },
   { key: 'script_id', label: 'Script', kind: 'id', priority: 'more', mono: true, placeholder: 'A code-mode script ID' },
+  { key: 'tool_set', label: 'Tool set', kind: 'id', priority: 'more', mono: true, placeholder: "A tool set's slug" },
 ]);
 
 export type FilterKey = FilterKeyOf<typeof TOOL_CALL_FILTERS>;

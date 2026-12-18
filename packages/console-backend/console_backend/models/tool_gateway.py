@@ -55,6 +55,9 @@ class ToolCall(BaseModel):
     #: For an ``execute`` script: how many tool calls it started, and its code's length.
     calls_started: int | None = None
     code_chars: int | None = None
+    #: The slug of the tool set the call came through (``<front door>/sets/<slug>``); None
+    #: for a call on the front door itself.
+    tool_set: str | None = None
 
 
 class ToolCallPage(BaseModel):

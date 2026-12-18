@@ -30,7 +30,7 @@ import logging
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 import mcp.types as mcp_types
@@ -94,6 +94,23 @@ class _Listing(list):
     def __init__(self, tools: Iterable[Any], *, failed: tuple[str, ...] = ()) -> None:
         super().__init__(tools)
         self.failed = failed
+
+
+class ToolView(Protocol):
+    """The part of a caller's tools an endpoint works on (a tool set). ``None`` where one is
+    taken means all of the caller's tools."""
+
+    #: The set's slug, recorded on every call made through it.
+    slug: str
+
+    def selects(self, tool: ListedTool) -> bool:
+        """Whether the listed tool is in the view."""
+        ...
+
+    def may_name(self, name: str) -> bool:
+        """Whether a tool in the view could be listed under ``name``, whatever the gateways
+        answer: false means the name is unknown here even when a listing is incomplete."""
+        ...
 
 
 class FrontDoorUnknownTool(Exception):
@@ -461,10 +478,12 @@ class FrontDoorService:
         *,
         script_id: str | None = None,
         server: str | None = None,
+        view: ToolView | None = None,
     ) -> mcp_types.CallToolResult:
         """Run one call for ``caller`` and record it. A refused call is a tool error; only a
         name the caller is not listed raises (:class:`FrontDoorUnknownTool`, after the record).
-        ``server`` narrows the lookup to one server (an agent's per-server endpoint)."""
+        ``server`` narrows the lookup to one server (an agent's per-server endpoint), and
+        ``view`` to the tools an endpoint works on (a tool set's: any other name is unknown there)."""
         started = time.perf_counter()
         record = ToolCallRecord(
             channel=caller.channel,
@@ -476,6 +495,7 @@ class FrontDoorService:
             script_id=script_id,
             tool=name,
             arg_keys=sorted(str(k) for k in arguments),
+            tool_set=view.slug if view is not None else None,
         )
 
         async def finish(outcome: str, result: mcp_types.CallToolResult) -> mcp_types.CallToolResult:
@@ -484,8 +504,19 @@ class FrontDoorService:
             await self.record(record)
             return result
 
+        if view is not None and not view.may_name(name):
+            # A name nothing in the set could have under any listing: unknown here for good,
+            # decided before listing the caller's tools on every gateway (seconds for a large
+            # catalogue) only to throw the answer away.
+            await finish("refused_unknown", tool_error(f"Unknown tool: {name}"))
+            raise FrontDoorUnknownTool(name)
         listed = await self._call_listing(caller, name, server)
         tool = next((t for t in listed if t.name == name), None)
+        if view is not None and tool is not None and not view.selects(tool):
+            # Listed for the caller under a name the set could have, but not a tool the set
+            # selects (another server's tool of that name): unknown here too.
+            await finish("refused_unknown", tool_error(f"Unknown tool: {name}"))
+            raise FrontDoorUnknownTool(name)
         if tool is None and isinstance(listed, _Listing) and listed.failed:
             # The listing missed a gateway, which may serve this tool: a retryable failure,
             # not the permanent "Unknown tool" a client would stop calling it for.
@@ -598,10 +629,11 @@ class FrontDoorService:
         if self._log is not None:
             await self._log.write(record)
         logger.info(
-            "Tool call (%s) by user %s via client %s: %s/%s -> %s",
+            "Tool call (%s) by user %s via client %s%s: %s/%s -> %s",
             record.channel,
             record.user_id,
             record.client,
+            f" in tool set {record.tool_set}" if record.tool_set else "",
             record.server,
             record.tool,
             record.outcome,

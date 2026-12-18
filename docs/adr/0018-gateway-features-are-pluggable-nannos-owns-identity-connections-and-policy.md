@@ -16,6 +16,38 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 
 # Gateway features are pluggable; Nannos owns identity, connections and policy
 
+> **Amendment 12 (2026-12-18) — Tool sets: the front door serves a named selection of tools at
+> a URL of its own.**
+> `/mcp` lists every tool a user has, and `/mcp/code` reaches all of them. Some apps should see
+> only a few (catalog search in a chat product, without the rest of the user's tools).
+>
+> - **A tool set** is a name, a slug and a list of tool references across servers, written as a
+>   sub-agent's whitelist is (`<server>/<tool>`, or a console tool's name), or `<server>/*` for
+>   every tool of a server, including tools it adds later (never the console's). Administrators
+>   manage sets in the console (audited); console-backend stores them.
+> - **A reference to a tool that no longer exists serves nothing and stays stored**, so the tool
+>   is back in the set if it returns. The console marks references it does not find among the
+>   administrator's own tools; that is a hint, since a member may have a tool the administrator
+>   lacks.
+> - **Served at `<front door URL>/sets/<slug>`**, with its own RFC 9728 metadata (`resource` is
+>   that URL) and the same token, audience and scope as `/mcp`. An app is connected to one set
+>   by being given its URL.
+> - **A set is a presentation, not an authorization boundary for the app.** The token is the
+>   front door's, valid on `/mcp`, `/mcp/code` and every set alike; a set decides what is listed
+>   at its URL. Binding a token to one set (an audience or scope per set) is not part of this.
+> - **A set only narrows.** Its listing is the user's own listing filtered by the set, and a
+>   call to any other tool is unknown there. A set never grants a tool, so Amendment 8 stands:
+>   what a user may use is still decided per user, not per app. A server the user must connect
+>   first keeps its connect stand-in in a set that names one of its tools.
+> - **Assigned to groups.** Only members of a group the set is assigned to may use it; for
+>   anyone else, as for a slug that does not exist, the URL lists nothing and a call answers a
+>   tool error saying so. This is about the set (who is offered this selection), not about the
+>   tools. console-backend decides it: the gateway reads a set there with the user's own token.
+> - **Code mode per set**: `<front door URL>/sets/<slug>/code`. Which tools (all, or a set's) and
+>   how they are presented (each tool, or `search` + `execute`) are independent choices, so the
+>   URL is their combination.
+> - **Not in this amendment:** the set's name in the tool-call log, and a token bound to one set.
+>
 > **Amendment 11 (2026-12-08) — Nannos's agents reach their tools through `tool-gateway`.**
 > Amendment 10 made the service the place every outside app's tool call passes. Nannos's own
 > agents (orchestrator, agent-runner, the voice agent) still called Gatana and LiteLLM

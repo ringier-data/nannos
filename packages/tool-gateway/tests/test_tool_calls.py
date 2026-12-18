@@ -38,6 +38,7 @@ async def test_a_row_is_written_with_its_typed_columns(tool_call_log):
             gateway="litellm",
             elapsed_ms=12,
             arg_keys=["a", "b"],
+            tool_set="sales",
         )
     )
     await tool_call_log.write(_row(1, server="code", tool="execute", code_chars=40, calls_started=3, arg_keys=None))
@@ -53,6 +54,7 @@ async def test_a_row_is_written_with_its_typed_columns(tool_call_log):
         "client_request": "req-1",
     }
     assert (second["code_chars"], second["calls_started"], second["arg_keys"]) == (40, 3, None)
+    assert (first["tool_set"], second["tool_set"]) == ("sales", None)
     assert set(first) == {
         "id",
         "at",
@@ -70,6 +72,7 @@ async def test_a_row_is_written_with_its_typed_columns(tool_call_log):
         "arg_keys",
         "calls_started",
         "code_chars",
+        "tool_set",
     }
 
 
@@ -79,7 +82,7 @@ async def test_filters_q_and_time_window(tool_call_log):
         [
             _row(1),
             _row(2, user_id="user-b", tool="update_account", outcome="tool_error"),
-            _row(3, server="github", tool="search_issues", script_id="s1"),
+            _row(3, server="github", tool="search_issues", script_id="s1", tool_set="dev-tools"),
             _row(4, server="Crm_Archive", tool="x%y"),
             _row(60 * 24, conversation="c-old"),
         ],
@@ -93,6 +96,8 @@ async def test_filters_q_and_time_window(tool_call_log):
     assert await tools(filters={"outcome": "tool_error"}) == ["update_account"]
     assert await tools(filters={"script_id": "s1"}) == ["search_issues"]
     assert await tools(filters={"conversation": "c-old"}) == ["list_accounts"]
+    assert await tools(filters={"tool_set": "dev-tools"}) == ["search_issues"]
+    assert "search_issues" not in await tools(exclude={"tool_set": ("dev-tools",)})
     # q: a case-insensitive substring of server or tool; LIKE wildcards are literal.
     assert await tools(q="crm") == ["list_accounts", "update_account", "x%y", "list_accounts"]
     assert await tools(q="issue") == ["search_issues"]

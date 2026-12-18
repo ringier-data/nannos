@@ -569,6 +569,11 @@ class ToolGatewayConfig(BaseModel):
     #: token for it. Unset: ``FRONTEND_URL``'s scheme and port with ``mcp.`` before its host,
     #: path ``/mcp`` (the front door's resource URL).
     front_door_audience_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_AUDIENCE", ""))
+    #: The URL outside apps enter (the tool-gateway's ``FRONT_DOOR_RESOURCE_URL``); tool sets
+    #: are served under it. Unset: the same default as the audience's.
+    front_door_resource_url_override: str = Field(
+        default_factory=lambda: os.getenv("FRONT_DOOR_RESOURCE_URL", "").rstrip("/")
+    )
     #: The ``azp`` of the client-credentials tokens allowed to trade a front-door token. A user
     #: token exchanged by one of these clients is also how a console tool recognises a call made
     #: for an outside app (``routers/catalog_mcp_tools._from_outside_app``).
@@ -715,6 +720,20 @@ class Config(BaseModel):
 
     def is_production(self) -> bool:
         return self.environment == "prod"
+
+    @property
+    def front_door_resource_url(self) -> str:
+        """Where the tool-gateway serves the front door: ``FRONT_DOOR_RESOURCE_URL``. Unset, the
+        tokens' audience when that is a URL (a deployment that sets ``FRONT_DOOR_AUDIENCE`` sets
+        it to the resource URL unless it chose an audience of another kind), else the same
+        default as the audience's, ``https://mcp.<console host>/mcp``."""
+        if self.tool_gateway.front_door_resource_url_override:
+            return self.tool_gateway.front_door_resource_url_override
+        audience = self.tool_gateway.front_door_audience_override.rstrip("/")
+        if audience.startswith(("https://", "http://")):
+            return audience
+        console = urlsplit(self.frontend_url)
+        return f"{console.scheme}://mcp.{console.netloc}/mcp"
 
     @property
     def front_door_audience(self) -> str:

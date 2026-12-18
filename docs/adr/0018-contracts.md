@@ -412,7 +412,8 @@ of its own (ADR point 9). Research, design, configuration and the realm setup ar
 
 - **Host and routing.** The deployment routes exactly `/mcp`, `/mcp/code`,
   `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-protected-resource/mcp/code` and
-  `/.well-known/oauth-protected-resource` of the mcp host (Exact matches, `Host` kept) to the
+  `/.well-known/oauth-protected-resource` of the mcp host (Exact matches, `Host` kept), and the
+  prefixes `/mcp/sets/` and `/.well-known/oauth-protected-resource/mcp/sets/` (tool sets), to the
   `tool-gateway` Service (port 8080). On that host the service serves those paths and `/health`;
   on any other host only `/health` and its internal API. `POST /mcp` exactly (no redirect), `GET`
   405. console-backend serves no front door.
@@ -486,6 +487,38 @@ of its own (ADR point 9). Research, design, configuration and the realm setup ar
   `script_id, gateway, server, tool, outcome, elapsed_ms, arg_keys` (names only)`, calls_started,
   code_chars`. Writes never fail a call; rows older than `TOOL_CALL_RETENTION_DAYS` (90) are
   deleted. No `audit_logs` record and no usage row per call.
+- **Tool sets (Amendment 12).** `POST /mcp/sets/<slug>` (exactly; a slug is lowercase letters,
+  digits and single hyphens, at most 48 characters, anything else 404), with its own metadata at
+  `/.well-known/oauth-protected-resource/mcp/sets/<slug>` (`resource` =
+  `<FRONT_DOOR_RESOURCE_URL>/sets/<slug>`, the rest as `/mcp`'s; the 401 challenge names it);
+  same token, audience and scope as `/mcp`. Metadata and challenge are served for every slug.
+  The gateway reads the set at console-backend as the user: `GET
+  {CONSOLE_BACKEND_URL}/api/v1/tool-sets/<slug>`, `Authorization: Bearer <the user's
+  agent-console token>` → `200 {"slug", "name", "description", "tool_count", "tools": [entry], "url"}` (`tools` is
+  filled for the gateway's client only, `azp` in `FRONT_DOOR_TOKEN_CALLERS`; a person reading
+  the route gets it empty) when
+  the set is assigned to one of the user's groups, `404` otherwise (no such set and not
+  assigned alike); cached per (user, slug) for `FRONT_DOOR_TOOL_SET_TTL_SECONDS`. An entry is
+  `<server>/<tool>` (matched with the tool in its exposed form), `<server>/*` (every tool of
+  that server; never `console/*`), or a console tool's name; console-backend refuses any other
+  name without a `/`, and the gateway reads one as a console tool's only. A kept answer,
+  a miss included, is one of at most 4096; concurrent reads of one (user, slug) are one request.
+  `tools/list` is the user's `/mcp` listing filtered by the entries, plus the `connect_<server>`
+  stand-in of a server the set names a tool of; `tools/call` accepts only those (any other name
+  is `-32602`, also when a gateway did not answer the listing: only a name the set selects can
+  be "could not be checked"). A set that is not the user's: an empty `tools/list` and a tool error, recorded
+  with outcome `refused_tool_set`; console-backend not answering, or answering a 404 that is
+  not this route's (an older console-backend): `tools/list` is the error `-32603` and a call a
+  retryable tool error (`failed`), never cached. Administrators manage sets at
+  `/api/v1/admin/tool-sets` (audited, entity `tool_set`); a set's slug never changes.
+  `POST /mcp/sets/<slug>/code` is the set in code mode (the Code mode item below), with its own
+  metadata at `/.well-known/oauth-protected-resource/mcp/sets/<slug>/code`: `search` and
+  `execute` work on the tools the set selects, a script's call to any other name is the
+  "unknown tool" result, and a set that is not the user's lists nothing and answers both tools
+  with the same tool error. `code` is not a slug.
+  A set is a narrower listing, not a boundary for the client: the token is the front door's
+  (one audience for `/mcp`, `/mcp/code` and every set), so an app that holds it can call those
+  too. What confines an app is what its user may use.
 - **The agents' endpoint (Amendment 11)** (internal host): `POST /internal/mcp` (streamable HTTP,
   stateless; `?server=<slug>` narrows listing and calls to one server) and `GET
   /internal/v1/servers` → `{"servers": [{"slug"}]}` (`no-store`). Bearer: a person's access

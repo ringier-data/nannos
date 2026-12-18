@@ -69,6 +69,9 @@ class Config:
     #: ``scopes_supported`` and the challenge's ``scope`` (``offline_access`` is never announced).
     scopes: tuple[str, ...] = ("nannos-front-door",)
     listing_ttl_seconds: int = 60
+    #: How long a tool set read at console-backend (its tools, and that the user may use it)
+    #: is reused; a change to a set or its groups applies within this.
+    tool_set_ttl_seconds: float = 60.0
     call_timeout_seconds: float = 120.0
     #: This service's own Keycloak client (confidential, client credentials, token exchange).
     client_id: str = "tool-gateway"
@@ -140,6 +143,7 @@ def load_config() -> Config:
         audience=_env("FRONT_DOOR_AUDIENCE"),
         scopes=tuple(_list("FRONT_DOOR_SCOPES", ["nannos-front-door"])),
         listing_ttl_seconds=_int("FRONT_DOOR_LISTING_TTL_SECONDS", 60),
+        tool_set_ttl_seconds=_float("FRONT_DOOR_TOOL_SET_TTL_SECONDS", 60.0),
         call_timeout_seconds=_float("FRONT_DOOR_CALL_TIMEOUT_SECONDS", 120.0),
         client_id=_env("TOOL_GATEWAY_CLIENT_ID", "tool-gateway"),
         client_secret=_env("TOOL_GATEWAY_CLIENT_SECRET"),

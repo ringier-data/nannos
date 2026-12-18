@@ -1,5 +1,5 @@
 ---
-status: proposed (2026-12-04). Amended 2026-12-08 (agents and skills in the public subset)
+status: proposed (2026-12-04). Amended 2026-12-08 (agents and skills in the public subset); 2026-12-18 (tool sets in the public subset)
 ---
 
 # Service accounts, resource-scoped roles and a public API subset
@@ -296,3 +296,23 @@ Consequences:
   following bumps) to keep in step.
 - Open: whether a principal that maintains two agents may reference one agent's private skill
   from the other without publishing it.
+
+## Amendment (2026-12-18): tool sets in the public subset
+
+Tool sets (ADR-0018 Amendment 12: a selection of tools the MCP front door serves at a URL of
+its own to the groups it is assigned to) are managed from the CLI too (`nannos tool-sets`).
+
+| Operation | Route | Who |
+|---|---|---|
+| `list_tool_sets` | `GET /api/v1/admin/tool-sets` | platform administrator |
+| `create_tool_set` | `POST /api/v1/admin/tool-sets` | platform administrator |
+| `get_tool_set` | `GET /api/v1/admin/tool-sets/{id}` | platform administrator |
+| `update_tool_set` | `PATCH /api/v1/admin/tool-sets/{id}` | platform administrator |
+| `delete_tool_set` | `DELETE /api/v1/admin/tool-sets/{id}` | platform administrator |
+| `list_my_tool_sets` | `GET /api/v1/tool-sets` | anyone: the sets assigned to one of the caller's groups (name, URL, entry count; never the entries) |
+| `get_my_tool_set` | `GET /api/v1/tool-sets/{slug}` | anyone, for a set of theirs (the tool-gateway reads a set here as the user) |
+
+"Platform administrator" is what `require_admin` admits (above): an administrator's session, a
+CLI admin token, or a service account with a platform role. Tool sets are not a resource type
+of the grant model: a set gives nobody a tool, so there is nothing to scope a role to. A set's
+`slug` never changes, and a set's `tools` may hold `<server>/*` (every tool of a server).

@@ -41,6 +41,7 @@ PAGE = {
             "arg_keys": ["q"],
             "calls_started": None,
             "code_chars": None,
+            "tool_set": "sales",
         }
     ],
     "next_cursor": "abc",
@@ -206,6 +207,7 @@ def test_the_response_model_is_typed_in_openapi():
     names = {p["name"] for p in get["parameters"]}
     assert names >= {"user_id", "server", "tool", "since", "until", "limit", "cursor"}
     assert names >= {"server__not", "user_id__not", "conversation__contains", "script_id__contains"}
+    assert names >= {"tool_set", "tool_set__not", "tool_set__contains"}
     server = next(p for p in get["parameters"] if p["name"] == "server")
     assert server["schema"]["type"] == "array"
 

@@ -1,7 +1,8 @@
 """The tool-gateway service: the app, its hosts and its lifespan.
 
-* **The front door's host** (``FRONT_DOOR_RESOURCE_URL``'s): the MCP endpoints and their
-  metadata (:mod:`tool_gateway.mcp_server`) and ``/health``; nothing else.
+* **The front door's host** (``FRONT_DOOR_RESOURCE_URL``'s): the MCP endpoints (``/mcp``,
+  ``/mcp/code``, ``/mcp/sets/<slug>``) and their metadata (:mod:`tool_gateway.mcp_server`) and
+  ``/health``; nothing else.
 * **Every other host** (the in-cluster service name, a pod IP the load balancer's health
   check uses): ``/health``, the internal API (``GET /api/v1/tool-calls``, ``…/facets``) and the
   agents' endpoint (``/internal/mcp``, ``/internal/v1/servers``, Amendment 11,
@@ -38,6 +39,7 @@ from .internal import AgentIdentities, InternalMcp
 from .mcp_server import FrontDoorMcp
 from .service import FrontDoorService
 from .tool_calls import ToolCallLog, make_engine
+from .tool_sets import ToolSets
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,8 @@ class Components:
     oauth: OidcOAuth2Client | None = None
     #: The user behind an agent's token (the internal endpoint); ``None``: not served.
     agents: AgentIdentities | None = None
+    #: Tool sets read at console-backend (``<front door>/sets/<slug>``); ``None``: not served.
+    tool_sets: ToolSets | None = None
 
 
 def build_components(config: Config, registry: Callable[[], GatewayRegistry] | None = None) -> Components:
@@ -133,7 +137,19 @@ def build_components(config: Config, registry: Callable[[], GatewayRegistry] | N
         http_client=http,
         ttl_seconds=config.agent_identity_ttl_seconds,
     )
-    return Components(config=config, service=service, trade=trade, log=log, http=http, oauth=oauth, agents=agents)
+    tool_sets = (
+        ToolSets(
+            console_backend_url=config.console_backend_url,
+            console_audience=config.console_client_id,
+            http_client=http,
+            ttl_seconds=config.tool_set_ttl_seconds,
+        )
+        if config.console_backend_url
+        else None
+    )
+    return Components(
+        config=config, service=service, trade=trade, log=log, http=http, oauth=oauth, agents=agents, tool_sets=tool_sets
+    )
 
 
 async def _retention(log: ToolCallLog, days: int, interval: float) -> None:
@@ -150,7 +166,7 @@ async def _retention(log: ToolCallLog, days: int, interval: float) -> None:
 def create_app(components: Components | None = None, *, retention: bool = True) -> Starlette:
     parts = components or build_components(load_config())
     config = parts.config
-    door = FrontDoorMcp(config, parts.service, parts.trade)
+    door = FrontDoorMcp(config, parts.service, parts.trade, parts.tool_sets)
     agents = InternalMcp(config, parts.service, parts.agents) if parts.agents is not None else None
     internal = Router(
         routes=[
