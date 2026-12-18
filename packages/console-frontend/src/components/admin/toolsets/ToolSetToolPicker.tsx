@@ -27,6 +27,15 @@ import {
   type StaleReference,
   type ToolDraft,
 } from './toolSetDraft';
+import { railGroup } from './toolSetPage';
+
+/**
+ * The picker's height on a wide screen, shared by the rail, the checklist and the search
+ * results: the window minus what the set page puts above it (header, summary rows, tabs,
+ * the search row) and the save bar below, so the picker ends just above the bar. Never
+ * shorter than a usable list.
+ */
+const PICKER_HEIGHT = 'md:h-[max(22rem,calc(100dvh-31rem))]';
 
 /** Rail filter appears from this many servers on (the threshold the grant editor uses). */
 const RAIL_FILTER_FROM = 10;
@@ -74,6 +83,10 @@ interface RailRow {
  * Each server is either "chosen tools" or "all tools, including ones added later" (one
  * `<server>/*` entry). Entries not found in the administrator's own tool list are shown
  * where they belong and can be removed; nothing here saves.
+ *
+ * `pinned` are the servers that stay under "In this set" whatever the draft holds now (the
+ * saved set's, and those touched while editing), so a row never jumps or vanishes when its
+ * last tool is unticked.
  */
 export function ToolSetToolPicker({
   draft,
@@ -87,6 +100,7 @@ export function ToolSetToolPicker({
   onServerChange,
   show,
   onShowChange,
+  pinned,
   disabled = false,
 }: {
   draft: ToolDraft;
@@ -102,6 +116,7 @@ export function ToolSetToolPicker({
   onServerChange: (server: string) => void;
   show: PickerShow;
   onShowChange: (show: PickerShow) => void;
+  pinned: ReadonlySet<string>;
   disabled?: boolean;
 }) {
   const [query, setQuery] = useState('');
@@ -153,7 +168,7 @@ export function ToolSetToolPicker({
       const staleCount = staleByServer.get(name)?.length ?? 0;
       rows.push({
         server: name,
-        kind: whole || picked > 0 ? 'in_set' : 'other',
+        kind: railGroup(name, whole || picked > 0, pinned),
         state: whole ? 'All tools' : `${picked - staleCount} / ${total}`,
         whole,
         stale: staleCount,
@@ -178,7 +193,7 @@ export function ToolSetToolPicker({
       });
     }
     return rows;
-  }, [byServer, groups, staleByServer, needs, needsByServer, label]);
+  }, [byServer, groups, staleByServer, needs, needsByServer, label, pinned]);
 
   const railShown = useMemo(() => {
     const filter = railFilter.trim().toLowerCase();
@@ -311,8 +326,8 @@ export function ToolSetToolPicker({
         {q ? `${matchCount} ${matchCount === 1 ? 'tool' : 'tools'} in ${matches.size} ${matches.size === 1 ? 'server' : 'servers'}` : ''}
       </p>
 
-      <div className="grid gap-3 md:grid-cols-[16rem_minmax(0,1fr)]">
-        <nav ref={railRef} aria-label="Servers" className="space-y-2" onKeyDown={moveInRail}>
+      <div className={cn('grid gap-3 md:grid-cols-[16rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]', PICKER_HEIGHT)}>
+        <nav ref={railRef} aria-label="Servers" className="flex min-h-0 flex-col gap-2" onKeyDown={moveInRail}>
           {!q && rail.length > RAIL_FILTER_FROM && (
             <Input
               className="h-8 text-sm"
@@ -322,7 +337,7 @@ export function ToolSetToolPicker({
               aria-label="Filter servers"
             />
           )}
-          <ScrollArea className="h-[28rem] rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block">
+          <ScrollArea className="h-64 min-h-0 rounded-md border md:h-auto md:flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
             {railShown.length === 0 && (
               <p className="p-3 text-xs text-muted-foreground">{q ? 'No tool matches.' : 'No server to show.'}</p>
             )}
@@ -382,7 +397,7 @@ export function ToolSetToolPicker({
           </ScrollArea>
         </nav>
 
-        <div className="min-w-0 space-y-3" data-testid="tool-set-pane">
+        <div className="flex h-[32rem] min-h-0 min-w-0 flex-col md:h-auto" data-testid="tool-set-pane">
           {q ? (
             <SearchResults
               matches={matches}
@@ -475,7 +490,7 @@ function ServerPane({
   };
 
   return (
-    <section className="space-y-3" aria-labelledby={paneHeadingId(server)}>
+    <section className="flex min-h-0 flex-1 flex-col gap-3" aria-labelledby={paneHeadingId(server)}>
       <div className="flex flex-wrap items-baseline gap-2">
         <h3 id={paneHeadingId(server)} tabIndex={-1} className="text-base font-semibold outline-none">
           {label}
@@ -530,7 +545,7 @@ function ServerPane({
       )}
 
       {!whole && stale.length > 0 && (
-        <div className="rounded-md border border-amber-500/50" data-testid="stale-rows">
+        <div className="max-h-40 shrink-0 overflow-y-auto rounded-md border border-amber-500/50" data-testid="stale-rows">
           <div className="flex items-center justify-between gap-2 px-3 py-1.5">
             <p className="text-[11px] font-medium uppercase tracking-wide text-amber-700">Not found ({stale.length})</p>
             <Button
@@ -574,7 +589,8 @@ function ServerPane({
         disabled={disabled}
         defaultQuery={defaultQuery}
         defaultFilter={onlySelected ? 'selected' : 'all'}
-        heightClassName="h-80"
+        fill
+        oneLine
         onChange={(next) =>
           onChange(
             // The server's stale entries are kept: only unticking them above removes them.
@@ -598,7 +614,7 @@ function UnknownServerPane({
   onRemove: (entries: string[]) => void;
 }) {
   return (
-    <section className="space-y-3" data-testid="unknown-server-pane">
+    <section className="min-h-0 space-y-3 overflow-y-auto" data-testid="unknown-server-pane">
       <div className="flex flex-wrap items-baseline gap-2">
         <h3 id={paneHeadingId(server)} tabIndex={-1} className="text-base font-semibold outline-none">
           <code>{server}</code>
@@ -641,7 +657,7 @@ function ConnectPane({
   entries: string[];
 }) {
   return (
-    <section className="space-y-3" data-testid="connect-pane">
+    <section className="min-h-0 space-y-3 overflow-y-auto" data-testid="connect-pane">
       <h3 className="text-base font-semibold">{label}</h3>
       <p className="max-w-prose text-sm text-muted-foreground">
         Connect {label} to see its tools here{need?.message ? `: ${need.message}` : '.'}{' '}
@@ -689,7 +705,10 @@ function SearchResults({
   }
   const servers = [...matches.keys()].sort((a, b) => label(a).localeCompare(label(b)));
   return (
-    <ScrollArea className="h-[30rem] rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block" data-testid="tool-set-search-results">
+    <ScrollArea
+      className="min-h-0 flex-1 rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block"
+      data-testid="tool-set-search-results"
+    >
       {servers.map((server) => {
         const tools = matches.get(server) ?? [];
         const whole = isWhole(draft, server);
@@ -721,7 +740,7 @@ function SearchResults({
                       <code className="break-all text-xs">{toolShortName(tool)}</code>
                       {whole && <span className="ml-2 text-xs text-muted-foreground">(locked)</span>}
                       {tool.description && (
-                        <span className="block line-clamp-2 break-words text-xs text-muted-foreground" title={tool.description}>
+                        <span className="block truncate text-xs text-muted-foreground" title={tool.description}>
                           {tool.description}
                         </span>
                       )}

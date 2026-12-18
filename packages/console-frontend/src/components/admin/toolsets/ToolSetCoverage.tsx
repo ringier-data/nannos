@@ -8,18 +8,24 @@ const AMBER_OUTLINE = 'border-amber-500 text-amber-700';
 /**
  * What a set covers, at a glance: a chip per server (a whole server in amber, "GitHub ·
  * all tools"; picked tools as "CRM · 12"), at most `max`, then "+N more". With `summary`,
- * the totals underneath; with `staleHref`, the "N not found" badge links there.
+ * the totals underneath; with `staleHref`, the "N not found" badge links there, and with
+ * `onStaleClick` it is a button (the set page opens its Tools tab). `inline` puts chips,
+ * totals and badge on one wrapping row (the set page's "Serves" row).
  */
 export function ToolSetCoverage({
   coverage,
   max = 3,
   summary = true,
   staleHref,
+  onStaleClick,
+  inline = false,
 }: {
   coverage: Coverage;
   max?: number;
   summary?: boolean;
   staleHref?: string;
+  onStaleClick?: () => void;
+  inline?: boolean;
 }) {
   const shown = coverage.servers.slice(0, max);
   const rest = coverage.servers.slice(max);
@@ -36,8 +42,23 @@ export function ToolSetCoverage({
       </Badge>
     ) : null;
 
+  const staleNode =
+    stale &&
+    (onStaleClick ? (
+      <button type="button" onClick={onStaleClick} aria-label={`${coverage.staleCount} not found: open the tools`}>
+        {stale}
+      </button>
+    ) : staleHref ? (
+      <Link to={staleHref}>{stale}</Link>
+    ) : (
+      stale
+    ));
+
   return (
-    <div className="space-y-1" data-testid="tool-set-coverage">
+    <div
+      className={inline ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : 'space-y-1'}
+      data-testid="tool-set-coverage"
+    >
       {coverage.servers.length > 0 && (
         <div className="flex flex-wrap gap-1" title={coverage.servers.map(describe).join('\n')}>
           {shown.map((server) => (
@@ -52,10 +73,10 @@ export function ToolSetCoverage({
           {rest.length > 0 && <Badge variant="outline">+{rest.length} more</Badge>}
         </div>
       )}
-      {(summary || stale) && (
+      {(summary || staleNode) && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {summary && <span>{coverage.summary}</span>}
-          {stale && (staleHref ? <Link to={staleHref}>{stale}</Link> : stale)}
+          {staleNode}
         </div>
       )}
     </div>

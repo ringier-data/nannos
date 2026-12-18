@@ -1,14 +1,6 @@
-import { useMemo } from 'react';
 import { Link } from 'react-router';
-import { useQueries, useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Info } from 'lucide-react';
-import {
-  getMcpGatewayStatusApiV1AdminGroupsGroupIdMcpGatewayStatusGetOptions,
-  listMcpGatewayServersApiV1AdminGroupsGroupIdMcpGatewayServersGetOptions,
-  listMcpServersOptions,
-} from '@/api/generated/@tanstack/react-query.gen';
-import type { ToolSetGroup } from '@/api/generated';
-import { groupAccess, type AccessGap, type GroupGatewayAccess } from './groupAccess';
+import type { AccessGap, GroupAccess } from './groupAccess';
 import type { ServerLabeller } from './toolSetDraft';
 
 function describe(gap: AccessGap, label: ServerLabeller): string {
@@ -24,50 +16,11 @@ function describe(gap: AccessGap, label: ServerLabeller): string {
 
 /**
  * For each assigned group, the servers of the set that the group was not granted: the one
- * thing an administrator can get wrong here without noticing. Shows nothing while there is
- * nothing to say (no group, nothing readable yet, or no gap).
+ * thing an administrator can get wrong here without noticing. `access` comes from
+ * `useGroupAccess` (the page reads it once, for the header too). Shows nothing while there
+ * is nothing to say (no group, nothing readable yet, or no gap).
  */
-export function GroupAccessCheck({
-  groups,
-  entries,
-  label,
-}: {
-  groups: ToolSetGroup[];
-  entries: string[];
-  label: ServerLabeller;
-}) {
-  const serversQuery = useQuery({ ...listMcpServersOptions(), retry: false });
-  const statuses = useQueries({
-    queries: groups.map((group) => ({
-      ...getMcpGatewayStatusApiV1AdminGroupsGroupIdMcpGatewayStatusGetOptions({ path: { group_id: group.id } }),
-      retry: false,
-    })),
-  });
-  const grants = useQueries({
-    queries: groups.map((group, i) => ({
-      ...listMcpGatewayServersApiV1AdminGroupsGroupIdMcpGatewayServersGetOptions({ path: { group_id: group.id } }),
-      retry: false,
-      // A group the gateway does not know has no grants there; there is nothing to read.
-      enabled: statuses[i]?.data?.managed === true,
-    })),
-  });
-
-  const access = useMemo(() => {
-    const inputs: GroupGatewayAccess[] = groups.map((group, i) => {
-      const status = statuses[i];
-      let gatewayServers: string[] | null = null;
-      if (status?.data && !status.data.managed) gatewayServers = [];
-      else if (grants[i]?.data) gatewayServers = grants[i].data!.permissions.map((p) => p.server_slug);
-      return { id: group.id, name: group.name, gatewayServers };
-    });
-    const managed = serversQuery.data
-      ? serversQuery.data.servers.map((s) => ({ name: s.name, grants: s.grants ?? [] }))
-      : null;
-    return groupAccess(entries, inputs, managed);
-    // The query results are compared by their data, which react-query keeps stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups, entries, serversQuery.data, ...statuses.map((s) => s.data), ...grants.map((g) => g.data)]);
-
+export function GroupAccessCheck({ access, label }: { access: readonly GroupAccess[]; label: ServerLabeller }) {
   const withGaps = access.filter((group) => group.gaps.length > 0);
   const unchecked = access.filter((group) => group.unchecked);
   if (withGaps.length === 0 && unchecked.length === 0) return null;

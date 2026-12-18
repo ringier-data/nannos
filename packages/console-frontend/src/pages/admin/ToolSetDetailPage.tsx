@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowLeft, Loader2, MoreHorizontal, X } from 'lucide-react';
@@ -16,7 +16,14 @@ import { formatApiError } from '@/api/scheduler';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,6 +32,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
 import { CopyButton } from '@/components/admin/mcp/CopyButton';
 import { GroupGrantPicker } from '@/components/GroupGrantPicker';
@@ -44,6 +52,15 @@ import {
   type ToolDraft,
 } from '@/components/admin/toolsets/toolSetDraft';
 import { GroupAccessCheck } from '@/components/admin/toolsets/GroupAccessCheck';
+import {
+  accessSummary,
+  groupsTabLabel,
+  pinnedServers,
+  toolsTabLabel,
+  unsavedGroupIds,
+  withTouched,
+} from '@/components/admin/toolsets/toolSetPage';
+import { useGroupAccess } from '@/components/admin/toolsets/useGroupAccess';
 import { useToolCatalogue } from '@/components/admin/toolsets/useToolCatalogue';
 import { normalizeToolEntries } from '@/lib/mcpTools';
 import type { McpServerNeedsConnection } from '@/api/generated/types.gen';
@@ -62,10 +79,13 @@ function BackLink() {
   );
 }
 
+type PageTab = 'tools' | 'groups';
+
 /**
- * One tool set: what it serves and to whom. The tools are picked per server (a whole
- * server, or chosen tools), the groups from the group list, and nothing changes until
- * Save: the bar at the bottom says what saving would do.
+ * One tool set: what it serves and to whom. The header is the summary (name, URL, the
+ * servers it serves, the groups it is available to) and always shows the draft; the two
+ * things edited are the tabs below it, Tools and Groups. Nothing changes until Save: the
+ * bar at the bottom says what saving would do, and is the only "not saved yet" marker.
  */
 export function ToolSetDetailPage() {
   const { id = '' } = useParams<{ id: string }>();
@@ -125,8 +145,6 @@ function ToolSetEditor({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const groupsRef = useRef<HTMLDivElement>(null);
-  const toolsRef = useRef<HTMLDivElement>(null);
 
   const savedGroups = useMemo(() => toolSet.groups ?? [], [toolSet.groups]);
   // The stored entries as the picker reads them: an entry kept under a legacy gateway name
@@ -141,8 +159,14 @@ function ToolSetEditor({
   const [groups, setGroups] = useState<ToolSetGroup[]>(savedGroups);
   // `null` until the tools are touched: the draft is then the stored list itself.
   const [toolDraft, setToolDraft] = useState<ToolDraft | null>(null);
+  // Servers whose tools were changed since the set was loaded: they keep their place in
+  // the picker's rail until the saved set is back (this editor is remounted then).
+  const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
+  // Page state, so it survives a switch between the tabs.
+  const [tab, setTab] = useState<PageTab>('tools');
   const [server, setServer] = useState<string | null>(null);
   const [show, setShow] = useState<PickerShow>('all');
+  const [editingDetails, setEditingDetails] = useState(false);
   const [removing, setRemoving] = useState(false);
   // From the click on Save until the saved set is back: the stored set replaces the draft
   // only then, so Save must not be offered again in between.
@@ -151,13 +175,21 @@ function ToolSetEditor({
   const draft = useMemo(() => toolDraft ?? draftOf(baseline), [toolDraft, baseline]);
   const covered = useMemo(() => coverageOf(draft.entries, catalogue, label), [draft.entries, catalogue, label]);
   const stale = useMemo(() => staleReferences(draft.entries, catalogue), [draft.entries, catalogue]);
+  const pinned = useMemo(() => pinnedServers(baseline, touched), [baseline, touched]);
+  const access = useGroupAccess(groups, draft.entries);
+  const accessLine = accessSummary(access);
+
+  const changeTools = (next: ToolDraft) => {
+    setTouched((current) => withTouched(current, draft.entries, next.entries));
+    setToolDraft(next);
+  };
 
   const toolsChanged = toolDraft !== null && !sameEntries(toolDraft.entries, baseline);
   const nameChanged = name.trim() !== toolSet.name;
   const descriptionChanged = description.trim() !== (toolSet.description ?? '');
-  const savedGroupIds = new Set(savedGroups.map((g) => g.id));
+  const unsaved = unsavedGroupIds(savedGroups, groups);
   const groupIds = new Set(groups.map((g) => g.id));
-  const groupsAdded = groups.filter((g) => !savedGroupIds.has(g.id)).length;
+  const groupsAdded = unsaved.size;
   const groupsRemoved = savedGroups.filter((g) => !groupIds.has(g.id)).length;
   const dirty = toolsChanged || nameChanged || descriptionChanged || groupsAdded > 0 || groupsRemoved > 0;
 
@@ -229,13 +261,14 @@ function ToolSetEditor({
     setDescription(toolSet.description ?? '');
     setGroups(savedGroups);
     setToolDraft(null);
+    setTouched(new Set());
   };
 
   const review = () => {
+    setTab('tools');
     if (stale.length === 0) return;
     setServer(stale[0].server);
     setShow('in_set');
-    toolsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const toggleGroup = (group: ToolSetGroup) =>
@@ -243,11 +276,12 @@ function ToolSetEditor({
       current.some((g) => g.id === group.id) ? current.filter((g) => g.id !== group.id) : [...current, group],
     );
 
-  const unassigned = savedGroups.length === 0;
   const saving = busy || updateMutation.isPending;
+  const shownName = name.trim() || toolSet.name;
+  const groupsWarning = groups.length === 0 || accessLine !== null;
 
   return (
-    <div className="space-y-6 p-4">
+    <div className="space-y-4 p-4">
       <NannosForm
         type="ToolSet"
         id={toolSet.id}
@@ -257,108 +291,158 @@ function ToolSetEditor({
       />
       <BackLink />
 
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight">{toolSet.name}</h1>
-            {unassigned && (
-              <Badge variant="outline" className="border-amber-500 text-amber-700">
-                Not assigned
-              </Badge>
-            )}
+      {/* The summary: what this is, what it serves, to whom. Always the draft. */}
+      <div className="space-y-3" data-testid="tool-set-header">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <h1 className="text-2xl font-bold tracking-tight">{shownName}</h1>
+            {description.trim() && <p className="text-sm">{description.trim()}</p>}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <code className="break-all rounded bg-muted px-1.5 py-0.5 text-xs">
+                {toolSet.url ?? `…/sets/${toolSet.slug}`}
+              </code>
+              {toolSet.url && <CopyButton text={toolSet.url} label="Copy URL" />}
+            </div>
           </div>
-          {toolSet.description && <p className="text-sm">{toolSet.description}</p>}
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="break-all rounded bg-muted px-1.5 py-0.5 text-xs">{toolSet.url ?? `…/sets/${toolSet.slug}`}</code>
-            {toolSet.url && <CopyButton text={toolSet.url} label="Copy URL" />}
-          </div>
-          <ToolSetCoverage coverage={covered} max={6} />
-        </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label="More">
-              <MoreHorizontal className="h-4 w-4" />
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => setEditingDetails(true)}>
+              Edit details
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setRemoving(true)}>
-              Remove tool set
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" aria-label="More">
+                  <MoreHorizontal className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  className="text-destructive focus:text-destructive"
+                  onSelect={() => setRemoving(true)}
+                >
+                  Remove tool set
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+
+        <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] items-start gap-x-3 gap-y-2 text-sm">
+          <dt className="pt-0.5 text-muted-foreground">Serves</dt>
+          <dd data-testid="serves-row">
+            {covered.servers.length === 0 && (covered.staleCount ?? 0) === 0 ? (
+              <span className="text-muted-foreground">No tools yet.</span>
+            ) : (
+              <ToolSetCoverage coverage={covered} max={6} inline onStaleClick={review} />
+            )}
+          </dd>
+          <dt className="pt-0.5 text-muted-foreground">Available to</dt>
+          <dd className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="available-to-row">
+            {groups.length === 0 ? (
+              <>
+                <span className="inline-flex items-center gap-1 text-amber-700">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  No group yet, so nobody can use this set.
+                </span>
+                <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => setTab('groups')}>
+                  Assign groups
+                </Button>
+              </>
+            ) : (
+              <>
+                {groups.map((group) => (
+                  <Badge key={group.id} variant={unsaved.has(group.id) ? 'outline' : 'secondary'}>
+                    {group.name}
+                  </Badge>
+                ))}
+                {unsaved.size > 0 && <span className="text-xs text-muted-foreground">not saved yet</span>}
+                {accessLine && (
+                  <button
+                    type="button"
+                    className={
+                      accessLine.certain
+                        ? 'inline-flex items-center gap-1 text-xs text-amber-700 underline'
+                        : 'inline-flex items-center gap-1 text-xs text-muted-foreground underline'
+                    }
+                    onClick={() => setTab('groups')}
+                  >
+                    {accessLine.certain && <AlertTriangle className="h-3 w-3" />}
+                    {accessLine.text}
+                  </button>
+                )}
+              </>
+            )}
+          </dd>
+        </dl>
+        <p className="text-xs text-muted-foreground">
+          A member sees a tool here only if they are in one of these groups and already have that tool.
+        </p>
       </div>
 
-      {unassigned && (
-        <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="not-assigned-alert">
-          <AlertTriangle className="h-4 w-4 text-amber-600" />
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              Not assigned to any group, so nobody can use this set.
-              {groups.length > 0 && ' Save to assign the groups you picked.'}
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => groupsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-            >
-              Assign groups
-            </Button>
-          </AlertDescription>
-        </Alert>
-      )}
+      <Tabs value={tab} onValueChange={(value) => setTab(value as PageTab)}>
+        <TabsList>
+          <TabsTrigger value="tools" className="gap-1.5">
+            {toolsTabLabel(covered.toolCount, covered.wholeServers)}
+            {stale.length > 0 && (
+              <span className="inline-flex items-center gap-0.5 text-amber-700" title={`${stale.length} not found`}>
+                <AlertTriangle className="h-3 w-3" />
+                {stale.length}
+              </span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="groups" className="gap-1.5">
+            {groupsTabLabel(groups.length)}
+            {groupsWarning && (
+              <AlertTriangle
+                className={accessLine?.certain || groups.length === 0 ? 'h-3 w-3 text-amber-700' : 'h-3 w-3'}
+                aria-label={groups.length === 0 ? 'No group assigned' : 'A group may lack tools of this set'}
+              />
+            )}
+          </TabsTrigger>
+        </TabsList>
 
-      {stale.length > 0 && (
-        <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="stale-alert">
-          <AlertTriangle className="h-4 w-4 text-amber-600" />
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              <span className="font-medium">
-                {stale.length === 1
-                  ? '1 tool in this set was not found in your tool list.'
-                  : `${stale.length} tools in this set were not found in your tool list.`}
-              </span>{' '}
-              {stale.length === 1 ? 'It' : 'They'} may have been removed or renamed, or you may not have access to{' '}
-              {stale.length === 1 ? 'it' : 'them'} yourself. A member who does have {stale.length === 1 ? 'it' : 'one'}{' '}
-              still sees it.
-            </span>
-            <span className="flex gap-2">
-              <Button type="button" size="sm" variant="outline" onClick={review}>
-                Review
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={saving}
-                onClick={() =>
-                  setToolDraft(
-                    removeEntries(
-                      draft,
-                      stale.map((ref) => ref.entry),
-                    ),
-                  )
-                }
-              >
-                {stale.length === 1 ? 'Remove it' : `Remove all ${stale.length}`}
-              </Button>
-            </span>
-          </AlertDescription>
-        </Alert>
-      )}
-
-      <Card ref={toolsRef}>
-        <CardHeader>
-          <CardTitle>Tools</CardTitle>
-          <CardDescription>
-            Picked from your own tools, server by server. A member sees the tools of this set that they already have,
-            and no others.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+        {/* Both tabs stay mounted: the picker keeps its searches and the groups their page. */}
+        <TabsContent value="tools" forceMount className="space-y-3 data-[state=inactive]:hidden">
+          {stale.length > 0 && (
+            <Alert className="border-amber-500/50 bg-amber-500/10" data-testid="stale-alert">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <span className="font-medium">
+                    {stale.length === 1
+                      ? '1 tool in this set was not found in your tool list.'
+                      : `${stale.length} tools in this set were not found in your tool list.`}
+                  </span>{' '}
+                  {stale.length === 1 ? 'It' : 'They'} may have been removed or renamed, or you may not have access to{' '}
+                  {stale.length === 1 ? 'it' : 'them'} yourself. A member who does have{' '}
+                  {stale.length === 1 ? 'it' : 'one'} still sees it.
+                </span>
+                <span className="flex gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={review}>
+                    Review
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={saving}
+                    onClick={() =>
+                      changeTools(
+                        removeEntries(
+                          draft,
+                          stale.map((ref) => ref.entry),
+                        ),
+                      )
+                    }
+                  >
+                    {stale.length === 1 ? 'Remove it' : `Remove all ${stale.length}`}
+                  </Button>
+                </span>
+              </AlertDescription>
+            </Alert>
+          )}
           <ToolSetToolPicker
             draft={draft}
-            onChange={setToolDraft}
+            onChange={changeTools}
             catalogue={catalogue}
             loading={catalogueLoading}
             error={catalogueError}
@@ -368,24 +452,16 @@ function ToolSetEditor({
             onServerChange={setServer}
             show={show}
             onShowChange={setShow}
+            pinned={pinned}
             disabled={saving}
           />
-        </CardContent>
-      </Card>
+        </TabsContent>
 
-      <Card ref={groupsRef}>
-        <CardHeader>
-          <CardTitle>Groups</CardTitle>
-          <CardDescription>
-            Members of these groups can add the set's URL to an app. Assigning a group offers it this
-            set; it does not give its members the tools.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
+        <TabsContent value="groups" forceMount className="space-y-4 data-[state=inactive]:hidden">
           <div className="flex min-h-6 flex-wrap gap-1" data-testid="assigned-groups">
             {groups.length === 0 ? (
               <span className="text-sm text-muted-foreground">
-                No group yet: nobody can use this set until it is assigned to one.
+                No group yet. Assign one below: its members can then add the set's URL to an app.
               </span>
             ) : (
               groups.map((group) => (
@@ -404,7 +480,7 @@ function ToolSetEditor({
               ))
             )}
           </div>
-          <GroupAccessCheck groups={groups} entries={draft.entries} label={label} />
+          <GroupAccessCheck access={access} label={label} />
           <GroupGrantPicker
             scope="all"
             // Assignment has no role: the Access cell is the Assign button below.
@@ -428,34 +504,8 @@ function ToolSetEditor({
               );
             }}
           />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Details</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor="tool-set-name">Name</Label>
-            <Input id="tool-set-name" value={name} disabled={saving} onChange={(e) => setName(e.target.value)} />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="tool-set-slug">Slug</Label>
-            <Input id="tool-set-slug" className="font-mono" value={toolSet.slug} disabled readOnly />
-            <p className="text-xs text-muted-foreground">The last part of the URL. It cannot change: apps store the URL.</p>
-          </div>
-          <div className="space-y-2 sm:col-span-2">
-            <Label htmlFor="tool-set-description">Description (optional)</Label>
-            <Input
-              id="tool-set-description"
-              value={description}
-              disabled={saving}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </div>
-        </CardContent>
-      </Card>
+        </TabsContent>
+      </Tabs>
 
       {dirty && (
         <div
@@ -480,6 +530,20 @@ function ToolSetEditor({
         </div>
       )}
 
+      {editingDetails && (
+        <EditDetailsDialog
+          slug={toolSet.slug}
+          name={name}
+          description={description}
+          onClose={() => setEditingDetails(false)}
+          onApply={(next) => {
+            setName(next.name);
+            setDescription(next.description);
+            setEditingDetails(false);
+          }}
+        />
+      )}
+
       <ConfirmDialog
         open={removing}
         onOpenChange={(open) => !open && setRemoving(false)}
@@ -491,5 +555,76 @@ function ToolSetEditor({
         isLoading={deleteMutation.isPending}
       />
     </div>
+  );
+}
+
+/**
+ * The set's name and description. "Apply" changes the page's draft only: the header shows
+ * it at once, the save bar says "name changed", and Save stores it with everything else. It
+ * must not save by itself: the editor starts again from the stored set after any save, which
+ * would drop an unsaved tool selection. Mounted only while open, so it starts from the draft.
+ */
+function EditDetailsDialog({
+  slug,
+  name,
+  description,
+  onClose,
+  onApply,
+}: {
+  slug: string;
+  name: string;
+  description: string;
+  onClose: () => void;
+  onApply: (next: { name: string; description: string }) => void;
+}) {
+  const [nextName, setNextName] = useState(name);
+  const [nextDescription, setNextDescription] = useState(description);
+  const valid = nextName.trim().length > 0;
+  const apply = () => valid && onApply({ name: nextName, description: nextDescription });
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Edit details</DialogTitle>
+          <DialogDescription>Applied to this page; nothing is stored until you save.</DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-4 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            apply();
+          }}
+        >
+          <div className="space-y-2">
+            <Label htmlFor="tool-set-name">Name</Label>
+            <Input id="tool-set-name" value={nextName} autoFocus onChange={(e) => setNextName(e.target.value)} />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="tool-set-description">Description (optional)</Label>
+            <Input
+              id="tool-set-description"
+              value={nextDescription}
+              onChange={(e) => setNextDescription(e.target.value)}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="tool-set-slug">Slug</Label>
+            <Input id="tool-set-slug" className="font-mono" value={slug} disabled readOnly />
+            <p className="text-xs text-muted-foreground">
+              The last part of the URL. It cannot change: apps store the URL.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!valid}>
+              Apply
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

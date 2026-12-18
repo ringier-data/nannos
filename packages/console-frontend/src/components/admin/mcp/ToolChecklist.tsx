@@ -25,7 +25,9 @@ type Filter = ChecklistFilter;
  *
  * `locked` shows every tool ticked and unchangeable (a whole server: the list is what "all
  * tools" means today). `defaultQuery` / `defaultFilter` are where the search and the filter
- * start; remount (a `key`) to apply new ones.
+ * start; remount (a `key`) to apply new ones. `fill` makes the list take the height its
+ * parent has left (the parent must be a flex column with a height) instead of a fixed one;
+ * `oneLine` keeps each description on one line, the full text in its `title`.
  */
 export function ToolChecklist({
   tools,
@@ -36,6 +38,8 @@ export function ToolChecklist({
   defaultQuery = '',
   defaultFilter = 'all',
   heightClassName = 'h-72',
+  fill = false,
+  oneLine = false,
   className,
 }: {
   tools: ChecklistTool[];
@@ -45,8 +49,10 @@ export function ToolChecklist({
   locked?: boolean;
   defaultQuery?: string;
   defaultFilter?: ChecklistFilter;
-  /** The list's height (a Tailwind class). */
+  /** The list's height (a Tailwind class); ignored with `fill`. */
   heightClassName?: string;
+  fill?: boolean;
+  oneLine?: boolean;
   className?: string;
 }) {
   const [query, setQuery] = useState(defaultQuery);
@@ -100,7 +106,10 @@ export function ToolChecklist({
 
   return (
     // min-w-0: inside a dialog's grid, a long description must wrap, not widen the dialog.
-    <div className={cn('min-w-0 space-y-2', className)} data-testid="tool-checklist">
+    <div
+      className={cn('min-w-0', fill ? 'flex min-h-0 flex-1 flex-col gap-2' : 'space-y-2', className)}
+      data-testid="tool-checklist"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-48 flex-1">
           <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -149,7 +158,12 @@ export function ToolChecklist({
           Clear shown
         </Button>
       </div>
-      <ScrollArea className={cn(heightClassName, 'rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block')}>
+      <ScrollArea
+        className={cn(
+          fill ? 'min-h-0 flex-1' : heightClassName,
+          'rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block',
+        )}
+      >
         <ul className="divide-y">
           {shown.length === 0 && (
             <li className="p-3 text-xs text-muted-foreground">
@@ -174,7 +188,13 @@ export function ToolChecklist({
                     <span className="ml-2 text-xs text-amber-600">(no longer listed by the server)</span>
                   ) : (
                     row.description && (
-                      <span className="block line-clamp-2 break-words text-xs text-muted-foreground" title={row.description}>
+                      <span
+                        className={cn(
+                          'block text-xs text-muted-foreground',
+                          oneLine ? 'truncate' : 'line-clamp-2 break-words',
+                        )}
+                        title={row.description}
+                      >
                         {row.description}
                       </span>
                     )
