@@ -498,16 +498,25 @@ of its own (ADR point 9). Research, design, configuration and the realm setup ar
   the set is assigned to one of the user's groups, `404` otherwise (no such set and not
   assigned alike); cached per (user, slug) for `FRONT_DOOR_TOOL_SET_TTL_SECONDS`. An entry is
   `<server>/<tool>` (matched with the tool in its exposed form), `<server>/*` (every tool of
-  that server; never `console/*`), or a name without a `/`: a console tool's, or a gateway
-  tool's `<server>_<tool>` name as a sub-agent's whitelist also accepts it. A kept answer,
+  that server; never `console/*`), or a console tool's name; console-backend refuses any other
+  name without a `/`, and the gateway reads one as a console tool's only. A kept answer,
   a miss included, is one of at most 4096; concurrent reads of one (user, slug) are one request.
   `tools/list` is the user's `/mcp` listing filtered by the entries, plus the `connect_<server>`
   stand-in of a server the set names a tool of; `tools/call` accepts only those (any other name
   is `-32602`, also when a gateway did not answer the listing: only a name the set selects can
   be "could not be checked"). A set that is not the user's: an empty `tools/list` and a tool error, recorded
-  with outcome `refused_tool_set`; console-backend not answering: an empty `tools/list` and a
+  with outcome `refused_tool_set`; console-backend not answering, or answering a 404 that is
+  not this route's (an older console-backend): `tools/list` is the error `-32603` and a call a
   retryable tool error (`failed`), never cached. Administrators manage sets at
   `/api/v1/admin/tool-sets` (audited, entity `tool_set`); a set's slug never changes.
+  `POST /mcp/sets/<slug>/code` is the set in code mode (the Code mode item below), with its own
+  metadata at `/.well-known/oauth-protected-resource/mcp/sets/<slug>/code`: `search` and
+  `execute` work on the tools the set selects, a script's call to any other name is the
+  "unknown tool" result, and a set that is not the user's lists nothing and answers both tools
+  with the same tool error. `code` is not a slug.
+  A set is a narrower listing, not a boundary for the client: the token is the front door's
+  (one audience for `/mcp`, `/mcp/code` and every set), so an app that holds it can call those
+  too. What confines an app is what its user may use.
 - **The agents' endpoint (Amendment 11)** (internal host): `POST /internal/mcp` (streamable HTTP,
   stateless; `?server=<slug>` narrows listing and calls to one server) and `GET
   /internal/v1/servers` → `{"servers": [{"slug"}]}` (`no-store`). Bearer: a person's access

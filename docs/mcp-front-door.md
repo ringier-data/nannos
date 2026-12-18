@@ -278,6 +278,12 @@ search and a script, two round trips.
 An app that should see only a few tools is connected to a tool set instead of `/mcp`: a named
 selection of tools, across servers, with a URL of its own.
 
+**A set is a shorter list, not a lock.** The app signs in to the front door, and the same sign-in
+is valid on `/mcp` and `/mcp/code`. A set decides what the app is shown at its URL; it does not
+stop an app from asking the full URL for the rest of the user's tools. What an app can reach is
+always what its user may use, so restrict a tool by restricting who has it, not by leaving it out
+of a set.
+
 - **Create one** in the console under Administration → Tool Sets: a name, a slug (the last part
   of the URL; it cannot change later, because apps store the URL), the tools, and the groups whose
   members may use it. The page shows the set's URL, `https://mcp.<env domain>/mcp/sets/<slug>`.
@@ -315,8 +321,15 @@ when that is a URL, and only then the fallback `https://mcp.<console host>/mcp`,
 only where the console is served at the domain's root: a wrong value gives every set a URL
 nothing serves.
 
-Not served per set: code mode, and the set's name in the tool-call log (calls are recorded as
-on `/mcp`, by tool and server).
+**Code mode for a set: `/mcp/sets/<slug>/code`.** The two choices are independent: which tools
+(all of the user's at `/mcp`, or a set's) and how they are presented (each tool, or code mode's
+`search` and `execute`). A set in code mode serves those two tools over the set's tools only:
+`search` finds and describes nothing else, and a script's `tools.call` reaches nothing else. Use
+it for a large set (a whole server, say) and an app that cannot take a long tool list. The set's
+page offers both URLs. `code` is therefore not a slug a set can have.
+
+Not recorded per set: the set's name in the tool-call log (calls are recorded as on `/mcp`, by
+tool and server).
 
 ### The console's own tools
 

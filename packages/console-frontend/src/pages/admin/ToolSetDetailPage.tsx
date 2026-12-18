@@ -298,6 +298,11 @@ function ToolSetEditor({
                 {toolSet.url ?? `…/sets/${toolSet.slug}`}
               </code>
               {toolSet.url && <CopyButton text={toolSet.url} label="Copy URL" />}
+              {toolSet.url && (
+                <span title="The same set as two tools, search and execute, for apps that cannot take a long tool list. Use it when the set is large, for example a whole server.">
+                  <CopyButton text={`${toolSet.url}/code`} label="Copy code-mode URL" />
+                </span>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-2">

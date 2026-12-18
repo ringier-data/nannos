@@ -122,7 +122,8 @@ export function ToolSetsPage() {
     setSlugEdited(true);
   };
 
-  const slugValid = SLUG_PATTERN.test(slug) && slug.length <= SLUG_MAX_LENGTH;
+  // 'code' is reserved: <url>/sets/<slug>/code is a set in code mode.
+  const slugValid = SLUG_PATTERN.test(slug) && slug.length <= SLUG_MAX_LENGTH && slug !== 'code';
   const canCreate = !!name.trim() && slugValid;
 
   // The mutation's onError toasts; this only reports the outcome to the assistant.

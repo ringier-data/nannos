@@ -32,6 +32,9 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 > - **Served at `<front door URL>/sets/<slug>`**, with its own RFC 9728 metadata (`resource` is
 >   that URL) and the same token, audience and scope as `/mcp`. An app is connected to one set
 >   by being given its URL.
+> - **A set is a presentation, not an authorization boundary for the app.** The token is the
+>   front door's, valid on `/mcp`, `/mcp/code` and every set alike; a set decides what is listed
+>   at its URL. Binding a token to one set (an audience or scope per set) is not part of this.
 > - **A set only narrows.** Its listing is the user's own listing filtered by the set, and a
 >   call to any other tool is unknown there. A set never grants a tool, so Amendment 8 stands:
 >   what a user may use is still decided per user, not per app. A server the user must connect
@@ -40,7 +43,10 @@ status: proposed (2026-12-01). Amended 2026-12-01 (Amendment 1: LiteLLM identity
 >   anyone else, as for a slug that does not exist, the URL lists nothing and a call answers a
 >   tool error saying so. This is about the set (who is offered this selection), not about the
 >   tools. console-backend decides it: the gateway reads a set there with the user's own token.
-> - **Not in this amendment:** code mode per set, and the set's name in the tool-call log.
+> - **Code mode per set**: `<front door URL>/sets/<slug>/code`. Which tools (all, or a set's) and
+>   how they are presented (each tool, or `search` + `execute`) are independent choices, so the
+>   URL is their combination.
+> - **Not in this amendment:** the set's name in the tool-call log, and a token bound to one set.
 >
 > **Amendment 11 (2026-12-08) — Nannos's agents reach their tools through `tool-gateway`.**
 > Amendment 10 made the service the place every outside app's tool call passes. Nannos's own

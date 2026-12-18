@@ -59,9 +59,18 @@ async def test_each_set_has_its_own_metadata_and_challenge():
         challenged, _ = await rpc(http, "initialize", path=SALES)
         other, _ = await rpc(http, "initialize", path="/mcp/sets/other-set")
         preflight = await http.options("/.well-known/oauth-protected-resource/mcp/sets/sales")
-        for path in ("/mcp/sets", "/mcp/sets/", "/mcp/sets/Sales", "/mcp/sets/a/b", "/mcp/sets/a--b"):
+        # A trailing newline is not a slug: it would end up in the challenge header and a URL.
+        for path in (
+            "/mcp/sets",
+            "/mcp/sets/",
+            "/mcp/sets/Sales",
+            "/mcp/sets/a/b",
+            "/mcp/sets/a--b",
+            "/mcp/sets/sales%0A",
+        ):
             assert (await http.post(path, json={})).status_code == 404, path
         assert (await http.get("/.well-known/oauth-protected-resource/mcp/sets/Sales")).status_code == 404
+        assert (await http.get("/.well-known/oauth-protected-resource/mcp/sets/sales%0A")).status_code == 404
     metadata = response.json()
     # The front door's own metadata, with the set's URL as the resource.
     assert metadata == {**base, "resource": f"{MCP_ORIGIN}/mcp/sets/sales"}
@@ -387,3 +396,109 @@ async def test_requests_waiting_on_a_failing_read_share_its_failure():
             answers = await asyncio.gather(*pending)
     assert reads == 1
     assert all("try again" in envelope["error"]["message"] for _, envelope in answers)
+
+
+# ----------------------------------------------------------------- code mode on a set
+
+SALES_CODE = "/mcp/sets/sales/code"
+
+
+def _structured(envelope: dict) -> dict:
+    return envelope["result"]["structuredContent"]
+
+
+async def test_a_sets_code_mode_has_its_own_metadata_and_challenge():
+    harness = Harness()
+    async with harness.client() as http:
+        base = (await http.get("/.well-known/oauth-protected-resource/mcp")).json()
+        metadata = await http.get("/.well-known/oauth-protected-resource/mcp/sets/sales/code")
+        challenged, _ = await rpc(http, "initialize", path=SALES_CODE)
+        direct, _ = await rpc(http, "initialize", path=SALES)
+        for path in (
+            "/mcp/sets/Sales/code",
+            "/mcp/sets/sales/code/",
+            "/mcp/sets/sales/other",
+            "/mcp/sets/sales%0A/code",
+        ):
+            assert (await http.post(path, json={})).status_code == 404, path
+    assert metadata.json() == {**base, "resource": f"{MCP_ORIGIN}/mcp/sets/sales/code"}
+    assert challenged.status_code == 401
+    wanted = f'resource_metadata="{MCP_ORIGIN}/.well-known/oauth-protected-resource/mcp/sets/sales/code"'
+    assert wanted in challenged.headers["www-authenticate"]
+    # The set's direct endpoint still names its own, without the suffix.
+    assert f'/mcp/sets/sales"' in direct.headers["www-authenticate"]
+
+
+async def test_code_mode_on_a_set_searches_and_calls_the_sets_tools_only():
+    harness = Harness()
+    calls: list[dict] = []
+    token = front_door_token()
+
+    def execute(code: str):
+        return ("tools/call", {"name": "execute", "arguments": {"code": code}}, token, SALES_CODE)
+
+    (_, listed), (_, services), (_, found), (_, inside), (_, outside) = await _run(
+        harness,
+        _sets(),
+        ("tools/list", None, token, SALES_CODE),
+        ("tools/call", {"name": "search", "arguments": {}}, token, SALES_CODE),
+        ("tools/call", {"name": "search", "arguments": {"query": "accounts"}}, token, SALES_CODE),
+        execute('return await tools.call("crm_list_accounts", {q: "x"})'),
+        # The user has this tool on /mcp and /mcp/code; the set does not name it.
+        execute('return await tools.call("crm_delete_account", {id: "7"})'),
+        calls=calls,
+    )
+    assert _names(listed) == ["search", "execute"]
+    # Only the set's tools exist here: 3 of the user's 7, and one "accounts" tool of crm's three.
+    assert _structured(services) == {
+        "services": [
+            {"service": "console", "tools": 1},
+            {"service": "crm", "tools": 1},
+            {"service": "held", "tools": 1},
+        ],
+        "total": 3,
+    }
+    assert [t["name"] for t in _structured(found)["tools"]] == ["crm_list_accounts"]
+    [answer] = _structured(inside)["output"]
+    assert answer["structuredContent"] == {"ok": True}
+    [refused] = _structured(outside)["output"]
+    assert refused["isError"] is True and "Unknown tool" in refused["content"][0]["text"]
+    # One upstream call: the tool outside the set was never forwarded.
+    assert [c["params"]["name"] for c in calls] == ["list_accounts"]
+    outcomes = [(r.server, r.tool, r.outcome) for r in harness.log.rows if r.server == "crm"]
+    assert outcomes == [("crm", "list_accounts", "ok")]
+    assert "refused_unknown" in [r.outcome for r in harness.log.rows]
+
+
+async def test_code_mode_on_a_set_that_is_not_the_users_serves_nothing():
+    harness = Harness()
+    calls: list[dict] = []
+    other = front_door_token(sub="sub-b")
+    (_, listed), (_, searched), (_, executed) = await _run(
+        harness,
+        _sets(),
+        ("tools/list", None, other, SALES_CODE),
+        ("tools/call", {"name": "search", "arguments": {}}, other, SALES_CODE),
+        (
+            "tools/call",
+            {"name": "execute", "arguments": {"code": 'return await tools.call("crm_list_accounts", {})'}},
+            other,
+            SALES_CODE,
+        ),
+        calls=calls,
+    )
+    assert _names(listed) == []
+    for answer in (searched, executed):
+        assert answer["result"]["isError"] is True
+        assert "not assigned to you" in answer["result"]["content"][0]["text"]
+    assert calls == []
+    assert [r.outcome for r in harness.log.rows] == ["refused_tool_set", "refused_tool_set"]
+
+
+async def test_the_full_code_mode_endpoint_is_unchanged_by_sets():
+    harness = Harness()
+    token = front_door_token()
+    ((_, services),) = await _run(
+        harness, _sets(), ("tools/call", {"name": "search", "arguments": {}}, token, "/mcp/code")
+    )
+    assert _structured(services)["total"] == 7

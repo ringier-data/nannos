@@ -109,7 +109,7 @@ async def test_a_taken_slug_is_409_and_an_unknown_group_422(request_, pg_session
     ]
 
 
-@pytest.mark.parametrize("slug", ["", "Catalogs", "a/b", "a--b", "-a", "a b", "x" * 49])
+@pytest.mark.parametrize("slug", ["", "Catalogs", "a/b", "a--b", "-a", "a b", "x" * 49, "sales\n", " sales", "sales ", "code"])
 def test_a_slug_is_one_plain_path_segment(slug):
     with pytest.raises(ValidationError):
         _body(slug=slug)
@@ -121,6 +121,13 @@ def test_tools_are_stripped_deduplicated_and_never_blank():
         _body(tools=["a b"])
     with pytest.raises(ValidationError):
         _body(tools=[""])
+    # No control or format characters (a bidi override would display as another name), and
+    # a bound on what one request may carry before any of it is looked at.
+    for hidden in ("crm/x\u202e", "crm/x\u200b", "crm/\x07x"):
+        with pytest.raises(ValidationError):
+            _body(tools=[hidden])
+    with pytest.raises(ValidationError):
+        _body(tools=[f"crm/t{i}" for i in range(5001)])
 
 
 @pytest.mark.asyncio
@@ -140,7 +147,7 @@ async def test_only_a_member_of_an_assigned_group_reads_a_set(request_, pg_sessi
 
     # The same 404 for a set that is someone else's, nobody's, missing or not a slug at all;
     # an administrator who is in none of its groups gets no more than anyone else.
-    for slug in ("not-mine", "unassigned", "missing", "Not A Slug"):
+    for slug in ("not-mine", "unassigned", "missing", "Not A Slug", "catalogs\n", " catalogs"):
         with pytest.raises(HTTPException) as refused:
             await router.get_my_tool_set(slug, request_, pg_session, test_user_db)
         assert refused.value.status_code == 404

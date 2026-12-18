@@ -53,7 +53,9 @@ def _detail(response: httpx.Response) -> object:
 
 
 def is_slug(value: str) -> bool:
-    return len(value) <= SLUG_MAX_LENGTH and SLUG.match(value) is not None
+    # fullmatch: with ``match``, ``$`` also accepts a trailing newline ("sales\n"), which
+    # would then be written into a response header and a URL.
+    return len(value) <= SLUG_MAX_LENGTH and SLUG.fullmatch(value) is not None
 
 
 class ToolSetsUnavailable(RuntimeError):
