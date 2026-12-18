@@ -2,7 +2,7 @@
 
 The soffice-worker service is a separate K8s pod that owns all LibreOffice
 operations. The catalog uses it only for .pptx thumbnails (``CATALOG_PPTX_THUMBNAILS=1``);
-slide text is read from the .pptx XML directly (``pptx_text``). Isolating soffice in its own
+slide text is read with python-pptx (``pptx_text``). Isolating soffice in its own
 cgroup means an OOMKill there does NOT restart the catalog-worker pod: the request receives a
 connection error, which becomes ExtractionResourceError, so the file is skipped and processing
 continues. A connection dropped mid-request (the worker died on this file) is not retried.

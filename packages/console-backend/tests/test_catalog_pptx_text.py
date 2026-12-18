@@ -9,6 +9,7 @@ import zipfile
 import httpx
 import pytest
 from pptx import Presentation
+from pptx.oxml.ns import qn
 from pptx.util import Inches
 
 from console_backend.catalog.adapters import pptx_text, soffice_client
@@ -119,6 +120,141 @@ def test_an_unreadable_file_is_a_resource_error(tmp_path, kind):
         path.write_bytes(bytes(data))
     with pytest.raises(ExtractionResourceError):
         pptx_text.extract_slides(str(path), "f")
+
+
+def _rewrite(path: str, edit) -> None:
+    """Rewrite the package with ``edit(parts) -> parts`` applied (name -> bytes)."""
+    with zipfile.ZipFile(path) as zf:
+        parts = {n: zf.read(n) for n in zf.namelist()}
+    parts = edit(parts)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in parts.items():
+            zf.writestr(name, data)
+
+
+def _one_slide(tmp_path, title: str = "Deck") -> str:
+    prs = Presentation()
+    prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY]).shapes.title.text = title
+    return _save(prs, tmp_path)
+
+
+def test_a_large_non_xml_member_counts_towards_the_total(tmp_path, monkeypatch):
+    path = _one_slide(tmp_path)
+    _rewrite(path, lambda parts: {**parts, "ppt/media/junk.bin": b"\0" * 2_000_000})
+    monkeypatch.setattr(pptx_text, "MAX_TOTAL_BYTES", 1_000_000)
+    with pytest.raises(ExtractionResourceError, match="parts total"):
+        pptx_text.extract_slides(path, "f")
+
+
+@pytest.mark.parametrize("override_name", [b"/ppt/slides/slide1.bin", b"/PPT/SLIDES/SLIDE1.BIN"])
+def test_an_xml_part_is_capped_by_its_content_type_not_its_name(tmp_path, monkeypatch, override_name):
+    # OPC part names are case-insensitive, and python-pptx matches the override that way too.
+    path = _one_slide(tmp_path)
+
+    def rename(parts):
+        slide = parts.pop("ppt/slides/slide1.xml")
+        parts["ppt/slides/slide1.bin"] = slide + b"<!--" + b"x" * 30000 + b"-->"
+        parts["ppt/slides/_rels/slide1.bin.rels"] = parts.pop("ppt/slides/_rels/slide1.xml.rels")
+        rels = parts["ppt/_rels/presentation.xml.rels"]
+        parts["ppt/_rels/presentation.xml.rels"] = rels.replace(b"slides/slide1.xml", b"slides/slide1.bin")
+        ct = parts["[Content_Types].xml"]
+        parts["[Content_Types].xml"] = ct.replace(b"/ppt/slides/slide1.xml", override_name)
+        return parts
+
+    _rewrite(path, rename)
+    assert pptx_text.extract_slides(path, "f")[0].title == "Deck"  # still a readable slide
+    monkeypatch.setattr(pptx_text, "MAX_XML_PART_BYTES", 20000)
+    with pytest.raises(ExtractionResourceError, match="slide1.bin"):
+        pptx_text.extract_slides(path, "f")
+
+
+def test_the_xml_parts_together_are_capped(tmp_path, monkeypatch):
+    prs = Presentation()
+    for i in range(4):
+        prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY]).shapes.title.text = f"S{i}"
+    path = _save(prs, tmp_path)
+    monkeypatch.setattr(pptx_text, "MAX_XML_TOTAL_BYTES", 2000)
+    with pytest.raises(ExtractionResourceError, match="XML parts total"):
+        pptx_text.extract_slides(path, "f")
+
+
+def test_a_shape_without_geometry_does_not_lose_the_deck(tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY])
+    slide.shapes.title.text = "Kept"
+    box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(3), Inches(1))
+    box.text_frame.text = "No geometry"
+    sp = box.element
+    for geom in sp.xpath("./p:spPr/a:prstGeom"):
+        geom.getparent().remove(geom)
+    sp.xpath("./p:nvSpPr/p:cNvSpPr")[0].attrib.pop("txBox", None)
+    [page] = pptx_text.extract_slides(_save(prs, tmp_path), "f")
+    assert page.title == "Kept" and page.text_content == "No geometry"
+
+
+def test_alternate_content_reads_the_choice_and_never_the_fallback(tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY])
+    slide.shapes.title.text = "Formula"
+    box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(3), Inches(1))
+    box.text_frame.text = "E equals m c squared"
+    choice_sp = box.element
+    fallback_sp = copy.deepcopy(choice_sp)
+    fallback_sp.xpath(".//a:t")[0].text = "FALLBACK COPY"
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    tree = choice_sp.getparent()
+    alt = tree.makeelement(f"{{{mc}}}AlternateContent", nsmap={"mc": mc})
+    choice = alt.makeelement(f"{{{mc}}}Choice", {"Requires": "a14"})
+    fallback = alt.makeelement(f"{{{mc}}}Fallback", {})
+    tree.replace(choice_sp, alt)
+    choice.append(choice_sp)
+    fallback.append(fallback_sp)
+    alt.extend([choice, fallback])
+    [page] = pptx_text.extract_slides(_save(prs, tmp_path), "f")
+    assert page.text_content == "E equals m c squared"
+
+
+def test_notes_written_without_a_placeholder_type_are_kept(tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY])
+    slide.shapes.title.text = "T"
+    notes = slide.notes_slide
+    notes.notes_text_frame.text = "Typeless notes"
+    for ph in notes.shapes._spTree.xpath(".//p:ph[@type='body']"):
+        del ph.attrib["type"]
+    [page] = pptx_text.extract_slides(_save(prs, tmp_path), "f")
+    assert page.speaker_notes == "Typeless notes"
+
+
+def test_a_python_pptx_failure_is_logged_with_its_traceback(tmp_path, monkeypatch, caplog):
+    path = _one_slide(tmp_path)
+
+    def broken(_path):
+        raise RuntimeError("library changed")
+
+    monkeypatch.setattr(pptx_text, "Presentation", broken)
+    with caplog.at_level("ERROR", logger=pptx_text.__name__), pytest.raises(ExtractionResourceError):
+        pptx_text.extract_slides(path, "file-9")
+    assert "file_id=file-9" in caplog.text and caplog.records[-1].exc_info is not None
+
+
+def test_ink_annotations_do_not_lose_the_deck(tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[TITLE_ONLY])
+    slide.shapes.title.text = "With ink"
+    box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(3), Inches(1))
+    box.text_frame.text = "Body"
+    tree = box.element.getparent()
+    p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+    alt = tree.makeelement(qn("ve:AlternateContent"), {})
+    choice = alt.makeelement(qn("ve:Choice"), {"Requires": "p14"})
+    choice.append(choice.makeelement(qn("p:contentPart"), {qn("r:id"): "rId99", f"{{{p14}}}bwMode": "auto"}))
+    alt.append(choice)
+    alt.append(alt.makeelement(qn("ve:Fallback"), {}))
+    tree.append(alt)
+    tree.append(tree.makeelement(qn("p:contentPart"), {qn("r:id"): "rId98"}))  # the bare form too
+    [page] = pptx_text.extract_slides(_save(prs, tmp_path), "f")
+    assert page.title == "With ink" and page.text_content == "Body"
 
 
 @pytest.mark.asyncio
