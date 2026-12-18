@@ -148,3 +148,31 @@ def test_no_catalog_search_without_catalogs_or_embeddings():
     missing = build_runtime_context(_catalog_user([_tool("x")], ["cat-1"]), agent_settings=Mock(), checkpointer=Mock())
     for context in (none, unconfigured, missing):
         assert "catalog_search" not in context.tool_registry
+
+
+def test_an_agent_with_the_whole_registry_gets_one_catalog_search(monkeypatch):
+    """The GP agent (and an all_tools sub-agent) is handed the registry; catalog_search is
+    in it, so the console tool it calls is left out of what the agent sees, in both modes."""
+    config = LocalLangGraphSubAgentConfig(
+        name="alloy-ai-assistant", description="Embedded agent", system_prompt="Domain guidance.", all_tools=True
+    )
+
+    def build(catalog_mode: str) -> dict:
+        monkeypatch.setenv("GP_TOOL_CATALOG", catalog_mode)
+        user_config = _catalog_user([_tool("list_campaigns"), _console_catalog_search([])], ["cat-1"])
+        user_config.local_subagents = [config]
+        with (
+            patch("agent_common.core.model_factory.create_model", return_value=Mock()),
+            patch("agent_common.core.model_factory.is_embeddings_configured", return_value=True),
+            patch("agent_common.agents.dynamic_agent.create_dynamic_local_subagent") as factory,
+        ):
+            factory.return_value = {"name": config.name, "description": config.description, "runnable": Mock()}
+            context = build_runtime_context(user_config, agent_settings=Mock(), checkpointer=Mock())
+        # Still resolvable by a whitelist that names it.
+        assert "console_catalog_search" in context.tool_registry
+        return factory.call_args.kwargs
+
+    lazy = set(build("true")["tool_catalog"])
+    assert "catalog_search" in lazy and "console_catalog_search" not in lazy and "list_campaigns" in lazy
+    bound = {t.name for t in build("false")["inject_all_tools"]}
+    assert "catalog_search" in bound and "console_catalog_search" not in bound and "list_campaigns" in bound

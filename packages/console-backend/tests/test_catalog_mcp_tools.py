@@ -5,6 +5,7 @@ No network: S3 Vectors and S3 are a fake client, the embeddings a stub.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -203,7 +204,7 @@ async def test_search_covers_only_the_callers_indexed_catalogs_and_bills_the_cal
     assert {q["indexName"] for q in fake.queries} == {"catalog-a", "catalog-b"}
     assert out.searched_catalogs == 2
     assert [(r.title, r.catalog_name, r.distance) for r in out.results] == [("hit", "Catalog a", 0.1235)]
-    assert "1 of the given catalog ids" in out.note
+    assert "1 of the given catalog ids" in out.note and "indexed pages" not in out.note
     _, attribution = embeddings.calls[0]
     assert attribution["user_sub"] == "real-user" and attribution["conversation_id"] == "conv-1"
     assert current_attribution().get("conversation_id") is None, "the scope ends with the call"
@@ -272,3 +273,51 @@ async def test_indexed_catalogs_without_an_index_are_a_fault_not_an_empty_result
             _req(_Service([_catalog("a"), _catalog("b")])), request, db=None, user=_USER
         )
     assert len(out.results) == 1 and "1 of 2 catalogs could not be searched" in out.note
+
+
+@pytest.mark.asyncio
+async def test_an_empty_id_list_searches_everything_and_only_foreign_ids_select_nothing():
+    service = _Service([_catalog("a")])
+    fake, patched = _aws({"catalog-a": [_vector(0.2)]})
+    readiness, provider = _ready()
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        everything = await endpoint.catalog_search_mcp(
+            _req(service), endpoint.CatalogSearchRequest(query="q", catalog_ids=[]), db=None, user=_USER
+        )
+        nothing = await endpoint.catalog_search_mcp(
+            _req(service), endpoint.CatalogSearchRequest(query="q", catalog_ids=["not-mine"]), db=None, user=_USER
+        )
+    assert len(everything.results) == 1 and everything.note is None
+    # Nothing was selected: said as such, not as an indexing problem, and nothing is queried.
+    assert nothing.results == [] and "not catalogs of yours" in nothing.note and "indexed" not in nothing.note
+    assert len(fake.queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_embedding_provider_is_read_once_and_an_unreadable_answer_is_not_kept(monkeypatch):
+    asked: list[str] = []
+    answers = iter([None, "vertex_ai", "never asked again"])
+
+    async def provider(alias):
+        asked.append(alias)
+        return next(answers)
+
+    monkeypatch.setattr(endpoint, "gateway_model_provider", provider)
+    monkeypatch.setattr(endpoint, "_providers", {})
+    assert [await endpoint._provider_of("embed-1") for _ in range(4)] == [None, "vertex_ai", "vertex_ai", "vertex_ai"]
+    assert asked == ["embed-1", "embed-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_result_carries_every_field_of_a_hit_but_the_storage_key():
+    fake, patched = _aws({"catalog-a": [_vector(0.2, thumbnail_s3_key="t/a.png", title="T", mime_type="m")]})
+    readiness, provider = _ready()
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        out = await endpoint.catalog_search_mcp(
+            _req(_Service([_catalog("a")])), endpoint.CatalogSearchRequest(query="q"), db=None, user=_USER
+        )
+    [result] = out.results
+    assert result.thumbnail_url.endswith("/t/a.png?for=3600") and result.title == "T" and result.mime_type == "m"
+    assert "thumbnail_key" not in result.model_dump()
+    hit_fields = {f.name for f in dataclasses.fields(search.CatalogHit)} - {"thumbnail_key"}
+    assert hit_fields <= set(endpoint.CatalogSearchResult.model_fields), "a new hit field must reach the result"

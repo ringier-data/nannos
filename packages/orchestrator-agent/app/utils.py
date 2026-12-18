@@ -174,6 +174,7 @@ def build_runtime_context(
     from agent_common.a2a.models import LocalFoundrySubAgentConfig, LocalLangGraphSubAgentConfig
     from agent_common.agents.dynamic_agent import create_dynamic_local_subagent
     from agent_common.agents.foundry_agent import create_foundry_local_subagent
+    from agent_common.core.catalog_tools import CATALOG_SEARCH_TOOL, CONSOLE_CATALOG_SEARCH_TOOL
     from agent_common.core.document_store_tools import create_document_store_tools
     from agent_common.core.graph_utils import code_interpreter_ptc_enabled
     from agent_common.core.model_factory import (
@@ -220,7 +221,7 @@ def build_runtime_context(
         f"User has {len(user_config.accessible_catalog_ids or [])} accessible catalogs for catalog_search tool"
     )
     if user_config.accessible_catalog_ids:
-        from agent_common.core.catalog_tools import CONSOLE_CATALOG_SEARCH_TOOL, create_catalog_search_tool
+        from agent_common.core.catalog_tools import create_catalog_search_tool
 
         console_search_tool = tool_registry.get(CONSOLE_CATALOG_SEARCH_TOOL)
         if console_search_tool is None:
@@ -467,6 +468,11 @@ def build_runtime_context(
                     # whose authority left the tool list open (config.all_tools, ADR-0006,
                     # set by the registry) — same catalog, same code path.
                     full_catalog = config.name == "general-purpose" or getattr(config, "all_tools", False)
+                    # One catalog search per agent: catalog_search is the console tool under
+                    # another name and is bound as an essential tool, so the console tool
+                    # itself stays out of what these agents are handed. It stays in
+                    # tool_registry: a whitelist that names it must still resolve it.
+                    aliased = {CONSOLE_CATALOG_SEARCH_TOOL} if CATALOG_SEARCH_TOOL in tool_registry else set()
                     if full_catalog:
                         if _gp_tool_catalog_enabled():
                             # Catalog mode (default): hand the registry to GP as a lazy
@@ -480,7 +486,9 @@ def build_runtime_context(
                             # (ToolCatalogMiddleware) when PTC is off — same surface
                             # either way, so no per-mode special-casing downstream.
                             gp_tool_catalog = {
-                                name: t for name, t in tool_registry.items() if isinstance(t, BaseTool)
+                                name: t
+                                for name, t in tool_registry.items()
+                                if isinstance(t, BaseTool) and name not in aliased
                             }
                             logger.info(
                                 f"Sub-agent '{config.name}': catalog mode with {len(gp_tool_catalog)} tools "
@@ -490,7 +498,9 @@ def build_runtime_context(
                             # Legacy bind-all mode (GP_TOOL_CATALOG=false rollback lever).
                             # Inject ALL MCP tools from tool_registry; under PTC these are
                             # exposed inside ``eval`` via the request.tools harvest.
-                            gp_inject_all_tools = [t for t in tool_registry.values() if isinstance(t, BaseTool)]
+                            gp_inject_all_tools = [
+                                t for name, t in tool_registry.items() if isinstance(t, BaseTool) and name not in aliased
+                            ]
                             # ToolsetSelectorMiddleware (per-turn LLM tool filtering) is only needed on the
                             # native (PTC-off) path, where the full catalog would otherwise be bound to the
                             # model. Under PTC, ``tools.search`` supersedes it (runtime discovery, no recall

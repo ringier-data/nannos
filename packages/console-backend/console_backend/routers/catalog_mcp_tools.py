@@ -9,6 +9,7 @@ this tool under its long-standing name) and outside apps through the tool-gatewa
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from datetime import datetime
@@ -97,6 +98,24 @@ class CatalogSearchResponse(BaseModel):
     note: str | None = None
 
 
+#: An embedding alias's provider family, kept briefly: it selects the request profile, and
+#: reading it is a listing of every model on the gateway.
+_PROVIDER_TTL_SECONDS = 300.0
+_providers: dict[str, tuple[float, str]] = {}
+
+
+async def _provider_of(alias: str) -> str | None:
+    """``gateway_model_provider`` with a short memory. An unreadable answer is not kept, so
+    the next search asks again instead of embedding with the generic profile for minutes."""
+    cached = _providers.get(alias)
+    if cached is not None and cached[0] > time.monotonic():
+        return cached[1]
+    provider = await gateway_model_provider(alias)
+    if provider:
+        _providers[alias] = (time.monotonic() + _PROVIDER_TTL_SECONDS, provider)
+    return provider
+
+
 async def _own_catalogs(request: Request, db: DbSession, user: User) -> list[Catalog]:
     catalogs, _ = await request.app.state.catalog_service.get_accessible_catalogs(db, user, is_admin=False)
     return catalogs
@@ -162,7 +181,8 @@ async def catalog_search_mcp(
         return CatalogSearchResponse(note="You have no catalogs: none is yours or shared with you.")
 
     notes: list[str] = []
-    if body.catalog_ids is not None:
+    # An empty list is "no restriction", like leaving it out: a model sends [] for "all".
+    if body.catalog_ids:
         asked = set(body.catalog_ids)
         unknown = asked - {c.id for c in catalogs}
         if unknown:
@@ -171,6 +191,9 @@ async def catalog_search_mcp(
                 "(console_list_catalogs lists yours)."
             )
         catalogs = [c for c in catalogs if c.id in asked]
+        if not catalogs:
+            # Nothing was selected: not an indexing problem.
+            return CatalogSearchResponse(note=" ".join(notes))
     # A catalog without an indexed page has nothing to find (and may have no index at all).
     searchable = [c for c in catalogs if c.indexed_pages > 0]
     if not searchable:
@@ -183,9 +206,7 @@ async def catalog_search_mcp(
             status_code=422,
             detail=f"Catalog search is unavailable: {reason or 'no usable default embedding model is configured.'}",
         )
-    embeddings = GatewayEmbeddings(
-        role="query", model_id=alias, provider=await gateway_model_provider(alias), user_sub=user.sub
-    )
+    embeddings = GatewayEmbeddings(role="query", model_id=alias, provider=await _provider_of(alias), user_sub=user.sub)
 
     started = time.monotonic()
     # The caller's forwarded context, not a console scope of our own: the search is a step in
@@ -207,9 +228,9 @@ async def catalog_search_mcp(
     # index was removed, or this service points at the wrong vector bucket), not "nothing yet".
     unavailable = len(run.failed_catalog_ids) + len(run.missing_catalog_ids)
     logger.info(
-        "console_catalog_search user=%s catalogs=%d failed=%d missing=%d results=%d ms=%d",
+        "console_catalog_search user=%s catalogs=%s failed=%d missing=%d results=%d ms=%d",
         user.id,
-        len(searchable),
+        ",".join(c.id for c in searchable),
         len(run.failed_catalog_ids),
         len(run.missing_catalog_ids),
         len(run.hits),
@@ -231,22 +252,13 @@ async def catalog_search_mcp(
         notes.append("No relevant pages found.")
 
     names = {c.id: c.name for c in searchable}
+    fields = CatalogSearchResult.model_fields
     return CatalogSearchResponse(
         results=[
             CatalogSearchResult(
-                catalog_id=h.catalog_id,
+                **{k: v for k, v in dataclasses.asdict(h).items() if k in fields and k != "distance"},
                 catalog_name=names.get(h.catalog_id),
-                file_name=h.file_name,
-                folder_path=h.folder_path,
-                document_summary=h.document_summary,
-                mime_type=h.mime_type,
-                page_number=h.page_number,
-                page_count=h.page_count,
-                title=h.title,
-                content=h.content,
                 distance=round(h.distance, 4),
-                thumbnail_url=h.thumbnail_url,
-                source_ref=h.source_ref,
             )
             for h in run.hits
         ],

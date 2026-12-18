@@ -23,10 +23,11 @@ CATALOG_SEARCH_TOOL = "catalog_search"
 
 class CatalogSearchArgs(BaseModel):
     query: str = Field(
+        min_length=1,
         description=(
             "Natural language search query. Be specific about the content you are looking for, e.g. "
             "'Q1 revenue breakdown by region', 'product roadmap timeline', 'customer testimonials slide'."
-        )
+        ),
     )
     top_k: int = Field(default=10, ge=1, le=50, description="Maximum number of results to return.")
     slides_only: bool = Field(

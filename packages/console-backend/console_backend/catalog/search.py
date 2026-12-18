@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -37,14 +38,19 @@ THUMBNAIL_URL_SECONDS = 3600
 
 _AWS_REGION = os.environ.get("AWS_REGION", "eu-central-1")
 _clients: dict[str, Any] = {}
+_clients_lock = threading.Lock()
 
 
 def _client(service: str) -> Any:
-    """One boto3 client per service for the process (clients are thread-safe)."""
+    """One boto3 client per service for the process. A client is thread-safe to use, but the
+    default session is not safe to build clients on from several threads at once (the first
+    search queries its catalogs in parallel), hence the lock."""
     if service not in _clients:
-        import boto3
+        with _clients_lock:
+            if service not in _clients:
+                import boto3
 
-        _clients[service] = boto3.client(service, region_name=_AWS_REGION)
+                _clients[service] = boto3.client(service, region_name=_AWS_REGION)
     return _clients[service]
 
 
@@ -60,8 +66,10 @@ class CatalogHit:
     title: str
     content: str
     distance: float
-    thumbnail_url: str | None
     source_ref: dict[str, Any]
+    #: Where the page's preview image is stored; signed into ``thumbnail_url`` for the hits kept.
+    thumbnail_key: str = ""
+    thumbnail_url: str | None = None
 
 
 @dataclass
@@ -116,6 +124,11 @@ def _thumbnail_url(key: str) -> str | None:
         return None
 
 
+def _sign_thumbnails(hits: list[CatalogHit]) -> None:
+    for hit in hits:
+        hit.thumbnail_url = _thumbnail_url(hit.thumbnail_key)
+
+
 def _hit(catalog_id: str, vector: dict[str, Any]) -> CatalogHit:
     meta = vector.get("metadata") or {}
     return CatalogHit(
@@ -130,8 +143,8 @@ def _hit(catalog_id: str, vector: dict[str, Any]) -> CatalogHit:
         # The page's own text; the contextualised text repeats the file, summary and title.
         content=_cap(meta.get("content") or meta.get(_PAGE_CONTENT_KEY) or ""),
         distance=float(vector.get("distance") or 0.0),
-        thumbnail_url=None,
         source_ref=_source_ref(meta.get("source_ref")),
+        thumbnail_key=meta.get("thumbnail_s3_key") or "",
     )
 
 
@@ -174,7 +187,7 @@ async def search_catalogs(
     )
 
     run = CatalogSearchRun()
-    found: list[tuple[CatalogHit, str]] = []
+    found: list[CatalogHit] = []
     for catalog_id, answer in zip(catalog_ids, answers):
         if isinstance(answer, BaseException):
             if isinstance(answer, Exception) and _is_missing_index(answer):
@@ -183,12 +196,11 @@ async def search_catalogs(
             logger.warning("Catalog search failed for catalog %s: %s", catalog_id, answer)
             run.failed_catalog_ids.append(catalog_id)
             continue
-        for vec in answer:
-            found.append((_hit(catalog_id, vec), (vec.get("metadata") or {}).get("thumbnail_s3_key") or ""))
+        found.extend(_hit(catalog_id, vector) for vector in answer)
 
     # Cosine distance: lower is nearer.
-    found.sort(key=lambda pair: pair[0].distance)
-    for hit, thumbnail_key in found[:top_k]:
-        hit.thumbnail_url = _thumbnail_url(thumbnail_key)
-        run.hits.append(hit)
+    found.sort(key=lambda hit: hit.distance)
+    run.hits = found[:top_k]
+    # Off the event loop: building the S3 client and refreshing credentials both block.
+    await asyncio.to_thread(_sign_thumbnails, run.hits)
     return run
