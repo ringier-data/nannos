@@ -3,8 +3,8 @@
 Both read, and both answer for the caller's own view: the catalogs they own or that are
 shared with one of their groups (never the administrator's view of every catalog, which a
 Bearer caller cannot ask for anyway). The search is the only implementation of catalog
-retrieval: agents reach it through these tools (the search is an essential tool of every
-agent whose user has catalogs) and outside apps through the tool-gateway.
+retrieval: agents reach it through these tools (the search is an essential tool of the agents
+the orchestrator hosts, when the user has catalogs) and outside apps through the tool-gateway.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import time
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
@@ -125,6 +126,16 @@ async def _provider_of(alias: str) -> str | None:
     if provider:
         _providers[alias] = (time.monotonic() + _PROVIDER_TTL_SECONDS, provider)
     return provider
+
+
+#: Catalog ids named in one log line, then a count of the rest.
+_LOGGED_IDS = 20
+
+
+def _ids(ids: Iterable[str]) -> str:
+    listed = list(ids)
+    more = len(listed) - _LOGGED_IDS
+    return ",".join(listed[:_LOGGED_IDS]) + (f",+{more} more" if more > 0 else "")
 
 
 async def _from_outside_app(request: Request) -> bool:
@@ -257,7 +268,7 @@ async def catalog_search_mcp(
     logger.info(
         "console_catalog_search user=%s catalogs=%s failed=%d missing=%d results=%d ms=%d",
         user.id,
-        ",".join(c.id for c in searchable),
+        _ids(c.id for c in searchable),
         len(run.failed_catalog_ids),
         len(run.missing_catalog_ids),
         len(run.hits),
@@ -265,8 +276,8 @@ async def catalog_search_mcp(
     )
     if run.missing_catalog_ids:
         logger.warning(
-            "console_catalog_search: %d catalog(s) with indexed pages have no index in the vector bucket",
-            len(run.missing_catalog_ids),
+            "console_catalog_search: catalogs with indexed pages have no index in the vector bucket: %s",
+            ",".join(run.missing_catalog_ids),
         )
     if unavailable == len(searchable):
         # Not "nothing found": the caller must be able to tell an outage from an empty result.

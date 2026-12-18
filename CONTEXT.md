@@ -106,7 +106,7 @@ seam, service swapped in later with no client change. See ADR-0002 Amendment 2.
 ### Product KB = a Catalog
 The category-1 product/help knowledge base is **not** a new pipeline and **not** a
 content-pinned skill — it is an instance of the existing **Catalog** subsystem
-(`console-backend/console_backend/catalog/`, `agent_common/core/catalog_tools.py`).
+(`console-backend/console_backend/catalog/`, searched through `routers/catalog_mcp_tools.py`).
 A Catalog is a named document collection with its own S3-Vectors index
 (`catalog-{id}`), fed by a pluggable **source adapter** (`CatalogSourceAdapter`;
 Google Drive today), through a sync pipeline with **two-pass contextual retrieval**
@@ -161,6 +161,7 @@ Safe to defer precisely because product docs are non-sensitive and identical per
 user, so group-read is not a privacy boundary here.
 
 **Retrieval wiring = already done.** `console_catalog_search` is an *essential tool* every
+orchestrator-hosted
 dynamic agent gets by default (`dynamic_agent._get_effective_tools`), appended even
 under a scoped tool allowlist. So the embedded domain agent already has it; no new
 tool wiring. Known v1 over-reach (accepted): `console_catalog_search` sees *all* the user's

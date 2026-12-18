@@ -118,7 +118,8 @@ def _catalog_user(catalog_ids: list[str], *, catalog_tools: bool = True) -> User
 
 
 def _context(user_config: UserConfig, *, embeddings: bool = True):
-    with patch("agent_common.core.model_factory.is_embeddings_configured", return_value=embeddings):
+    """``embeddings=False``: the defaults were read and hold no embedding model."""
+    with patch("agent_common.core.model_factory.embedding_default_known_absent", return_value=not embeddings):
         return build_runtime_context(user_config, agent_settings=Mock(), checkpointer=Mock())
 
 
@@ -132,15 +133,32 @@ def test_a_user_with_catalogs_gets_the_consoles_catalog_tools_without_a_whitelis
 
 
 def test_catalog_search_is_not_offered_where_it_cannot_work():
-    """No catalog, or no embedding model: the tools are taken out of the registry, so neither
-    the orchestrator nor any sub-agent (which bind the search as an essential tool, or are
-    handed the whole registry) sees a search that can only say "you have no catalogs"."""
-    for context in (_context(_catalog_user([])), _context(_catalog_user(["cat-1"]), embeddings=False)):
-        assert not set(CATALOG_TOOLS) & set(context.tool_registry)
-        assert not set(CATALOG_TOOLS) & context.whitelisted_tool_names
+    """Without a catalog both tools leave the registry, so neither the orchestrator nor a
+    sub-agent it hosts (which binds the search as an essential tool, or is handed the whole
+    registry) sees them. Without an embedding model only the search goes: listing needs none."""
+    none = _context(_catalog_user([]))
+    assert not set(CATALOG_TOOLS) & set(none.tool_registry)
+    assert not set(CATALOG_TOOLS) & none.whitelisted_tool_names
+
+    no_model = _context(_catalog_user(["cat-1"]), embeddings=False)
+    assert "console_catalog_search" not in no_model.tool_registry
+    assert "console_list_catalogs" in no_model.whitelisted_tool_names
+
     # A console that does not list the tools (an older one): nothing to offer, nothing breaks.
     older = _context(_catalog_user(["cat-1"], catalog_tools=False))
     assert not set(CATALOG_TOOLS) & set(older.tool_registry)
+
+
+def test_a_defaults_fetch_that_failed_does_not_hide_the_search():
+    """Only a known-absent embedding model takes the search away. A cold or failed read of the
+    model defaults looks like "none configured" to is_embeddings_configured; the console can
+    still search, so the tool stays for the turn."""
+    with (
+        patch("agent_common.core.model_factory.is_embeddings_configured", return_value=False),
+        patch("agent_common.core.model_factory.embedding_default_known_absent", return_value=False),
+    ):
+        context = build_runtime_context(_catalog_user(["cat-1"]), agent_settings=Mock(), checkpointer=Mock())
+    assert set(CATALOG_TOOLS) <= context.whitelisted_tool_names
 
 
 def test_every_sub_agent_can_bind_the_search_as_an_essential_tool(monkeypatch):
@@ -151,7 +169,7 @@ def test_every_sub_agent_can_bind_the_search_as_an_essential_tool(monkeypatch):
     user_config.local_subagents = [config]
     with (
         patch("agent_common.core.model_factory.create_model", return_value=Mock()),
-        patch("agent_common.core.model_factory.is_embeddings_configured", return_value=True),
+        patch("agent_common.core.model_factory.embedding_default_known_absent", return_value=False),
         patch("agent_common.agents.dynamic_agent.create_dynamic_local_subagent") as factory,
     ):
         factory.return_value = {"name": config.name, "description": config.description, "runnable": Mock()}

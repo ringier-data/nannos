@@ -6,7 +6,8 @@ status: accepted (2026-07-07)
 
 > **Note (2026-12-18).** The retrieval tool this ADR calls `catalog_search` is now
 > console-backend's `console_catalog_search` (one implementation, also served to outside apps);
-> it is still an essential tool of every dynamic agent. `agent_common/core/catalog_tools.py` is gone.
+> it is still an essential tool of every dynamic agent the orchestrator hosts (a scheduled run
+> in agent-runner gets it only through its whitelist, as before). `agent_common/core/catalog_tools.py` is gone.
 
 Embedded Nannos gains a **knowledge / Q&A tier** — answering questions *about the
 host application* — split into two content categories with two different homes.

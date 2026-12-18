@@ -175,7 +175,8 @@ _SUB_AGENT_MAX_MODEL_CALLS = resolve_max_model_calls(
 # Everything else is a gateway tool. Single source of truth: ``ringier_a2a_sdk.tools``.
 CONSOLE_BACKEND_TOOL_PREFIXES = CONSOLE_TOOL_PREFIXES
 #: console-backend's catalog search (the one implementation) and its list of the user's
-#: catalogs. The search is an essential tool of every agent, wherever the user has catalogs.
+#: catalogs. The search is an essential tool of every agent the orchestrator hosts, when the
+#: user has catalogs (an agent-runner run has it only through its whitelist).
 CONSOLE_CATALOG_SEARCH_TOOL = "console_catalog_search"
 CONSOLE_LIST_CATALOGS_TOOL = "console_list_catalogs"
 

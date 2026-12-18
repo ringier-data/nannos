@@ -569,7 +569,9 @@ class ToolGatewayConfig(BaseModel):
     #: token for it. Unset: ``FRONTEND_URL``'s scheme and port with ``mcp.`` before its host,
     #: path ``/mcp`` (the front door's resource URL).
     front_door_audience_override: str = Field(default_factory=lambda: os.getenv("FRONT_DOOR_AUDIENCE", ""))
-    #: The ``azp`` of the client-credentials tokens allowed to trade a front-door token.
+    #: The ``azp`` of the client-credentials tokens allowed to trade a front-door token. A user
+    #: token exchanged by one of these clients is also how a console tool recognises a call made
+    #: for an outside app (``routers/catalog_mcp_tools._from_outside_app``).
     front_door_token_callers: list[str] = Field(
         default_factory=lambda: _split_words(os.getenv("FRONT_DOOR_TOKEN_CALLERS", "tool-gateway"))
     )

@@ -216,17 +216,23 @@ def build_runtime_context(
         logger.info(f"Added {len(doc_tools)} document store tools: {[t.name for t in doc_tools]}")
 
     # Catalog search is console-backend's console_catalog_search (the one implementation), an
-    # essential tool of every agent. It is offered only where it can work: the user has a
-    # catalog and a default embedding model is set. Otherwise it is taken out of the registry,
-    # so no agent is handed a search that can only answer "you have no catalogs".
+    # essential tool of the agents this orchestrator hosts. Here it is offered only where it
+    # can work: without a catalog both catalog tools leave this turn's registry, and with no
+    # default embedding model the search does (listing needs none). "No model" means known
+    # absent, not a defaults fetch that is cold or failed: that must not hide the search for a
+    # turn. An agent that gets the tool another way (a whitelist resolved at console-backend,
+    # an agent-runner run, an outside app) is answered by the tool itself: "no catalogs" or 422.
     if CONSOLE_CATALOG_SEARCH_TOOL in tool_registry:
-        from agent_common.core.model_factory import is_embeddings_configured
+        from agent_common.core.model_factory import embedding_default_known_absent
 
-        if user_config.accessible_catalog_ids and is_embeddings_configured(multimodal=True):
-            logger.info("%s offered for %d catalogs", CONSOLE_CATALOG_SEARCH_TOOL, len(user_config.accessible_catalog_ids))
-        else:
+        if not user_config.accessible_catalog_ids:
             del tool_registry[CONSOLE_CATALOG_SEARCH_TOOL]
             tool_registry.pop(CONSOLE_LIST_CATALOGS_TOOL, None)
+        elif embedding_default_known_absent(multimodal=True):
+            logger.info("%s not offered: no default embedding model is set", CONSOLE_CATALOG_SEARCH_TOOL)
+            del tool_registry[CONSOLE_CATALOG_SEARCH_TOOL]
+        else:
+            logger.info("%s offered for %d catalogs", CONSOLE_CATALOG_SEARCH_TOOL, len(user_config.accessible_catalog_ids))
 
     # Start with built-in local sub-agents (like file-analyzer)
     # These run in-process but use the same registry as remote A2A agents.
