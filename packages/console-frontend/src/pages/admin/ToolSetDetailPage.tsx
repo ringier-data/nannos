@@ -43,6 +43,7 @@ import {
   type ServerLabeller,
   type ToolDraft,
 } from '@/components/admin/toolsets/toolSetDraft';
+import { GroupAccessCheck } from '@/components/admin/toolsets/GroupAccessCheck';
 import { useToolCatalogue } from '@/components/admin/toolsets/useToolCatalogue';
 import { normalizeToolEntries } from '@/lib/mcpTools';
 import type { McpServerNeedsConnection } from '@/api/generated/types.gen';
@@ -375,7 +376,10 @@ function ToolSetEditor({
       <Card ref={groupsRef}>
         <CardHeader>
           <CardTitle>Groups</CardTitle>
-          <CardDescription>Members of these groups can add the set's URL to an app.</CardDescription>
+          <CardDescription>
+            Members of these groups can add the set's URL to an app. Assigning a group offers it this
+            set; it does not give its members the tools.
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex min-h-6 flex-wrap gap-1" data-testid="assigned-groups">
@@ -400,6 +404,7 @@ function ToolSetEditor({
               ))
             )}
           </div>
+          <GroupAccessCheck groups={groups} entries={draft.entries} label={label} />
           <GroupGrantPicker
             scope="all"
             // Assignment has no role: the Access cell is the Assign button below.

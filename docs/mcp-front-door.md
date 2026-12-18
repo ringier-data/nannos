@@ -290,6 +290,11 @@ selection of tools, across servers, with a URL of its own.
 - **Tools that disappear:** a reference to a tool that was removed or renamed upstream serves
   nothing and stays in the set. The set's page lists the references it does not find among your
   own tools, to review and remove; it is a hint, because a member may have a tool you do not.
+- **Assigning is not granting.** Assigning a group offers it the set; it gives its members no
+  tool. The set's page checks each assigned group against the servers the set names and says
+  where the group was not granted one: a warning for a server whose access the console manages
+  (its members will not see those tools), a note for a server of an outside gateway (they see
+  them only if they have them another way). A person's own sign-in to a server is not checked.
 - **What a member sees:** the set's tools that they already have. A set never gives anyone a
   tool: a member who lacks one of its tools does not see it, and a tool outside the set is
   unknown on this URL even though `/mcp` would serve it. If the set names tools of a server the
