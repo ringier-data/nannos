@@ -3,7 +3,7 @@
 from unittest.mock import Mock, patch
 
 from agent_common.a2a.models import LocalLangGraphSubAgentConfig
-from langchain_core.tools import Tool
+from langchain_core.tools import StructuredTool, Tool
 from pydantic import SecretStr
 
 from app.models.config import UserConfig
@@ -91,3 +91,60 @@ def test_the_orchestrator_can_call_a_connect_stand_in_itself():
     context = build_runtime_context(user_config, agent_settings=Mock(), checkpointer=Mock())
     assert "connect_github" in context.whitelisted_tool_names
     assert "list_campaigns" not in context.whitelisted_tool_names
+
+
+def _console_catalog_search(calls: list) -> StructuredTool:
+    async def search(**kwargs):
+        calls.append(kwargs)
+        return '{"results": []}', None
+
+    return StructuredTool.from_function(
+        coroutine=search,
+        name="console_catalog_search",
+        description="console search",
+        response_format="content_and_artifact",
+    )
+
+
+def _catalog_user(tools: list, catalog_ids: list[str]) -> UserConfig:
+    return UserConfig(
+        user_id="user-123",
+        user_sub="sub-123",
+        name="Test User",
+        email="test@example.com",
+        access_token=SecretStr("test-token"),
+        model="claude-sonnet-4.5",
+        tools=tools,
+        accessible_catalog_ids=catalog_ids,
+    )
+
+
+async def test_catalog_search_is_the_console_tool_under_its_old_name():
+    """A user with catalogs gets ``catalog_search``; it runs console_catalog_search, which
+    itself stays off the orchestrator's whitelist (one search tool, not two)."""
+    calls: list = []
+    user_config = _catalog_user([_console_catalog_search(calls)], ["cat-1"])
+    with patch("agent_common.core.model_factory.is_embeddings_configured", return_value=True):
+        context = build_runtime_context(user_config, agent_settings=Mock(), checkpointer=Mock())
+
+    assert "catalog_search" in context.whitelisted_tool_names
+    assert "console_catalog_search" not in context.whitelisted_tool_names
+    tool = context.tool_registry["catalog_search"]
+    assert set(tool.args) == {"query", "top_k", "slides_only"}
+    answer = await tool.ainvoke({"query": "revenue", "slides_only": True})
+    assert answer == '{"results": []}'
+    assert calls == [{"query": "revenue", "top_k": 10, "slides_only": True}]
+
+
+def test_no_catalog_search_without_catalogs_or_embeddings():
+    with patch("agent_common.core.model_factory.is_embeddings_configured", return_value=True):
+        none = build_runtime_context(
+            _catalog_user([_console_catalog_search([])], []), agent_settings=Mock(), checkpointer=Mock()
+        )
+    with patch("agent_common.core.model_factory.is_embeddings_configured", return_value=False):
+        unconfigured = build_runtime_context(
+            _catalog_user([_console_catalog_search([])], ["cat-1"]), agent_settings=Mock(), checkpointer=Mock()
+        )
+    missing = build_runtime_context(_catalog_user([_tool("x")], ["cat-1"]), agent_settings=Mock(), checkpointer=Mock())
+    for context in (none, unconfigured, missing):
+        assert "catalog_search" not in context.tool_registry

@@ -1,0 +1,250 @@
+"""Catalog MCP tools (console_list_catalogs / console_catalog_search) and the search behind them.
+
+No network: S3 Vectors and S3 are a fake client, the embeddings a stub.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from botocore.exceptions import ClientError
+from fastapi import HTTPException
+from ringier_a2a_sdk.cost_tracking.attribution import current_attribution
+
+import console_backend.catalog.search as search
+import console_backend.routers.catalog_mcp_tools as endpoint
+from console_backend.models.catalog import Catalog
+
+_USER = SimpleNamespace(sub="real-user", id="u-1")
+
+
+def _vector(distance: float, **meta) -> dict:
+    meta.setdefault("source_file_name", "deck.pptx")
+    return {"key": "k", "distance": distance, "metadata": meta}
+
+
+class _FakeAws:
+    """Stands in for both boto3 clients: per-index answers, and a recorded call list."""
+
+    def __init__(self, indexes: dict[str, list[dict] | Exception]):
+        self.indexes = indexes
+        self.queries: list[dict] = []
+
+    def query_vectors(self, **request):
+        self.queries.append(request)
+        answer = self.indexes[request["indexName"]]
+        if isinstance(answer, Exception):
+            raise answer
+        return {"vectors": answer[: request["topK"]]}
+
+    def generate_presigned_url(self, operation, Params, ExpiresIn):
+        return f"https://signed/{Params['Bucket']}/{Params['Key']}?for={ExpiresIn}"
+
+
+class _Embeddings:
+    def __init__(self):
+        self.calls: list[tuple[str, dict]] = []
+
+    def embed_query(self, text: str) -> list[float]:
+        self.calls.append((text, current_attribution()))
+        return [0.1, 0.2]
+
+
+def _aws(indexes):
+    fake = _FakeAws(indexes)
+    return fake, patch.object(search, "_client", lambda service: fake)
+
+
+def _missing_index() -> ClientError:
+    return ClientError({"Error": {"Code": "NotFoundException", "Message": "no index"}}, "QueryVectors")
+
+
+# --- the search ------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_search_embeds_once_and_merges_by_distance():
+    fake, patched = _aws(
+        {
+            "catalog-a": [
+                _vector(0.30, title="A far", content="x" * 2000, thumbnail_s3_key="t/a.png", page_number=3.0),
+                _vector(0.10, title="A near", source_ref=json.dumps({"slide": 4}), page_count=12),
+            ],
+            "catalog-b": [_vector(0.20, title="B mid", _page_content="contextualised")],
+        }
+    )
+    embeddings = _Embeddings()
+    with patched:
+        run = await search.search_catalogs("revenue", ["a", "b"], embeddings=embeddings, top_k=2)
+
+    assert len(embeddings.calls) == 1, "one embedding call, however many catalogs"
+    assert [h.title for h in run.hits] == ["A near", "B mid"]
+    assert [h.catalog_id for h in run.hits] == ["a", "b"]
+    assert run.hits[0].source_ref == {"slide": 4} and run.hits[0].page_count == 12
+    assert run.hits[1].content == "contextualised", "falls back to the contextualised text"
+    assert run.failed_catalog_ids == []
+    assert all("filter" not in q for q in fake.queries)
+    assert {q["indexName"] for q in fake.queries} == {"catalog-a", "catalog-b"}
+    assert fake.queries[0]["queryVector"] == {"float32": [0.1, 0.2]}
+
+
+@pytest.mark.asyncio
+async def test_search_caps_text_signs_thumbnails_and_filters_slides():
+    fake, patched = _aws(
+        {"catalog-a": [_vector(0.3, content="x" * 2000, thumbnail_s3_key="t/a.png", page_number=3.0), _vector(0.4)]}
+    )
+    with patched:
+        run = await search.search_catalogs("q", ["a"], embeddings=_Embeddings(), slides_only=True)
+
+    first, second = run.hits
+    assert len(first.content) == search.CONTENT_CHARS and first.content.endswith("…")
+    assert first.page_number == 3
+    assert first.thumbnail_url.endswith(f"/t/a.png?for={search.THUMBNAIL_URL_SECONDS}")
+    assert second.thumbnail_url is None and second.source_ref == {}
+    assert fake.queries[0]["filter"] == {"mime_type": search.GOOGLE_SLIDES_MIME}
+
+
+@pytest.mark.asyncio
+async def test_a_missing_index_is_empty_and_a_refused_one_is_reported():
+    refused = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "QueryVectors")
+    _, patched = _aws({"catalog-new": _missing_index(), "catalog-bad": refused, "catalog-ok": [_vector(0.2)]})
+    with patched:
+        run = await search.search_catalogs("q", ["new", "bad", "ok"], embeddings=_Embeddings())
+
+    assert len(run.hits) == 1
+    assert run.failed_catalog_ids == ["bad"]
+
+
+@pytest.mark.asyncio
+async def test_no_catalogs_means_no_embedding_call():
+    embeddings = _Embeddings()
+    run = await search.search_catalogs("q", [], embeddings=embeddings)
+    assert run.hits == [] and embeddings.calls == []
+
+
+# --- the tools -------------------------------------------------------------------------------
+
+
+def _catalog(cid: str, *, owner: str = "u-1", indexed: int = 5) -> Catalog:
+    return Catalog(
+        id=cid,
+        name=f"Catalog {cid}",
+        owner_user_id=owner,
+        source_type="google_drive",
+        total_pages=indexed + 1,
+        indexed_pages=indexed,
+    )
+
+
+class _Service:
+    def __init__(self, catalogs: list[Catalog]):
+        self.catalogs = catalogs
+        self.is_admin: list[bool] = []
+
+    async def get_accessible_catalogs(self, db, user, is_admin=False, **_):
+        self.is_admin.append(is_admin)
+        return self.catalogs, len(self.catalogs)
+
+
+def _req(service: _Service, headers: dict | None = None):
+    return SimpleNamespace(headers=headers or {}, app=SimpleNamespace(state=SimpleNamespace(catalog_service=service)))
+
+
+def _ready(status: str = "ready", alias: str | None = "embed-1", reason: str | None = None):
+    async def readiness(request, db):
+        return status, alias, reason
+
+    async def provider(alias):
+        return None
+
+    return (
+        patch.object(endpoint, "get_embedding_readiness", readiness),
+        patch.object(endpoint, "gateway_model_provider", provider),
+    )
+
+
+@pytest.mark.asyncio
+async def test_list_is_the_callers_own_view():
+    service = _Service([_catalog("a"), _catalog("b", owner="someone-else", indexed=0)])
+    out = await endpoint.list_catalogs_mcp(_req(service), db=None, user=_USER)
+
+    assert [(c.id, c.owned, c.indexed_pages) for c in out.catalogs] == [("a", True, 5), ("b", False, 0)]
+    assert out.catalogs[0].source_type == "google_drive" and out.catalogs[0].status == "active"
+    assert service.is_admin == [False]
+
+
+@pytest.mark.asyncio
+async def test_search_without_catalogs_says_so():
+    out = await endpoint.catalog_search_mcp(
+        _req(_Service([])), endpoint.CatalogSearchRequest(query="q"), db=None, user=_USER
+    )
+    assert out.results == [] and "no catalogs" in out.note
+
+
+@pytest.mark.asyncio
+async def test_search_covers_only_the_callers_indexed_catalogs_and_bills_the_caller():
+    service = _Service([_catalog("a"), _catalog("b"), _catalog("empty", indexed=0)])
+    fake, patched = _aws({"catalog-a": [_vector(0.12345678, title="hit", catalog_id="a")], "catalog-b": []})
+    embeddings = _Embeddings()
+    header = json.dumps({"conversation_id": "conv-1", "user_sub": "spoofed"})
+    readiness, provider = _ready()
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: embeddings):
+        out = await endpoint.catalog_search_mcp(
+            _req(service, {"x-nannos-context": header}),
+            endpoint.CatalogSearchRequest(query="revenue", catalog_ids=["a", "b", "not-mine"]),
+            db=None,
+            user=_USER,
+        )
+
+    assert {q["indexName"] for q in fake.queries} == {"catalog-a", "catalog-b"}
+    assert out.searched_catalogs == 2
+    assert [(r.title, r.catalog_name, r.distance) for r in out.results] == [("hit", "Catalog a", 0.1235)]
+    assert "1 of the given catalog ids" in out.note
+    _, attribution = embeddings.calls[0]
+    assert attribution["user_sub"] == "real-user" and attribution["conversation_id"] == "conv-1"
+    assert current_attribution().get("conversation_id") is None, "the scope ends with the call"
+
+
+@pytest.mark.asyncio
+async def test_search_with_nothing_indexed_never_embeds():
+    readiness, provider = _ready(status="disabled", alias=None, reason="No default embedding model is set.")
+    with readiness, provider:
+        out = await endpoint.catalog_search_mcp(
+            _req(_Service([_catalog("a", indexed=0)])), endpoint.CatalogSearchRequest(query="q"), db=None, user=_USER
+        )
+    assert out.results == [] and "indexed pages" in out.note
+
+
+@pytest.mark.asyncio
+async def test_search_refuses_without_a_usable_embedding_model():
+    readiness, provider = _ready(status="degraded", alias="gone", reason="The default embedding model is retired.")
+    with readiness, provider, pytest.raises(HTTPException) as refused:
+        await endpoint.catalog_search_mcp(
+            _req(_Service([_catalog("a")])), endpoint.CatalogSearchRequest(query="q"), db=None, user=_USER
+        )
+    assert refused.value.status_code == 422 and "retired" in refused.value.detail
+
+
+@pytest.mark.asyncio
+async def test_an_outage_is_an_error_and_a_partial_one_a_note():
+    refused = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "QueryVectors")
+    readiness, provider = _ready()
+    request = endpoint.CatalogSearchRequest(query="q")
+
+    _, patched = _aws({"catalog-a": refused, "catalog-b": refused})
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        with pytest.raises(HTTPException) as failed:
+            await endpoint.catalog_search_mcp(
+                _req(_Service([_catalog("a"), _catalog("b")])), request, db=None, user=_USER
+            )
+    assert failed.value.status_code == 502
+
+    _, patched = _aws({"catalog-a": refused, "catalog-b": [_vector(0.2)]})
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        out = await endpoint.catalog_search_mcp(
+            _req(_Service([_catalog("a"), _catalog("b")])), request, db=None, user=_USER
+        )
+    assert len(out.results) == 1 and "1 of 2 catalogs could not be searched" in out.note

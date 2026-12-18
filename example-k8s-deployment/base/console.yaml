@@ -114,6 +114,11 @@ spec:
           value: "nannos"
         - name: DOCSTORE_USER
           value: "docstore"
+        # Catalog search (console_catalog_search) and page thumbnails are served here.
+        - name: CATALOG_VECTOR_BUCKET_NAME
+          value: "${ENV}-nannos-infrastructure-agents-catalog-vectors"
+        - name: CATALOG_THUMBNAILS_S3_BUCKET
+          value: "${ENV}-nannos-infrastructure-agents-catalog-thumbnails"
         envFrom:
         - secretRef:
             name: console-secrets

@@ -111,8 +111,9 @@ A Catalog is a named document collection with its own S3-Vectors index
 (`catalog-{id}`), fed by a pluggable **source adapter** (`CatalogSourceAdapter`;
 Google Drive today), through a sync pipeline with **two-pass contextual retrieval**
 (doc summary → contextualized page), **incremental sync**, content-hash dedup, and
-deletion handling. Retrieval is the ready-made `catalog_search` tool built by
-`create_catalog_search_tool(accessible_catalog_ids)`.
+deletion handling. Retrieval is console-backend's `console_catalog_search` MCP tool
+(`catalog/search.py`, the one search implementation); agents call it as the
+ready-made `catalog_search` tool (`create_catalog_search_tool`).
 
 Consequences:
 - **Freshness is already engineered** (incremental sync + content-hash). The

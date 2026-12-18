@@ -58,7 +58,9 @@ FORWARDED_HEADERS = ("authorization", "x-nannos-context")
 #: Listed on ``/mcp`` only to a caller who may triage bug reports (the route checks too).
 TRIAGE_ONLY_TOOLS = frozenset({"console_set_bug_report_external_link"})
 #: POST routes that only read: searches whose body is the query, not a change.
-READ_ONLY_POSTS = frozenset({"console_web_search", "console_web_query", "console_web_fetch", "console_search_skills"})
+READ_ONLY_POSTS = frozenset(
+    {"console_web_search", "console_web_query", "console_web_fetch", "console_search_skills", "console_catalog_search"}
+)
 #: Non-DELETE routes that destroy something.
 DESTRUCTIVE_TOOLS = frozenset({"console_delete_skill_file"})
 

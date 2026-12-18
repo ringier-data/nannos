@@ -780,6 +780,19 @@ which serves these tools to outside apps) confirm calls from them. Behaviour is 
 FastMCP's public hooks (`mcp_component_fn`, `Middleware`, the client's event hook): no
 monkeypatching or shadowing of library internals.
 
+### Catalog MCP Tools (routers/catalog_mcp_tools.py)
+
+`console_list_catalogs` and `console_catalog_search` (both read-only) answer for the caller's own
+view: catalogs they own or that are shared with one of their groups. `catalog/search.py` is the
+only implementation of catalog retrieval: it embeds the query once with the default embedding
+model's query profile, queries each catalog's S3 Vectors index (`catalog-<id>`) and merges by
+cosine distance. Agents use the same route (the orchestrator binds it as `catalog_search`,
+`agent_common/core/catalog_tools.py`), so this service needs `CATALOG_VECTOR_BUCKET_NAME`,
+`CATALOG_THUMBNAILS_S3_BUCKET` and permission to query the vector bucket and sign thumbnail
+links; the agents need neither. The embedding call is billed to the caller with the forwarded
+`X-Nannos-Context`. A missing index is an empty result; every index failing is a 502, never
+"nothing found".
+
 ### MCP Tool Endpoints (routers/playbook_router.py)
 
 The playbook router exposes MCP-callable endpoints for agent self-improvement. These are called by agents via the console-backend MCP server:

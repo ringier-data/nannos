@@ -1,0 +1,247 @@
+"""Catalog MCP tools: ``console_list_catalogs`` and ``console_catalog_search``.
+
+Both read, and both answer for the caller's own view: the catalogs they own or that are
+shared with one of their groups (never the administrator's view of every catalog, which a
+Bearer caller cannot ask for anyway). The search is the only implementation of catalog
+retrieval: agents reach it through these tools (the orchestrator's ``catalog_search`` is
+this tool under its long-standing name) and outside apps through the tool-gateway.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from ringier_a2a_sdk.cost_tracking.attribution import attribution_scope
+from ringier_a2a_sdk.embeddings import GatewayEmbeddings
+
+from ..catalog.search import search_catalogs
+from ..db.session import DbSession
+from ..dependencies import require_auth_or_bearer_token
+from ..models.catalog import Catalog
+from ..models.user import User
+from ..services.feature_status import get_embedding_readiness
+from ..services.forwarded_attribution import forwarded_attribution
+from ..services.llm_gateway import gateway_model_provider
+
+logger = logging.getLogger(__name__)
+
+# Its own prefix: under /api/v1/catalogs a one-segment path would be read as a catalog id.
+router = APIRouter(prefix="/api/v1/catalog-tools")
+
+
+class CatalogSummary(BaseModel):
+    id: str
+    name: str
+    description: str | None = None
+    owned: bool = Field(description="True when the catalog is yours, false when it is shared with you.")
+    source_type: str
+    status: str
+    total_pages: int
+    indexed_pages: int = Field(description="Pages that can be found by console_catalog_search.")
+    last_synced_at: datetime | None = None
+
+
+class CatalogToolListResponse(BaseModel):
+    catalogs: list[CatalogSummary] = Field(default_factory=list)
+
+
+class CatalogSearchRequest(BaseModel):
+    query: str = Field(
+        ...,
+        min_length=1,
+        description=(
+            "What to look for, in natural language. Be specific about the content, e.g. "
+            "'Q1 revenue breakdown by region' or 'customer testimonials slide'."
+        ),
+    )
+    top_k: int = Field(10, ge=1, le=50, description="Maximum number of results.")
+    slides_only: bool = Field(
+        False,
+        description=(
+            "Only native Google Slides pages. Set it when the results are to be rebuilt as editable "
+            "slides through the Google Slides API (a .pptx or PDF page cannot be)."
+        ),
+    )
+    catalog_ids: list[str] | None = Field(
+        None,
+        description="Search only these catalogs (ids from console_list_catalogs). Omit to search all of yours.",
+    )
+
+
+class CatalogSearchResult(BaseModel):
+    catalog_id: str
+    catalog_name: str | None = None
+    file_name: str
+    folder_path: str
+    document_summary: str
+    mime_type: str
+    page_number: int | None = None
+    page_count: int | None = None
+    title: str
+    content: str = Field(description="The start of the page's text.")
+    distance: float = Field(description="Cosine distance to the query: lower is closer.")
+    thumbnail_url: str | None = Field(None, description="Preview image of the page; the link works for one hour.")
+    source_ref: dict[str, Any] = Field(
+        default_factory=dict, description="Where the page lives in its source file, for extracting the original."
+    )
+
+
+class CatalogSearchResponse(BaseModel):
+    results: list[CatalogSearchResult] = Field(default_factory=list)
+    searched_catalogs: int = 0
+    note: str | None = None
+
+
+async def _own_catalogs(request: Request, db: DbSession, user: User) -> list[Catalog]:
+    catalogs, _ = await request.app.state.catalog_service.get_accessible_catalogs(db, user, is_admin=False)
+    return catalogs
+
+
+@router.get(
+    "/list",
+    response_model=CatalogToolListResponse,
+    response_model_exclude_none=True,
+    tags=["MCP"],
+    operation_id="console_list_catalogs",
+    summary="List the document catalogs you can search.",
+    description=(
+        "Catalogs are indexed document collections (Google Drive folders: presentations, PDFs, documents). "
+        "Returns the ones you own or that are shared with you, with how many of their pages are indexed. "
+        "Search them with console_catalog_search."
+    ),
+)
+async def list_catalogs_mcp(
+    request: Request,
+    db: DbSession,
+    user: User = Depends(require_auth_or_bearer_token),
+) -> CatalogToolListResponse:
+    return CatalogToolListResponse(
+        catalogs=[
+            CatalogSummary(
+                id=c.id,
+                name=c.name,
+                description=c.description,
+                owned=c.owner_user_id == user.id,
+                source_type=c.source_type.value,
+                status=c.status.value,
+                total_pages=c.total_pages,
+                indexed_pages=c.indexed_pages,
+                last_synced_at=c.last_synced_at,
+            )
+            for c in await _own_catalogs(request, db, user)
+        ]
+    )
+
+
+@router.post(
+    "/search",
+    response_model=CatalogSearchResponse,
+    response_model_exclude_none=True,
+    tags=["MCP"],
+    operation_id="console_catalog_search",
+    summary="Search your document catalogs for relevant slides, pages and content.",
+    description=(
+        "Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and "
+        "documents). Each result names its file and folder, the page number and title, the start of the "
+        "page's text, a thumbnail link and a source reference for extracting the original page."
+    ),
+)
+async def catalog_search_mcp(
+    request: Request,
+    body: CatalogSearchRequest,
+    db: DbSession,
+    user: User = Depends(require_auth_or_bearer_token),
+) -> CatalogSearchResponse:
+    catalogs = await _own_catalogs(request, db, user)
+    if not catalogs:
+        return CatalogSearchResponse(note="You have no catalogs: none is yours or shared with you.")
+
+    notes: list[str] = []
+    if body.catalog_ids is not None:
+        asked = set(body.catalog_ids)
+        unknown = asked - {c.id for c in catalogs}
+        if unknown:
+            notes.append(
+                f"{len(unknown)} of the given catalog ids are not catalogs of yours and were skipped "
+                "(console_list_catalogs lists yours)."
+            )
+        catalogs = [c for c in catalogs if c.id in asked]
+    # A catalog without an indexed page has nothing to find (and may have no index at all).
+    searchable = [c for c in catalogs if c.indexed_pages > 0]
+    if not searchable:
+        notes.append("None of the catalogs to search has indexed pages yet.")
+        return CatalogSearchResponse(note=" ".join(notes))
+
+    status, alias, reason = await get_embedding_readiness(request, db)
+    if status != "ready" or not alias:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Catalog search is unavailable: {reason or 'no usable default embedding model is configured.'}",
+        )
+    embeddings = GatewayEmbeddings(
+        role="query", model_id=alias, provider=await gateway_model_provider(alias), user_sub=user.sub
+    )
+
+    started = time.monotonic()
+    # The caller's forwarded context, not a console scope of our own: the search is a step in
+    # an agent's turn that this service hosts (see services/spend_attribution). The identity
+    # is the validated token's, never the header's.
+    with attribution_scope(**{**forwarded_attribution(request), "user_sub": user.sub}):
+        try:
+            run = await search_catalogs(
+                body.query,
+                [c.id for c in searchable],
+                embeddings=embeddings,
+                top_k=body.top_k,
+                slides_only=body.slides_only,
+            )
+        except Exception:
+            logger.exception("console_catalog_search: the query could not be embedded (model=%s)", alias)
+            raise HTTPException(status_code=502, detail="Catalog search failed: the query could not be embedded.")
+    logger.info(
+        "console_catalog_search user=%s catalogs=%d failed=%d results=%d ms=%d",
+        user.id,
+        len(searchable),
+        len(run.failed_catalog_ids),
+        len(run.hits),
+        int((time.monotonic() - started) * 1000),
+    )
+    if len(run.failed_catalog_ids) == len(searchable):
+        # Not "nothing found": the caller must be able to tell an outage from an empty result.
+        raise HTTPException(status_code=502, detail="Catalog search failed: no catalog index could be queried.")
+    if run.failed_catalog_ids:
+        notes.append(
+            f"{len(run.failed_catalog_ids)} of {len(searchable)} catalogs could not be searched; "
+            "the results come from the others."
+        )
+    if not run.hits:
+        notes.append("No relevant pages found.")
+
+    names = {c.id: c.name for c in searchable}
+    return CatalogSearchResponse(
+        results=[
+            CatalogSearchResult(
+                catalog_id=h.catalog_id,
+                catalog_name=names.get(h.catalog_id),
+                file_name=h.file_name,
+                folder_path=h.folder_path,
+                document_summary=h.document_summary,
+                mime_type=h.mime_type,
+                page_number=h.page_number,
+                page_count=h.page_count,
+                title=h.title,
+                content=h.content,
+                distance=round(h.distance, 4),
+                thumbnail_url=h.thumbnail_url,
+                source_ref=h.source_ref,
+            )
+            for h in run.hits
+        ],
+        searched_catalogs=len(searchable),
+        note=" ".join(notes) or None,
+    )

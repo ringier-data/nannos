@@ -77,6 +77,7 @@ from console_backend.routers.admin_tool_access_router import router as admin_too
 from console_backend.routers.admin_mcp_server_router import router as admin_mcp_server_router
 from console_backend.routers.bug_report_mcp_tools import router as bug_report_mcp_router
 from console_backend.routers.bug_report_router import router as bug_report_router
+from console_backend.routers.catalog_mcp_tools import router as catalog_mcp_router
 from console_backend.routers.catalog_router import router as catalog_router
 from console_backend.routers.conversation_router import router as conversation_router
 from console_backend.routers.delivery_channel_router import router as delivery_channel_router
@@ -511,6 +512,8 @@ app.include_router(notification_router)
 app.include_router(scheduler_router)
 app.include_router(delivery_channel_router)
 app.include_router(catalog_router)
+# Catalog MCP tools (console_list_catalogs / console_catalog_search) — before ConsoleMcp below.
+app.include_router(catalog_mcp_router)
 # The MCP router goes first: both share the /api/v1/bug-reports prefix, and the REST
 # router owns GET "/{report_id}", which would otherwise match "/mcp-list" and answer 404
 # for a report id of "mcp-list". FastAPI resolves in registration order, and going first
