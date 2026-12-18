@@ -187,7 +187,9 @@ def test_a_whole_server_replaces_its_tools_and_is_the_only_wildcard():
     tools = _body(tools=["crm/list_accounts", "github/search", "crm/*", "console_list_catalogs", "crm/delete"]).tools
     assert tools == ["github/search", "crm/*", "console_list_catalogs"]
     # A name without a "/" must be a console tool's: no "<server>_<tool>" names in a set.
-    for refused in ("*", "crm/list_*", "*/search", "console/*", "a/b/*", "github_search_code", "search"):
+    # "/foo" and "github/" are no "<server>/<tool>": the gateway would select nothing with them.
+    refused_entries = ("*", "crm/list_*", "*/search", "console/*", "a/b/*", "github_search_code", "search")
+    for refused in (*refused_entries, "/foo", "github/"):
         with pytest.raises(ValidationError):
             _body(tools=[refused])
 

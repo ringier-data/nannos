@@ -14,7 +14,7 @@ import unicodedata
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
-from ringier_a2a_sdk.tools import CONSOLE_SERVER, is_console_tool_name
+from ringier_a2a_sdk.tools import CONSOLE_SERVER, ToolRef, is_console_tool_name
 
 #: A slug is one URL path segment: lowercase letters, digits and single hyphens.
 _SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -76,6 +76,9 @@ def check_tools(values: list[str]) -> list[str]:
             # A set is newer than "<server>/<tool>" keys: a name without a "/" is a console
             # tool's, never a gateway tool's old "<server>_<tool>" spelling.
             raise ValueError(f"{entry!r} is neither '<server>/<tool>' nor a console tool's name")
+        elif "/" in entry and ToolRef.try_parse(entry) is None:
+            # The gateway parses entries this way: "/foo" or "github/" would select nothing.
+            raise ValueError(f"{entry!r} is not '<server>/<tool>'")
         if entry not in seen:
             seen.add(entry)
             tools.append(entry)

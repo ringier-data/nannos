@@ -350,6 +350,8 @@ class FrontDoorMcp:
                 server=server,
                 tool=name,
                 arg_keys=sorted(str(k) for k in arguments),
+                # The set the request came through, if any: it needs no caller.
+                tool_set=_requested_tool_set() or None,
             )
         )
         return _refused(message)

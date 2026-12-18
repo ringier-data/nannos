@@ -356,6 +356,48 @@ async def test_a_name_the_set_cannot_have_is_refused_without_listing_any_gateway
     assert not [url for url in asked if url.rstrip("/").endswith("/mcp") or "mcp-servers" in url]
 
 
+async def test_an_identity_refusal_on_a_set_url_records_the_set():
+    """A user who lost access after getting the URL: the refusal is the set's too."""
+    harness = Harness()
+    nobody = front_door_token(sub="nobody")
+    (_, called), (_, scripted) = await _run(
+        harness,
+        _sets(),
+        ("tools/call", {"name": "crm_list_accounts", "arguments": {"q": "x"}}, nobody, SALES),
+        ("tools/call", {"name": "execute", "arguments": {"code": "return 1"}}, nobody, SALES_CODE),
+    )
+    assert called["result"]["isError"] is True and scripted["result"]["isError"] is True
+    assert [(r.outcome, r.tool_set) for r in harness.log.rows] == [
+        ("refused_identity", "sales"),
+        ("refused_identity", "sales"),
+    ]
+
+
+async def test_a_failed_read_nobody_waits_for_any_more_is_not_logged_as_unretrieved():
+    import asyncio
+    import gc
+
+    from tool_gateway.single_flight import SingleFlight
+
+    flight = SingleFlight()
+    unhandled: list[dict] = []
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _loop, context: unhandled.append(context))
+
+    async def failing() -> None:
+        await asyncio.sleep(0.05)
+        raise RuntimeError("console-backend is down")
+
+    waiter = asyncio.ensure_future(flight.run("k", failing))
+    await asyncio.sleep(0.01)
+    waiter.cancel()  # the client went away before the read failed
+    await asyncio.sleep(0.1)
+    del waiter  # its cancellation's traceback still refers to the load
+    gc.collect()
+    await asyncio.sleep(0)
+    assert unhandled == []
+
+
 async def test_requests_arriving_together_read_a_set_once():
     import asyncio
 
@@ -551,3 +593,20 @@ def test_a_set_knows_the_names_its_tools_can_have():
         assert tool_set.may_name(name), name
     for name in ("okrs_okrs_v1_update", "console_list_catalogs", "crm_list_accounts", "connect_crm", "held", ""):
         assert not tool_set.may_name(name), name
+
+
+def test_a_tool_whose_name_is_sanitized_is_named_as_the_listing_names_it():
+    """``srv/1lookup`` is listed as ``srv_1lookup``; its match key is already sanitized
+    (``srv/_1lookup``), and naming it from the key gave ``srv__1lookup``, so every call was
+    refused before listing while ``tools/list`` showed the tool."""
+    from ringier_a2a_sdk.tools import ToolRef
+
+    from tests.harness import IdentityGateway
+    from tool_gateway.service import front_door_tool_name
+
+    tool_set = ToolSet.from_entries("s", ["srv/1lookup", "srv/-dash"])
+    for tool in ("1lookup", "-dash"):
+        ref = ToolRef(server="srv", tool=tool)
+        listed = ListedTool(name=front_door_tool_name(ref), ref=ref, gateway=IdentityGateway([]), raw={})
+        assert tool_set.selects(listed), tool
+        assert tool_set.may_name(listed.name), listed.name

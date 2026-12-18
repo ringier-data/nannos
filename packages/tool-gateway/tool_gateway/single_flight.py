@@ -25,6 +25,9 @@ class SingleFlight:
         running = self._running.get(key)
         if running is None:
             running = asyncio.ensure_future(self._load(key, load))
+            # Every waiter may have given up before a load fails: its error is then nobody's
+            # to read, and must not be logged as "Task exception was never retrieved".
+            running.add_done_callback(_retrieve)
             self._running[key] = running
         # shield: one waiter giving up (its request was cancelled) must not cancel the load
         # the others are waiting for.
@@ -35,3 +38,9 @@ class SingleFlight:
             return await load()
         finally:
             self._running.pop(key, None)
+
+
+def _retrieve(future: asyncio.Future[Any]) -> None:
+    """Mark a finished load's error as read (the waiters that are left still get it)."""
+    if not future.cancelled():
+        future.exception()

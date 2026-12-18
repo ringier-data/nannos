@@ -24,6 +24,7 @@ from ringier_a2a_sdk.tools import CONSOLE_SERVER, ToolRef, sanitize_tool_name
 
 from .gateways import console_tool_name
 from .identity import UserIdentity
+from .service import front_door_tool_name
 from .single_flight import SingleFlight
 
 if TYPE_CHECKING:
@@ -85,17 +86,23 @@ class ToolSet:
         keys: set[str] = set()
         names: set[str] = set()
         whole: set[str] = set()
+        served: set[str] = set()
         for entry in entries:
             server, separator, tool = entry.partition("/")
             if separator and tool == WHOLE_SERVER and server and server != CONSOLE_SERVER:
                 whole.add(server)
                 continue
             try:
-                keys.add(ToolRef.parse(entry).match_key)
+                ref = ToolRef.parse(entry)
             except ValueError:
                 names.add(sanitize_tool_name(entry))
+                continue
+            keys.add(ref.match_key)
+            # Named as the listing names it, from the tool as stored, never from the
+            # match key: sanitizing twice turns ``srv/1lookup`` into ``srv__1lookup``.
+            served.add(front_door_tool_name(ref))
         servers = whole | {key.partition("/")[0] for key in keys}
-        served = {console_tool_name(n) for n in names} | {sanitize_tool_name(k.replace("/", "_", 1)) for k in keys}
+        served |= {console_tool_name(n) for n in names}
         served |= {sanitize_tool_name(f"connect_{server}") for server in servers}
         return cls(
             slug=slug,
