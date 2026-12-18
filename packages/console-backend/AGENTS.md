@@ -786,8 +786,8 @@ monkeypatching or shadowing of library internals.
 view: catalogs they own or that are shared with one of their groups. `catalog/search.py` is the
 only implementation of catalog retrieval: it embeds the query once with the default embedding
 model's query profile, queries each catalog's S3 Vectors index (`catalog-<id>`) and merges by
-cosine distance. Agents use the same route (the orchestrator binds it as `catalog_search`,
-`agent_common/core/catalog_tools.py`), so this service needs `CATALOG_VECTOR_BUCKET_NAME`,
+cosine distance. Agents use the same route (`console_catalog_search` is an essential tool of every agent whose
+user has catalogs; there is no separate agent-side search), so this service needs `CATALOG_VECTOR_BUCKET_NAME`,
 `CATALOG_THUMBNAILS_S3_BUCKET` and permission to query the vector bucket and sign thumbnail
 links; the agents need neither. A thumbnail link is signed only with `include_thumbnails` (each
 is close to 2,000 characters and opens for anyone for an hour), and never for a caller that

@@ -315,7 +315,7 @@ class UserConfig(BaseModel):
     )
     accessible_catalog_ids: Optional[list[str]] = Field(
         default=None,
-        description="Catalog IDs the user has read access to (for catalog_search tool)",
+        description="Catalog IDs the user has read access to (catalog search is offered when there is one)",
     )
     user_system_role: str = Field(
         default="member",

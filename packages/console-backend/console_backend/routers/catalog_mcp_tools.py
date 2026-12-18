@@ -3,8 +3,8 @@
 Both read, and both answer for the caller's own view: the catalogs they own or that are
 shared with one of their groups (never the administrator's view of every catalog, which a
 Bearer caller cannot ask for anyway). The search is the only implementation of catalog
-retrieval: agents reach it through these tools (the orchestrator's ``catalog_search`` is
-this tool under its long-standing name) and outside apps through the tool-gateway.
+retrieval: agents reach it through these tools (the search is an essential tool of every
+agent whose user has catalogs) and outside apps through the tool-gateway.
 """
 
 from __future__ import annotations

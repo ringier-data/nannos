@@ -174,7 +174,7 @@ def build_runtime_context(
     from agent_common.a2a.models import LocalFoundrySubAgentConfig, LocalLangGraphSubAgentConfig
     from agent_common.agents.dynamic_agent import create_dynamic_local_subagent
     from agent_common.agents.foundry_agent import create_foundry_local_subagent
-    from agent_common.core.catalog_tools import CATALOG_SEARCH_TOOL, CONSOLE_CATALOG_SEARCH_TOOL
+    from agent_common.agents.dynamic_agent import CONSOLE_CATALOG_SEARCH_TOOL, CONSOLE_LIST_CATALOGS_TOOL
     from agent_common.core.document_store_tools import create_document_store_tools
     from agent_common.core.graph_utils import code_interpreter_ptc_enabled
     from agent_common.core.model_factory import (
@@ -215,25 +215,18 @@ def build_runtime_context(
             tool_registry[tool.name] = tool
         logger.info(f"Added {len(doc_tools)} document store tools: {[t.name for t in doc_tools]}")
 
-    # catalog_search, when the user has catalogs: console-backend's console_catalog_search
-    # (the one search implementation) under the name agents have always called.
-    logger.debug(
-        f"User has {len(user_config.accessible_catalog_ids or [])} accessible catalogs for catalog_search tool"
-    )
-    if user_config.accessible_catalog_ids:
-        from agent_common.core.catalog_tools import create_catalog_search_tool
+    # Catalog search is console-backend's console_catalog_search (the one implementation), an
+    # essential tool of every agent. It is offered only where it can work: the user has a
+    # catalog and a default embedding model is set. Otherwise it is taken out of the registry,
+    # so no agent is handed a search that can only answer "you have no catalogs".
+    if CONSOLE_CATALOG_SEARCH_TOOL in tool_registry:
+        from agent_common.core.model_factory import is_embeddings_configured
 
-        console_search_tool = tool_registry.get(CONSOLE_CATALOG_SEARCH_TOOL)
-        if console_search_tool is None:
-            logger.warning("%s is not among the console tools, skipping catalog_search", CONSOLE_CATALOG_SEARCH_TOOL)
+        if user_config.accessible_catalog_ids and is_embeddings_configured(multimodal=True):
+            logger.info("%s offered for %d catalogs", CONSOLE_CATALOG_SEARCH_TOOL, len(user_config.accessible_catalog_ids))
         else:
-            catalog_tool = create_catalog_search_tool(console_search_tool)
-            if catalog_tool:
-                tool_registry[catalog_tool.name] = catalog_tool
-                logger.info(
-                    "Added catalog_search tool for %d catalogs",
-                    len(user_config.accessible_catalog_ids),
-                )
+            del tool_registry[CONSOLE_CATALOG_SEARCH_TOOL]
+            tool_registry.pop(CONSOLE_LIST_CATALOGS_TOOL, None)
 
     # Start with built-in local sub-agents (like file-analyzer)
     # These run in-process but use the same registry as remote A2A agents.
@@ -305,9 +298,11 @@ def build_runtime_context(
     # calls one itself to raise the connect card — a sub-agent delegation for that would
     # only end in the same question. Risk 0, never stored (agent_common.core.connect_placeholder).
     orchestrator_auto_tools.update(name for name, tool in tool_registry.items() if is_connect_placeholder(tool))
-    # Auto-include catalog_search — always available if user has accessible catalogs
-    if "catalog_search" in tool_registry:
-        orchestrator_auto_tools.add("catalog_search")
+    # Catalog search and the list of catalogs to narrow it to: there whenever the user has
+    # catalogs (see above), with no whitelist entry needed.
+    orchestrator_auto_tools.update(
+        name for name in (CONSOLE_CATALOG_SEARCH_TOOL, CONSOLE_LIST_CATALOGS_TOOL) if name in tool_registry
+    )
     # Auto-include document store tools so the orchestrator can search/read its own
     # durable memory and JIT-index evicted tool results. ``read_personal_file`` is
     # deliberately excluded here — it is conversation-context-gated (channel-only)
@@ -468,11 +463,6 @@ def build_runtime_context(
                     # whose authority left the tool list open (config.all_tools, ADR-0006,
                     # set by the registry) — same catalog, same code path.
                     full_catalog = config.name == "general-purpose" or getattr(config, "all_tools", False)
-                    # One catalog search per agent: catalog_search is the console tool under
-                    # another name and is bound as an essential tool, so the console tool
-                    # itself stays out of what these agents are handed. It stays in
-                    # tool_registry: a whitelist that names it must still resolve it.
-                    aliased = {CONSOLE_CATALOG_SEARCH_TOOL} if CATALOG_SEARCH_TOOL in tool_registry else set()
                     if full_catalog:
                         if _gp_tool_catalog_enabled():
                             # Catalog mode (default): hand the registry to GP as a lazy
@@ -486,9 +476,7 @@ def build_runtime_context(
                             # (ToolCatalogMiddleware) when PTC is off — same surface
                             # either way, so no per-mode special-casing downstream.
                             gp_tool_catalog = {
-                                name: t
-                                for name, t in tool_registry.items()
-                                if isinstance(t, BaseTool) and name not in aliased
+                                name: t for name, t in tool_registry.items() if isinstance(t, BaseTool)
                             }
                             logger.info(
                                 f"Sub-agent '{config.name}': catalog mode with {len(gp_tool_catalog)} tools "
@@ -498,9 +486,7 @@ def build_runtime_context(
                             # Legacy bind-all mode (GP_TOOL_CATALOG=false rollback lever).
                             # Inject ALL MCP tools from tool_registry; under PTC these are
                             # exposed inside ``eval`` via the request.tools harvest.
-                            gp_inject_all_tools = [
-                                t for name, t in tool_registry.items() if isinstance(t, BaseTool) and name not in aliased
-                            ]
+                            gp_inject_all_tools = [t for t in tool_registry.values() if isinstance(t, BaseTool)]
                             # ToolsetSelectorMiddleware (per-turn LLM tool filtering) is only needed on the
                             # native (PTC-off) path, where the full catalog would otherwise be bound to the
                             # model. Under PTC, ``tools.search`` supersedes it (runtime discovery, no recall

@@ -152,7 +152,7 @@ class User(BaseModel):
     timezone: str = Field(default_factory=lambda: os.getenv("DEFAULT_TIMEZONE", "UTC"))  # User's IANA timezone
     custom_prompt: str | None = None  # User's custom prompt addendum
     local_subagents: list[LocalSubAgentConfig] = Field(default_factory=list)  # Local sub-agents
-    catalog_ids: list[str] = Field(default_factory=list)  # Accessible catalog IDs for catalog_search
+    catalog_ids: list[str] = Field(default_factory=list)  # Accessible catalog IDs (whether catalog search is offered)
     sub_agent_config_hash: str | None = None  # Playground mode: version hash for testing
     playground_subagent_name: str | None = None  # Playground mode: name for system prompt
     preferred_model: str | None = None  # User-level preferred model override

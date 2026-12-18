@@ -29,9 +29,7 @@ def _build(config: LocalLangGraphSubAgentConfig, monkeypatch) -> dict:
     )
     with (
         patch("agent_common.core.model_factory.create_model", return_value=Mock()),
-        patch(
-            "agent_common.agents.dynamic_agent.create_dynamic_local_subagent"
-        ) as factory,
+        patch("agent_common.agents.dynamic_agent.create_dynamic_local_subagent") as factory,
     ):
         factory.return_value = {
             "name": config.name,
@@ -93,20 +91,20 @@ def test_the_orchestrator_can_call_a_connect_stand_in_itself():
     assert "list_campaigns" not in context.whitelisted_tool_names
 
 
-def _console_catalog_search(calls: list) -> StructuredTool:
-    async def search(**kwargs):
-        calls.append(kwargs)
-        return '{"results": []}', None
+def _console_tool(name: str) -> StructuredTool:
+    async def run(**kwargs):
+        return "{}", None
 
     return StructuredTool.from_function(
-        coroutine=search,
-        name="console_catalog_search",
-        description="console search",
-        response_format="content_and_artifact",
+        coroutine=run, name=name, description=name, response_format="content_and_artifact"
     )
 
 
-def _catalog_user(tools: list, catalog_ids: list[str]) -> UserConfig:
+CATALOG_TOOLS = ["console_catalog_search", "console_list_catalogs"]
+
+
+def _catalog_user(catalog_ids: list[str], *, catalog_tools: bool = True) -> UserConfig:
+    tools = [_tool("list_campaigns"), *(_console_tool(n) for n in (CATALOG_TOOLS if catalog_tools else []))]
     return UserConfig(
         user_id="user-123",
         user_sub="sub-123",
@@ -119,61 +117,45 @@ def _catalog_user(tools: list, catalog_ids: list[str]) -> UserConfig:
     )
 
 
-async def test_catalog_search_is_the_console_tool_under_its_old_name():
-    """A user with catalogs gets ``catalog_search``; it runs console_catalog_search, which
-    itself stays off the orchestrator's whitelist (one search tool, not two)."""
-    calls: list = []
-    user_config = _catalog_user([_console_catalog_search(calls)], ["cat-1"])
-    with patch("agent_common.core.model_factory.is_embeddings_configured", return_value=True):
-        context = build_runtime_context(user_config, agent_settings=Mock(), checkpointer=Mock())
-
-    assert "catalog_search" in context.whitelisted_tool_names
-    assert "console_catalog_search" not in context.whitelisted_tool_names
-    tool = context.tool_registry["catalog_search"]
-    assert set(tool.args) == {"query", "top_k", "slides_only", "include_thumbnails"}
-    answer = await tool.ainvoke({"query": "revenue", "slides_only": True})
-    assert answer == '{"results": []}'
-    # Thumbnail links are asked for, never sent by default.
-    assert calls == [{"query": "revenue", "top_k": 10, "slides_only": True, "include_thumbnails": False}]
+def _context(user_config: UserConfig, *, embeddings: bool = True):
+    with patch("agent_common.core.model_factory.is_embeddings_configured", return_value=embeddings):
+        return build_runtime_context(user_config, agent_settings=Mock(), checkpointer=Mock())
 
 
-def test_no_catalog_search_without_catalogs_or_embeddings():
-    with patch("agent_common.core.model_factory.is_embeddings_configured", return_value=True):
-        none = build_runtime_context(
-            _catalog_user([_console_catalog_search([])], []), agent_settings=Mock(), checkpointer=Mock()
-        )
-    with patch("agent_common.core.model_factory.is_embeddings_configured", return_value=False):
-        unconfigured = build_runtime_context(
-            _catalog_user([_console_catalog_search([])], ["cat-1"]), agent_settings=Mock(), checkpointer=Mock()
-        )
-    missing = build_runtime_context(_catalog_user([_tool("x")], ["cat-1"]), agent_settings=Mock(), checkpointer=Mock())
-    for context in (none, unconfigured, missing):
-        assert "catalog_search" not in context.tool_registry
+def test_a_user_with_catalogs_gets_the_consoles_catalog_tools_without_a_whitelist():
+    """Catalog search is console-backend's tool, called by its own name: no agent-side copy
+    and no second name for it."""
+    context = _context(_catalog_user(["cat-1"]))
+    assert set(CATALOG_TOOLS) <= context.whitelisted_tool_names
+    assert "catalog_search" not in context.tool_registry
+    assert "list_campaigns" not in context.whitelisted_tool_names
 
 
-def test_an_agent_with_the_whole_registry_gets_one_catalog_search(monkeypatch):
-    """The GP agent (and an all_tools sub-agent) is handed the registry; catalog_search is
-    in it, so the console tool it calls is left out of what the agent sees, in both modes."""
-    config = LocalLangGraphSubAgentConfig(
-        name="alloy-ai-assistant", description="Embedded agent", system_prompt="Domain guidance.", all_tools=True
-    )
+def test_catalog_search_is_not_offered_where_it_cannot_work():
+    """No catalog, or no embedding model: the tools are taken out of the registry, so neither
+    the orchestrator nor any sub-agent (which bind the search as an essential tool, or are
+    handed the whole registry) sees a search that can only say "you have no catalogs"."""
+    for context in (_context(_catalog_user([])), _context(_catalog_user(["cat-1"]), embeddings=False)):
+        assert not set(CATALOG_TOOLS) & set(context.tool_registry)
+        assert not set(CATALOG_TOOLS) & context.whitelisted_tool_names
+    # A console that does not list the tools (an older one): nothing to offer, nothing breaks.
+    older = _context(_catalog_user(["cat-1"], catalog_tools=False))
+    assert not set(CATALOG_TOOLS) & set(older.tool_registry)
 
-    def build(catalog_mode: str) -> dict:
-        monkeypatch.setenv("GP_TOOL_CATALOG", catalog_mode)
-        user_config = _catalog_user([_tool("list_campaigns"), _console_catalog_search([])], ["cat-1"])
-        user_config.local_subagents = [config]
-        with (
-            patch("agent_common.core.model_factory.create_model", return_value=Mock()),
-            patch("agent_common.core.model_factory.is_embeddings_configured", return_value=True),
-            patch("agent_common.agents.dynamic_agent.create_dynamic_local_subagent") as factory,
-        ):
-            factory.return_value = {"name": config.name, "description": config.description, "runnable": Mock()}
-            context = build_runtime_context(user_config, agent_settings=Mock(), checkpointer=Mock())
-        # Still resolvable by a whitelist that names it.
-        assert "console_catalog_search" in context.tool_registry
-        return factory.call_args.kwargs
 
-    lazy = set(build("true")["tool_catalog"])
-    assert "catalog_search" in lazy and "console_catalog_search" not in lazy and "list_campaigns" in lazy
-    bound = {t.name for t in build("false")["inject_all_tools"]}
-    assert "catalog_search" in bound and "console_catalog_search" not in bound and "list_campaigns" in bound
+def test_every_sub_agent_can_bind_the_search_as_an_essential_tool(monkeypatch):
+    from agent_common.agents.dynamic_agent import CONSOLE_CATALOG_SEARCH_TOOL
+
+    config = LocalLangGraphSubAgentConfig(name="plain-agent", description="Plain agent", system_prompt="Prompt.")
+    user_config = _catalog_user(["cat-1"])
+    user_config.local_subagents = [config]
+    with (
+        patch("agent_common.core.model_factory.create_model", return_value=Mock()),
+        patch("agent_common.core.model_factory.is_embeddings_configured", return_value=True),
+        patch("agent_common.agents.dynamic_agent.create_dynamic_local_subagent") as factory,
+    ):
+        factory.return_value = {"name": config.name, "description": config.description, "runnable": Mock()}
+        build_runtime_context(user_config, agent_settings=Mock(), checkpointer=Mock())
+    # The sub-agent picks its essential tools, by name, from what the orchestrator hands it.
+    handed = {t.name for t in factory.call_args.kwargs["orchestrator_tools"]}
+    assert CONSOLE_CATALOG_SEARCH_TOOL in handed
