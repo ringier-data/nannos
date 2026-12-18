@@ -8,7 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ToolChecklist } from '@/components/admin/mcp/ToolChecklist';
-import { CONSOLE_SERVER, groupEntriesByServer, splitToolKey, toolShortName } from '@/lib/mcpTools';
+import { CONSOLE_SERVER, groupEntriesByServer, serverOfEntry, splitToolKey, toolShortName } from '@/lib/mcpTools';
 import { cn, getErrorMessage } from '@/lib/utils';
 import {
   MAX_ENTRIES,
@@ -219,7 +219,7 @@ export function ToolSetToolPicker({
   };
 
   const toggleEntry = (entry: string) => {
-    const serverName = splitToolKey(entry)?.server ?? CONSOLE_SERVER;
+    const serverName = serverOfEntry(entry);
     const picked = pickedOf(draft, serverName);
     onChange(
       setPicked(draft, serverName, picked.includes(entry) ? picked.filter((e) => e !== entry) : [...picked, entry]),

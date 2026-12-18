@@ -62,7 +62,6 @@ import {
 } from '@/components/admin/toolsets/toolSetPage';
 import { useGroupAccess } from '@/components/admin/toolsets/useGroupAccess';
 import { useToolCatalogue } from '@/components/admin/toolsets/useToolCatalogue';
-import { normalizeToolEntries } from '@/lib/mcpTools';
 import type { McpServerNeedsConnection } from '@/api/generated/types.gen';
 
 const LIST = '/app/admin/tool-sets';
@@ -147,12 +146,9 @@ function ToolSetEditor({
   const queryClient = useQueryClient();
 
   const savedGroups = useMemo(() => toolSet.groups ?? [], [toolSet.groups]);
-  // The stored entries as the picker reads them: an entry kept under a legacy gateway name
-  // is the key of the tool it names once the tool list is known.
-  const baseline = useMemo(
-    () => (catalogue ? normalizeToolEntries(toolSet.tools ?? [], [...catalogue.tools]) : (toolSet.tools ?? [])),
-    [toolSet.tools, catalogue],
-  );
+  // The stored entries, as they are: a set holds keys and console tool names only (the backend
+  // refuses anything else), so there is no legacy spelling to read as something else.
+  const baseline = useMemo(() => toolSet.tools ?? [], [toolSet.tools]);
 
   const [name, setName] = useState(toolSet.name);
   const [description, setDescription] = useState(toolSet.description ?? '');

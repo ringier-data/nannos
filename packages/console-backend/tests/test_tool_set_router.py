@@ -157,7 +157,8 @@ async def test_only_a_member_of_an_assigned_group_reads_a_set(request_, pg_sessi
 def test_a_whole_server_replaces_its_tools_and_is_the_only_wildcard():
     tools = _body(tools=["crm/list_accounts", "github/search", "crm/*", "console_list_catalogs", "crm/delete"]).tools
     assert tools == ["github/search", "crm/*", "console_list_catalogs"]
-    for refused in ("*", "crm/list_*", "*/search", "console/*", "a/b/*"):
+    # A name without a "/" must be a console tool's: no "<server>_<tool>" names in a set.
+    for refused in ("*", "crm/list_*", "*/search", "console/*", "a/b/*", "github_search_code", "search"):
         with pytest.raises(ValidationError):
             _body(tools=[refused])
 
@@ -194,3 +195,18 @@ async def test_a_save_that_changes_nothing_leaves_no_audit_record(request_, pg_s
     assert await audits() == before + 2
     left = (await pg_session.execute(text("SELECT count(*) FROM tool_set_groups"))).scalar_one()
     assert left == 0
+
+
+def test_the_set_url_follows_the_resource_url_then_a_url_audience_then_the_default(monkeypatch):
+    monkeypatch.setattr(config, "frontend_url", "https://console.example.test")
+    monkeypatch.setattr(config.tool_gateway, "front_door_resource_url_override", "")
+    monkeypatch.setattr(config.tool_gateway, "front_door_audience_override", "")
+    assert router.tool_set_url("s") == "https://mcp.console.example.test/mcp/sets/s"
+    # A deployment that names its audience by the front door's URL has said where it is.
+    monkeypatch.setattr(config.tool_gateway, "front_door_audience_override", "https://mcp.example.test/mcp")
+    assert router.tool_set_url("s") == "https://mcp.example.test/mcp/sets/s"
+    # An audience of another kind names no place.
+    monkeypatch.setattr(config.tool_gateway, "front_door_audience_override", "nannos-front-door")
+    assert router.tool_set_url("s") == "https://mcp.console.example.test/mcp/sets/s"
+    monkeypatch.setattr(config.tool_gateway, "front_door_resource_url_override", "https://mcp.other.test/mcp")
+    assert router.tool_set_url("s") == "https://mcp.other.test/mcp/sets/s"

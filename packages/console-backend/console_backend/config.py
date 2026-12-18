@@ -723,11 +723,15 @@ class Config(BaseModel):
 
     @property
     def front_door_resource_url(self) -> str:
-        """Where the tool-gateway serves the front door (``FRONT_DOOR_RESOURCE_URL``, else the
-        default ``https://mcp.<console host>/mcp``). Not the audience: a deployment may set an
-        audience that is no URL, or a different one."""
+        """Where the tool-gateway serves the front door: ``FRONT_DOOR_RESOURCE_URL``. Unset, the
+        tokens' audience when that is a URL (a deployment that sets ``FRONT_DOOR_AUDIENCE`` sets
+        it to the resource URL unless it chose an audience of another kind), else the same
+        default as the audience's, ``https://mcp.<console host>/mcp``."""
         if self.tool_gateway.front_door_resource_url_override:
             return self.tool_gateway.front_door_resource_url_override
+        audience = self.tool_gateway.front_door_audience_override.rstrip("/")
+        if audience.startswith(("https://", "http://")):
+            return audience
         console = urlsplit(self.frontend_url)
         return f"{console.scheme}://mcp.{console.netloc}/mcp"
 

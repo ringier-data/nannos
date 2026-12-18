@@ -70,6 +70,10 @@ spec:
         # its own bearer paths, and reads the tool-call log from TOOL_GATEWAY_URL.
         - name: FRONT_DOOR_AUDIENCE
           value: "https://mcp.${BASE_DOMAIN}/mcp"
+        # Where the tool-gateway serves the front door (its FRONT_DOOR_RESOURCE_URL, tool-gateway.yaml):
+        # the URL the console shows and copies for a tool set is built from it.
+        - name: FRONT_DOOR_RESOURCE_URL
+          value: "https://mcp.${BASE_DOMAIN}/mcp"
         - name: TOOL_GATEWAY_URL
           value: "http://tool-gateway.nannos.svc:8080"
         - name: ORCHESTRATOR_CLIENT_ID

@@ -11,8 +11,7 @@ export interface ChecklistTool {
   description?: string | null;
 }
 
-export type ChecklistFilter = 'all' | 'selected' | 'unselected';
-type Filter = ChecklistFilter;
+type Filter = 'all' | 'selected' | 'unselected';
 
 /**
  * A server's tools to tick, at the size real servers have (hundreds of tools): search over
@@ -48,7 +47,7 @@ export function ToolChecklist({
   disabled?: boolean;
   locked?: boolean;
   defaultQuery?: string;
-  defaultFilter?: ChecklistFilter;
+  defaultFilter?: Filter;
   /** The list's height (a Tailwind class); ignored with `fill`. */
   heightClassName?: string;
   fill?: boolean;

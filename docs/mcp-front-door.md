@@ -308,9 +308,12 @@ Tool sets need the audience-mapper realm setup (§3.1, steps 1 to 3). With Keycl
 `resource-indicators` feature (§3.1 step 4) a token asked for a set's URL carries that URL as its
 only audience and is refused; do not combine the two.
 
-console-backend builds the URL it shows for a set from `FRONT_DOOR_RESOURCE_URL` (default
-`https://mcp.<console host>/mcp`, the tool-gateway's own default): set it on console-backend too
-where the tool-gateway's differs.
+console-backend builds the URL it shows and copies for a set from its own
+`FRONT_DOOR_RESOURCE_URL`, the same value as the tool-gateway's
+(`example-k8s-deployment/base/console.yaml` sets it). Unset, it uses `FRONT_DOOR_AUDIENCE`
+when that is a URL, and only then the fallback `https://mcp.<console host>/mcp`, which is right
+only where the console is served at the domain's root: a wrong value gives every set a URL
+nothing serves.
 
 Not served per set: code mode, and the set's name in the tool-call log (calls are recorded as
 on `/mcp`, by tool and server).

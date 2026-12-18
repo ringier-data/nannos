@@ -153,11 +153,30 @@ async def test_console_backend_not_answering_for_a_set_is_an_empty_listing_and_a
         ("tools/call", {"name": "crm_list_accounts", "arguments": {}}, token, SALES),
         calls=calls,
     )
-    assert _names(listed) == []
+    # Not an empty list, which a client would keep: an error it retries.
+    assert "result" not in listed and "try again" in listed["error"]["message"]
     assert called["result"]["isError"] is True and "try again" in called["result"]["content"][0]["text"]
     assert calls == [] and harness.log.rows[-1].outcome == "failed"
     # Not kept: the next request asks again.
     assert len(sets.asked) == 2
+
+
+async def test_a_console_backend_without_the_route_is_not_a_missing_set():
+    """An older console-backend (a rollback, the wrong deploy order) answers its own bare 404:
+    that is "cannot say", not "this set is not yours"."""
+    harness = Harness()
+    sets = _sets()
+    sets.status = 404
+    token = front_door_token()
+    (_, listed), (_, called) = await _run(
+        harness,
+        sets,
+        ("tools/list", None, token, SALES),
+        ("tools/call", {"name": "crm_list_accounts", "arguments": {}}, token, SALES),
+    )
+    assert "try again" in listed["error"]["message"]
+    assert "try again" in called["result"]["content"][0]["text"]
+    assert harness.log.rows[-1].outcome == "failed"
 
 
 async def test_a_set_is_read_once_per_user_within_its_ttl_and_every_time_without_one():
@@ -227,10 +246,9 @@ def test_entries_match_keys_in_exposed_form_and_console_tools_by_name():
     assert not tool_set.selects(tool("other", "okrs.v1.search"))
     assert tool_set.selects(tool("console", "console_list_models", gw=console, listed_as="console_list_models"))
     assert tool_set.selects(tool("console", "scheduler_get_job", gw=console, listed_as="console_scheduler_get_job"))
-    # An entry without a "/" also names a gateway tool by its "<server>_<tool>" name, as a
-    # sub-agent's whitelist does (a name stored before keys existed); nothing else of it.
-    assert tool_set.selects(tool("crm", "list_accounts"))
-    assert not tool_set.selects(tool("crm", "delete_account"))
+    # A name without a "/" is a console tool's: it never selects a gateway tool, whatever
+    # that tool's "<server>_<tool>" name is.
+    assert not tool_set.selects(tool("crm", "list_accounts"))
     # A whole server: every tool it serves, whatever it is called.
     assert tool_set.selects(tool("held", "search_issues")) and tool_set.selects(tool("held", "added.later"))
     assert tool_set.servers == {"okrs", "held"}
@@ -333,3 +351,39 @@ async def test_misses_are_kept_too_and_the_cache_is_bounded(monkeypatch):
     # and no more than the cap is held.
     assert len(sets.asked) == 6
     assert len(harness.tool_sets._cache._entries) <= 3
+
+
+async def test_requests_waiting_on_a_failing_read_share_its_failure():
+    """console-backend hangs or fails: the requests that arrived together get the one
+    failure together, instead of each making its own read in turn."""
+    import asyncio
+
+    import httpx
+
+    sets = _sets()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    reads = 0
+
+    async def slow_failure(request: httpx.Request) -> httpx.Response:
+        nonlocal reads
+        reads += 1
+        started.set()
+        await release.wait()
+        return httpx.Response(503, json={"detail": "no"})
+
+    harness = Harness()
+    token = front_door_token()
+    with respx.mock(assert_all_called=False) as router:
+        # Before the console's own routes: respx answers with the first route that matches.
+        router.get(url__regex=r".*/api/v1/tool-sets/sales").mock(side_effect=slow_failure)
+        mock_console(router, Users(), None, sets)
+        mock_tools(router, [])
+        async with harness.client() as http:
+            pending = [asyncio.create_task(rpc(http, "tools/list", None, token, path=SALES)) for _ in range(4)]
+            await asyncio.wait_for(started.wait(), timeout=5)
+            await asyncio.sleep(0.05)  # the others are waiting on the same read by now
+            release.set()
+            answers = await asyncio.gather(*pending)
+    assert reads == 1
+    assert all("try again" in envelope["error"]["message"] for _, envelope in answers)

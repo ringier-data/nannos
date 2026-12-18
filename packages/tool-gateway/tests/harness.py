@@ -267,6 +267,8 @@ class Sets:
         assert claims["aud"] == "agent-console"
         slug = request.url.path.rsplit("/", 1)[-1]
         self.asked.append((claims["sub"], slug))
+        if self.status == 404:
+            return httpx.Response(404, json={"detail": "Not Found"})  # no such route (an older console)
         if self.status != 200:
             return httpx.Response(self.status, json={"detail": "no"})
         tools, subs = self.sets.get(slug, ([], set()))

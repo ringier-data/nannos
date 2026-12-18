@@ -102,9 +102,6 @@ describe('stale references', () => {
     expect(staleReferences(['github/gone'], null)).toEqual([]);
   });
 
-  it('does not flag an entry stored under its legacy gateway name', () => {
-    expect(staleReferences(['github_search_code'], CATALOGUE)).toEqual([]);
-  });
 });
 
 describe('the tool draft', () => {

@@ -1,4 +1,4 @@
-import { CONSOLE_SERVER, groupEntriesByServer, splitToolKey } from '@/lib/mcpTools';
+import { CONSOLE_SERVER, groupEntriesByServer, sanitizeToolName, splitToolKey } from '@/lib/mcpTools';
 
 /**
  * Whether an assigned group can reach a tool set's servers through its own grants.
@@ -25,8 +25,11 @@ export interface ManagedServer {
 export interface GroupGatewayAccess {
   id: number;
   name: string;
-  /** Servers the outside gateway grants this group; `null` when that could not be read. */
-  gatewayServers: string[] | null;
+  /**
+   * Servers the outside gateway grants this group; `null` when that could not be read, and
+   * `'loading'` while it is being read (nothing is said about the group until it is).
+   */
+  gatewayServers: string[] | null | 'loading';
 }
 
 export type AccessGapKind =
@@ -52,7 +55,6 @@ export interface GroupAccess {
   unchecked: boolean;
 }
 
-const fold = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, '_');
 
 /**
  * The gaps per assigned group. `managed` is `null` while the server registry has not
@@ -77,10 +79,12 @@ export function groupAccess(
         if (!grant) {
           gaps.push({ server, kind: 'no_grant', missing: 0 });
         } else if (grant.tools != null) {
-          const granted = new Set(grant.tools.map(fold));
-          const missing = tools.filter((entry) => !granted.has(fold(splitToolKey(entry)?.tool ?? entry))).length;
+          const granted = new Set(grant.tools.map(sanitizeToolName));
+          const missing = tools.filter((entry) => !granted.has(sanitizeToolName(splitToolKey(entry)?.tool ?? entry))).length;
           if (whole || missing > 0) gaps.push({ server, kind: 'partial_grant', missing: whole ? 0 : missing });
         }
+      } else if (group.gatewayServers === 'loading') {
+        continue;
       } else if (group.gatewayServers === null) {
         unchecked = true;
       } else if (!group.gatewayServers.includes(server)) {

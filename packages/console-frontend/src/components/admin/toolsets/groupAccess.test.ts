@@ -46,6 +46,19 @@ describe('groupAccess', () => {
     expect(group.gaps).toEqual([{ server: 'billing', kind: 'no_grant', missing: 0 }]);
   });
 
+  it('says nothing about the outside gateway while its grants are still being read', () => {
+    const loading: GroupGatewayAccess = { id: 5, name: 'new', gatewayServers: 'loading' };
+    const [group] = groupAccess(['slack/post', 'billing/x'], [loading], managed);
+    expect(group.unchecked).toBe(false);
+    expect(group.gaps).toEqual([{ server: 'billing', kind: 'no_grant', missing: 0 }]);
+  });
+
+  it('compares tool names as the backend exposes them, leading digits included', () => {
+    const ops: GroupGatewayAccess = { id: 2, name: 'ops', gatewayServers: [] };
+    const twoFa: ManagedServer[] = [{ name: 'auth', grants: [{ group_id: 2, tools: ['2fa'] }] }];
+    expect(groupAccess(['auth/_2fa'], [ops], twoFa)[0].gaps).toEqual([]);
+  });
+
   it('never checks the console: every signed-in user has its tools', () => {
     const none: GroupGatewayAccess = { id: 4, name: 'x', gatewayServers: [] };
     expect(groupAccess(['console_catalog_search'], [none], managed)[0].gaps).toEqual([]);

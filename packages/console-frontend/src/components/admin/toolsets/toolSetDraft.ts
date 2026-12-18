@@ -11,8 +11,7 @@ import {
   CONSOLE_SERVER,
   groupEntriesByServer,
   isWholeServer,
-  normalizeToolEntries,
-  splitToolKey,
+  serverOfEntry,
   toolServer,
   wholeServerEntry,
 } from '@/lib/mcpTools';
@@ -34,7 +33,7 @@ export interface Catalogue {
  * - `not_listed`: the administrator has the server, and it does not list this tool now.
  * - `no_server`: the administrator does not have the server at all.
  */
-export type StaleKind = 'not_listed' | 'no_server';
+type StaleKind = 'not_listed' | 'no_server';
 
 export interface StaleReference {
   entry: string;
@@ -70,8 +69,8 @@ export function staleReferences(entries: readonly string[], catalogue: Catalogue
   const servers = new Set(catalogue.tools.map((tool) => toolServer(tool)));
   const unchecked = new Set(catalogue.needsConnection);
   const stale: StaleReference[] = [];
-  for (const entry of normalizeToolEntries([...entries], [...catalogue.tools])) {
-    const server = splitToolKey(entry)?.server ?? CONSOLE_SERVER;
+  for (const entry of entries) {
+    const server = serverOfEntry(entry);
     if (unchecked.has(server)) continue;
     if (!servers.has(server)) {
       // Console tools come with the console itself: an administrator always has that server.
@@ -83,7 +82,7 @@ export function staleReferences(entries: readonly string[], catalogue: Catalogue
   return stale;
 }
 
-export interface ServerCoverage {
+interface ServerCoverage {
   server: string;
   label: string;
   whole: boolean;
@@ -129,7 +128,7 @@ export function coverage(
   const staleByServer = new Map<string, number>();
   for (const ref of stale) staleByServer.set(ref.server, (staleByServer.get(ref.server) ?? 0) + 1);
 
-  const normalized = catalogue ? normalizeToolEntries([...entries], [...catalogue.tools]) : [...entries];
+  const normalized = [...entries];
   const servers = groupEntriesByServer(normalized).map<ServerCoverage>((group) => ({
     server: group.server,
     label: label(group.server),
@@ -168,13 +167,10 @@ export function draftOf(entries: readonly string[]): ToolDraft {
   return { entries: [...entries], remembered: {} };
 }
 
-function serverOf(entry: string): string {
-  return splitToolKey(entry)?.server ?? CONSOLE_SERVER;
-}
 
 /** The draft's individually named entries of one server. */
 export function pickedOf(draft: ToolDraft, server: string): string[] {
-  return draft.entries.filter((entry) => serverOf(entry) === server && !isWholeServer(entry));
+  return draft.entries.filter((entry) => serverOfEntry(entry) === server && !isWholeServer(entry));
 }
 
 export function isWhole(draft: ToolDraft, server: string): boolean {
@@ -189,7 +185,7 @@ export function switchToWhole(draft: ToolDraft, server: string): ToolDraft {
   if (server === CONSOLE_SERVER || isWhole(draft, server)) return draft;
   const picked = pickedOf(draft, server);
   return {
-    entries: [...draft.entries.filter((entry) => serverOf(entry) !== server), wholeServerEntry(server)],
+    entries: [...draft.entries.filter((entry) => serverOfEntry(entry) !== server), wholeServerEntry(server)],
     remembered: { ...draft.remembered, [server]: picked },
   };
 }
@@ -212,7 +208,7 @@ export function switchToChosen(
   delete remembered[server];
   return {
     draft: {
-      entries: [...draft.entries.filter((entry) => serverOf(entry) !== server), ...picks],
+      entries: [...draft.entries.filter((entry) => serverOfEntry(entry) !== server), ...picks],
       remembered,
     },
     startedFromAll: earlier === undefined,
@@ -222,7 +218,7 @@ export function switchToChosen(
 /** Replace one server's individual entries (no effect on a whole server). */
 export function setPicked(draft: ToolDraft, server: string, picked: readonly string[]): ToolDraft {
   if (isWhole(draft, server)) return draft;
-  const kept = draft.entries.filter((entry) => serverOf(entry) !== server);
+  const kept = draft.entries.filter((entry) => serverOfEntry(entry) !== server);
   return { ...draft, entries: [...kept, ...new Set(picked)] };
 }
 

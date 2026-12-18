@@ -14,7 +14,6 @@ set names one of its tools.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from dataclasses import dataclass
@@ -24,6 +23,7 @@ import httpx
 from ringier_a2a_sdk.tools import CONSOLE_SERVER, ToolRef, sanitize_tool_name
 
 from .identity import UserIdentity
+from .single_flight import SingleFlight
 
 if TYPE_CHECKING:
     from .service import ListedTool
@@ -40,6 +40,16 @@ WHOLE_SERVER = "*"
 #: client asking for many slugs cannot grow this without bound.
 CACHE_MAX_ENTRIES = 4096
 _NOT_A_SET = object()
+#: The ``detail`` of console-backend's 404 for a set that does not exist or is not the user's.
+NOT_FOUND_DETAIL = "Tool set not found"
+
+
+def _detail(response: httpx.Response) -> object:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("detail") if isinstance(body, dict) else None
 
 
 def is_slug(value: str) -> bool:
@@ -55,9 +65,8 @@ class ToolSet:
     slug: str
     #: Gateway tools by ``<server>/<tool>`` with the tool in its exposed form (``match_key``).
     keys: frozenset[str]
-    #: Entries without a ``/``, in exposed form: a console tool's name, or a gateway tool's
-    #: ``<server>_<tool>`` name as stored before keys existed (what a sub-agent's whitelist
-    #: accepts too, ``ringier_a2a_sdk.tools.entry_matches``).
+    #: Entries without a ``/``, in exposed form: console tools' names (console-backend stores
+    #: no other kind: a set is newer than keys, so it never holds a ``<server>_<tool>`` name).
     names: frozenset[str]
     #: Servers taken whole (``<server>/*``): every tool they serve, now and later.
     whole_servers: frozenset[str]
@@ -92,9 +101,8 @@ class ToolSet:
             return tool.ref.server in self.servers
         if tool.ref.server in self.whole_servers or tool.ref.match_key in self.keys:
             return True
-        return sanitize_tool_name(tool.name) in self.names or (
-            tool.console and sanitize_tool_name(tool.ref.tool) in self.names
-        )
+        # A name without a "/" is a console tool's, and only ever selects one.
+        return tool.console and sanitize_tool_name(tool.ref.tool) in self.names
 
 
 class ToolSets:
@@ -117,35 +125,30 @@ class ToolSets:
         self._ttl = ttl_seconds
         self._timeout = timeout_seconds
         self._cache = _TtlCache(max_entries=CACHE_MAX_ENTRIES)
-        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
-
-    def _cached(self, key: tuple[str, str]) -> Any:
-        """The kept answer: a :class:`ToolSet`, ``_NOT_A_SET`` for a kept miss, ``None`` for none."""
-        return self._cache.get(key)
+        self._reads = SingleFlight()
 
     async def get(self, user: UserIdentity, slug: str) -> ToolSet | None:
         """The set, or ``None`` when it does not exist or is not assigned to the user.
         Raises :class:`ToolSetsUnavailable` when console-backend cannot say (never kept).
 
         One read per (user, slug) at a time: requests arriving together (a client calling
-        several tools at once just after the answer expired) wait for it."""
+        several tools at once just after the answer expired) share it, its failure included,
+        so a console-backend that hangs is asked once, not once per waiting request."""
         if not is_slug(slug):
             return None
         key = (user.user_id, slug)
-        kept = self._cached(key)
+        kept = self._cache.get(key)
         if kept is None:
-            lock = self._locks.setdefault(key, asyncio.Lock())
-            try:
-                async with lock:
-                    kept = self._cached(key)
-                    if kept is None:
-                        found = await self._read(user, slug)
-                        kept = found if found is not None else _NOT_A_SET
-                        self._cache.put(key, kept, self._ttl)
-            finally:
-                if not lock.locked():
-                    self._locks.pop(key, None)
+            kept = await self._reads.run(key, lambda: self._load(key, user, slug))
         return None if kept is _NOT_A_SET else kept
+
+    async def _load(self, key: tuple[str, str], user: UserIdentity, slug: str) -> Any:
+        kept = self._cache.get(key)  # answered while this load was being started
+        if kept is None:
+            found = await self._read(user, slug)
+            kept = found if found is not None else _NOT_A_SET
+            self._cache.put(key, kept, self._ttl)
+        return kept
 
     async def _read(self, user: UserIdentity, slug: str) -> ToolSet | None:
         try:
@@ -156,6 +159,10 @@ class ToolSets:
         except Exception as e:  # noqa: BLE001 - no token for the console, or the console did not answer
             raise ToolSetsUnavailable(type(e).__name__) from e
         if response.status_code == 404:
+            # The route's own answer, for a set that is not the user's. Any other 404 is a
+            # console-backend without the route (an older one, a rollback): it cannot say.
+            if _detail(response) != NOT_FOUND_DETAIL:
+                raise ToolSetsUnavailable("console-backend does not serve tool sets")
             return None
         if response.status_code != 200:
             raise ToolSetsUnavailable(f"status {response.status_code}")

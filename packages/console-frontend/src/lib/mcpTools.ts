@@ -68,6 +68,11 @@ export interface ServerEntries {
   tools: string[];
 }
 
+/** The server a stored entry belongs to: its key's server, or `console` for a console tool's name. */
+export function serverOfEntry(entry: string): string {
+  return splitToolKey(entry)?.server ?? CONSOLE_SERVER;
+}
+
 /**
  * Stored entries by server, in the order each server first appears. A key belongs to its
  * server; anything else (a console tool's name) to `console`.
@@ -75,7 +80,7 @@ export interface ServerEntries {
 export function groupEntriesByServer(entries: readonly string[]): ServerEntries[] {
   const byServer = new Map<string, ServerEntries>();
   for (const entry of entries) {
-    const server = splitToolKey(entry)?.server ?? CONSOLE_SERVER;
+    const server = serverOfEntry(entry);
     let group = byServer.get(server);
     if (!group) {
       group = { server, whole: false, tools: [] };
@@ -88,7 +93,7 @@ export function groupEntriesByServer(entries: readonly string[]): ServerEntries[
 }
 
 /** The PTC-safe folding the backend applies to every exposed tool name. */
-function sanitizeToolName(name: string): string {
+export function sanitizeToolName(name: string): string {
   let safe = name.replace(/[^A-Za-z0-9_-]/g, '_');
   if (/^[0-9]/.test(safe)) safe = `_${safe}`;
   else if (safe.startsWith('-')) safe = `_${safe.slice(1)}`;

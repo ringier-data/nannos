@@ -85,7 +85,6 @@ _UNKNOWN_USER = "Nannos does not know this user, or the account is not active."
 _UNREACHABLE = "Nannos could not reach its console to identify the user; try again shortly."
 
 
-
 _USER_REFUSED = "user_refused"
 
 
@@ -100,6 +99,7 @@ def _entitlement(request: Request | None) -> str | None:
     cached per stamp, so connecting a server (which moves it) is seen on the next turn."""
     value = request.headers.get(ENTITLEMENT_HEADER, "").strip() if request is not None else ""
     return value[:200] or None
+
 
 class AgentTokenVerifier(TokenVerifier):
     """An agent's bearer: a person's access token from ``issuer`` whose audience names this

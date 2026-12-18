@@ -13,6 +13,7 @@ import re
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
+from ringier_a2a_sdk.tools import CONSOLE_SERVER, is_console_tool_name
 
 #: A slug is one URL path segment: lowercase letters, digits and single hyphens.
 _SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -21,8 +22,6 @@ MAX_TOOLS = 500
 #: The tool part of an entry that stands for every tool of its server, including tools the
 #: server adds later.
 WHOLE_SERVER = "*"
-#: The console's own tools have no server prefix and are never taken whole.
-CONSOLE_SERVER = "console"
 _MAX_ENTRY_LENGTH = 300
 
 
@@ -53,6 +52,10 @@ def check_tools(values: list[str]) -> list[str]:
                 raise ValueError("'*' is only allowed as '<server>/*', for every tool of a server")
             if server == CONSOLE_SERVER:
                 raise ValueError("the console's tools are picked one by one; 'console/*' is not allowed")
+        elif "/" not in entry and not is_console_tool_name(entry):
+            # A set is newer than "<server>/<tool>" keys: a name without a "/" is a console
+            # tool's, never a gateway tool's old "<server>_<tool>" spelling.
+            raise ValueError(f"{entry!r} is neither '<server>/<tool>' nor a console tool's name")
         if entry not in tools:
             tools.append(entry)
     whole = {server for entry in tools if (server := whole_server(entry))}
@@ -76,7 +79,7 @@ class ToolSet(BaseModel):
     description: str | None = None
     tools: list[str] = Field(default_factory=list)
     groups: list[ToolSetGroup] = Field(default_factory=list)
-    #: The URL an outside app is given; null when the front door's URL is not known here.
+    #: The URL an outside app is given (set by the router, from ``FRONT_DOOR_RESOURCE_URL``).
     url: str | None = None
     created_at: datetime
     updated_at: datetime

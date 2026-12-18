@@ -1,4 +1,3 @@
-import { useMemo } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import {
   getMcpGatewayStatusApiV1AdminGroupsGroupIdMcpGatewayStatusGetOptions,
@@ -30,19 +29,20 @@ export function useGroupAccess(groups: readonly ToolSetGroup[], entries: readonl
     })),
   });
 
-  return useMemo(() => {
-    const inputs: GroupGatewayAccess[] = groups.map((group, i) => {
-      const status = statuses[i];
-      let gatewayServers: string[] | null = null;
-      if (status?.data && !status.data.managed) gatewayServers = [];
-      else if (grants[i]?.data) gatewayServers = grants[i].data!.permissions.map((p) => p.server_slug);
-      return { id: group.id, name: group.name, gatewayServers };
-    });
-    const managed = serversQuery.data
-      ? serversQuery.data.servers.map((s) => ({ name: s.name, grants: s.grants ?? [] }))
-      : null;
-    return groupAccess(entries, inputs, managed);
-    // The query results are compared by their data, which react-query keeps stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups, entries, serversQuery.data, ...statuses.map((s) => s.data), ...grants.map((g) => g.data)]);
+  // Cheap, and its inputs are a list of query results whose length follows the groups: computed
+  // on each render rather than memoized on a dependency list that would change size.
+  const inputs: GroupGatewayAccess[] = groups.map((group, i) => {
+    const status = statuses[i];
+    const grant = grants[i];
+    let gatewayServers: GroupGatewayAccess['gatewayServers'];
+    if (status?.isError || grant?.isError) gatewayServers = null;
+    else if (status?.data && !status.data.managed) gatewayServers = [];
+    else if (grant?.data) gatewayServers = grant.data.permissions.map((p) => p.server_slug);
+    else gatewayServers = 'loading';
+    return { id: group.id, name: group.name, gatewayServers };
+  });
+  const managed = serversQuery.data
+    ? serversQuery.data.servers.map((s) => ({ name: s.name, grants: s.grants ?? [] }))
+    : null;
+  return groupAccess(entries, inputs, managed);
 }

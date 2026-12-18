@@ -465,17 +465,15 @@ class _ToolSetMiddleware(Middleware):
             return []
         slug = _requested_tool_set()
         tool_set = await self._tool_set(caller, slug)
+        if tool_set == _SET_UNAVAILABLE:
+            # Not an empty set: a client keeps a listing, and "no tools" would stay with it
+            # after console-backend is back. An error is retried.
+            raise MCPError(mcp_types.INTERNAL_ERROR, _SET_UNAVAILABLE)
         if isinstance(tool_set, str):
             logger.info("Front door: tool set %s lists nothing for user %s", slug, caller.user_id)
             return []
         listed = [t for t in await self._door.service.list_tools(caller) if tool_set.selects(t)]
-        logger.info(
-            "Front door listing of tool set %s for user %s via client %s: %d tools",
-            slug,
-            caller.user_id,
-            caller.oauth_client_id,
-            len(listed),
-        )
+        logger.info("Front door listing of tool set %s for user %s: %d tools", slug, caller.user_id, len(listed))
         return [_as_tool(t) for t in listed]
 
     async def on_call_tool(
