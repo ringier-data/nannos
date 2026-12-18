@@ -336,6 +336,26 @@ async def test_a_tool_outside_the_set_is_unknown_even_when_a_gateway_did_not_lis
     assert [r.outcome for r in harness.log.rows] == ["refused_unknown", "failed", "refused_unknown", "refused_unknown"]
 
 
+async def test_a_name_the_set_cannot_have_is_refused_without_listing_any_gateway():
+    """No listing can make such a name the set's, so the caller's tools are not listed on every
+    gateway (seconds on a large catalogue) only to refuse the call afterwards."""
+    harness = Harness()
+    token = front_door_token()
+    with respx.mock(assert_all_called=False) as router:
+        mock_console(router, Users(), None, _sets())
+        mock_tools(router, [])
+        async with harness.client() as http:
+            _, refused = await rpc(
+                http, "tools/call", {"name": "gmail_search_threads", "arguments": {"query": "x"}}, token, path=SALES
+            )
+        asked = [str(call.request.url) for call in router.calls]
+    assert refused["error"]["code"] == -32602
+    assert [(r.outcome, r.tool_set, r.arg_keys) for r in harness.log.rows] == [("refused_unknown", "sales", ["query"])]
+    # The set was read; no tool listing was asked of any gateway or of the console's /mcp.
+    assert any("/api/v1/tool-sets/sales" in url for url in asked)
+    assert not [url for url in asked if url.rstrip("/").endswith("/mcp") or "mcp-servers" in url]
+
+
 async def test_requests_arriving_together_read_a_set_once():
     import asyncio
 

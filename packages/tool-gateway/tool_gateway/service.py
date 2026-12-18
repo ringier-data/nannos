@@ -504,12 +504,17 @@ class FrontDoorService:
             await self.record(record)
             return result
 
+        if view is not None and not view.may_name(name):
+            # A name nothing in the set could have under any listing: unknown here for good,
+            # decided before listing the caller's tools on every gateway (seconds for a large
+            # catalogue) only to throw the answer away.
+            await finish("refused_unknown", tool_error(f"Unknown tool: {name}"))
+            raise FrontDoorUnknownTool(name)
         listed = await self._call_listing(caller, name, server)
         tool = next((t for t in listed if t.name == name), None)
-        if view is not None and (not view.selects(tool) if tool is not None else not view.may_name(name)):
-            # Not on this endpoint: listed for the caller but outside its tool set, or a name
-            # nothing in the set could have under any listing. Unknown here for good, whatever
-            # else failed to list (only a name the set could select can be "not checked").
+        if view is not None and tool is not None and not view.selects(tool):
+            # Listed for the caller under a name the set could have, but not a tool the set
+            # selects (another server's tool of that name): unknown here too.
             await finish("refused_unknown", tool_error(f"Unknown tool: {name}"))
             raise FrontDoorUnknownTool(name)
         if tool is None and isinstance(listed, _Listing) and listed.failed:
