@@ -56,9 +56,8 @@ def _row_to_set(row: Any) -> ToolSet:
 
 
 def _row_to_user_set(row: Any) -> UserToolSet:
-    tools = list(row["tools"] or [])
     return UserToolSet(
-        slug=row["slug"], name=row["name"], description=row["description"], tool_count=len(tools), tools=tools
+        slug=row["slug"], name=row["name"], description=row["description"], tool_count=len(row["tools"] or [])
     )
 
 
@@ -188,3 +187,13 @@ class ToolSetRepository(AuditedRepository):
         )
         row = result.mappings().first()
         return _row_to_user_set(row) if row else None
+
+    async def get_entries_for_user(self, db: AsyncSession, user_id: str, slug: str) -> list[str] | None:
+        """The entries of the set with this slug, if it is assigned to one of the user's groups
+        (the same check as :meth:`get_for_user`)."""
+        result = await db.execute(
+            text(f"SELECT ts.tools FROM tool_sets ts WHERE ts.slug = :slug AND {_MEMBER}"),
+            {"slug": slug, "user_id": user_id},
+        )
+        row = result.mappings().first()
+        return list(row["tools"] or []) if row else None

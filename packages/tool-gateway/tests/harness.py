@@ -253,8 +253,8 @@ class Connections:
 
 
 class Sets:
-    """console-backend's tool-set route: sets by slug, each with the users (by ``sub``) it is
-    assigned to."""
+    """console-backend's tool-set entries route (``/api/v1/tool-sets/<slug>/entries``): sets by
+    slug, each with the users (by ``sub``) it is assigned to."""
 
     def __init__(self, sets: dict[str, tuple[list[str], set[str]]] | None = None) -> None:
         self.sets = sets or {}
@@ -265,7 +265,7 @@ class Sets:
         token = request.headers["authorization"].removeprefix("Bearer ")
         claims = jwt.decode(token, options={"verify_signature": False})
         assert claims["aud"] == "agent-console"
-        slug = request.url.path.rsplit("/", 1)[-1]
+        slug = request.url.path.removesuffix("/entries").rsplit("/", 1)[-1]
         self.asked.append((claims["sub"], slug))
         if self.status == 404:
             return httpx.Response(404, json={"detail": "Not Found"})  # no such route (an older console)
@@ -274,13 +274,13 @@ class Sets:
         tools, subs = self.sets.get(slug, ([], set()))
         if claims["sub"] not in subs:
             return httpx.Response(404, json={"detail": "Tool set not found"})
-        return httpx.Response(200, json={"slug": slug, "name": slug.title(), "tools": tools})
+        return httpx.Response(200, json={"slug": slug, "tools": tools})
 
 
 def mock_console(
     router: respx.MockRouter, users: Users, connections: Connections | None = None, sets: Sets | None = None
 ) -> None:
-    router.get(url__regex=rf"{CONSOLE}/api/v1/tool-sets/[^/]+").mock(side_effect=(sets or Sets()).answer)
+    router.get(url__regex=rf"{CONSOLE}/api/v1/tool-sets/[^/]+/entries").mock(side_effect=(sets or Sets()).answer)
     router.post(TRADE_URL).mock(side_effect=users.answer)
     router.get(ME_URL).mock(side_effect=users.me)
     router.post(url__regex=rf"{CONSOLE}/api/v1/connections/[^/]+/access-token").mock(

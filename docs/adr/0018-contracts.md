@@ -492,13 +492,15 @@ of its own (ADR point 9). Research, design, configuration and the realm setup ar
   `/.well-known/oauth-protected-resource/mcp/sets/<slug>` (`resource` =
   `<FRONT_DOOR_RESOURCE_URL>/sets/<slug>`, the rest as `/mcp`'s; the 401 challenge names it);
   same token, audience and scope as `/mcp`. Metadata and challenge are served for every slug.
-  The gateway reads the set at console-backend as the user: `GET
-  {CONSOLE_BACKEND_URL}/api/v1/tool-sets/<slug>`, `Authorization: Bearer <the user's
-  agent-console token>` → `200 {"slug", "name", "description", "tool_count", "tools": [entry], "url"}` (`tools` is
-  filled for the gateway's client only, `azp` in `FRONT_DOOR_TOKEN_CALLERS`; a person reading
-  the route gets it empty) when
-  the set is assigned to one of the user's groups, `404` otherwise (no such set and not
-  assigned alike); cached per (user, slug) for `FRONT_DOOR_TOOL_SET_TTL_SECONDS`. An entry is
+  The gateway reads the set's entries at console-backend as the user: `GET
+  {CONSOLE_BACKEND_URL}/api/v1/tool-sets/<slug>/entries`, `Authorization: Bearer <the user's
+  agent-console token>` → `200 {"slug", "tools": [entry]}` when the set is assigned to one of
+  the user's groups, `404 {"detail": "Tool set not found"}` otherwise (no such set and not
+  assigned alike; any other 404 is a console-backend without the route, which cannot say), and
+  `403` before any lookup when the token's `azp` is not in `FRONT_DOOR_TOKEN_CALLERS`: the
+  entries are the gateway's alone. The route is not in the public API; a member reads what a
+  set is at `GET /api/v1/tool-sets/<slug>` (`{"slug", "name", "description", "tool_count",
+  "url"}`, no entries). Cached per (user, slug) for `FRONT_DOOR_TOOL_SET_TTL_SECONDS`. An entry is
   `<server>/<tool>` (matched with the tool in its exposed form), `<server>/*` (every tool of
   that server; never `console/*`), or a console tool's name; console-backend refuses any other
   name without a `/`, and the gateway reads one as a console tool's only. A kept answer,

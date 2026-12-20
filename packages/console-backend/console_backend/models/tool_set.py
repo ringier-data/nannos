@@ -139,18 +139,24 @@ class ToolSetUpdate(BaseModel):
 
 
 class UserToolSet(BaseModel):
-    """A tool set as one of its users reads it: what it is and where to connect. The entries
-    themselves go to the tool-gateway only (it filters the user's own tools with them): a
-    member is not told the names of tools on servers they may not have."""
+    """A tool set as one of its users reads it: what it is and where to connect. It carries no
+    entries: they name tools on servers a member may never have been granted. The tool-gateway
+    reads them separately (:class:`ToolSetEntries`)."""
 
     slug: str
     name: str
     description: str | None = None
     #: How many entries the set holds (a whole server counts as one).
     tool_count: int = 0
-    #: The entries, for the tool-gateway acting for the user; empty for anyone else.
-    tools: list[str] = Field(default_factory=list)
     url: str | None = None
+
+
+class ToolSetEntries(BaseModel):
+    """A set's entries, for the tool-gateway acting for one of its users: what it filters that
+    user's own tools with. No one else is given them."""
+
+    slug: str
+    tools: list[str]
 
 
 class UserToolSetListResponse(BaseModel):

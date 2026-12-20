@@ -357,7 +357,7 @@ async def test_a_name_the_set_cannot_have_is_refused_without_listing_any_gateway
     assert refused["error"]["code"] == -32602
     assert [(r.outcome, r.tool_set, r.arg_keys) for r in harness.log.rows] == [("refused_unknown", "sales", ["query"])]
     # The set was read; no tool listing was asked of any gateway or of the console's /mcp.
-    assert any("/api/v1/tool-sets/sales" in url for url in asked)
+    assert any("/api/v1/tool-sets/sales/entries" in url for url in asked)
     assert not [url for url in asked if url.rstrip("/").endswith("/mcp") or "mcp-servers" in url]
 
 
@@ -460,7 +460,7 @@ async def test_requests_waiting_on_a_failing_read_share_its_failure():
     token = front_door_token()
     with respx.mock(assert_all_called=False) as router:
         # Before the console's own routes: respx answers with the first route that matches.
-        router.get(url__regex=r".*/api/v1/tool-sets/sales").mock(side_effect=slow_failure)
+        router.get(url__regex=r".*/api/v1/tool-sets/sales/entries").mock(side_effect=slow_failure)
         mock_console(router, Users(), None, sets)
         mock_tools(router, [])
         async with harness.client() as http:

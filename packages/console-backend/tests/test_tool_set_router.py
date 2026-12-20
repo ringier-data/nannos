@@ -148,12 +148,13 @@ async def test_only_a_member_of_an_assigned_group_reads_a_set(
     # tools on servers a member may never have been granted.
     request_.headers = {}
     listed = await router.list_my_tool_sets(request_, pg_session, test_user_db)
-    assert [(s.slug, s.tool_count, s.tools) for s in listed.tool_sets] == [("catalogs", 2, [])]
+    assert [(s.slug, s.tool_count) for s in listed.tool_sets] == [("catalogs", 2)]
     found = await router.get_my_tool_set("catalogs", request_, pg_session, test_user_db)
-    assert (found.name, found.tool_count, found.tools) == ("Catalogs", 2, [])
+    assert (found.name, found.tool_count) == ("Catalogs", 2)
+    assert "tools" not in found.model_dump()
 
-    # The tool-gateway, acting for that member, gets the entries it filters with; another
-    # client acting for them does not.
+    # The entries are the tool-gateway's alone, acting for that member. Any other client acting
+    # for them is refused before the set is looked up, so a 403 says nothing about the set.
     async def claims_of(azp):
         async def claims(request):
             return {"sub": test_user_db.sub, "azp": azp}
@@ -161,10 +162,18 @@ async def test_only_a_member_of_an_assigned_group_reads_a_set(
         return claims
 
     monkeypatch.setattr(router, "get_token_claims_from_request", await claims_of("tool-gateway"))
-    assert (await router.get_my_tool_set("catalogs", request_, pg_session, test_user_db)).tools == TOOLS
-    assert (await router.list_my_tool_sets(request_, pg_session, test_user_db)).tool_sets[0].tools == []
-    monkeypatch.setattr(router, "get_token_claims_from_request", await claims_of("orchestrator"))
-    assert (await router.get_my_tool_set("catalogs", request_, pg_session, test_user_db)).tools == []
+    entries = await router.get_my_tool_set_entries("catalogs", request_, pg_session, test_user_db)
+    assert (entries.slug, entries.tools) == ("catalogs", TOOLS)
+    for slug in ("not-mine", "unassigned", "missing", "Not A Slug"):
+        with pytest.raises(HTTPException) as refused:
+            await router.get_my_tool_set_entries(slug, request_, pg_session, test_user_db)
+        assert refused.value.status_code == 404
+    for azp in ("orchestrator", None):
+        monkeypatch.setattr(router, "get_token_claims_from_request", await claims_of(azp))
+        for slug in ("catalogs", "missing"):
+            with pytest.raises(HTTPException) as refused:
+                await router.get_my_tool_set_entries(slug, request_, pg_session, test_user_db)
+            assert refused.value.status_code == 403
     monkeypatch.undo()
 
     # The same 404 for a set that is someone else's, nobody's, missing or not a slug at all;

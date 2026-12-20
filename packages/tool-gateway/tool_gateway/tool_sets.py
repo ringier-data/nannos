@@ -32,6 +32,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TOOL_SETS_ROUTE = "/api/v1/tool-sets"
+#: Under ``TOOL_SETS_ROUTE/<slug>``: the set's entries, which console-backend gives this service
+#: alone (its members read what the set is, never its entries).
+ENTRIES_SUFFIX = "/entries"
 #: A slug as console-backend accepts it: one plain path segment.
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SLUG_MAX_LENGTH = 48
@@ -176,13 +179,17 @@ class ToolSets:
         try:
             token = await user.get(self._audience)
             response = await self._http.get(
-                f"{self._url}/{slug}", headers={"Authorization": f"Bearer {token}"}, timeout=self._timeout
+                f"{self._url}/{slug}{ENTRIES_SUFFIX}",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=self._timeout,
             )
         except Exception as e:  # noqa: BLE001 - no token for the console, or the console did not answer
             raise ToolSetsUnavailable(type(e).__name__) from e
         if response.status_code == 404:
             # The route's own answer, for a set that is not the user's. Any other 404 is a
             # console-backend without the route (an older one, a rollback): it cannot say.
+            # (A 403, this service's client missing from FRONT_DOOR_TOKEN_CALLERS, cannot say
+            # either: it falls to the status check below.)
             if _detail(response) != NOT_FOUND_DETAIL:
                 raise ToolSetsUnavailable("console-backend does not serve tool sets")
             return None

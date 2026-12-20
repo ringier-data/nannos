@@ -10005,6 +10005,23 @@ export type ToolSetCreate = {
 };
 
 /**
+ * ToolSetEntries
+ *
+ * A set's entries, for the tool-gateway acting for one of its users: what it filters that
+ * user's own tools with. No one else is given them.
+ */
+export type ToolSetEntries = {
+    /**
+     * Slug
+     */
+    slug: string;
+    /**
+     * Tools
+     */
+    tools: Array<string>;
+};
+
+/**
  * ToolSetGroup
  */
 export type ToolSetGroup = {
@@ -10999,9 +11016,9 @@ export type UserStatusUpdate = {
 /**
  * UserToolSet
  *
- * A tool set as one of its users reads it: what it is and where to connect. The entries
- * themselves go to the tool-gateway only (it filters the user's own tools with them): a
- * member is not told the names of tools on servers they may not have.
+ * A tool set as one of its users reads it: what it is and where to connect. It carries no
+ * entries: they name tools on servers a member may never have been granted. The tool-gateway
+ * reads them separately (:class:`ToolSetEntries`).
  */
 export type UserToolSet = {
     /**
@@ -11020,10 +11037,6 @@ export type UserToolSet = {
      * Tool Count
      */
     tool_count?: number;
-    /**
-     * Tools
-     */
-    tools?: Array<string>;
     /**
      * Url
      */
@@ -13650,6 +13663,36 @@ export type GetMyToolSetResponses = {
 };
 
 export type GetMyToolSetResponse = GetMyToolSetResponses[keyof GetMyToolSetResponses];
+
+export type GetMyToolSetEntriesData = {
+    body?: never;
+    path: {
+        /**
+         * Slug
+         */
+        slug: string;
+    };
+    query?: never;
+    url: '/api/v1/tool-sets/{slug}/entries';
+};
+
+export type GetMyToolSetEntriesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetMyToolSetEntriesError = GetMyToolSetEntriesErrors[keyof GetMyToolSetEntriesErrors];
+
+export type GetMyToolSetEntriesResponses = {
+    /**
+     * Successful Response
+     */
+    200: ToolSetEntries;
+};
+
+export type GetMyToolSetEntriesResponse = GetMyToolSetEntriesResponses[keyof GetMyToolSetEntriesResponses];
 
 export type ListMcpServersData = {
     body?: never;
