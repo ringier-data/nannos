@@ -639,7 +639,7 @@ async def toggle_admin_mode(
     )
     await db.commit()
 
-    logger.info(f"Admin mode {'enabled' if toggle_request.enabled else 'disabled'} by {user.email}")
+    logger.info("Admin mode %s by user %s", "enabled" if toggle_request.enabled else "disabled", user.id)
 
     return AdminModeToggleResponse(success=True, enabled=toggle_request.enabled)
 

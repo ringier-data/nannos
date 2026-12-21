@@ -80,6 +80,14 @@ async def list_tool_calls(
     script_id_not_contains: str | None = Query(
         default=None, alias="script_id__not_contains", description="Not a substring of the code-mode script id."
     ),
+    tool_set: list[str] = Query(default=[], description="Calls made through one of these tool sets (slugs)."),
+    tool_set_not: list[str] = Query(default=[], alias="tool_set__not"),
+    tool_set_contains: str | None = Query(
+        default=None, alias="tool_set__contains", description="A substring of the tool set's slug."
+    ),
+    tool_set_not_contains: str | None = Query(
+        default=None, alias="tool_set__not_contains", description="Not a substring of the tool set's slug."
+    ),
     since: datetime | None = Query(default=None),
     until: datetime | None = Query(default=None),
     q: str | None = Query(default=None, description="A substring of the server or tool name."),

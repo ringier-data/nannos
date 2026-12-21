@@ -88,6 +88,7 @@ export const entityTypeLabels: Record<AuditEntityType, string> = {
   service_account: 'Service Account',
   resource_grant: 'Resource Grant',
   api_request: 'API Request',
+  tool_set: 'Tool Set',
 };
 
 /** Actions whose value does not read as a label once spaced out. */
@@ -153,6 +154,7 @@ const LIST_PAGES: Partial<Record<AuditEntityType, EntityLink>> = {
   scim_token: { to: '/app/admin/scim-tokens', label: 'Open SCIM tokens' },
   outbound_scim_endpoint: { to: '/app/admin/outbound-scim', label: 'Open outbound SCIM' },
   broker_client: { to: '/app/admin/broker-clients', label: 'Open broker clients' },
+  tool_set: { to: '/app/admin/tool-sets', label: 'Open tool sets' },
   rate_card: { to: '/app/admin/rate-cards', label: 'Open rate cards' },
   tool_risk_score: { to: '/app/admin/tool-risk-scores', label: 'Open tool risk scores' },
   budget_setting: { to: '/app/admin/budget-guard', label: 'Open Budget Guard' },

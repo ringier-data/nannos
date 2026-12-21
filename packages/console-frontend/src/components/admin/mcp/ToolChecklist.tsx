@@ -21,38 +21,61 @@ type Filter = 'all' | 'selected' | 'unselected';
  * Tools that are chosen but no longer listed by the server stay in the list, marked, so
  * they can be unticked. The same control as the user's own MCP Tools list (filter tabs and
  * search), so admins and users read one vocabulary.
+ *
+ * `locked` shows every tool ticked and unchangeable (a whole server: the list is what "all
+ * tools" means today). `defaultQuery` / `defaultFilter` are where the search and the filter
+ * start; remount (a `key`) to apply new ones. `fill` makes the list take the height its
+ * parent has left (the parent must be a flex column with a height) instead of a fixed one;
+ * `oneLine` keeps each description on one line, the full text in its `title`.
  */
 export function ToolChecklist({
   tools,
   selected,
   onChange,
   disabled = false,
+  locked = false,
+  defaultQuery = '',
+  defaultFilter = 'all',
+  heightClassName = 'h-72',
+  fill = false,
+  oneLine = false,
   className,
 }: {
   tools: ChecklistTool[];
   selected: ReadonlySet<string>;
   onChange: (next: Set<string>) => void;
   disabled?: boolean;
+  locked?: boolean;
+  defaultQuery?: string;
+  defaultFilter?: Filter;
+  /** The list's height (a Tailwind class); ignored with `fill`. */
+  heightClassName?: string;
+  fill?: boolean;
+  oneLine?: boolean;
   className?: string;
 }) {
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
+  const [query, setQuery] = useState(defaultQuery);
+  const [filter, setFilter] = useState<Filter>(locked ? 'all' : defaultFilter);
 
   const rows = useMemo(() => {
     const listed = new Map(tools.map((t) => [t.name, t]));
     const all: Array<ChecklistTool & { gone: boolean }> = tools.map((t) => ({ ...t, gone: false }));
-    for (const name of selected) if (!listed.has(name)) all.push({ name, description: null, gone: true });
+    if (!locked) {
+      for (const name of selected) if (!listed.has(name)) all.push({ name, description: null, gone: true });
+    }
     return all.sort((a, b) => a.name.localeCompare(b.name));
-  }, [tools, selected]);
+  }, [tools, selected, locked]);
+  const isTicked = (name: string) => locked || selected.has(name);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return rows.filter((row) => {
-      if (filter === 'selected' && !selected.has(row.name)) return false;
-      if (filter === 'unselected' && selected.has(row.name)) return false;
+      const ticked = locked || selected.has(row.name);
+      if (filter === 'selected' && !ticked) return false;
+      if (filter === 'unselected' && ticked) return false;
       return !q || row.name.toLowerCase().includes(q) || (row.description ?? '').toLowerCase().includes(q);
     });
-  }, [rows, query, filter, selected]);
+  }, [rows, query, filter, selected, locked]);
 
   const toggle = (name: string) => {
     const next = new Set(selected);
@@ -71,8 +94,8 @@ export function ToolChecklist({
 
   const counts = {
     all: rows.length,
-    selected: rows.filter((r) => selected.has(r.name)).length,
-    unselected: rows.filter((r) => !selected.has(r.name)).length,
+    selected: rows.filter((r) => isTicked(r.name)).length,
+    unselected: rows.filter((r) => !isTicked(r.name)).length,
   };
   const FILTERS: Array<[Filter, string]> = [
     ['all', `All ${counts.all}`],
@@ -82,7 +105,10 @@ export function ToolChecklist({
 
   return (
     // min-w-0: inside a dialog's grid, a long description must wrap, not widen the dialog.
-    <div className={cn('min-w-0 space-y-2', className)} data-testid="tool-checklist">
+    <div
+      className={cn('min-w-0', fill ? 'flex min-h-0 flex-1 flex-col gap-2' : 'space-y-2', className)}
+      data-testid="tool-checklist"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-48 flex-1">
           <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -109,7 +135,7 @@ export function ToolChecklist({
           ))}
         </div>
       </div>
-      <div className="flex gap-2">
+      <div className={cn('flex gap-2', locked && 'hidden')}>
         <Button
           type="button"
           size="sm"
@@ -131,7 +157,12 @@ export function ToolChecklist({
           Clear shown
         </Button>
       </div>
-      <ScrollArea className="h-72 rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block">
+      <ScrollArea
+        className={cn(
+          fill ? 'min-h-0 flex-1' : heightClassName,
+          'rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block',
+        )}
+      >
         <ul className="divide-y">
           {shown.length === 0 && (
             <li className="p-3 text-xs text-muted-foreground">
@@ -145,17 +176,24 @@ export function ToolChecklist({
                 <Checkbox
                   id={id}
                   className="mt-0.5"
-                  checked={selected.has(row.name)}
-                  disabled={disabled}
+                  checked={isTicked(row.name)}
+                  disabled={disabled || locked}
                   onCheckedChange={() => toggle(row.name)}
                 />
-                <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer">
+                <label htmlFor={id} className={cn('min-w-0 flex-1', !locked && 'cursor-pointer')}>
                   <code className="break-all text-xs">{row.name}</code>
+                  {locked && <span className="ml-2 text-xs text-muted-foreground">(locked)</span>}
                   {row.gone ? (
                     <span className="ml-2 text-xs text-amber-600">(no longer listed by the server)</span>
                   ) : (
                     row.description && (
-                      <span className="block line-clamp-2 break-words text-xs text-muted-foreground" title={row.description}>
+                      <span
+                        className={cn(
+                          'block text-xs text-muted-foreground',
+                          oneLine ? 'truncate' : 'line-clamp-2 break-words',
+                        )}
+                        title={row.description}
+                      >
                         {row.description}
                       </span>
                     )

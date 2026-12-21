@@ -24,6 +24,7 @@ import {
   Plug,
   Server,
   Wrench,
+  PackageOpen,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -164,6 +165,11 @@ export const adminNavItems: NavItem[] = [
     title: 'Tool Risk Scores',
     url: '/app/admin/tool-risk-scores',
     icon: ShieldAlert,
+  },
+  {
+    title: 'Tool Sets',
+    url: '/app/admin/tool-sets',
+    icon: PackageOpen,
   },
   {
     title: 'Broker Clients',

@@ -273,6 +273,64 @@ alphabetically, without counts, so the definitions change only when the services
 client's prompt cache keeps them. Intermediate results stay in the script. A new task costs a
 search and a script, two round trips.
 
+### Tool sets: `/mcp/sets/<slug>` (ADR-0018 Amendment 12)
+
+An app that should see only a few tools is connected to a tool set instead of `/mcp`: a named
+selection of tools, across servers, with a URL of its own.
+
+**A set is a shorter list, not a lock.** The app signs in to the front door, and the same sign-in
+is valid on `/mcp` and `/mcp/code`. A set decides what the app is shown at its URL; it does not
+stop an app from asking the full URL for the rest of the user's tools. What an app can reach is
+always what its user may use, so restrict a tool by restricting who has it, not by leaving it out
+of a set.
+
+- **Create one** in the console under Administration → Tool Sets: a name, a slug (the last part
+  of the URL; it cannot change later, because apps store the URL), the tools, and the groups whose
+  members may use it. The page shows the set's URL, `https://mcp.<env domain>/mcp/sets/<slug>`.
+- **Connect the app** with that URL exactly as with `/mcp`: same sign-in, same consent, same
+  realm setup (§3). No client or realm change is needed per set.
+- **A whole server:** in the picker, a server can be set to "All tools, including ones added
+  later" instead of chosen tools (stored as `<server>/*`). Every tool that server serves is then
+  in the set, and so is any tool it adds, including ones that change or delete data. The
+  console's own tools are always picked one by one.
+- **Tools that disappear:** a reference to a tool that was removed or renamed upstream serves
+  nothing and stays in the set. The set's page lists the references it does not find among your
+  own tools, to review and remove; it is a hint, because a member may have a tool you do not.
+- **Assigning is not granting.** Assigning a group offers it the set; it gives its members no
+  tool. The set's page checks each assigned group against the servers the set names and says
+  where the group was not granted one: a warning for a server whose access the console manages
+  (its members will not see those tools), a note for a server of an outside gateway (they see
+  them only if they have them another way). A person's own sign-in to a server is not checked.
+- **What a member sees:** the set's tools that they already have. A set never gives anyone a
+  tool: a member who lacks one of its tools does not see it, and a tool outside the set is
+  unknown on this URL even though `/mcp` would serve it. If the set names tools of a server the
+  member has not connected yet, they see that server's `connect_<server>` stand-in.
+- **Anyone else** (not in an assigned group, or a slug that does not exist) gets an empty tool
+  list, and a call answers "This tool set does not exist or is not assigned to you".
+- **Changes** to a set's tools or groups apply within `FRONT_DOOR_TOOL_SET_TTL_SECONDS` (plus
+  the app's own listing cache, `FRONT_DOOR_LISTING_TTL_SECONDS`).
+
+Tool sets need the audience-mapper realm setup (§3.1, steps 1 to 3). With Keycloak's
+`resource-indicators` feature (§3.1 step 4) a token asked for a set's URL carries that URL as its
+only audience and is refused; do not combine the two.
+
+console-backend builds the URL it shows and copies for a set from its own
+`FRONT_DOOR_RESOURCE_URL`, the same value as the tool-gateway's
+(`example-k8s-deployment/base/console.yaml` sets it). Unset, it uses `FRONT_DOOR_AUDIENCE`
+when that is a URL, and only then the fallback `https://mcp.<console host>/mcp`, which is right
+only where the console is served at the domain's root: a wrong value gives every set a URL
+nothing serves.
+
+**Code mode for a set: `/mcp/sets/<slug>/code`.** The two choices are independent: which tools
+(all of the user's at `/mcp`, or a set's) and how they are presented (each tool, or code mode's
+`search` and `execute`). A set in code mode serves those two tools over the set's tools only:
+`search` finds and describes nothing else, and a script's `tools.call` reaches nothing else. Use
+it for a large set (a whole server, say) and an app that cannot take a long tool list. The set's
+page offers both URLs. `code` is therefore not a slug a set can have.
+
+Not recorded per set: the set's name in the tool-call log (calls are recorded as on `/mcp`, by
+tool and server).
+
 ### The console's own tools
 
 The front door also serves the console's own MCP tools (`console_*`, `scheduler_*`: the
@@ -352,6 +410,7 @@ mcp host and are never routed publicly. Contract 6 (ADR-0018 contracts) has the 
 | `FRONT_DOOR_AUDIENCE` | the resource URL | The exact `aud` a front-door token must carry (same value on console-backend) |
 | `FRONT_DOOR_SCOPES` | `nannos-front-door` | `scopes_supported`, and the 401's `scope` (`offline_access` dropped). Deployed: `nannos-front-door-<env>` |
 | `FRONT_DOOR_LISTING_TTL_SECONDS` | `60` | Listing cache per user, and the listing's `ttlMs` |
+| `FRONT_DOOR_TOOL_SET_TTL_SECONDS` | `60` | How long a tool set read at console-backend (its tools, and that the user may use it) is reused; `0`: read on every request |
 | `FRONT_DOOR_CALL_TIMEOUT_SECONDS` | `120` | One forwarded call |
 | `TOOL_GATEWAY_CLIENT_ID` | `tool-gateway` | The service's own client (client credentials, token exchange), and the audience the query API requires |
 | `TOOL_GATEWAY_CLIENT_SECRET` | — (secret) | Its secret |
@@ -408,6 +467,8 @@ registration instead of pre-registered clients (ADR-0018 Amendment 5).
 4. **Alternative, not recommended while experimental:** start Keycloak with
    `--features=resource-indicators` and leave `FRONT_DOOR_AUDIENCE` at the resource URL.
    Both clients send `resource`, and `aud` then holds only the resource.
+   Tool sets (§2) do not work with this alternative: a set's URL would be the token's only
+   audience, which the front door refuses.
 
 ### 3.2 Dynamic client registration (only if chosen): only the allowed clients' redirect URIs
 
@@ -485,7 +546,8 @@ documents now and then (the reference provisioning does it on every run).
 ### 3.6 Routing
 
 The front door has a host of its own (§2, "Where it lives"): the load balancer forwards
-`mcp.<env domain>`'s exact front-door paths, and nothing else of that host, to the `tool-gateway`
+`mcp.<env domain>`'s exact front-door paths and the two tool-set prefixes (`/mcp/sets/` and
+`/.well-known/oauth-protected-resource/mcp/sets/`), and nothing else of that host, to the `tool-gateway`
 Service's port 8080 with the `Host` header kept (`example-k8s-deployment/base/gateway.yaml`,
 `front-door-route`). The console's host needs no front-door route.
 

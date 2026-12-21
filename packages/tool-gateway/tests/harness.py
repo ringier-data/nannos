@@ -30,6 +30,7 @@ from tool_gateway.identity import Exchanger, FrontDoorTrade
 from tool_gateway.internal import AgentIdentities
 from tool_gateway.service import FrontDoorService
 from tool_gateway.tool_calls import ToolCallRecord
+from tool_gateway.tool_sets import ToolSets
 
 CONSOLE = "https://console.example.test"
 CONSOLE_MCP = f"{CONSOLE}/mcp/"
@@ -251,7 +252,35 @@ class Connections:
         return httpx.Response(200, json={"access_token": token, "token_type": "Bearer", "expires_in": 300})
 
 
-def mock_console(router: respx.MockRouter, users: Users, connections: Connections | None = None) -> None:
+class Sets:
+    """console-backend's tool-set entries route (``/api/v1/tool-sets/<slug>/entries``): sets by
+    slug, each with the users (by ``sub``) it is assigned to."""
+
+    def __init__(self, sets: dict[str, tuple[list[str], set[str]]] | None = None) -> None:
+        self.sets = sets or {}
+        self.asked: list[tuple[str, str]] = []
+        self.status = 200
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        token = request.headers["authorization"].removeprefix("Bearer ")
+        claims = jwt.decode(token, options={"verify_signature": False})
+        assert claims["aud"] == "agent-console"
+        slug = request.url.path.removesuffix("/entries").rsplit("/", 1)[-1]
+        self.asked.append((claims["sub"], slug))
+        if self.status == 404:
+            return httpx.Response(404, json={"detail": "Not Found"})  # no such route (an older console)
+        if self.status != 200:
+            return httpx.Response(self.status, json={"detail": "no"})
+        tools, subs = self.sets.get(slug, ([], set()))
+        if claims["sub"] not in subs:
+            return httpx.Response(404, json={"detail": "Tool set not found"})
+        return httpx.Response(200, json={"slug": slug, "tools": tools})
+
+
+def mock_console(
+    router: respx.MockRouter, users: Users, connections: Connections | None = None, sets: Sets | None = None
+) -> None:
+    router.get(url__regex=rf"{CONSOLE}/api/v1/tool-sets/[^/]+/entries").mock(side_effect=(sets or Sets()).answer)
     router.post(TRADE_URL).mock(side_effect=users.answer)
     router.get(ME_URL).mock(side_effect=users.me)
     router.post(url__regex=rf"{CONSOLE}/api/v1/connections/[^/]+/access-token").mock(
@@ -312,9 +341,21 @@ class Harness:
         self.agents = AgentIdentities(
             console_backend_url=CONSOLE, console_audience="agent-console", exchanger=exchanger, http_client=self.http
         )
+        self.tool_sets = ToolSets(
+            console_backend_url=CONSOLE,
+            console_audience="agent-console",
+            http_client=self.http,
+            ttl_seconds=self.config.tool_set_ttl_seconds,
+        )
         self.app = create_app(
             Components(
-                config=self.config, service=self.service, trade=self.trade, log=None, http=self.http, agents=self.agents
+                config=self.config,
+                service=self.service,
+                trade=self.trade,
+                log=None,
+                http=self.http,
+                agents=self.agents,
+                tool_sets=self.tool_sets,
             ),
             retention=False,
         )
