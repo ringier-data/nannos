@@ -413,6 +413,48 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
     assert foreign.decks == [] and "No such catalog" in foreign.note
 
 
+@pytest.mark.asyncio
+async def test_a_sections_positions_and_titles_stay_paired_when_page_numbers_tie(pg_session: AsyncSession):
+    # page_number is not unique (pages trade numbers within a sync): each position must still come
+    # with its own title.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO, _content("yaleo-2", "Yaleo Hunt", "Recruiting")], None)
+    await pg_session.execute(
+        text("UPDATE catalog_pages SET page_number = 3 WHERE file_id = :f AND page_key = 'yaleo-2'"), {"f": file_db_id}
+    )
+    await pg_session.commit()
+
+    rows = await search.postgres_pages(pg_session)([search.PageRef(catalog_id, file_db_id, "yaleo-1")])
+    section = rows[search.PageRef(catalog_id, file_db_id, "yaleo-1")].source_ref["section"]
+    titles = dict(
+        (
+            await pg_session.execute(
+                text("SELECT page_key, title FROM catalog_pages WHERE file_id = :f"), {"f": file_db_id}
+            )
+        )
+        .tuples()
+        .all()
+    )
+    pairs = (
+        await pg_session.execute(
+            text(f"""
+                SELECT slides.slides FROM catalog_sections s {search.SECTION_SLIDES_JOIN}
+                WHERE s.file_id = :f AND s.section_key = 'yaleo-div'
+            """),
+            {"f": file_db_id},
+        )
+    ).scalar_one()
+
+    # Ties broken by page key, the same way every time; each position keeps its own title.
+    assert section["slide_indices"] == [1, 2, 3]
+    assert [(p["slide_index"], p["title"]) for p in search.section_slides(pairs)] == [
+        (1, titles["yaleo-div"]),
+        (2, titles["yaleo-1"]),
+        (3, titles["yaleo-2"]),
+    ]
+
+
 # --- the one-time vector rebuild -----------------------------------------------------------------
 
 

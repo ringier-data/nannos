@@ -23,7 +23,7 @@ from ringier_a2a_sdk.cost_tracking.attribution import attribution_scope
 from ringier_a2a_sdk.embeddings import GatewayEmbeddings
 from sqlalchemy import text
 
-from ..catalog.search import SECTION_SLIDES_JOIN, CatalogPagesError, postgres_pages, search_catalogs
+from ..catalog.search import SECTION_SLIDES_JOIN, CatalogPagesError, postgres_pages, search_catalogs, section_slides
 from ..config import config
 from ..db.session import DbSession
 from ..dependencies import get_token_claims_from_request, require_auth_or_bearer_token
@@ -454,7 +454,7 @@ async def catalog_sections_mcp(
             await db.execute(
                 text(f"""
                 SELECT cf.id::text AS file_id, cf.source_file_id, cf.source_file_name,
-                       s.section_key, s.title, s.divider_hidden, slides.slide_indices, slides.slide_titles
+                       s.section_key, s.title, s.divider_hidden, slides.slides
                 FROM catalog_files cf
                 JOIN catalog_sections s ON s.file_id = cf.id
                 {SECTION_SLIDES_JOIN}
@@ -475,13 +475,14 @@ async def catalog_sections_mcp(
                 catalog_id=catalog_id, file_name=r["source_file_name"], presentation_id=r["source_file_id"]
             ),
         )
+        slides = section_slides(r["slides"])
         deck.sections.append(
             CatalogSectionView(
                 title=r["title"],
                 start_page_object_id=r["section_key"],
                 divider_hidden=r["divider_hidden"],
-                slide_indices=list(r["slide_indices"] or []),
-                slide_titles=list(r["slide_titles"] or []),
+                slide_indices=[slide["slide_index"] for slide in slides],
+                slide_titles=[slide["title"] for slide in slides],
             )
         )
     note = None if decks else "No deck in this catalog has sections (or none matches the file name)."
