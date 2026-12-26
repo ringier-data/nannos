@@ -1,0 +1,197 @@
+"""Slides pages keyed by slide id, against the database: what a sync redoes when a deck is edited.
+
+The scenario is the one that motivated the key: a front page added at the top of a deck. Keyed by
+page number, every later page got a new number and was fetched, thumbnailed and embedded again.
+Keyed by slide id, only the new slide is fetched; the others are moved: their rows are updated and
+they are embedded again with their stored thumbnails.
+"""
+
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from console_backend.catalog import sync
+from console_backend.catalog.adapters.google_drive import GOOGLE_SLIDES_MIME
+from console_backend.catalog.adapters.base import SourceFile
+from tests.test_catalog_slides_sections import _content, _divider, _extract
+
+DECK_ID = "deck-1"
+
+
+class _Harness:
+    """A pipeline whose source, vector store and S3 are recorded; its database is the test's."""
+
+    def __init__(self, db: AsyncSession):
+        self.db = db
+        self.pipeline = object.__new__(sync.CatalogSyncPipeline)
+        self.fetched: list[list[str]] = []  # slide ids whose thumbnails were fetched, per sync
+        self.added: list[list[str]] = []  # vector ids written, per sync
+        self.deleted: list[str] = []  # vector ids deleted
+        self.deleted_thumbnails: list[str] = []
+        self.loaded_thumbnails: list[str] = []
+
+        async def get_all_thumbnails(file, pages, credentials):
+            self.fetched.append([p.source_ref["page_object_id"] for p in pages])
+            return {p.page_number: b"png-" + p.source_ref["page_object_id"].encode() for p in pages}
+
+        async def aadd_documents(docs):
+            self.added.append([d.id for d in docs])
+
+        async def adelete(ids):
+            self.deleted.extend(ids)
+
+        async def load_stored(keys):
+            wanted = [k for k in keys if k]
+            self.loaded_thumbnails.extend(wanted)
+            return {k: b"stored" for k in wanted}
+
+        async def delete_thumbnails(keys):
+            self.deleted_thumbnails.extend(keys)
+
+        async def upload(catalog_id, file_id, page_key, image_bytes):
+            return f"{catalog_id}/{file_id}/page_{page_key}.png"
+
+        @asynccontextmanager
+        async def session_factory():
+            yield db
+
+        p = self.pipeline
+        p._adapter = MagicMock(get_all_thumbnails=get_all_thumbnails)
+        p._get_vector_store = MagicMock(return_value=MagicMock(aadd_documents=aadd_documents, adelete=adelete))
+        p._generate_document_summary = AsyncMock(return_value="A sales deck.")
+        p._load_stored_thumbnails = load_stored
+        p._delete_thumbnails = delete_thumbnails
+        p._upload_thumbnail = upload
+        p._db_session_factory = session_factory
+
+    async def sync(self, catalog_id: str, file_db_id: str, slides: list[dict], summary: str | None) -> None:
+        pages = await _extract(slides)
+        file = SourceFile(id=DECK_ID, name="Deck", mime_type=GOOGLE_SLIDES_MIME, modified_at=None)  # type: ignore[arg-type]
+        await self.pipeline._process_file_inner(
+            self.db, catalog_id, file_db_id, file, None, None, pages, len(pages), summary
+        )
+
+    async def rows(self, file_db_id: str) -> list[dict]:
+        result = await self.db.execute(
+            text(
+                "SELECT page_key, page_number, vector_id, thumbnail_s3_key, source_ref "
+                "FROM catalog_pages WHERE file_id = :f ORDER BY page_number"
+            ),
+            {"f": file_db_id},
+        )
+        return [dict(r) for r in result.mappings()]
+
+
+async def _seed(db: AsyncSession) -> tuple[str, str]:
+    await db.execute(
+        text(
+            "INSERT INTO users (id, sub, email, first_name, last_name, is_administrator, role, status) "
+            "VALUES ('pk-owner', 'sub-pk-owner', 'pk-owner@test.com', 'P', 'K', false, 'member', 'active')"
+        )
+    )
+    catalog_id = (
+        await db.execute(
+            text(
+                "INSERT INTO catalogs (name, owner_user_id, source_type) "
+                "VALUES ('Deck', 'pk-owner', 'google_drive') RETURNING id"
+            )
+        )
+    ).scalar_one()
+    file_db_id = (
+        await db.execute(
+            text(
+                "INSERT INTO catalog_files (catalog_id, source_file_id, source_file_name, mime_type) "
+                "VALUES (:c, :s, 'Deck', :m) RETURNING id"
+            ),
+            {"c": catalog_id, "s": DECK_ID, "m": GOOGLE_SLIDES_MIME},
+        )
+    ).scalar_one()
+    await db.commit()
+    return str(catalog_id), str(file_db_id)
+
+
+COVER = _divider("cover", "Formatpräsentation.", "Ringier")
+YALEO = [_divider("yaleo-div", "Yaleo.", "Nur den Klick bezahlen"), _content("yaleo-1", "Yaleo", "CPC")]
+BLICK = [_divider("blick-div", "Blick.", "Die Nr. 1"), _content("blick-1", "Blick Display", "Formats")]
+
+
+@pytest.mark.asyncio
+async def test_a_front_page_added_at_the_top_fetches_only_the_new_slide(pg_session: AsyncSession):
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    assert h.fetched == [["cover", "yaleo-div", "yaleo-1"]]
+    assert h.added == [[f"{DECK_ID}#page_cover", f"{DECK_ID}#page_yaleo-div", f"{DECK_ID}#page_yaleo-1"]]
+
+    # A new section goes in front of Yaleo.
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
+
+    assert h.fetched[1] == ["blick-div", "blick-1"]  # only the new slides come from the source
+    assert sorted(h.added[1]) == sorted(
+        [f"{DECK_ID}#page_{k}" for k in ("blick-div", "blick-1", "yaleo-div", "yaleo-1")]
+    )
+    # The Yaleo slides moved: embedded again with their stored images, not fetched.
+    assert sorted(h.loaded_thumbnails) == sorted(
+        [f"{catalog_id}/{file_db_id}/page_yaleo-div.png", f"{catalog_id}/{file_db_id}/page_yaleo-1.png"]
+    )
+    rows = await h.rows(file_db_id)
+    assert [(r["page_key"], r["page_number"]) for r in rows] == [
+        ("cover", 1),
+        ("blick-div", 2),
+        ("blick-1", 3),
+        ("yaleo-div", 4),
+        ("yaleo-1", 5),
+    ]
+    yaleo_1 = rows[4]
+    assert yaleo_1["source_ref"]["slide_index"] == 4
+    assert yaleo_1["source_ref"]["section"]["slide_indices"] == [3, 4]
+    assert yaleo_1["thumbnail_s3_key"] == f"{catalog_id}/{file_db_id}/page_yaleo-1.png"
+    assert all(r["vector_id"] == f"{DECK_ID}#page_{r['page_key']}" for r in rows)
+    assert h.deleted == []  # nothing removed, nothing re-keyed
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_deck_redoes_nothing(pg_session: AsyncSession):
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary="A sales deck.")
+    assert len(h.fetched) == 1 and len(h.added) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_removed_slide_loses_its_row_vector_and_thumbnail(pg_session: AsyncSession):
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+
+    await h.sync(catalog_id, file_db_id, [COVER, YALEO[0]], summary="A sales deck.")
+
+    assert [r["page_key"] for r in await h.rows(file_db_id)] == ["cover", "yaleo-div"]
+    assert f"{DECK_ID}#page_yaleo-1" in h.deleted
+    assert h.deleted_thumbnails == [f"{catalog_id}/{file_db_id}/page_yaleo-1.png"]
+
+
+@pytest.mark.asyncio
+async def test_a_page_indexed_under_its_number_is_re_keyed_and_its_old_vector_deleted(pg_session: AsyncSession):
+    # A row as the migration leaves it: keyed by slide id, its vector still under the page number.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await pg_session.execute(
+        text("UPDATE catalog_pages SET vector_id = :v, page_number = 9 WHERE file_id = :f AND page_key = 'yaleo-1'"),
+        {"v": f"{DECK_ID}#page_3", "f": file_db_id},
+    )
+    await pg_session.commit()
+
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary="A sales deck.")
+
+    assert h.fetched[1:] == []  # moved (its number differs), not fetched
+    assert h.added[1] == [f"{DECK_ID}#page_yaleo-1"]
+    assert h.deleted == [f"{DECK_ID}#page_3"]
+    [row] = [r for r in await h.rows(file_db_id) if r["page_key"] == "yaleo-1"]
+    assert row["vector_id"] == f"{DECK_ID}#page_yaleo-1" and row["page_number"] == 3
