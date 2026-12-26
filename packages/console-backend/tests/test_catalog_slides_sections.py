@@ -125,6 +125,13 @@ class TestSlidesSections:
         assert "section" not in pages[0].source_ref and "section" not in pages[1].source_ref
 
     @pytest.mark.asyncio
+    async def test_a_hidden_title_slide_before_the_cover_starts_no_section(self):
+        # An old cover kept hidden in front of the current one must not pull the overview into a section.
+        pages = await _extract([_divider("old-cover", "Alt.", "x", hidden=True), *DECK])
+        assert pages[0].source_ref["page_object_id"] == "cover"
+        assert "section" not in pages[0].source_ref and "section" not in pages[1].source_ref
+
+    @pytest.mark.asyncio
     async def test_a_hidden_divider_still_starts_its_section(self):
         pages = await _extract(DECK)
         old = next(p for p in pages if p.source_ref["page_object_id"] == "old-1")
@@ -259,3 +266,42 @@ class TestRemovedPages:
         result.mappings.return_value = []
         await pipeline._remove_extra_pages(MagicMock(execute=AsyncMock(return_value=result)), "c", "f", "s", 3)
         pipeline._get_vector_store.assert_not_called()
+
+
+class TestIncrementalChanges:
+    @pytest.mark.asyncio
+    async def test_a_changed_file_carries_its_size_like_a_full_listing(self):
+        # Without it, an edited large deck skipped the slide-by-slide thumbnail route and its stored
+        # metadata was blanked on every incremental sync.
+        service = MagicMock()
+        changes = service.changes.return_value
+        changes.list.return_value.execute.return_value = {
+            "changes": [
+                {
+                    "fileId": "deck-1",
+                    "file": {
+                        "id": "deck-1",
+                        "name": "Deck",
+                        "mimeType": GOOGLE_SLIDES_MIME,
+                        "modifiedTime": "2026-12-26T10:00:00.000Z",
+                        "size": "411876690",
+                        "webViewLink": "https://docs.google.com/presentation/d/deck-1",
+                    },
+                }
+            ],
+            "newStartPageToken": "t2",
+        }
+        with (
+            patch("console_backend.catalog.adapters.google_drive._build_drive_service", return_value=service),
+            patch(
+                "console_backend.catalog.adapters.google_drive._run_in_executor",
+                side_effect=lambda func, *args: func(*args) if not args else func(),
+            ),
+        ):
+            result = await GoogleDriveAdapter().detect_changes(
+                {"type": "shared_drive", "drive_id": "d", "credentials": MagicMock()}, since_token="t1"
+            )
+        [changed] = result.modified
+        assert changed.metadata["size"] == "411876690"
+        assert changed.metadata["web_view_link"].endswith("deck-1")
+        assert "size" in changes.list.call_args.kwargs["fields"]

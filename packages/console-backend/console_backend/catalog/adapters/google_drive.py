@@ -760,7 +760,9 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
                 "pageToken": page_token,
                 "includeItemsFromAllDrives": True,
                 "supportsAllDrives": True,
-                "fields": "nextPageToken, newStartPageToken, changes(fileId, removed, file(id, name, mimeType, modifiedTime, parents, trashed))",
+                # The same file fields as a full listing (_DRIVE_FILE_FIELDS), so an incremental sync
+                # carries the file's size (size limit, thumbnail route) and does not blank its metadata.
+                "fields": f"nextPageToken, newStartPageToken, changes(fileId, removed, file({_DRIVE_FILE_FIELDS}, trashed))",
                 "pageSize": 100,
             }
             if drive_id:
@@ -796,6 +798,7 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
                     modified_at=_parse_drive_time(f["modifiedTime"])
                     if f.get("modifiedTime")
                     else datetime.now(timezone.utc),
+                    metadata=self._make_source_file(f, "").metadata if f.get("modifiedTime") else {},
                 )
                 modified.append(source_file)
 
@@ -976,7 +979,12 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
             for element in slide.get("pageElements", []):
                 shape = element.get("shape", {})
                 placeholder_type = shape.get("placeholder", {}).get("type")
-                if placeholder_type == _SLIDES_SECTION_PLACEHOLDER and slide_index != cover_index:
+                # Only slides after the cover: a hidden title-layout slide in front of it starts nothing.
+                if (
+                    placeholder_type == _SLIDES_SECTION_PLACEHOLDER
+                    and cover_index is not None
+                    and slide_index > cover_index
+                ):
                     starts_section = True
                 element_text = self._extract_text_from_text_elements(shape.get("text", {})).strip()
                 if not element_text:

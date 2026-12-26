@@ -1692,7 +1692,9 @@ class CatalogSyncPipeline:
                     speaker_notes = EXCLUDED.speaker_notes,
                     content_hash = EXCLUDED.content_hash,
                     -- The old image only for the same content: a page whose content changed (another slide
-                    -- now at this number) and whose new thumbnail failed keeps none, so the next sync retries it.
+                    -- now at this number) and whose new thumbnail failed keeps none. The missing-thumbnail
+                    -- retry restores it the next time the file is processed (after its next edit, on
+                    -- incremental syncs); a missing image beats another slide's.
                     thumbnail_s3_key = CASE WHEN catalog_pages.content_hash = EXCLUDED.content_hash
                         THEN COALESCE(EXCLUDED.thumbnail_s3_key, catalog_pages.thumbnail_s3_key)
                         ELSE EXCLUDED.thumbnail_s3_key END,
@@ -1781,7 +1783,9 @@ class CatalogSyncPipeline:
                 speaker_notes = EXCLUDED.speaker_notes,
                 content_hash = EXCLUDED.content_hash,
                 -- The old image only for the same content: a page whose content changed (another slide
-                -- now at this number) and whose new thumbnail failed keeps none, so the next sync retries it.
+                -- now at this number) and whose new thumbnail failed keeps none. The missing-thumbnail
+                -- retry restores it the next time the file is processed (after its next edit, on
+                -- incremental syncs); a missing image beats another slide's.
                 thumbnail_s3_key = CASE WHEN catalog_pages.content_hash = EXCLUDED.content_hash
                     THEN COALESCE(EXCLUDED.thumbnail_s3_key, catalog_pages.thumbnail_s3_key)
                     ELSE EXCLUDED.thumbnail_s3_key END,
