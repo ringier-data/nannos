@@ -44,7 +44,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..catalog.adapters.base import CatalogSourceAdapter, ExtractedPage, ExtractionResourceError, SourceFile
-from ..catalog.adapters.google_drive import _PPTX_THUMBNAILS_ENABLED, PPTX_MIME, ExportTimeoutError
+from ..catalog.adapters.google_drive import (
+    _PPTX_THUMBNAILS_ENABLED,
+    GOOGLE_NATIVE_TYPES,
+    GOOGLE_SLIDES_MIME,
+    PPTX_MIME,
+    ExportTimeoutError,
+)
 from ..catalog.executor import get_io_executor
 from ..services.llm_gateway import gateway_chat
 from ..catalog.task_queue import (
@@ -125,9 +131,30 @@ def _log_memory(stage: str, detail: str = "") -> None:
 
 # --- File size limits ---
 # Files exceeding these limits are marked as "skipped" and not processed.
-# Google-native files (Slides, Docs) don't report size — use page count limit.
+# The size limit is for files the sync downloads (.pptx, PDF). Drive reports a size for
+# Google-native files too, but those are read through the Slides API or exported, so their
+# stored size (images included: a 535-slide deck is ~400 MB) says nothing about the work.
 MAX_FILE_SIZE_MB = int(os.environ.get("CATALOG_MAX_FILE_SIZE_MB", "100"))
 MAX_PAGE_COUNT = int(os.environ.get("CATALOG_MAX_PAGE_COUNT", "500"))
+#: Native Google Slides: text comes from one Slides API read and thumbnails slide by slide, so a
+#: large sales master deck (500+ slides) is indexable where a PDF of that size would not be.
+MAX_SLIDES_PAGE_COUNT = int(os.environ.get("CATALOG_MAX_SLIDES_PAGE_COUNT", "1000"))
+
+
+def _page_limit(mime_type: str) -> int:
+    return MAX_SLIDES_PAGE_COUNT if mime_type == GOOGLE_SLIDES_MIME else MAX_PAGE_COUNT
+
+
+def _size_limit_error(file: SourceFile) -> str | None:
+    """Why ``file`` is too large to sync, or None. Only a downloaded file has a size limit."""
+    raw_size = file.metadata.get("size")
+    if raw_size is None or file.mime_type in GOOGLE_NATIVE_TYPES:
+        return None
+    size_mb = int(raw_size) / (1024 * 1024)
+    if size_mb > MAX_FILE_SIZE_MB:
+        return f"File size {size_mb:.0f} MB exceeds limit of {MAX_FILE_SIZE_MB} MB"
+    return None
+
 
 # Budget floor for unknown files (prev_page_count=0).  With budget=100 and
 # floor=50, at most 2 unknown files run concurrently, bounding the worst-case
@@ -380,9 +407,16 @@ async def _retry_async(
             await asyncio.sleep(total_delay)
 
 
-def _content_hash(text_content: str, speaker_notes: str) -> str:
-    """Compute sha256 hash of text content + speaker notes."""
+def _content_hash(text_content: str, speaker_notes: str, source_ref: dict[str, Any] | None = None) -> str:
+    """Compute sha256 hash of text content + speaker notes.
+
+    A native Google Slides page also hashes its ``source_ref``: its slide position and section
+    change when slides around it are added, moved or hidden while its own text stays the same,
+    and the index has to carry the new ones (a copy addresses the slide by them).
+    """
     combined = f"{text_content}\n---\n{speaker_notes}"
+    if source_ref and source_ref.get("type") == "google_slides":
+        combined += "\n---\n" + json.dumps(source_ref, sort_keys=True)
     return hashlib.sha256(combined.encode()).hexdigest()
 
 
@@ -1204,12 +1238,10 @@ class CatalogSyncPipeline:
         # --- Full processing path ------------------------------------------
         t_file_start = time.monotonic()
 
-        # Gate 1: file-size check (available for uploaded PPTX/PDF, None for Google-native)
-        raw_size = file.metadata.get("size")
-        if raw_size is not None:
-            size_mb = int(raw_size) / (1024 * 1024)
-            if size_mb > MAX_FILE_SIZE_MB:
-                raise FileSkippedError(f"File size {size_mb:.0f} MB exceeds limit of {MAX_FILE_SIZE_MB} MB")
+        # Gate 1: file-size check, for the files the sync downloads (see MAX_FILE_SIZE_MB)
+        size_error = _size_limit_error(file)
+        if size_error:
+            raise FileSkippedError(size_error)
 
         # --- Budget is already held by the caller (_handle_file) -----------
         # Release excess if prev_page_count is actually smaller than the floor.
@@ -1244,13 +1276,14 @@ class CatalogSyncPipeline:
         _log_memory("budget_upgraded", f"{file.name} held={held}/{self._render_budget.capacity}")
 
         # Gate 2: page-count check (works for all file types including Google-native)
-        if page_count > MAX_PAGE_COUNT:
+        page_limit = _page_limit(file.mime_type)
+        if page_count > page_limit:
             await db.execute(
                 text("UPDATE catalog_files SET page_count = :pc, updated_at = :now WHERE id = :fid"),
                 {"pc": page_count, "now": datetime.now(timezone.utc), "fid": file_db_id},
             )
             await db.commit()
-            raise FileSkippedError(f"Page count {page_count} exceeds limit of {MAX_PAGE_COUNT}")
+            raise FileSkippedError(f"Page count {page_count} exceeds limit of {page_limit}")
 
         # Update page_count now that we know it
         await db.execute(
@@ -1309,7 +1342,7 @@ class CatalogSyncPipeline:
         # Determine which pages actually changed OR are missing thumbnails
         changed_pages_info: list[tuple[ExtractedPage, str]] = []
         for page in pages:
-            content_hash = _content_hash(page.text_content, page.speaker_notes)
+            content_hash = _content_hash(page.text_content, page.speaker_notes, page.source_ref)
             existing = existing_hashes.get(page.page_number)
             if existing is not None:
                 existing_hash, has_thumbnail = existing

@@ -91,11 +91,24 @@ SUPPORTED_MIME_TYPES = {
     "application/pdf",
 }
 
+GOOGLE_SLIDES_MIME = "application/vnd.google-apps.presentation"
+
 # Google-native MIME types (require export, not direct download)
 GOOGLE_NATIVE_TYPES = {
-    "application/vnd.google-apps.presentation",
+    GOOGLE_SLIDES_MIME,
     "application/vnd.google-apps.document",
 }
+
+#: Placeholders that hold a slide's title. A title slide (the layout section dividers use) has
+#: CENTERED_TITLE, not TITLE.
+_SLIDES_TITLE_PLACEHOLDERS = {"TITLE", "CENTERED_TITLE"}
+#: The placeholder that marks a slide built on the title layout: a deck's cover and its section
+#: dividers. Each starts a section that runs to the next one.
+_SLIDES_SECTION_PLACEHOLDER = "CENTERED_TITLE"
+#: Set in an extracted page's ``metadata`` when its deck has hidden slides. Thumbnails then come
+#: from the Slides API by slide id, not from the deck's PDF export, whose pages would only line up
+#: with the extracted ones if the export left hidden slides out exactly as the extraction does.
+DECK_HAS_HIDDEN_SLIDES = "deck_has_hidden_slides"
 
 # Binary .pptx thumbnails require a round-trip to the soffice-worker pod.
 # Off by default; set CATALOG_PPTX_THUMBNAILS=1 to re-enable.
@@ -488,7 +501,7 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
 
     async def extract_pages(self, file: SourceFile, credentials: Any) -> list[ExtractedPage]:
         """Extract pages from a file based on its MIME type."""
-        if file.mime_type == "application/vnd.google-apps.presentation":
+        if file.mime_type == GOOGLE_SLIDES_MIME:
             return await self._extract_google_slides(file, credentials)
         elif file.mime_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
             return await self._extract_pptx(file, credentials)
@@ -548,6 +561,10 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
         tmpdir = tempfile.mkdtemp(prefix="catalog-render-", dir="/tmp/catalog-render")
         try:
             pdf_path: str | None = None
+
+            if file.mime_type == GOOGLE_SLIDES_MIME and any(p.metadata.get(DECK_HAS_HIDDEN_SLIDES) for p in pages):
+                logger.info("File %s has hidden slides, using Slides API thumbnails", file.name)
+                return await self._get_all_slides_thumbnails(file, pages, credentials)
 
             if file.mime_type in GOOGLE_NATIVE_TYPES:
                 pdf_path = os.path.join(tmpdir, "input.pdf")
@@ -909,51 +926,107 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
     # --- Private extraction methods ---
 
     async def _extract_google_slides(self, file: SourceFile, credentials: Credentials) -> list[ExtractedPage]:
-        """Extract pages from Google Slides using the Slides API."""
+        """Extract pages from Google Slides using the Slides API.
+
+        One page per visible slide, numbered by visible position like a .pptx: a hidden slide is
+        left out, so search never proposes it. ``source_ref`` keeps the slide's id and its 0-based
+        position in the whole deck (``slide_index``, hidden slides counted), which is what the
+        Slides tools address a slide by.
+
+        Sections: a slide built on the title layout (a ``CENTERED_TITLE`` placeholder, the deck's
+        cover and its dividers) starts a section that runs to the next one. Every page in a section
+        carries ``source_ref["section"]``: the divider's title and slide id, and the
+        ``slide_indices`` of the section's visible slides in deck order, divider first, so a
+        caller can copy the whole section or a part of it with its front page. A hidden divider
+        still starts its section (it only has no visible front page). Slides before the first
+        divider have no section.
+        """
         service = _build_slides_service(credentials)
         request = service.presentations().get(presentationId=file.id)
         presentation = await _run_in_executor(request.execute)
 
-        pages: list[ExtractedPage] = []
-        for idx, slide in enumerate(presentation.get("slides", []), start=1):
+        slides = presentation.get("slides", [])
+        has_hidden = any(slide.get("slideProperties", {}).get("isSkipped") for slide in slides)
+
+        # Pass 1: per slide, its text and whether it starts a section.
+        parsed: list[dict[str, Any]] = []
+        for slide_index, slide in enumerate(slides):
             text_parts: list[str] = []
             title = ""
             notes = ""
+            starts_section = False
 
-            # Extract text from page elements
             for element in slide.get("pageElements", []):
                 shape = element.get("shape", {})
-                text_obj = shape.get("text", {})
-                placeholder = shape.get("placeholder", {})
+                placeholder_type = shape.get("placeholder", {}).get("type")
+                if placeholder_type == _SLIDES_SECTION_PLACEHOLDER:
+                    starts_section = True
+                element_text = self._extract_text_from_text_elements(shape.get("text", {})).strip()
+                if not element_text:
+                    continue
+                if placeholder_type in _SLIDES_TITLE_PLACEHOLDERS and not title:
+                    title = element_text
+                else:
+                    text_parts.append(element_text)
 
-                element_text = self._extract_text_from_text_elements(text_obj)
-
-                if placeholder.get("type") == "TITLE":
-                    title = element_text.strip()
-                elif element_text.strip():
-                    text_parts.append(element_text.strip())
-
-            # Extract speaker notes
             notes_page = slide.get("slideProperties", {}).get("notesPage", {})
             for element in notes_page.get("pageElements", []):
                 shape = element.get("shape", {})
-                placeholder = shape.get("placeholder", {})
-                if placeholder.get("type") == "BODY":
-                    text_obj = shape.get("text", {})
-                    notes = self._extract_text_from_text_elements(text_obj).strip()
+                if shape.get("placeholder", {}).get("type") == "BODY":
+                    notes = self._extract_text_from_text_elements(shape.get("text", {})).strip()
 
+            parsed.append(
+                {
+                    "slide_index": slide_index,
+                    "object_id": slide.get("objectId", ""),
+                    "hidden": bool(slide.get("slideProperties", {}).get("isSkipped")),
+                    "title": title,
+                    "text": "\n".join(text_parts),
+                    "notes": notes,
+                    "starts_section": starts_section,
+                }
+            )
+
+        # Pass 2: group slides into sections (hidden dividers included, hidden slides not listed).
+        sections: list[dict[str, Any]] = []
+        section_of: dict[int, dict[str, Any]] = {}
+        current: dict[str, Any] | None = None
+        for slide in parsed:
+            if slide["starts_section"]:
+                current = {
+                    "title": slide["title"],
+                    "start_page_object_id": slide["object_id"],
+                    "slide_indices": [],
+                }
+                sections.append(current)
+            if current is not None:
+                section_of[slide["slide_index"]] = current
+                if not slide["hidden"]:
+                    current["slide_indices"].append(slide["slide_index"])
+
+        pages: list[ExtractedPage] = []
+        for slide in parsed:
+            if slide["hidden"]:
+                continue
+            page_number = len(pages) + 1
+            source_ref: dict[str, Any] = {
+                "type": "google_slides",
+                "file_id": file.id,
+                "page_object_id": slide["object_id"],
+                "presentation_id": file.id,
+                "slide_index": slide["slide_index"],
+            }
+            section = section_of.get(slide["slide_index"])
+            if section is not None:
+                source_ref["section"] = dict(section, slide_indices=list(section["slide_indices"]))
             pages.append(
                 ExtractedPage(
-                    page_number=idx,
-                    title=title or f"Slide {idx}",
-                    text_content="\n".join(text_parts),
-                    speaker_notes=notes,
-                    source_ref={
-                        "type": "google_slides",
-                        "file_id": file.id,
-                        "page_object_id": slide.get("objectId", ""),
-                        "presentation_id": file.id,
-                    },
+                    page_number=page_number,
+                    title=slide["title"] or f"Slide {page_number}",
+                    text_content=slide["text"],
+                    speaker_notes=slide["notes"],
+                    source_ref=source_ref,
+                    metadata={DECK_HAS_HIDDEN_SLIDES: True} if has_hidden else {},
                 )
             )
 

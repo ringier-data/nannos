@@ -1701,7 +1701,7 @@ export type CatalogSearchResult = {
     /**
      * Source Ref
      *
-     * Where the page lives in its source file, for extracting the original.
+     * Where the page lives in its source file, for extracting the original. For a Google Slides page: presentation_id, page_object_id, and slide_index (0-based position in the whole deck, hidden slides counted, as the Slides tools take it). When the deck has section dividers, section gives the section the slide belongs to: its title, start_page_object_id (the divider) and slide_indices (the section's visible slides in deck order, divider first), to copy the whole section or a part of it with its front page. Hidden slides are never returned.
      */
     source_ref?: {
         [key: string]: unknown;
