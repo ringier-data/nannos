@@ -808,8 +808,7 @@ page number), and `sync.plan_pages` is the one place deciding what a sync redoes
 vector is embedded from minus the summary, no longer matches), row-only update, or remove. Bump
 `EMBED_RECIPE_VERSION` whenever `_embedded_text` changes what it writes. `console_catalog_sections`
 lists a deck's sections for browsing. The catalog worker runs no migrations: it waits for the schema
-it writes (`_wait_for_catalog_schema`) and rebuilds once the catalogs a migration flags
-(`catalogs.vectors_rebuild_pending`: index deleted, pages re-embedded from stored rows and thumbnails).
+it writes (`_wait_for_catalog_schema`).
 
 ### MCP Tool Endpoints (routers/playbook_router.py)
 

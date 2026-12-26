@@ -1,5 +1,5 @@
 """Catalog pages keyed by slide id, against the database: what a sync redoes when a deck is edited,
-what search reads back, and the one-time vector rebuild.
+what search reads back, and the catalog worker's wait for the schema.
 
 The scenario that motivated the key: a front page added at the top of a deck. Keyed by page number,
 every later page got a new number and was fetched, thumbnailed and embedded again. Keyed by slide
@@ -10,7 +10,7 @@ reads a hit's position, section and text from those rows, so the vectors are not
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import text
@@ -455,7 +455,7 @@ async def test_a_sections_positions_and_titles_stay_paired_when_page_numbers_tie
     ]
 
 
-# --- the one-time vector rebuild -----------------------------------------------------------------
+# --- the catalog worker --------------------------------------------------------------------------
 
 
 def _session_factory(db: AsyncSession):
@@ -464,139 +464,6 @@ def _session_factory(db: AsyncSession):
         yield db
 
     return lambda: session
-
-
-@pytest.mark.asyncio
-async def test_a_flagged_catalog_is_rebuilt_from_its_stored_pages(pg_session: AsyncSession):
-    catalog_id, file_db_id = await _seed(pg_session)
-    h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
-    await pg_session.execute(
-        text("""
-            UPDATE catalogs SET vectors_rebuild_pending = TRUE,
-                source_config = CAST(:cfg AS jsonb)
-            WHERE id = :c
-        """),
-        {
-            "c": catalog_id,
-            "cfg": '{"sources": [{"id": "s1", "type": "shared_drive", "drive_id": "d", "change_token": "t9"}]}',
-        },
-    )
-    await pg_session.execute(
-        text("UPDATE catalog_files SET source_modified_at = NOW() WHERE id = :f"), {"f": file_db_id}
-    )
-    await pg_session.commit()
-    deleted_indexes: list[str] = []
-
-    with (
-        patch("console_backend.db.connection.get_async_session_factory", _session_factory(pg_session)),
-        patch.object(catalog_worker, "_delete_vector_index", deleted_indexes.append),
-    ):
-        await catalog_worker._rebuild_flagged_catalogs()
-        await catalog_worker._rebuild_flagged_catalogs()  # once only: the flag is cleared
-
-    assert deleted_indexes == [catalog_id]
-    catalog = (
-        (
-            await pg_session.execute(
-                text("SELECT vectors_rebuild_pending, source_config FROM catalogs WHERE id = :c"), {"c": catalog_id}
-            )
-        )
-        .mappings()
-        .one()
-    )
-    assert catalog["vectors_rebuild_pending"] is False
-    assert "change_token" not in catalog["source_config"]["sources"][0]  # the next sync is a full one
-    assert all(r["indexed_at"] is None and r["embed_hash"] is None for r in await h.rows(file_db_id))
-    modified = (
-        await pg_session.execute(text("SELECT source_modified_at FROM catalog_files WHERE id = :f"), {"f": file_db_id})
-    ).scalar_one()
-    assert modified is None  # the deck is extracted again (keys, positions, sections)
-    jobs = (
-        (
-            await pg_session.execute(
-                text("SELECT status FROM catalog_sync_jobs WHERE catalog_id = :c"), {"c": catalog_id}
-            )
-        )
-        .scalars()
-        .all()
-    )
-    assert jobs == ["pending"]
-
-
-@pytest.mark.asyncio
-async def test_a_rebuild_that_fails_on_the_way_is_finished_by_the_next_attempt(pg_session: AsyncSession):
-    catalog_id, file_db_id = await _seed(pg_session)
-    h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
-    await pg_session.execute(
-        text("UPDATE catalogs SET vectors_rebuild_pending = TRUE WHERE id = :c"), {"c": catalog_id}
-    )
-    await pg_session.commit()
-
-    def refused(catalog_id):
-        raise RuntimeError("AccessDenied: s3vectors:DeleteIndex")
-
-    with (
-        patch("console_backend.db.connection.get_async_session_factory", _session_factory(pg_session)),
-        patch.object(catalog_worker, "_delete_vector_index", refused),
-    ):
-        await catalog_worker._rebuild_flagged_catalogs()
-
-    async def flag() -> bool:
-        return (
-            await pg_session.execute(
-                text("SELECT vectors_rebuild_pending FROM catalogs WHERE id = :c"), {"c": catalog_id}
-            )
-        ).scalar_one()
-
-    async def jobs() -> int:
-        return (
-            await pg_session.execute(
-                text("SELECT COUNT(*) FROM catalog_sync_jobs WHERE catalog_id = :c"), {"c": catalog_id}
-            )
-        ).scalar_one()
-
-    # The index is still there, so nothing else was touched: flagged, no sync queued, retried later.
-    assert await flag() is True and await jobs() == 0
-    assert all(r["indexed_at"] is not None for r in await h.rows(file_db_id))
-
-    deleted: list[str] = []
-    with (
-        patch("console_backend.db.connection.get_async_session_factory", _session_factory(pg_session)),
-        patch.object(catalog_worker, "_delete_vector_index", deleted.append),
-    ):
-        await catalog_worker._rebuild_flagged_catalogs()
-
-    assert deleted == [catalog_id] and await flag() is False and await jobs() == 1
-
-
-@pytest.mark.asyncio
-async def test_a_rebuild_waits_while_a_job_of_the_catalog_runs(pg_session: AsyncSession):
-    catalog_id, file_db_id = await _seed(pg_session)
-    await pg_session.execute(
-        text("UPDATE catalogs SET vectors_rebuild_pending = TRUE WHERE id = :c"), {"c": catalog_id}
-    )
-    await pg_session.execute(
-        text(
-            "INSERT INTO catalog_sync_jobs (catalog_id, status, started_at, created_at) VALUES (:c, 'running', NOW(), NOW())"
-        ),
-        {"c": catalog_id},
-    )
-    await pg_session.commit()
-    deleted: list[str] = []
-
-    with (
-        patch("console_backend.db.connection.get_async_session_factory", _session_factory(pg_session)),
-        patch.object(catalog_worker, "_delete_vector_index", deleted.append),
-    ):
-        await catalog_worker._rebuild_flagged_catalogs()
-
-    assert deleted == []
-    flag = (
-        await pg_session.execute(text("SELECT vectors_rebuild_pending FROM catalogs WHERE id = :c"), {"c": catalog_id})
-    ).scalar_one()
-    assert flag is True
 
 
 @pytest.mark.asyncio

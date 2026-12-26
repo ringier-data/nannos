@@ -1,6 +1,8 @@
 -- rambler up
--- Catalog pages keyed by a key that survives edits of their file, positions and sections read
--- from Postgres at search time, and a rebuild of the vectors of every catalog holding slides.
+-- Catalog pages keyed by a key that survives edits of their file, and positions and sections read
+-- from Postgres at search time. Existing Google Slides vectors were written under the page number;
+-- a one-time job copies each to its new key (embedding kept), from the page number still in the
+-- row: run it after this migration and before the new catalog worker syncs anything.
 --
 -- page_key: a slide's id where the file gives one (a native Google Slides object id; s<id> for a
 -- .pptx slide once its id is recorded), else the page number. Keyed by number, a slide added near
@@ -21,8 +23,7 @@ SET page_key = COALESCE(
     page_number::text
 );
 
--- A deck synced while pages were keyed by number can hold one slide id twice. Its catalog is
--- rebuilt below (vectors included), so the older row simply goes.
+-- A deck synced while pages were keyed by number can hold one slide id twice: the older row goes.
 DELETE FROM catalog_pages cp
 USING catalog_pages newer
 WHERE cp.file_id = newer.file_id
@@ -54,24 +55,7 @@ ALTER TABLE catalog_pages
     ADD CONSTRAINT catalog_pages_section_fk FOREIGN KEY (file_id, section_key)
     REFERENCES catalog_sections (file_id, section_key) ON DELETE SET NULL (section_key);
 
--- Catalogs whose vectors the catalog worker rebuilds once: their index is deleted, their pages
--- re-embedded from what is stored (rows and thumbnails, no source fetch), and their files
--- re-extracted by a full sync so slide keys, positions and sections are filled in. A migration
--- cannot reach S3 Vectors, hence the flag.
-ALTER TABLE catalogs ADD COLUMN vectors_rebuild_pending BOOLEAN NOT NULL DEFAULT FALSE;
-UPDATE catalogs c
-SET vectors_rebuild_pending = TRUE
-WHERE EXISTS (
-    SELECT 1 FROM catalog_files cf
-    WHERE cf.catalog_id = c.id
-      AND cf.mime_type IN (
-          'application/vnd.google-apps.presentation',
-          'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-      )
-);
-
 -- rambler down
-ALTER TABLE catalogs DROP COLUMN IF EXISTS vectors_rebuild_pending;
 ALTER TABLE catalog_pages DROP CONSTRAINT IF EXISTS catalog_pages_section_fk;
 DROP TABLE IF EXISTS catalog_sections;
 DROP INDEX IF EXISTS idx_catalog_pages_section;
