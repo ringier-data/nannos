@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import random
+import re
 import time
 from collections import deque
 from contextlib import asynccontextmanager
@@ -437,11 +438,16 @@ def _page_key(page: ExtractedPage) -> str:
     return str(page.page_number)
 
 
+#: The title the Slides extraction gives a slide without one (``google_drive._extract_google_slides``).
+_UNTITLED_SLIDE = re.compile(r"Slide \d+")
+
+
 def _page_heading(source_type: str | None, page_number: int, total_pages: int | str, title: str) -> str:
     """The page's line in its embedded text. A slide's has no position: a slide moves within its deck
     without its content changing, and its vector is then kept as it is (only metadata is rewritten)."""
     if source_type == "google_slides":
-        return f'Slide: "{title}"'
+        # An untitled slide's title is its fallback "Slide <n>": a position, so it is left out.
+        return "Slide" if _UNTITLED_SLIDE.fullmatch(title or "") else f'Slide: "{title}"'
     return f'Page {page_number} of {total_pages}: "{title}"'
 
 
@@ -481,6 +487,7 @@ class _StoredPage:
     page_number: int
     source_ref: dict[str, Any]
     vector_id: str | None
+    indexed: bool = False
 
     @property
     def has_thumbnail(self) -> bool:
@@ -1509,12 +1516,6 @@ class CatalogSyncPipeline:
                         )
                     except Exception:
                         logger.warning("Failed to upload thumbnail for page %d of %s", page.page_number, file.name)
-                if thumbnail_s3_key is None:
-                    # No new image: an unchanged page keeps its stored one (as its row does), so its
-                    # vector does not lose the link.
-                    stored = stored_pages.get(_page_key(page))
-                    if stored is not None and stored.content_hash == content_hash:
-                        thumbnail_s3_key = stored.thumbnail_s3_key
 
                 return page, content_hash, thumbnail_s3_key, thumbnail_bytes
 
@@ -1589,23 +1590,32 @@ class CatalogSyncPipeline:
                 }
 
             try:
+                # Rewritten: a moved page whose vector is indexed under its slide id (embedded without
+                # a position). A vector from before slide ids (its id is the page number: its text
+                # held "Page N of M"), or one never completed (indexed_at NULL: maybe of older
+                # content), is embedded once instead, with the stored image.
                 rewritten: set[str] = set()
                 rewrite = getattr(vector_store, "rewrite_metadata", None)
-                if moved_results and rewrite is not None:
-                    entries = []
-                    for page, content_hash, thumbnail_s3_key, _ in moved_results:
-                        key = _page_key(page)
-                        stored = stored_pages[key]
+                entries = []
+                for page, content_hash, thumbnail_s3_key, _ in moved_results:
+                    key = _page_key(page)
+                    stored = stored_pages[key]
+                    if stored.indexed and stored.vector_id == _vector_id(file.id, key):
                         entries.append(
                             (
-                                stored.vector_id or _vector_id(file.id, key),
-                                _vector_id(file.id, key),
+                                stored.vector_id,
+                                stored.vector_id,
                                 self._build_contextualized_content(file, summary, page, page_count),
                                 _meta(page, content_hash, thumbnail_s3_key),
                             )
                         )
-                    loop = asyncio.get_running_loop()
-                    rewritten = await loop.run_in_executor(get_io_executor(), rewrite, entries)
+                if entries and rewrite is not None:
+                    try:
+                        loop = asyncio.get_running_loop()
+                        rewritten = await loop.run_in_executor(get_io_executor(), rewrite, entries)
+                    except Exception:
+                        # The moved pages are embedded instead (below); the changed ones still are.
+                        logger.warning("Failed to rewrite moved pages of %s, embedding them", file.name, exc_info=True)
 
                 to_embed = [r for r in changed_pages if _vector_id(file.id, _page_key(r[0])) not in rewritten]
                 # Moved pages whose stored vector was missing: embed them with their stored image.
@@ -1975,7 +1985,7 @@ class CatalogSyncPipeline:
         """A file's stored pages by page key (1 query instead of N)."""
         result = await db.execute(
             text(
-                "SELECT page_key, page_number, content_hash, thumbnail_s3_key, source_ref, vector_id "
+                "SELECT page_key, page_number, content_hash, thumbnail_s3_key, source_ref, vector_id, indexed_at "
                 "FROM catalog_pages WHERE file_id = :file_id"
             ),
             {"file_id": file_id},
@@ -1987,6 +1997,7 @@ class CatalogSyncPipeline:
                 page_number=row["page_number"],
                 source_ref=_json_dict(row["source_ref"]),
                 vector_id=row["vector_id"],
+                indexed=row["indexed_at"] is not None,
             )
             for row in result.mappings()
         }

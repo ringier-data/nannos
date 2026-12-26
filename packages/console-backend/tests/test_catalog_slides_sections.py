@@ -223,6 +223,12 @@ class TestPageKeys:
         # A numbered page keeps the vector id pages always had: no re-index for PDFs and .pptx.
         assert sync._vector_id("f", sync._page_key(pdf)) == "f#page_3"
 
+    def test_a_slide_heading_holds_no_position(self):
+        # A moved slide keeps its embedding: its embedded text must not change when it moves.
+        assert sync._page_heading("google_slides", 5, 10, "Yaleo") == 'Slide: "Yaleo"'
+        assert sync._page_heading("google_slides", 5, 10, "Slide 5") == "Slide"  # untitled: fallback title
+        assert sync._page_heading("pdf", 5, 10, "Page 5") == 'Page 5 of 10: "Page 5"'
+
     def test_the_hash_is_the_content_only(self):
         assert sync._content_hash("t", "n") == sync._content_hash("t", "n")
         assert sync._content_hash("t", "n") != sync._content_hash("t", "other notes")

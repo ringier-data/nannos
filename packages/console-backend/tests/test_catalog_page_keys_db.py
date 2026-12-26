@@ -213,8 +213,11 @@ async def test_a_page_indexed_under_its_number_is_re_keyed_and_its_old_vector_de
 
     await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary="A sales deck.")
 
-    assert h.fetched[1:] == [] and h.added[1:] == []  # moved (its number differs): neither fetched nor embedded
-    assert h.rewritten == [[(f"{DECK_ID}#page_3", f"{DECK_ID}#page_yaleo-1")]]  # copied to its new id
+    # Its vector holds "Page N of M": embedded once under its slide id, with its stored image; not
+    # fetched from the source, and not rewritten (that would keep the position for good).
+    assert h.fetched[1:] == [] and h.rewritten[1:] in ([], [[]])
+    assert h.added[1] == [f"{DECK_ID}#page_yaleo-1"]
+    assert h.loaded_thumbnails == [f"{catalog_id}/{file_db_id}/page_yaleo-1.png"]
     assert h.deleted == [f"{DECK_ID}#page_3"]
     [row] = [r for r in await h.rows(file_db_id) if r["page_key"] == "yaleo-1"]
     assert row["vector_id"] == f"{DECK_ID}#page_yaleo-1" and row["page_number"] == 3
@@ -335,3 +338,37 @@ async def test_a_failing_summary_does_not_keep_a_removed_slide(pg_session: Async
 
     assert [r["page_key"] for r in await h.rows(file_db_id)] == ["cover", "yaleo-div"]
     assert f"{DECK_ID}#page_yaleo-1" in h.deleted
+
+
+@pytest.mark.asyncio
+async def test_a_moved_slide_never_indexed_completely_is_embedded_not_rewritten(pg_session: AsyncSession):
+    # indexed_at NULL: its stored vector may hold older content.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await pg_session.execute(
+        text("UPDATE catalog_pages SET indexed_at = NULL WHERE file_id = :f AND page_key = 'yaleo-1'"),
+        {"f": file_db_id},
+    )
+    await pg_session.commit()
+
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
+
+    assert f"{DECK_ID}#page_yaleo-1" in h.added[1]
+    assert (f"{DECK_ID}#page_yaleo-1", f"{DECK_ID}#page_yaleo-1") not in h.rewritten[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_rewrite_embeds_the_moved_slides_and_the_new_ones_still(pg_session: AsyncSession):
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    store = h.pipeline._get_vector_store.return_value
+    store.rewrite_metadata = MagicMock(side_effect=RuntimeError("AccessDenied: s3vectors:GetVectors"))
+
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
+
+    assert sorted(h.added[1]) == sorted(
+        [f"{DECK_ID}#page_{k}" for k in ("blick-div", "blick-1", "yaleo-div", "yaleo-1")]
+    )
+    assert all(r["indexed_at"] is not None for r in await h.rows(file_db_id))
