@@ -1436,6 +1436,10 @@ class CatalogSyncPipeline:
         removed_any = bool(set(stored_pages) - set(current_keys))
         if not changed_pages_info and not moved_results:
             logger.info("All %d pages of %s unchanged, skipping", page_count, file.name)
+            # Removal first: a summary call that fails must not keep a removed page searchable.
+            removed_thumbnails = await self._remove_missing_pages(db, catalog_id, file_db_id, file.id, current_keys)
+            await db.commit()
+            await self._delete_thumbnails(removed_thumbnails)
             # Re-use existing summary if available (no Bedrock call needed), unless a page was removed
             if not existing_summary or removed_any:
                 summary = await _retry_async(
@@ -1443,10 +1447,15 @@ class CatalogSyncPipeline:
                     operation=f"summary({file.name})",
                 )
                 await self._update_file_summary(db, file_db_id, summary)
-            removed_thumbnails = await self._remove_missing_pages(db, catalog_id, file_db_id, file.id, current_keys)
-            await db.commit()
-            await self._delete_thumbnails(removed_thumbnails)
+                await db.commit()
             return
+
+        # Remove pages that no longer exist (slides deleted or hidden), before anything that can fail
+        # on the way (summary, thumbnails): a removed page must not stay searchable.
+        removed_thumbnails = await self._remove_missing_pages(db, catalog_id, file_db_id, file.id, current_keys)
+        await db.commit()
+        # Images go only once no committed row points at them.
+        await self._delete_thumbnails(removed_thumbnails)
 
         # --- Pass 1: Document summary (once per file, with retry) ---
         # Pages that only moved leave the content as it was: the stored summary still holds. A removed
@@ -1500,6 +1509,12 @@ class CatalogSyncPipeline:
                         )
                     except Exception:
                         logger.warning("Failed to upload thumbnail for page %d of %s", page.page_number, file.name)
+                if thumbnail_s3_key is None:
+                    # No new image: an unchanged page keeps its stored one (as its row does), so its
+                    # vector does not lose the link.
+                    stored = stored_pages.get(_page_key(page))
+                    if stored is not None and stored.content_hash == content_hash:
+                        thumbnail_s3_key = stored.thumbnail_s3_key
 
                 return page, content_hash, thumbnail_s3_key, thumbnail_bytes
 
@@ -1533,20 +1548,17 @@ class CatalogSyncPipeline:
             )
 
         # An image replaced under a new name (a slide's number-named image from before slide ids).
-        replaced_thumbnails = [
-            stored.thumbnail_s3_key
+        # Deleted after Pass 2, once the vector whose metadata links it is gone.
+        replaced_thumbnails = {
+            _page_key(page): stored.thumbnail_s3_key
             for page, _, new_key, _ in upload_results
             if new_key
             and (stored := stored_pages.get(_page_key(page)))
             and stored.thumbnail_s3_key
             and stored.thumbnail_s3_key != new_key
-        ]
+        }
 
-        # Remove pages that no longer exist (slides deleted or hidden)
-        removed_thumbnails = await self._remove_missing_pages(db, catalog_id, file_db_id, file.id, current_keys)
         await db.commit()
-        # Images go only once no committed row points at them.
-        await self._delete_thumbnails([*removed_thumbnails, *replaced_thumbnails])
 
         # --- Pass 2: index into the vector store ---
         # A changed page is embedded. A moved page's embedding stays as it was (its content did not
@@ -1617,12 +1629,15 @@ class CatalogSyncPipeline:
                     await vector_store.aadd_documents(docs)
 
                 indexed_keys = [_page_key(page) for page, _, _, _ in changed_pages]
-                await self._finish_indexing(
+                old_vectors_gone = await self._finish_indexing(
                     catalog_id,
                     file_db_id,
                     file.id,
                     {key: stored_pages[key].vector_id if key in stored_pages else None for key in indexed_keys},
                     f"re-keyed pages of {file.name}",
+                )
+                await self._delete_thumbnails(
+                    [image for key, image in replaced_thumbnails.items() if key in old_vectors_gone]
                 )
                 logger.info(
                     "Indexed %d pages from %s into vector store (%d embedded, %d moved without embedding)",
@@ -2049,29 +2064,41 @@ class CatalogSyncPipeline:
         source_file_id: str,
         written_before: dict[str, str | None],
         what: str,
-    ) -> None:
+    ) -> set[str]:
         """After pages' vectors were written: delete the vectors they had under another id (a number,
-        before slide ids), then record them as indexed under their new id.
+        before slide ids), then record them as indexed under their new id. Returns the keys whose
+        old vector is gone (overwritten in place, or deleted).
 
         ``written_before`` maps each page key to the vector id its row held. When the old vectors'
-        delete fails, those rows keep naming them, so a later delete still finds them.
+        delete fails, those rows keep naming them and stay unindexed (indexed_at NULL), so the
+        re-index retries them and a later delete still finds the old vectors.
         """
         new_ids = {key: _vector_id(source_file_id, key) for key in written_before}
         stale = {key: old for key, old in written_before.items() if old and old != new_ids[key]}
         deleted = await self._delete_vectors(catalog_id, sorted(set(stale.values())), what)
-        record = {key: (stale[key] if key in stale and not deleted else new_ids[key]) for key in written_before}
+        kept = set(stale) if not deleted else set()
+        record = {key: (stale[key] if key in kept else new_ids[key]) for key in written_before}
         now = datetime.now(timezone.utc)
         async with self._db_session_factory() as index_db:
             await index_db.execute(
                 text("""
                     UPDATE catalog_pages AS cp
-                    SET indexed_at = :now, vector_id = v.vector_id
-                    FROM unnest(CAST(:keys AS text[]), CAST(:ids AS text[])) AS v(page_key, vector_id)
+                    SET indexed_at = CASE WHEN v.retry THEN NULL ELSE CAST(:now AS timestamptz) END,
+                        vector_id = v.vector_id
+                    FROM unnest(CAST(:keys AS text[]), CAST(:ids AS text[]), CAST(:retry AS boolean[]))
+                        AS v(page_key, vector_id, retry)
                     WHERE cp.file_id = :file_id AND cp.page_key = v.page_key
                 """),
-                {"now": now, "file_id": file_id, "keys": list(record), "ids": list(record.values())},
+                {
+                    "now": now,
+                    "file_id": file_id,
+                    "keys": list(record),
+                    "ids": list(record.values()),
+                    "retry": [key in kept for key in record],
+                },
             )
             await index_db.commit()
+        return set(written_before) - kept
 
     async def file_vector_ids(self, db: AsyncSession, file_id: str, source_file_id: str) -> list[str]:
         """Every vector id a file's pages may be stored under (for removing the file from the index)."""

@@ -79,7 +79,6 @@ class _Harness:
             return_value=MagicMock(aadd_documents=aadd_documents, adelete=adelete, rewrite_metadata=rewrite_metadata)
         )
         p._generate_document_summary = AsyncMock(return_value="A sales deck.")
-        p._update_file_summary = AsyncMock()
         p._load_stored_thumbnails = load_stored
         p._delete_thumbnails = delete_thumbnails
         p._upload_thumbnail = upload
@@ -92,10 +91,15 @@ class _Harness:
             self.db, catalog_id, file_db_id, file, None, None, pages, len(pages), summary
         )
 
+    async def summary(self, file_db_id: str) -> str | None:
+        return (
+            await self.db.execute(text("SELECT summary FROM catalog_files WHERE id = :f"), {"f": file_db_id})
+        ).scalar_one()
+
     async def rows(self, file_db_id: str) -> list[dict]:
         result = await self.db.execute(
             text(
-                "SELECT page_key, page_number, vector_id, thumbnail_s3_key, source_ref "
+                "SELECT page_key, page_number, vector_id, thumbnail_s3_key, source_ref, indexed_at "
                 "FROM catalog_pages WHERE file_id = :f ORDER BY page_number"
             ),
             {"f": file_db_id},
@@ -223,11 +227,13 @@ async def test_a_removed_middle_slide_regenerates_the_summary(pg_session: AsyncS
     h = _Harness(pg_session)
     await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary=None)
     calls = h.pipeline._generate_document_summary.await_count
+    h.pipeline._generate_document_summary.return_value = "A sales deck without Blick Display."
 
     await h.sync(catalog_id, file_db_id, [COVER, BLICK[0], *YALEO], summary="A sales deck.")
 
     assert h.fetched[1:] == []  # nothing new to fetch: the Yaleo slides moved
     assert h.pipeline._generate_document_summary.await_count == calls + 1
+    assert await h.summary(file_db_id) == "A sales deck without Blick Display."
 
 
 @pytest.mark.asyncio
@@ -291,3 +297,41 @@ async def test_a_failed_delete_of_the_old_vector_keeps_its_id_on_the_row(pg_sess
 
     [row] = [r for r in await h.rows(file_db_id) if r["page_key"] == "yaleo-1"]
     assert row["vector_id"] == f"{DECK_ID}#page_3" and row["page_number"] == 3
+    assert row["indexed_at"] is None  # so the re-index retries it, and the old vector's delete with it
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_image_stays_while_the_vector_linking_it_could_not_be_deleted(pg_session: AsyncSession):
+    # Search builds the image link from the vector's metadata: deleting the image would break it.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    old_image = f"{catalog_id}/{file_db_id}/page_3.png"
+    await pg_session.execute(
+        text(
+            "UPDATE catalog_pages SET thumbnail_s3_key = :k, vector_id = :v WHERE file_id = :f AND page_key = 'yaleo-1'"
+        ),
+        {"k": old_image, "v": f"{DECK_ID}#page_3", "f": file_db_id},
+    )
+    await pg_session.commit()
+    h.stored_vectors.add(f"{DECK_ID}#page_3")
+    h.fail_deletes = True
+
+    await h.sync(catalog_id, file_db_id, [COVER, YALEO[0], _content("yaleo-1", "Yaleo", "CPC, new price")], "x")
+
+    assert old_image not in h.deleted_thumbnails
+
+
+@pytest.mark.asyncio
+async def test_a_failing_summary_does_not_keep_a_removed_slide(pg_session: AsyncSession, monkeypatch):
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    monkeypatch.setattr(sync, "_retry_async", lambda factory, **_: factory())
+    h.pipeline._generate_document_summary.side_effect = RuntimeError("Bedrock unavailable")
+
+    with pytest.raises(RuntimeError):
+        await h.sync(catalog_id, file_db_id, [COVER, YALEO[0]], summary="A sales deck.")
+
+    assert [r["page_key"] for r in await h.rows(file_db_id)] == ["cover", "yaleo-div"]
+    assert f"{DECK_ID}#page_yaleo-1" in h.deleted
