@@ -1725,7 +1725,7 @@ export type CatalogSection = {
     /**
      * Slide Indices
      *
-     * The section's visible slides as 0-based deck positions, in deck order, the divider first (absent from the list when the divider is hidden). Pass them, or a part that keeps the divider first, to copy_slides to copy the section.
+     * The section's visible slides as 0-based deck positions, in deck order, the divider first. When the divider is hidden it is not in the list (start_page_object_id then names a slide search never returns) and the section has no front page to copy. Pass them, or a part that keeps the divider first, to copy_slides to copy the section.
      */
     slide_indices?: Array<number>;
 };
@@ -1777,11 +1777,9 @@ export type CatalogSourceKind = 'shared_drive' | 'drive_folder' | 'shared_folder
  */
 export type CatalogSourceRef = {
     /**
-     * Type
-     *
-     * The kind of source: google_slides (a native Google Slides deck, the only kind whose slides can be copied with the Slides tools), pptx, pdf or google_docs_pdf.
+     * The kind of source: google_slides (a native Google Slides deck, the only kind whose slides can be copied with the Slides tools), pptx, pdf or google_docs_pdf (a Google Doc, read as PDF).
      */
-    type: string;
+    type: CatalogSourceRefType;
     /**
      * File Id
      *
@@ -1817,6 +1815,13 @@ export type CatalogSourceRef = {
      */
     section?: CatalogSection | null;
 };
+
+/**
+ * CatalogSourceRefType
+ *
+ * The kind of file a catalog page comes from (a named enum: a stable name in the API schema).
+ */
+export type CatalogSourceRefType = 'google_slides' | 'pptx' | 'pdf' | 'google_docs_pdf';
 
 /**
  * CatalogSourceType

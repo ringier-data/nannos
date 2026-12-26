@@ -404,8 +404,19 @@ async def test_a_slides_result_carries_its_slide_position_and_section_typed():
 async def test_a_source_ref_that_does_not_fit_is_left_out_not_a_failed_search():
     # Nothing stored, no type (an older shape), a field of the wrong type: each result still comes back.
     bad_section = dict(_SLIDES_REF, section={"title": "x", "start_page_object_id": "y", "slide_indices": "all"})
-    out = await _search_with_refs("{}", json.dumps({"slide": 4}), json.dumps(bad_section))
-    assert [r.source_ref for r in out.results] == [None, None, None]
+    unknown_type = {"type": "sharepoint", "file_id": "f"}  # a source type the tool does not list yet
+    out = await _search_with_refs("{}", json.dumps({"slide": 4}), json.dumps(bad_section), json.dumps(unknown_type))
+    assert [r.source_ref for r in out.results] == [None, None, None, None]
+
+
+def test_every_source_type_the_adapters_write_is_listed():
+    # A new adapter type missing from CatalogSourceRefType would silently lose its source_ref in every result.
+    import re
+    from pathlib import Path
+
+    adapters = Path(endpoint.__file__).parents[1] / "catalog" / "adapters"
+    written = {m for f in adapters.glob("*.py") for m in re.findall(r'"type": "([a-z_]+)"', f.read_text())}
+    assert written and written <= {t.value for t in endpoint.CatalogSourceRefType}
 
 
 def test_the_tool_schema_names_the_source_ref_fields():
