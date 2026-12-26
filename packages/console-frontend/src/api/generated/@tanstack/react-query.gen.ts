@@ -7062,6 +7062,12 @@ export const consoleListCatalogsOptions = (options?: Options<ConsoleListCatalogs
  * Search your document catalogs for relevant slides, pages and content.
  *
  * Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and documents). Each result names its file and folder, the page number and title, the start of the page's text and a source reference for extracting the original page.
+ *
+ * source_ref, by its type:
+ * - google_slides: presentation_id; page_object_id (the slide's id); slide_index (0-based position in the whole deck, hidden slides counted: what copy_slides takes, unlike page_number, which counts visible slides from 1); and, when the slide comes after a section divider, section: {title, start_page_object_id (the divider), slide_indices (the section's visible slides in deck order, divider first)}, to copy the whole section or a part of it with its front page.
+ * - pptx: file_id, slide_index.
+ * - pdf, google_docs_pdf: file_id, page_number.
+ * Hidden slides are never returned.
  */
 export const consoleCatalogSearchMutation = (options?: Partial<Options<ConsoleCatalogSearchData>>): UseMutationOptions<ConsoleCatalogSearchResponse, ConsoleCatalogSearchError, Options<ConsoleCatalogSearchData>> => {
     const mutationOptions: UseMutationOptions<ConsoleCatalogSearchResponse, ConsoleCatalogSearchError, Options<ConsoleCatalogSearchData>> = {

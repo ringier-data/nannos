@@ -370,3 +370,46 @@ async def test_thumbnail_links_are_on_request_and_never_for_an_outside_app(asked
     assert ("not available to outside apps" in (out.note or "")) is noted
     # An absent link is left out of the answer, not sent as null.
     assert ("thumbnail_url" in result.model_dump(exclude_none=True)) is linked
+
+
+_SLIDES_REF = {
+    "type": "google_slides",
+    "file_id": "deck-1",
+    "presentation_id": "deck-1",
+    "page_object_id": "yaleo-1",
+    "slide_index": 5,
+    "section": {"title": "Yaleo.", "start_page_object_id": "yaleo-div", "slide_indices": [4, 5, 7]},
+}
+
+
+async def _search_with_refs(*refs: str):
+    vectors = [_vector(0.1 + i / 10, title=f"T{i}", source_ref=ref) for i, ref in enumerate(refs)]
+    fake, patched = _aws({"catalog-a": vectors})
+    readiness, provider = _ready()
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        return await endpoint.catalog_search_mcp(
+            _req(_Service([_catalog("a")])), endpoint.CatalogSearchRequest(query="q"), db=None, user=_USER
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_slides_result_carries_its_slide_position_and_section_typed():
+    out = await _search_with_refs(json.dumps(_SLIDES_REF))
+    ref = out.results[0].source_ref
+    assert ref.slide_index == 5 and ref.presentation_id == "deck-1"
+    assert ref.section.title == "Yaleo." and ref.section.slide_indices == [4, 5, 7]
+
+
+@pytest.mark.asyncio
+async def test_a_source_ref_that_does_not_fit_is_left_out_not_a_failed_search():
+    # Nothing stored, no type (an older shape), a field of the wrong type: each result still comes back.
+    bad_section = dict(_SLIDES_REF, section={"title": "x", "start_page_object_id": "y", "slide_indices": "all"})
+    out = await _search_with_refs("{}", json.dumps({"slide": 4}), json.dumps(bad_section))
+    assert [r.source_ref for r in out.results] == [None, None, None]
+
+
+def test_the_tool_schema_names_the_source_ref_fields():
+    # What an agent reads: not a bare object, but the fields a copy needs.
+    schema = json.dumps(endpoint.CatalogSearchResponse.model_json_schema())
+    for name in ("slide_index", "presentation_id", "page_object_id", "slide_indices", "start_page_object_id"):
+        assert f'"{name}"' in schema
