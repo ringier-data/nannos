@@ -46,7 +46,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..catalog.adapters.base import CatalogSourceAdapter, ExtractedPage, ExtractionResourceError, SourceFile
 from ..catalog.adapters.google_drive import (
     _PPTX_THUMBNAILS_ENABLED,
-    GOOGLE_NATIVE_TYPES,
     GOOGLE_SLIDES_MIME,
     PPTX_MIME,
     ExportTimeoutError,
@@ -146,9 +145,10 @@ def _page_limit(mime_type: str) -> int:
 
 
 def _size_limit_error(file: SourceFile) -> str | None:
-    """Why ``file`` is too large to sync, or None. Only a downloaded file has a size limit."""
+    """Why ``file`` is too large to sync, or None. Native Slides have none: they are read through the
+    Slides API. A Google Doc keeps it: it is exported as PDF, which Drive caps."""
     raw_size = file.metadata.get("size")
-    if raw_size is None or file.mime_type in GOOGLE_NATIVE_TYPES:
+    if raw_size is None or file.mime_type == GOOGLE_SLIDES_MIME:
         return None
     size_mb = int(raw_size) / (1024 * 1024)
     if size_mb > MAX_FILE_SIZE_MB:
@@ -1691,7 +1691,11 @@ class CatalogSyncPipeline:
                     text_content = EXCLUDED.text_content,
                     speaker_notes = EXCLUDED.speaker_notes,
                     content_hash = EXCLUDED.content_hash,
-                    thumbnail_s3_key = COALESCE(EXCLUDED.thumbnail_s3_key, catalog_pages.thumbnail_s3_key),
+                    -- The old image only for the same content: a page whose content changed (another slide
+                    -- now at this number) and whose new thumbnail failed keeps none, so the next sync retries it.
+                    thumbnail_s3_key = CASE WHEN catalog_pages.content_hash = EXCLUDED.content_hash
+                        THEN COALESCE(EXCLUDED.thumbnail_s3_key, catalog_pages.thumbnail_s3_key)
+                        ELSE EXCLUDED.thumbnail_s3_key END,
                     source_ref = EXCLUDED.source_ref,
                     metadata = EXCLUDED.metadata,
                     indexed_at = NULL,
@@ -1776,7 +1780,11 @@ class CatalogSyncPipeline:
                 text_content = EXCLUDED.text_content,
                 speaker_notes = EXCLUDED.speaker_notes,
                 content_hash = EXCLUDED.content_hash,
-                thumbnail_s3_key = COALESCE(EXCLUDED.thumbnail_s3_key, catalog_pages.thumbnail_s3_key),
+                -- The old image only for the same content: a page whose content changed (another slide
+                -- now at this number) and whose new thumbnail failed keeps none, so the next sync retries it.
+                thumbnail_s3_key = CASE WHEN catalog_pages.content_hash = EXCLUDED.content_hash
+                    THEN COALESCE(EXCLUDED.thumbnail_s3_key, catalog_pages.thumbnail_s3_key)
+                    ELSE EXCLUDED.thumbnail_s3_key END,
                 source_ref = EXCLUDED.source_ref,
                 metadata = EXCLUDED.metadata,
                 indexed_at = NULL,
@@ -1831,12 +1839,12 @@ class CatalogSyncPipeline:
     ) -> None:
         """Remove pages beyond the current page count (slides deleted or hidden), with their vectors.
 
-        Without the vectors, search kept returning a page that no longer exists.
+        Without the vectors, search kept returning a page that no longer exists. The vectors go first:
+        when their delete fails the rows stay, so a later sync of the file can still name and remove
+        them (search reads the vectors, not the rows).
         """
         result = await db.execute(
-            text(
-                "DELETE FROM catalog_pages WHERE file_id = :file_id AND page_number > :max_page RETURNING page_number"
-            ),
+            text("SELECT page_number FROM catalog_pages WHERE file_id = :file_id AND page_number > :max_page"),
             {"file_id": file_id, "max_page": max_page},
         )
         vector_ids = [f"{source_file_id}#page_{row['page_number']}" for row in result.mappings()]
@@ -1848,6 +1856,11 @@ class CatalogSyncPipeline:
             logger.info("Deleted %d vectors for removed pages of file %s", len(vector_ids), source_file_id)
         except Exception:
             logger.warning("Failed to delete vectors for removed pages of file %s", source_file_id, exc_info=True)
+            return
+        await db.execute(
+            text("DELETE FROM catalog_pages WHERE file_id = :file_id AND page_number > :max_page"),
+            {"file_id": file_id, "max_page": max_page},
+        )
 
     async def _remove_deleted_files(self, db: AsyncSession, catalog_id: str, current_source_ids: set[str]) -> None:
         """Remove files that no longer exist in the source, including their vectors."""

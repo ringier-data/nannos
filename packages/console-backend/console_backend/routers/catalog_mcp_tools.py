@@ -92,9 +92,10 @@ class CatalogSection(BaseModel):
     slide_indices: list[int] = Field(
         default_factory=list,
         description=(
-            "The section's visible slides as 0-based deck positions, in deck order, the divider first "
-            "(absent from the list when the divider is hidden). Pass them, or a part that keeps the "
-            "divider first, to copy_slides to copy the section."
+            "The section's visible slides as 0-based deck positions, in deck order, the divider first. "
+            "When the divider is hidden it is not in the list (start_page_object_id then names a slide "
+            "search never returns) and the section has no front page to copy. Pass them, or a part that "
+            "keeps the divider first, to copy_slides to copy the section."
         ),
     )
 
@@ -265,7 +266,8 @@ async def list_catalogs_mcp(
         "in the whole deck, hidden slides counted: what copy_slides takes, unlike page_number, which counts "
         "visible slides from 1); and, when the slide comes after a section divider, section: {title, "
         "start_page_object_id (the divider), slide_indices (the section's visible slides in deck order, "
-        "divider first)}, to copy the whole section or a part of it with its front page.\n"
+        "divider first; a hidden divider is not in it)}, to copy the whole section or a part of it with its "
+        "front page.\n"
         "- pptx: file_id, slide_index.\n"
         "- pdf, google_docs_pdf: file_id, page_number.\n"
         "Hidden slides are never returned."
