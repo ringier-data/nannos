@@ -1362,7 +1362,7 @@ class CatalogSyncPipeline:
                     operation=f"summary({file.name})",
                 )
                 await self._update_file_summary(db, file_db_id, summary)
-            await self._remove_extra_pages(db, file_db_id, page_count)
+            await self._remove_extra_pages(db, catalog_id, file_db_id, file.id, page_count)
             await db.commit()
             return
 
@@ -1445,7 +1445,7 @@ class CatalogSyncPipeline:
         changed_pages = upload_results
 
         # Remove pages that no longer exist (e.g. slides were deleted)
-        await self._remove_extra_pages(db, file_db_id, page_count)
+        await self._remove_extra_pages(db, catalog_id, file_db_id, file.id, page_count)
         await db.commit()
 
         # --- Pass 2: Contextualize & index changed pages into vector store ---
@@ -1826,12 +1826,28 @@ class CatalogSyncPipeline:
             row["page_number"]: (row["content_hash"], row["thumbnail_s3_key"] is not None) for row in result.mappings()
         }
 
-    async def _remove_extra_pages(self, db: AsyncSession, file_id: str, max_page: int) -> None:
-        """Remove pages beyond the current page count (slides might have been deleted)."""
-        await db.execute(
-            text("DELETE FROM catalog_pages WHERE file_id = :file_id AND page_number > :max_page"),
+    async def _remove_extra_pages(
+        self, db: AsyncSession, catalog_id: str, file_id: str, source_file_id: str, max_page: int
+    ) -> None:
+        """Remove pages beyond the current page count (slides deleted or hidden), with their vectors.
+
+        Without the vectors, search kept returning a page that no longer exists.
+        """
+        result = await db.execute(
+            text(
+                "DELETE FROM catalog_pages WHERE file_id = :file_id AND page_number > :max_page RETURNING page_number"
+            ),
             {"file_id": file_id, "max_page": max_page},
         )
+        vector_ids = [f"{source_file_id}#page_{row['page_number']}" for row in result.mappings()]
+        if not vector_ids:
+            return
+        try:
+            vector_store = self._get_vector_store(catalog_id, for_delete=True)
+            await vector_store.adelete(ids=vector_ids)
+            logger.info("Deleted %d vectors for removed pages of file %s", len(vector_ids), source_file_id)
+        except Exception:
+            logger.warning("Failed to delete vectors for removed pages of file %s", source_file_id, exc_info=True)
 
     async def _remove_deleted_files(self, db: AsyncSession, catalog_id: str, current_source_ids: set[str]) -> None:
         """Remove files that no longer exist in the source, including their vectors."""
