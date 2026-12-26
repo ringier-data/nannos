@@ -215,56 +215,78 @@ class TestSyncLimits:
         assert sync.MAX_SLIDES_PAGE_COUNT >= 535
 
 
-class TestSlidesChangeHash:
-    def test_a_slide_whose_section_changed_is_reindexed(self):
-        ref = {"type": "google_slides", "slide_index": 4, "section": {"slide_indices": [3, 4]}}
-        grown = {"type": "google_slides", "slide_index": 4, "section": {"slide_indices": [3, 4, 5]}}
-        assert sync._content_hash("t", "n", ref) != sync._content_hash("t", "n", grown)
+class TestPageKeys:
+    def test_a_slide_is_keyed_by_its_id_and_other_pages_by_number(self):
+        slide = ExtractedPage(3, "t", "", source_ref={"type": "google_slides", "page_object_id": "g1"})
+        pdf = ExtractedPage(3, "t", "", source_ref={"type": "pdf", "page_number": 3})
+        assert sync._page_key(slide) == "g1" and sync._page_key(pdf) == "3"
+        # A numbered page keeps the vector id pages always had: no re-index for PDFs and .pptx.
+        assert sync._vector_id("f", sync._page_key(pdf)) == "f#page_3"
 
-    def test_other_files_hash_only_their_text(self):
-        # Unchanged hashes for PDF/.pptx pages: deploying this does not re-index them.
-        assert sync._content_hash("t", "n", {"type": "pptx", "slide_index": 1}) == sync._content_hash("t", "n")
+    def test_the_hash_is_the_content_only(self):
+        assert sync._content_hash("t", "n") == sync._content_hash("t", "n")
+        assert sync._content_hash("t", "n") != sync._content_hash("t", "other notes")
+
+    def test_a_stored_page_moved_when_its_number_or_position_changed(self):
+        ref = {"type": "google_slides", "page_object_id": "g1", "slide_index": 4}
+        stored = sync._StoredPage("h", "k.png", page_number=3, source_ref=ref, vector_id="f#page_g1")
+        assert not stored.moved(ExtractedPage(3, "t", "", source_ref=ref))
+        assert stored.moved(ExtractedPage(4, "t", "", source_ref=ref))
+        assert stored.moved(ExtractedPage(3, "t", "", source_ref=dict(ref, slide_index=5)))
+
+    def test_row_vector_ids_cover_the_written_id_and_the_keyed_one(self):
+        rows = [{"page_key": "g1", "vector_id": "f#page_7"}, {"page_key": "g2", "vector_id": None}]
+        assert sync._row_vector_ids("f", rows) == ["f#page_7", "f#page_g1", "f#page_g2"]
+
+
+def _pipeline_for_removal(adelete: AsyncMock) -> sync.CatalogSyncPipeline:
+    pipeline = object.__new__(sync.CatalogSyncPipeline)
+    pipeline._get_vector_store = MagicMock(return_value=MagicMock(adelete=adelete))
+    pipeline._delete_thumbnails = AsyncMock()
+    return pipeline
 
 
 class TestRemovedPages:
     @pytest.mark.asyncio
-    async def test_removed_pages_lose_their_vectors_too(self):
+    async def test_removed_pages_lose_their_vectors_and_thumbnails(self):
         # A deck that shrinks (slides deleted, or now hidden) must not keep old pages in search.
-        pipeline = object.__new__(sync.CatalogSyncPipeline)
-        store = MagicMock(adelete=AsyncMock())
-        pipeline._get_vector_store = MagicMock(return_value=store)
+        adelete = AsyncMock()
+        pipeline = _pipeline_for_removal(adelete)
         result = MagicMock()
-        result.mappings.return_value = [{"page_number": 9}, {"page_number": 10}]
+        result.mappings.return_value = [
+            {"page_key": "g9", "vector_id": "deck-1#page_9", "thumbnail_s3_key": "c/f/page_9.png"},
+            {"page_key": "g10", "vector_id": None, "thumbnail_s3_key": None},
+        ]
         db = MagicMock(execute=AsyncMock(return_value=result))
 
-        await pipeline._remove_extra_pages(db, "cat-1", "file-db-1", "deck-1", 8)
+        await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["g1", "g2"])
 
         pipeline._get_vector_store.assert_called_once_with("cat-1", for_delete=True)
-        store.adelete.assert_awaited_once_with(ids=["deck-1#page_9", "deck-1#page_10"])
+        adelete.assert_awaited_once_with(ids=["deck-1#page_9", "deck-1#page_g10", "deck-1#page_g9"])
         select, delete = (str(call.args[0]) for call in db.execute.await_args_list)
         assert select.startswith("SELECT") and delete.startswith("DELETE")
-        assert db.execute.await_args.args[1] == {"file_id": "file-db-1", "max_page": 8}
+        assert db.execute.await_args.args[1] == {"file_id": "file-db-1", "keys": ["g1", "g2"]}
+        pipeline._delete_thumbnails.assert_awaited_once_with(["c/f/page_9.png"])
 
     @pytest.mark.asyncio
     async def test_a_failed_vector_delete_keeps_the_rows(self):
         # The rows are what lets a later sync name those vectors again.
-        pipeline = object.__new__(sync.CatalogSyncPipeline)
-        pipeline._get_vector_store = MagicMock(return_value=MagicMock(adelete=AsyncMock(side_effect=RuntimeError)))
+        pipeline = _pipeline_for_removal(AsyncMock(side_effect=RuntimeError))
         result = MagicMock()
-        result.mappings.return_value = [{"page_number": 9}]
+        result.mappings.return_value = [{"page_key": "9", "vector_id": "deck-1#page_9", "thumbnail_s3_key": None}]
         db = MagicMock(execute=AsyncMock(return_value=result))
 
-        await pipeline._remove_extra_pages(db, "cat-1", "file-db-1", "deck-1", 8)
+        await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["1"])
 
         assert db.execute.await_count == 1  # the SELECT only
+        pipeline._delete_thumbnails.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_nothing_removed_touches_no_vectors(self):
-        pipeline = object.__new__(sync.CatalogSyncPipeline)
-        pipeline._get_vector_store = MagicMock()
+        pipeline = _pipeline_for_removal(AsyncMock())
         result = MagicMock()
         result.mappings.return_value = []
-        await pipeline._remove_extra_pages(MagicMock(execute=AsyncMock(return_value=result)), "c", "f", "s", 3)
+        await pipeline._remove_missing_pages(MagicMock(execute=AsyncMock(return_value=result)), "c", "f", "s", ["1"])
         pipeline._get_vector_store.assert_not_called()
 
 
