@@ -185,3 +185,30 @@ class TestSlidesChangeHash:
     def test_other_files_hash_only_their_text(self):
         # Unchanged hashes for PDF/.pptx pages: deploying this does not re-index them.
         assert sync._content_hash("t", "n", {"type": "pptx", "slide_index": 1}) == sync._content_hash("t", "n")
+
+
+class TestRemovedPages:
+    @pytest.mark.asyncio
+    async def test_removed_pages_lose_their_vectors_too(self):
+        # A deck that shrinks (slides deleted, or now hidden) must not keep old pages in search.
+        pipeline = object.__new__(sync.CatalogSyncPipeline)
+        store = MagicMock(adelete=AsyncMock())
+        pipeline._get_vector_store = MagicMock(return_value=store)
+        result = MagicMock()
+        result.mappings.return_value = [{"page_number": 9}, {"page_number": 10}]
+        db = MagicMock(execute=AsyncMock(return_value=result))
+
+        await pipeline._remove_extra_pages(db, "cat-1", "file-db-1", "deck-1", 8)
+
+        assert db.execute.await_args.args[1] == {"file_id": "file-db-1", "max_page": 8}
+        pipeline._get_vector_store.assert_called_once_with("cat-1", for_delete=True)
+        store.adelete.assert_awaited_once_with(ids=["deck-1#page_9", "deck-1#page_10"])
+
+    @pytest.mark.asyncio
+    async def test_nothing_removed_touches_no_vectors(self):
+        pipeline = object.__new__(sync.CatalogSyncPipeline)
+        pipeline._get_vector_store = MagicMock()
+        result = MagicMock()
+        result.mappings.return_value = []
+        await pipeline._remove_extra_pages(MagicMock(execute=AsyncMock(return_value=result)), "c", "f", "s", 3)
+        pipeline._get_vector_store.assert_not_called()
