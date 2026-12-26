@@ -445,6 +445,53 @@ async def test_a_flagged_catalog_is_rebuilt_from_its_stored_pages(pg_session: As
 
 
 @pytest.mark.asyncio
+async def test_a_rebuild_that_fails_on_the_way_is_finished_by_the_next_attempt(pg_session: AsyncSession):
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await pg_session.execute(
+        text("UPDATE catalogs SET vectors_rebuild_pending = TRUE WHERE id = :c"), {"c": catalog_id}
+    )
+    await pg_session.commit()
+
+    def refused(catalog_id):
+        raise RuntimeError("AccessDenied: s3vectors:DeleteIndex")
+
+    with (
+        patch("console_backend.db.connection.get_async_session_factory", _session_factory(pg_session)),
+        patch.object(catalog_worker, "_delete_vector_index", refused),
+    ):
+        await catalog_worker._rebuild_flagged_catalogs()
+
+    async def flag() -> bool:
+        return (
+            await pg_session.execute(
+                text("SELECT vectors_rebuild_pending FROM catalogs WHERE id = :c"), {"c": catalog_id}
+            )
+        ).scalar_one()
+
+    async def jobs() -> int:
+        return (
+            await pg_session.execute(
+                text("SELECT COUNT(*) FROM catalog_sync_jobs WHERE catalog_id = :c"), {"c": catalog_id}
+            )
+        ).scalar_one()
+
+    # The pages were reset, the index is still there: flagged, no sync queued, retried later.
+    assert await flag() is True and await jobs() == 0
+    assert all(r["indexed_at"] is None for r in await h.rows(file_db_id))
+
+    deleted: list[str] = []
+    with (
+        patch("console_backend.db.connection.get_async_session_factory", _session_factory(pg_session)),
+        patch.object(catalog_worker, "_delete_vector_index", deleted.append),
+    ):
+        await catalog_worker._rebuild_flagged_catalogs()
+
+    assert deleted == [catalog_id] and await flag() is False and await jobs() == 1
+
+
+@pytest.mark.asyncio
 async def test_the_worker_waits_for_the_migration(pg_session: AsyncSession, monkeypatch):
     monkeypatch.setattr("console_backend.db.connection.get_async_session_factory", _session_factory(pg_session))
     assert await catalog_worker._wait_for_catalog_schema(asyncio.Event()) is True

@@ -17,6 +17,7 @@ import logging
 import os
 import threading
 from dataclasses import dataclass, field
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -223,6 +224,17 @@ def postgres_pages(db: AsyncSession) -> PageLoader:
     return load
 
 
+def section_pages_sql(column: str) -> str:
+    """A section's visible slides, in deck order, as an array of ``column`` (an expression over
+    ``p``, a catalog_pages row), for a query whose ``s`` is a catalog_sections row."""
+    return f"""COALESCE(
+        (SELECT array_agg({column} ORDER BY p.page_number)
+         FROM catalog_pages p
+         WHERE p.file_id = s.file_id AND p.section_key = s.section_key AND p.source_ref ? 'slide_index'),
+        '{{}}'
+    )"""
+
+
 async def _sections(db: AsyncSession, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
     """Each wanted section as a hit shows it: title, divider id, and its visible slides' deck
     positions in order (the divider's first, unless it is hidden). Read from the deck's pages."""
@@ -232,15 +244,9 @@ async def _sections(db: AsyncSession, wanted: set[tuple[str, str]]) -> dict[tupl
     rows = (
         (
             await db.execute(
-                text("""
+                text(f"""
                 SELECT s.file_id::text AS file_id, s.section_key, s.title,
-                       COALESCE(
-                           (SELECT array_agg((p.source_ref->>'slide_index')::int ORDER BY p.page_number)
-                            FROM catalog_pages p
-                            WHERE p.file_id = s.file_id AND p.section_key = s.section_key
-                              AND p.source_ref ? 'slide_index'),
-                           '{}'
-                       ) AS slide_indices
+                       {section_pages_sql("(p.source_ref->>'slide_index')::int")} AS slide_indices
                 FROM unnest(CAST(:file_ids AS uuid[]), CAST(:keys AS text[])) AS q(file_id, section_key)
                 JOIN catalog_sections s ON s.file_id = q.file_id AND s.section_key = q.section_key
             """),
@@ -323,6 +329,10 @@ async def search_catalogs(
         rows = await pages([ref for ref, _ in matched])
     except Exception as e:
         raise CatalogPagesError("the matching pages could not be read") from e
+    dropped = Counter(ref.catalog_id for ref, _ in matched if ref not in rows)
+    for catalog_id, count in dropped.items():
+        # A vector whose page is gone: removed since, or its vector outlived a failed delete.
+        logger.warning("Catalog search dropped %d hits of catalog %s: their pages are gone", count, catalog_id)
     found = [
         CatalogHit(
             catalog_id=row.catalog_id,

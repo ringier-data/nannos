@@ -407,6 +407,22 @@ class TestRemovedPages:
         assert db.execute.await_count == 1  # the SELECT only
 
     @pytest.mark.asyncio
+    async def test_removing_from_a_missing_index_counts_as_done(self):
+        # A catalog being rebuilt has no index yet: its removed pages' rows must still go, or the
+        # re-index heal would bring them back as duplicate hits.
+        from botocore.exceptions import ClientError
+
+        missing = ClientError({"Error": {"Code": "NotFoundException", "Message": "no index"}}, "DeleteVectors")
+        pipeline = _pipeline_for_removal(AsyncMock(side_effect=missing))
+        result = MagicMock()
+        result.mappings.return_value = [{"page_key": "9", "thumbnail_s3_key": None}]
+        db = MagicMock(execute=AsyncMock(return_value=result))
+
+        await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["1"])
+
+        assert db.execute.await_count == 2  # the SELECT, then the DELETE
+
+    @pytest.mark.asyncio
     async def test_nothing_removed_touches_no_vectors(self):
         pipeline = _pipeline_for_removal(AsyncMock())
         result = MagicMock()

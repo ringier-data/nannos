@@ -446,8 +446,9 @@ _KEYED_BY_SLIDE = {"google_slides", "pptx"}
 #: The title a slide without one gets from extraction (``google_drive._extract_google_slides``,
 #: ``pptx_text.extract_slides``).
 _UNTITLED_SLIDE = re.compile(r"Slide \d+")
-#: The format of a page's embedded text. Bump it whenever ``_embedded_text`` changes what it
-#: writes: every vector built from the older format is then embedded again on its next sync.
+#: Part of every embed hash. ``_embed_hash`` hashes ``_embedded_text``'s output, so a change to the
+#: text re-embeds by itself; bump this for a change the text does not show (the embedding model's
+#: input format, how the image is attached).
 EMBED_RECIPE_VERSION = "2"
 
 
@@ -497,22 +498,25 @@ def _embed_hash(
     speaker_notes: str,
     with_image: bool,
 ) -> str:
-    """A hash of what a page's vector is embedded from, minus the document summary. Equal hashes
-    mean the stored vector still fits the page, so it is kept.
+    """A hash of what a page's vector is embedded from: ``_embedded_text``'s own output, with the
+    summary left blank, and whether an image was embedded. Equal hashes mean the stored vector
+    still fits the page, so it is kept; any change to the builder changes the hash by itself.
 
     The summary is left out on purpose: it is regenerated whenever any page of the file changes,
     and a page whose own input did not change keeps its vector (as unchanged pages always have).
     """
-    parts = [
-        EMBED_RECIPE_VERSION,
-        file_name,
-        folder_path,
-        _page_heading(source_type, page_number, title),
-        text_content,
-        speaker_notes,
-        "image" if with_image else "text",
-    ]
-    return hashlib.sha256("\n\x1f".join(parts).encode()).hexdigest()
+    embedded = _embedded_text(
+        file_name=file_name,
+        folder_path=folder_path,
+        summary="",
+        source_type=source_type,
+        page_number=page_number,
+        title=title,
+        text_content=text_content,
+        speaker_notes=speaker_notes,
+    )
+    marker = "image" if with_image else "text"
+    return hashlib.sha256(f"{EMBED_RECIPE_VERSION}\n{marker}\n{embedded}".encode()).hexdigest()
 
 
 def _vector_id(source_file_id: str, page_key: str) -> str:
@@ -2092,7 +2096,11 @@ class CatalogSyncPipeline:
             await vector_store.adelete(ids=vector_ids)
             logger.info("Deleted %d vectors for %s in catalog %s", len(vector_ids), what, catalog_id)
             return True
-        except Exception:
+        except Exception as e:
+            # A missing index holds no vectors (a catalog being rebuilt, or never indexed): done.
+            code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code", "")
+            if code in ("NotFoundException", "ResourceNotFoundException"):
+                return True
             logger.warning("Failed to delete vectors for %s in catalog %s", what, catalog_id, exc_info=True)
             return False
 

@@ -23,7 +23,7 @@ from ringier_a2a_sdk.cost_tracking.attribution import attribution_scope
 from ringier_a2a_sdk.embeddings import GatewayEmbeddings
 from sqlalchemy import text
 
-from ..catalog.search import CatalogPagesError, postgres_pages, search_catalogs
+from ..catalog.search import CatalogPagesError, postgres_pages, search_catalogs, section_pages_sql
 from ..config import config
 from ..db.session import DbSession
 from ..dependencies import get_token_claims_from_request, require_auth_or_bearer_token
@@ -282,8 +282,8 @@ async def list_catalogs_mcp(
         "front page.\n"
         "- pptx: file_id, slide_index, slide_id.\n"
         "- pdf, google_docs_pdf: file_id, page_number.\n"
-        "Hidden slides are never returned. Positions and sections are as of the catalog's last sync; to "
-        "browse a deck's sections without searching, use console_catalog_sections."
+        "Hidden slides are never returned. Positions and sections are as of the catalog's last sync; "
+        "where console_catalog_sections is among your tools, it lists a deck's sections without searching."
     ),
 )
 async def catalog_search_mcp(
@@ -452,23 +452,11 @@ async def catalog_sections_mcp(
     rows = (
         (
             await db.execute(
-                text("""
+                text(f"""
                 SELECT cf.id::text AS file_id, cf.source_file_id, cf.source_file_name,
                        s.section_key, s.title, s.divider_hidden,
-                       COALESCE(
-                           (SELECT array_agg((p.source_ref->>'slide_index')::int ORDER BY p.page_number)
-                            FROM catalog_pages p
-                            WHERE p.file_id = s.file_id AND p.section_key = s.section_key
-                              AND p.source_ref ? 'slide_index'),
-                           '{}'
-                       ) AS slide_indices,
-                       COALESCE(
-                           (SELECT array_agg(COALESCE(p.title, '') ORDER BY p.page_number)
-                            FROM catalog_pages p
-                            WHERE p.file_id = s.file_id AND p.section_key = s.section_key
-                              AND p.source_ref ? 'slide_index'),
-                           '{}'
-                       ) AS slide_titles
+                       {section_pages_sql("(p.source_ref->>'slide_index')::int")} AS slide_indices,
+                       {section_pages_sql("COALESCE(p.title, '')")} AS slide_titles
                 FROM catalog_files cf
                 JOIN catalog_sections s ON s.file_id = cf.id
                 WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_name ILIKE :name

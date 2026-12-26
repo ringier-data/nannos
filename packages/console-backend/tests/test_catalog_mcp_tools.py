@@ -176,6 +176,17 @@ async def test_a_missing_index_and_a_refused_one_are_reported_apart():
 
 
 @pytest.mark.asyncio
+async def test_a_hit_whose_page_is_gone_is_dropped_and_logged(caplog):
+    orphan = {"key": "src#page_gone", "distance": 0.1, "metadata": {"file_id": "file-gone"}}
+    _, patched = _aws({"catalog-a": [orphan, _vector(0.2, title="kept")]})
+    with patched, caplog.at_level("WARNING"):
+        run = await search.search_catalogs("q", ["a"], embeddings=_Embeddings(), pages=_fake_pages)
+
+    assert [h.title for h in run.hits] == ["kept"]
+    assert "dropped 1 hits of catalog a" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_no_catalogs_means_no_embedding_call():
     embeddings = _Embeddings()
     run = await search.search_catalogs("q", [], embeddings=embeddings, pages=_fake_pages)
