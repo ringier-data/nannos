@@ -40,13 +40,18 @@ class _Harness:
         async def aadd_documents(docs):
             self.added.append([d.id for d in docs])
 
+        self.fail_deletes = False
+        self.unreadable_thumbnails: set[str] = set()
+
         async def adelete(ids):
+            if self.fail_deletes:
+                raise RuntimeError("S3 Vectors unavailable")
             self.deleted.extend(ids)
 
         async def load_stored(keys):
             wanted = [k for k in keys if k]
             self.loaded_thumbnails.extend(wanted)
-            return {k: b"stored" for k in wanted}
+            return {k: b"stored" for k in wanted if k not in self.unreadable_thumbnails}
 
         async def delete_thumbnails(keys):
             self.deleted_thumbnails.extend(keys)
@@ -62,6 +67,7 @@ class _Harness:
         p._adapter = MagicMock(get_all_thumbnails=get_all_thumbnails)
         p._get_vector_store = MagicMock(return_value=MagicMock(aadd_documents=aadd_documents, adelete=adelete))
         p._generate_document_summary = AsyncMock(return_value="A sales deck.")
+        p._update_file_summary = AsyncMock()
         p._load_stored_thumbnails = load_stored
         p._delete_thumbnails = delete_thumbnails
         p._upload_thumbnail = upload
@@ -195,3 +201,78 @@ async def test_a_page_indexed_under_its_number_is_re_keyed_and_its_old_vector_de
     assert h.deleted == [f"{DECK_ID}#page_3"]
     [row] = [r for r in await h.rows(file_db_id) if r["page_key"] == "yaleo-1"]
     assert row["vector_id"] == f"{DECK_ID}#page_yaleo-1" and row["page_number"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_removed_middle_slide_regenerates_the_summary(pg_session: AsyncSession):
+    # The later slides only move, but the stored summary may describe the removed one.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary=None)
+    calls = h.pipeline._generate_document_summary.await_count
+
+    await h.sync(catalog_id, file_db_id, [COVER, BLICK[0], *YALEO], summary="A sales deck.")
+
+    assert h.fetched[1:] == []  # nothing new to fetch: the Yaleo slides moved
+    assert h.pipeline._generate_document_summary.await_count == calls + 1
+
+
+@pytest.mark.asyncio
+async def test_a_pure_reorder_keeps_the_summary(pg_session: AsyncSession):
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary=None)
+    calls = h.pipeline._generate_document_summary.await_count
+
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO, *BLICK], summary="A sales deck.")
+
+    assert h.fetched[1:] == [] and h.pipeline._generate_document_summary.await_count == calls
+
+
+@pytest.mark.asyncio
+async def test_a_moved_slide_whose_stored_image_cannot_be_read_is_fetched_again(pg_session: AsyncSession):
+    # Rather than embedding it without its image for good.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    h.unreadable_thumbnails = {f"{catalog_id}/{file_db_id}/page_yaleo-1.png"}
+
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
+
+    assert sorted(h.fetched[1]) == ["blick-1", "blick-div", "yaleo-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_number_named_image_replaced_under_the_slide_id_is_deleted(pg_session: AsyncSession):
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    old_image = f"{catalog_id}/{file_db_id}/page_3.png"
+    await pg_session.execute(
+        text("UPDATE catalog_pages SET thumbnail_s3_key = :k WHERE file_id = :f AND page_key = 'yaleo-1'"),
+        {"k": old_image, "f": file_db_id},
+    )
+    await pg_session.commit()
+
+    await h.sync(catalog_id, file_db_id, [COVER, YALEO[0], _content("yaleo-1", "Yaleo", "CPC, new price")], "x")
+
+    assert h.deleted_thumbnails == [old_image]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delete_of_the_old_vector_keeps_its_id_on_the_row(pg_session: AsyncSession):
+    # Otherwise no row names the number-keyed vector any more, and it stays in search for good.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await pg_session.execute(
+        text("UPDATE catalog_pages SET vector_id = :v, page_number = 9 WHERE file_id = :f AND page_key = 'yaleo-1'"),
+        {"v": f"{DECK_ID}#page_3", "f": file_db_id},
+    )
+    await pg_session.commit()
+    h.fail_deletes = True
+
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary="A sales deck.")
+
+    [row] = [r for r in await h.rows(file_db_id) if r["page_key"] == "yaleo-1"]
+    assert row["vector_id"] == f"{DECK_ID}#page_3" and row["page_number"] == 3

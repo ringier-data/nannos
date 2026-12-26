@@ -442,6 +442,17 @@ def _vector_id(source_file_id: str, page_key: str) -> str:
     return f"{source_file_id}#page_{page_key}"
 
 
+async def _fetch_thumbnail(s3: Any, bucket: str, key: str, semaphore: asyncio.Semaphore) -> bytes | None:
+    """One stored thumbnail from S3, or None (logged) when it cannot be read."""
+    async with semaphore:
+        try:
+            resp = await s3.get_object(Bucket=bucket, Key=key)
+            return await resp["Body"].read()
+        except Exception:
+            logger.warning("Failed to load stored thumbnail %s", key)
+            return None
+
+
 def _row_vector_ids(source_file_id: str, rows: list[dict[str, Any]]) -> list[str]:
     """The vector ids of stored page rows: the id each was written under, and the id its key gives
     (a page never indexed has none, and deleting an id the store does not hold is harmless)."""
@@ -1123,14 +1134,7 @@ class CatalogSyncPipeline:
         async with self._s3_session.create_client("s3", region_name=_AWS_REGION) as s3_client:
 
             async def _load_thumbnail(s3_key: str) -> bytes | None:
-                """Load a single thumbnail from S3 with concurrency limiting."""
-                async with thumb_semaphore:
-                    try:
-                        resp = await s3_client.get_object(Bucket=bucket, Key=s3_key)
-                        return await resp["Body"].read()
-                    except Exception:
-                        logger.warning("Failed to load thumbnail for re-index: %s", s3_key)
-                        return None
+                return await _fetch_thumbnail(s3_client, bucket, s3_key, thumb_semaphore)
 
             for i in range(0, total, batch_size):
                 batch_rows = rows[i : i + batch_size]
@@ -1197,15 +1201,15 @@ class CatalogSyncPipeline:
                     by_file: dict[tuple[str, str], list[str]] = {}
                     for file_id, source_file_id, page_key in batch_keys:
                         by_file.setdefault((file_id, source_file_id), []).append(page_key)
+                    written = {(str(r["file_id"]), r["page_key"]): r["vector_id"] for r in batch_rows}
                     for (file_id, source_file_id), page_keys in by_file.items():
-                        await self._mark_indexed(file_id, source_file_id, page_keys)
-                    # A page indexed before under another id (a number, before slide ids) leaves that vector.
-                    stale = [
-                        r["vector_id"]
-                        for r in batch_rows
-                        if r["vector_id"] and r["vector_id"] != _vector_id(r["source_file_id"], r["page_key"])
-                    ]
-                    await self._delete_vectors(catalog_id, stale, "re-keyed pages")
+                        await self._finish_indexing(
+                            catalog_id,
+                            file_id,
+                            source_file_id,
+                            {key: written.get((file_id, key)) for key in page_keys},
+                            "re-keyed pages",
+                        )
                     indexed += len(batch_docs)
                     logger.info("Re-indexed batch %d-%d of %d", i + 1, i + len(batch_docs), total)
                     if progress_callback:
@@ -1405,23 +1409,39 @@ class CatalogSyncPipeline:
                 logger.debug("Page %d of %s unchanged but missing thumbnail, retrying", page.page_number, file.name)
             changed_pages_info.append((page, content_hash))
 
+        # A moved page is embedded again with its stored image, read from our bucket, not the source.
+        # One whose image cannot be read goes the full way rather than being embedded without it.
+        moved_thumbnails = await self._load_stored_thumbnails([s.thumbnail_s3_key for _, _, s in moved_pages])
+        moved_results: list[tuple[ExtractedPage, str, str | None, bytes | None]] = []
+        for page, content_hash, stored in moved_pages:
+            image = moved_thumbnails.get(stored.thumbnail_s3_key or "")
+            if image is None:
+                changed_pages_info.append((page, content_hash))
+            else:
+                moved_results.append((page, content_hash, stored.thumbnail_s3_key, image))
+        if moved_results:
+            logger.info("%d pages of %s moved: indexed again without fetching them", len(moved_results), file.name)
+
         current_keys = [_page_key(page) for page in pages]
-        if not changed_pages_info and not moved_pages:
+        removed_any = bool(set(stored_pages) - set(current_keys))
+        if not changed_pages_info and not moved_results:
             logger.info("All %d pages of %s unchanged, skipping", page_count, file.name)
-            # Re-use existing summary if available (no Bedrock call needed)
-            if not existing_summary:
+            # Re-use existing summary if available (no Bedrock call needed), unless a page was removed
+            if not existing_summary or removed_any:
                 summary = await _retry_async(
                     lambda: self._generate_document_summary(file, pages, sync_job_id),
                     operation=f"summary({file.name})",
                 )
                 await self._update_file_summary(db, file_db_id, summary)
-            await self._remove_missing_pages(db, catalog_id, file_db_id, file.id, current_keys)
+            removed_thumbnails = await self._remove_missing_pages(db, catalog_id, file_db_id, file.id, current_keys)
             await db.commit()
+            await self._delete_thumbnails(removed_thumbnails)
             return
 
         # --- Pass 1: Document summary (once per file, with retry) ---
-        # Pages that only moved leave the content as it was: the stored summary still holds.
-        if changed_pages_info or not existing_summary:
+        # Pages that only moved leave the content as it was: the stored summary still holds. A removed
+        # page does not: the summary may describe it.
+        if changed_pages_info or removed_any or not existing_summary:
             t0 = time.monotonic()
             summary = await _retry_async(
                 lambda: self._generate_document_summary(file, pages, sync_job_id),
@@ -1483,14 +1503,7 @@ class CatalogSyncPipeline:
         all_thumbnails.clear()
         _log_memory("after_s3_upload", file.name)
 
-        # A moved page is embedded again with its stored image (from our bucket, not the source).
-        moved_thumbnails = await self._load_stored_thumbnails([s.thumbnail_s3_key for _, _, s in moved_pages])
-        moved_results = [
-            (page, content_hash, stored.thumbnail_s3_key, moved_thumbnails.get(stored.thumbnail_s3_key or ""))
-            for page, content_hash, stored in moved_pages
-        ]
-        if moved_pages:
-            logger.info("%d pages of %s moved: indexed again without fetching them", len(moved_pages), file.name)
+        changed_pages = [*upload_results, *moved_results]
 
         # --- Batch DB upserts (single multi-row INSERT) ---
         await self._batch_upsert_catalog_pages(
@@ -1498,23 +1511,32 @@ class CatalogSyncPipeline:
             catalog_id=catalog_id,
             file_id=file_db_id,
             rows=[
-                (page, content_hash, thumbnail_s3_key)
-                for page, content_hash, thumbnail_s3_key, _tb in [*upload_results, *moved_results]
+                (page, content_hash, thumbnail_s3_key) for page, content_hash, thumbnail_s3_key, _tb in changed_pages
             ],
         )
         if sync_job_id:
             await self._emit_sync_progress(
                 sync_job_id,
                 current_file_name=file.name,
-                current_file_pages_done=len(upload_results) + len(moved_results),
+                current_file_pages_done=len(changed_pages),
                 current_file_pages_total=page_count,
             )
 
-        changed_pages = [*upload_results, *moved_results]
+        # An image replaced under a new name (a slide's number-named image from before slide ids).
+        replaced_thumbnails = [
+            stored.thumbnail_s3_key
+            for page, _, new_key, _ in upload_results
+            if new_key
+            and (stored := stored_pages.get(_page_key(page)))
+            and stored.thumbnail_s3_key
+            and stored.thumbnail_s3_key != new_key
+        ]
 
         # Remove pages that no longer exist (slides deleted or hidden)
-        await self._remove_missing_pages(db, catalog_id, file_db_id, file.id, current_keys)
+        removed_thumbnails = await self._remove_missing_pages(db, catalog_id, file_db_id, file.id, current_keys)
         await db.commit()
+        # Images go only once no committed row points at them.
+        await self._delete_thumbnails([*removed_thumbnails, *replaced_thumbnails])
 
         # --- Pass 2: Contextualize & index changed pages into vector store ---
         if changed_pages:
@@ -1559,16 +1581,13 @@ class CatalogSyncPipeline:
             try:
                 await vector_store.aadd_documents(docs)
                 indexed_keys = [_page_key(page) for page, _, _, _ in changed_pages]
-                await self._mark_indexed(file_db_id, file.id, indexed_keys)
-                # A page indexed before under another id (a number, before slide ids) leaves that vector.
-                stale = [
-                    stored.vector_id
-                    for key in indexed_keys
-                    if (stored := stored_pages.get(key))
-                    and stored.vector_id
-                    and stored.vector_id != _vector_id(file.id, key)
-                ]
-                await self._delete_vectors(catalog_id, stale, f"re-keyed pages of {file.name}")
+                await self._finish_indexing(
+                    catalog_id,
+                    file_db_id,
+                    file.id,
+                    {key: stored_pages[key].vector_id if key in stored_pages else None for key in indexed_keys},
+                    f"re-keyed pages of {file.name}",
+                )
                 logger.info("Indexed %d pages from %s into vector store", len(docs), file.name)
             except Exception:
                 logger.exception("Failed to index pages from %s into vector store", file.name)
@@ -1917,9 +1936,9 @@ class CatalogSyncPipeline:
 
     async def _remove_missing_pages(
         self, db: AsyncSession, catalog_id: str, file_id: str, source_file_id: str, current_keys: list[str]
-    ) -> None:
-        """Remove the pages the file no longer has (slides deleted or hidden), with their vectors and
-        thumbnails.
+    ) -> list[str]:
+        """Remove the pages the file no longer has (slides deleted or hidden), with their vectors.
+        Returns their thumbnails' S3 keys, for the caller to delete once the removal is committed.
 
         The vectors go first: when their delete fails the rows stay, so a later sync of the file can
         still name and remove them (search reads the vectors, not the rows).
@@ -1933,14 +1952,14 @@ class CatalogSyncPipeline:
         )
         rows = [dict(r) for r in result.mappings()]
         if not rows:
-            return
+            return []
         if not await self._delete_vectors(catalog_id, _row_vector_ids(source_file_id, rows), "removed pages"):
-            return
+            return []
         await db.execute(
             text("DELETE FROM catalog_pages WHERE file_id = :file_id AND NOT (page_key = ANY(:keys))"),
             {"file_id": file_id, "keys": current_keys},
         )
-        await self._delete_thumbnails([r["thumbnail_s3_key"] for r in rows if r["thumbnail_s3_key"]])
+        return [r["thumbnail_s3_key"] for r in rows if r["thumbnail_s3_key"]]
 
     async def _delete_vectors(self, catalog_id: str, vector_ids: list[str], what: str) -> bool:
         """Delete vectors by id; False (logged) when the store refused. No ids: nothing to do."""
@@ -1978,30 +1997,37 @@ class CatalogSyncPipeline:
         bucket = config.catalog.thumbnails_s3_bucket
         semaphore = asyncio.Semaphore(THUMB_CONCURRENCY)
         async with self._s3_session.create_client("s3", region_name=_AWS_REGION) as s3:
+            loaded = await asyncio.gather(*[_fetch_thumbnail(s3, bucket, k, semaphore) for k in wanted])
+        return {k: b for k, b in zip(wanted, loaded) if b}
 
-            async def _load(key: str) -> tuple[str, bytes | None]:
-                async with semaphore:
-                    try:
-                        resp = await s3.get_object(Bucket=bucket, Key=key)
-                        return key, await resp["Body"].read()
-                    except Exception:
-                        logger.warning("Failed to load stored thumbnail %s", key)
-                        return key, None
+    async def _finish_indexing(
+        self,
+        catalog_id: str,
+        file_id: str,
+        source_file_id: str,
+        written_before: dict[str, str | None],
+        what: str,
+    ) -> None:
+        """After pages' vectors were written: delete the vectors they had under another id (a number,
+        before slide ids), then record them as indexed under their new id.
 
-            loaded = await asyncio.gather(*[_load(k) for k in wanted])
-        return {k: b for k, b in loaded if b}
-
-    async def _mark_indexed(self, file_id: str, source_file_id: str, page_keys: list[str]) -> None:
-        """Record that these pages are in the vector store, and under which id."""
+        ``written_before`` maps each page key to the vector id its row held. When the old vectors'
+        delete fails, those rows keep naming them, so a later delete still finds them.
+        """
+        new_ids = {key: _vector_id(source_file_id, key) for key in written_before}
+        stale = {key: old for key, old in written_before.items() if old and old != new_ids[key]}
+        deleted = await self._delete_vectors(catalog_id, sorted(set(stale.values())), what)
+        record = {key: (stale[key] if key in stale and not deleted else new_ids[key]) for key in written_before}
         now = datetime.now(timezone.utc)
         async with self._db_session_factory() as index_db:
             await index_db.execute(
                 text("""
-                    UPDATE catalog_pages
-                    SET indexed_at = :now, vector_id = :source_file_id || '#page_' || page_key
-                    WHERE file_id = :file_id AND page_key = ANY(:keys)
+                    UPDATE catalog_pages AS cp
+                    SET indexed_at = :now, vector_id = v.vector_id
+                    FROM unnest(CAST(:keys AS text[]), CAST(:ids AS text[])) AS v(page_key, vector_id)
+                    WHERE cp.file_id = :file_id AND cp.page_key = v.page_key
                 """),
-                {"now": now, "file_id": file_id, "source_file_id": source_file_id, "keys": page_keys},
+                {"now": now, "file_id": file_id, "keys": list(record), "ids": list(record.values())},
             )
             await index_db.commit()
 

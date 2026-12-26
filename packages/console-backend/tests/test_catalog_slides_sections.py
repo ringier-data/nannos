@@ -259,14 +259,16 @@ class TestRemovedPages:
         ]
         db = MagicMock(execute=AsyncMock(return_value=result))
 
-        await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["g1", "g2"])
+        thumbnails = await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["g1", "g2"])
 
         pipeline._get_vector_store.assert_called_once_with("cat-1", for_delete=True)
         adelete.assert_awaited_once_with(ids=["deck-1#page_9", "deck-1#page_g10", "deck-1#page_g9"])
         select, delete = (str(call.args[0]) for call in db.execute.await_args_list)
         assert select.startswith("SELECT") and delete.startswith("DELETE")
         assert db.execute.await_args.args[1] == {"file_id": "file-db-1", "keys": ["g1", "g2"]}
-        pipeline._delete_thumbnails.assert_awaited_once_with(["c/f/page_9.png"])
+        # Returned, not deleted: the caller deletes them once the removal is committed.
+        assert thumbnails == ["c/f/page_9.png"]
+        pipeline._delete_thumbnails.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_failed_vector_delete_keeps_the_rows(self):
@@ -276,10 +278,8 @@ class TestRemovedPages:
         result.mappings.return_value = [{"page_key": "9", "vector_id": "deck-1#page_9", "thumbnail_s3_key": None}]
         db = MagicMock(execute=AsyncMock(return_value=result))
 
-        await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["1"])
-
+        assert await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["1"]) == []
         assert db.execute.await_count == 1  # the SELECT only
-        pipeline._delete_thumbnails.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_nothing_removed_touches_no_vectors(self):

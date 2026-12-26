@@ -6,7 +6,9 @@
 -- numbers within a sync, so it is no longer unique.
 ALTER TABLE catalog_pages ADD COLUMN page_key TEXT;
 -- The id the page's vector was written under. Deletes use it rather than rebuilding it, so a vector
--- written under an older id format is still found.
+-- written under an older id format is still found. Backfilled for every row, indexed or not: a page
+-- whose re-index was interrupted (indexed_at NULL) can still have a vector under its number, and
+-- deleting an id the store does not hold is harmless.
 ALTER TABLE catalog_pages ADD COLUMN vector_id TEXT;
 
 UPDATE catalog_pages
@@ -18,11 +20,14 @@ SET page_key = COALESCE(
 UPDATE catalog_pages cp
 SET vector_id = cf.source_file_id || '#page_' || cp.page_number
 FROM catalog_files cf
-WHERE cf.id = cp.file_id AND cp.indexed_at IS NOT NULL;
+WHERE cf.id = cp.file_id;
 
--- A deck indexed before slide ids were stored could hold one slide id twice; keep the newest row.
-DELETE FROM catalog_pages cp
-USING catalog_pages newer
+-- A deck synced while pages were keyed by number can hold one slide id twice (an unchanged row kept
+-- an id that a neighbour was then written with). The older row gets a key no slide has, so the next
+-- sync of the deck removes it the usual way: its vector (by vector_id) and its thumbnail with it.
+UPDATE catalog_pages cp
+SET page_key = 'legacy-' || cp.page_number
+FROM catalog_pages newer
 WHERE cp.file_id = newer.file_id
   AND cp.page_key = newer.page_key
   AND (cp.updated_at, cp.id) < (newer.updated_at, newer.id);
