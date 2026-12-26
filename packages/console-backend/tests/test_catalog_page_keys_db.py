@@ -28,7 +28,9 @@ class _Harness:
         self.db = db
         self.pipeline = object.__new__(sync.CatalogSyncPipeline)
         self.fetched: list[list[str]] = []  # slide ids whose thumbnails were fetched, per sync
-        self.added: list[list[str]] = []  # vector ids written, per sync
+        self.added: list[list[str]] = []  # vector ids embedded and written, per sync
+        self.rewritten: list[list[tuple[str, str]]] = []  # (stored id, new id) rewritten without embedding
+        self.stored_vectors: set[str] = set()  # ids the fake vector store holds
         self.deleted: list[str] = []  # vector ids deleted
         self.deleted_thumbnails: list[str] = []
         self.loaded_thumbnails: list[str] = []
@@ -39,6 +41,13 @@ class _Harness:
 
         async def aadd_documents(docs):
             self.added.append([d.id for d in docs])
+            self.stored_vectors.update(d.id for d in docs)
+
+        def rewrite_metadata(entries):
+            found = [(old, new) for old, new, _, _ in entries if old in self.stored_vectors]
+            self.rewritten.append(found)
+            self.stored_vectors.update(new for _, new in found)
+            return {new for _, new in found}
 
         self.fail_deletes = False
         self.unreadable_thumbnails: set[str] = set()
@@ -47,6 +56,7 @@ class _Harness:
             if self.fail_deletes:
                 raise RuntimeError("S3 Vectors unavailable")
             self.deleted.extend(ids)
+            self.stored_vectors.difference_update(ids)
 
         async def load_stored(keys):
             wanted = [k for k in keys if k]
@@ -65,7 +75,9 @@ class _Harness:
 
         p = self.pipeline
         p._adapter = MagicMock(get_all_thumbnails=get_all_thumbnails)
-        p._get_vector_store = MagicMock(return_value=MagicMock(aadd_documents=aadd_documents, adelete=adelete))
+        p._get_vector_store = MagicMock(
+            return_value=MagicMock(aadd_documents=aadd_documents, adelete=adelete, rewrite_metadata=rewrite_metadata)
+        )
         p._generate_document_summary = AsyncMock(return_value="A sales deck.")
         p._update_file_summary = AsyncMock()
         p._load_stored_thumbnails = load_stored
@@ -137,13 +149,13 @@ async def test_a_front_page_added_at_the_top_fetches_only_the_new_slide(pg_sessi
     await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
 
     assert h.fetched[1] == ["blick-div", "blick-1"]  # only the new slides come from the source
-    assert sorted(h.added[1]) == sorted(
-        [f"{DECK_ID}#page_{k}" for k in ("blick-div", "blick-1", "yaleo-div", "yaleo-1")]
-    )
-    # The Yaleo slides moved: embedded again with their stored images, not fetched.
-    assert sorted(h.loaded_thumbnails) == sorted(
-        [f"{catalog_id}/{file_db_id}/page_yaleo-div.png", f"{catalog_id}/{file_db_id}/page_yaleo-1.png"]
-    )
+    assert sorted(h.added[1]) == [f"{DECK_ID}#page_blick-1", f"{DECK_ID}#page_blick-div"]  # and are embedded
+    # The Yaleo slides moved: their vectors are rewritten with new metadata, not embedded or fetched.
+    assert sorted(h.rewritten[0]) == [
+        (f"{DECK_ID}#page_yaleo-1", f"{DECK_ID}#page_yaleo-1"),
+        (f"{DECK_ID}#page_yaleo-div", f"{DECK_ID}#page_yaleo-div"),
+    ]
+    assert h.loaded_thumbnails == []
     rows = await h.rows(file_db_id)
     assert [(r["page_key"], r["page_number"]) for r in rows] == [
         ("cover", 1),
@@ -193,11 +205,12 @@ async def test_a_page_indexed_under_its_number_is_re_keyed_and_its_old_vector_de
         {"v": f"{DECK_ID}#page_3", "f": file_db_id},
     )
     await pg_session.commit()
+    h.stored_vectors.add(f"{DECK_ID}#page_3")  # the vector written under its number
 
     await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary="A sales deck.")
 
-    assert h.fetched[1:] == []  # moved (its number differs), not fetched
-    assert h.added[1] == [f"{DECK_ID}#page_yaleo-1"]
+    assert h.fetched[1:] == [] and h.added[1:] == []  # moved (its number differs): neither fetched nor embedded
+    assert h.rewritten == [[(f"{DECK_ID}#page_3", f"{DECK_ID}#page_yaleo-1")]]  # copied to its new id
     assert h.deleted == [f"{DECK_ID}#page_3"]
     [row] = [r for r in await h.rows(file_db_id) if r["page_key"] == "yaleo-1"]
     assert row["vector_id"] == f"{DECK_ID}#page_yaleo-1" and row["page_number"] == 3
@@ -230,16 +243,17 @@ async def test_a_pure_reorder_keeps_the_summary(pg_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_a_moved_slide_whose_stored_image_cannot_be_read_is_fetched_again(pg_session: AsyncSession):
-    # Rather than embedding it without its image for good.
+async def test_a_moved_slide_whose_vector_is_missing_is_embedded_with_its_stored_image(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
     await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
-    h.unreadable_thumbnails = {f"{catalog_id}/{file_db_id}/page_yaleo-1.png"}
+    h.stored_vectors.discard(f"{DECK_ID}#page_yaleo-1")
 
     await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
 
-    assert sorted(h.fetched[1]) == ["blick-1", "blick-div", "yaleo-1"]
+    assert h.fetched[1] == ["blick-div", "blick-1"]  # still not fetched from the source
+    assert f"{DECK_ID}#page_yaleo-1" in h.added[1]
+    assert h.loaded_thumbnails == [f"{catalog_id}/{file_db_id}/page_yaleo-1.png"]
 
 
 @pytest.mark.asyncio
@@ -270,6 +284,7 @@ async def test_a_failed_delete_of_the_old_vector_keeps_its_id_on_the_row(pg_sess
         {"v": f"{DECK_ID}#page_3", "f": file_db_id},
     )
     await pg_session.commit()
+    h.stored_vectors.add(f"{DECK_ID}#page_3")  # the vector written under its number
     h.fail_deletes = True
 
     await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary="A sales deck.")

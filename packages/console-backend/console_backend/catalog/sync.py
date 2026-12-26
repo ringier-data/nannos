@@ -437,6 +437,14 @@ def _page_key(page: ExtractedPage) -> str:
     return str(page.page_number)
 
 
+def _page_heading(source_type: str | None, page_number: int, total_pages: int | str, title: str) -> str:
+    """The page's line in its embedded text. A slide's has no position: a slide moves within its deck
+    without its content changing, and its vector is then kept as it is (only metadata is rewritten)."""
+    if source_type == "google_slides":
+        return f'Slide: "{title}"'
+    return f'Page {page_number} of {total_pages}: "{title}"'
+
+
 def _vector_id(source_file_id: str, page_key: str) -> str:
     """The vector id a page is written under. For a numbered page it is the id pages always had."""
     return f"{source_file_id}#page_{page_key}"
@@ -1158,7 +1166,12 @@ class CatalogSyncPipeline:
                         f'Document: "{row["source_file_name"]}" ({row["folder_path"]})',
                         f"Summary: {row['summary'] or ''}",
                         "",
-                        f'Page {row["page_number"]} of {row["page_count"] or "?"}: "{row["title"] or ""}"',
+                        _page_heading(
+                            _json_dict(row["source_ref"]).get("type"),
+                            row["page_number"],
+                            row["page_count"] or "?",
+                            row["title"] or "",
+                        ),
                         "",
                         row["text_content"] or "",
                     ]
@@ -1409,18 +1422,15 @@ class CatalogSyncPipeline:
                 logger.debug("Page %d of %s unchanged but missing thumbnail, retrying", page.page_number, file.name)
             changed_pages_info.append((page, content_hash))
 
-        # A moved page is embedded again with its stored image, read from our bucket, not the source.
-        # One whose image cannot be read goes the full way rather than being embedded without it.
-        moved_thumbnails = await self._load_stored_thumbnails([s.thumbnail_s3_key for _, _, s in moved_pages])
-        moved_results: list[tuple[ExtractedPage, str, str | None, bytes | None]] = []
-        for page, content_hash, stored in moved_pages:
-            image = moved_thumbnails.get(stored.thumbnail_s3_key or "")
-            if image is None:
-                changed_pages_info.append((page, content_hash))
-            else:
-                moved_results.append((page, content_hash, stored.thumbnail_s3_key, image))
+        # A moved page keeps its thumbnail and its embedding: only its row and its vector's metadata
+        # change (Pass 2). Its image is read only if its stored vector turns out to be missing.
+        moved_results: list[tuple[ExtractedPage, str, str | None, bytes | None]] = [
+            (page, content_hash, stored.thumbnail_s3_key, None) for page, content_hash, stored in moved_pages
+        ]
         if moved_results:
-            logger.info("%d pages of %s moved: indexed again without fetching them", len(moved_results), file.name)
+            logger.info(
+                "%d pages of %s moved: re-indexed without fetching or embedding them", len(moved_results), file.name
+            )
 
         current_keys = [_page_key(page) for page in pages]
         removed_any = bool(set(stored_pages) - set(current_keys))
@@ -1538,15 +1548,15 @@ class CatalogSyncPipeline:
         # Images go only once no committed row points at them.
         await self._delete_thumbnails([*removed_thumbnails, *replaced_thumbnails])
 
-        # --- Pass 2: Contextualize & index changed pages into vector store ---
+        # --- Pass 2: index into the vector store ---
+        # A changed page is embedded. A moved page's embedding stays as it was (its content did not
+        # change): its vector is written again with the new metadata, under its new id if it was
+        # re-keyed. One whose stored vector is not found is embedded after all, with its stored image.
         if changed_pages:
             vector_store = self._get_vector_store(catalog_id, sync_job_id)
-            docs: list[Document] = []
 
-            for page, content_hash, thumbnail_s3_key, thumbnail_bytes in changed_pages:
-                contextualized = self._build_contextualized_content(file, summary, page, page_count)
-
-                meta = {
+            def _meta(page: ExtractedPage, content_hash: str, thumbnail_s3_key: str | None) -> dict[str, Any]:
+                return {
                     # Filterable metadata
                     "catalog_id": catalog_id,
                     "file_id": file_db_id,
@@ -1566,20 +1576,46 @@ class CatalogSyncPipeline:
                     "content_hash": content_hash,
                 }
 
-                # Attach thumbnail bytes for multimodal embedding.
-                # MultimodalS3Vectors.add_texts() consumes & strips this key.
-                if thumbnail_bytes:
-                    meta[IMAGE_METADATA_KEY] = thumbnail_bytes
-
-                doc = Document(
-                    id=_vector_id(file.id, _page_key(page)),
-                    page_content=contextualized,
-                    metadata=meta,
-                )
-                docs.append(doc)
-
             try:
-                await vector_store.aadd_documents(docs)
+                rewritten: set[str] = set()
+                rewrite = getattr(vector_store, "rewrite_metadata", None)
+                if moved_results and rewrite is not None:
+                    entries = []
+                    for page, content_hash, thumbnail_s3_key, _ in moved_results:
+                        key = _page_key(page)
+                        stored = stored_pages[key]
+                        entries.append(
+                            (
+                                stored.vector_id or _vector_id(file.id, key),
+                                _vector_id(file.id, key),
+                                self._build_contextualized_content(file, summary, page, page_count),
+                                _meta(page, content_hash, thumbnail_s3_key),
+                            )
+                        )
+                    loop = asyncio.get_running_loop()
+                    rewritten = await loop.run_in_executor(get_io_executor(), rewrite, entries)
+
+                to_embed = [r for r in changed_pages if _vector_id(file.id, _page_key(r[0])) not in rewritten]
+                # Moved pages whose stored vector was missing: embed them with their stored image.
+                images = await self._load_stored_thumbnails([key for _, _, key, image in to_embed if image is None])
+                docs: list[Document] = []
+                for page, content_hash, thumbnail_s3_key, thumbnail_bytes in to_embed:
+                    meta = _meta(page, content_hash, thumbnail_s3_key)
+                    image = thumbnail_bytes if thumbnail_bytes is not None else images.get(thumbnail_s3_key or "")
+                    # Attach thumbnail bytes for multimodal embedding.
+                    # MultimodalS3Vectors.add_texts() consumes & strips this key.
+                    if image:
+                        meta[IMAGE_METADATA_KEY] = image
+                    docs.append(
+                        Document(
+                            id=_vector_id(file.id, _page_key(page)),
+                            page_content=self._build_contextualized_content(file, summary, page, page_count),
+                            metadata=meta,
+                        )
+                    )
+                if docs:
+                    await vector_store.aadd_documents(docs)
+
                 indexed_keys = [_page_key(page) for page, _, _, _ in changed_pages]
                 await self._finish_indexing(
                     catalog_id,
@@ -1588,7 +1624,13 @@ class CatalogSyncPipeline:
                     {key: stored_pages[key].vector_id if key in stored_pages else None for key in indexed_keys},
                     f"re-keyed pages of {file.name}",
                 )
-                logger.info("Indexed %d pages from %s into vector store", len(docs), file.name)
+                logger.info(
+                    "Indexed %d pages from %s into vector store (%d embedded, %d moved without embedding)",
+                    len(changed_pages),
+                    file.name,
+                    len(docs),
+                    len(rewritten),
+                )
             except Exception:
                 logger.exception("Failed to index pages from %s into vector store", file.name)
             _log_memory("after_index", file.name)
@@ -2223,7 +2265,7 @@ class CatalogSyncPipeline:
             f'Document: "{file.name}" ({file.folder_path})',
             f"Summary: {summary}",
             "",
-            f'Page {page.page_number} of {total_pages}: "{page.title}"',
+            _page_heading(page.source_ref.get("type"), page.page_number, total_pages, page.title),
             "",
             page.text_content,
         ]
