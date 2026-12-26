@@ -223,7 +223,7 @@ class TestPageKeys:
         assert sync._page_key(slide) == "g1" and sync._page_key(pptx) == "s258" and sync._page_key(pdf) == "3"
         # A .pptx page indexed before slide ids were recorded keeps its number.
         assert sync._page_key(ExtractedPage(3, "t", "", source_ref={"type": "pptx", "slide_index": 2})) == "3"
-        # A numbered page keeps the vector id pages always had: no re-index for PDFs and .pptx.
+        # A numbered page keeps the vector id pages always had: no re-index for PDFs and Docs.
         assert sync._vector_id("f", sync._page_key(pdf)) == "f#page_3"
 
     def test_a_slide_heading_holds_no_position(self):

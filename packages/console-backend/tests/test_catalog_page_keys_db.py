@@ -38,6 +38,8 @@ class _Harness:
 
         async def get_all_thumbnails(file, pages, credentials):
             self.fetched.append([sync._page_key(p) for p in pages])
+            if file.mime_type == PPTX_MIME:
+                return {}  # .pptx thumbnails are off by default
             return {p.page_number: b"png-" + sync._page_key(p).encode() for p in pages}
 
         async def aadd_documents(docs):
@@ -426,3 +428,17 @@ async def test_a_pptx_slide_added_at_the_top_embeds_only_the_new_slide(pg_sessio
         ("s256", 2),
         ("s257", 3),
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_untitled_slide_that_moves_is_rewritten_not_embedded(pg_session: AsyncSession):
+    # Its fallback title "Slide <n>" changes with the move; its embedded heading ("Slide") does not.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    picture = _content("picture", "", "")  # an image-only slide: no title, no text
+    await h.sync(catalog_id, file_db_id, [COVER, picture], summary=None)
+
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, picture], summary="A sales deck.")
+
+    assert f"{DECK_ID}#page_picture" not in h.added[1]
+    assert (f"{DECK_ID}#page_picture", f"{DECK_ID}#page_picture") in h.rewritten[-1]

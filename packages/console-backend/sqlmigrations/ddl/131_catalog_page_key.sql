@@ -1,6 +1,7 @@
 -- rambler up
--- A catalog page is identified by a key that survives edits of its file: the slide id for a native
--- Google Slides deck, the page number for every other file. Keyed by number, a slide added near
+-- A catalog page is identified by a key that survives edits of its file: a slide's id (a native
+-- Google Slides object id; for .pptx, s<id> once its slide id is recorded), else the page number.
+-- Backfilled here for Slides; a .pptx page keeps its number until its file is next synced. Keyed by number, a slide added near
 -- the top of a large deck shifted every later page to a new number, and each of them was fetched,
 -- thumbnailed and embedded again. The number stays, for display and order only: pages trade
 -- numbers within a sync, so it is no longer unique.

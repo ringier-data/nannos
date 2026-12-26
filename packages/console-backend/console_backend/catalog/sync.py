@@ -1425,10 +1425,17 @@ class CatalogSyncPipeline:
         # row and index it again with the stored thumbnail. Nothing is fetched from the source.
         changed_pages_info: list[tuple[ExtractedPage, str]] = []
         moved_pages: list[tuple[ExtractedPage, str, _StoredPage]] = []
+        # A .pptx gets no thumbnails while they are off: a missing one is then not a reason to redo the
+        # page (the file-level fast path above makes the same exemption).
+        thumbnails_expected = not (file.mime_type == PPTX_MIME and not _PPTX_THUMBNAILS_ENABLED)
         for page in pages:
             content_hash = _content_hash(page.text_content, page.speaker_notes)
             stored = stored_pages.get(_page_key(page))
-            if stored is not None and stored.content_hash == content_hash and stored.has_thumbnail:
+            if (
+                stored is not None
+                and stored.content_hash == content_hash
+                and (stored.has_thumbnail or not thumbnails_expected)
+            ):
                 if stored.moved(page):
                     moved_pages.append((page, content_hash, stored))
                 else:
@@ -1607,9 +1614,14 @@ class CatalogSyncPipeline:
                 for page, content_hash, thumbnail_s3_key, _ in moved_results:
                     key = _page_key(page)
                     stored = stored_pages[key]
-                    # Its title is in its embedded text but not in the content hash: a retitled slide is
-                    # embedded too.
-                    if stored.indexed and stored.vector_id == _vector_id(file.id, key) and stored.title == page.title:
+                    # Its heading (title) is in its embedded text but not in the content hash: a retitled
+                    # slide is embedded too. Compared as embedded, so an untitled slide, whose fallback
+                    # title "Slide <n>" changes with every move, is still rewritten.
+                    source_type = page.source_ref.get("type")
+                    same_heading = _page_heading(source_type, 0, 0, stored.title or "") == _page_heading(
+                        source_type, 0, 0, page.title or ""
+                    )
+                    if stored.indexed and stored.vector_id == _vector_id(file.id, key) and same_heading:
                         entries.append(
                             (
                                 stored.vector_id,
