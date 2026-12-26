@@ -87,6 +87,12 @@ class TestSlidesSections:
         assert "Pay per click" in divider.text_content
 
     @pytest.mark.asyncio
+    async def test_a_title_is_one_line(self):
+        # Slides writes a soft line break as \v; titles also carry newlines and tabs.
+        pages = await _extract([_content("t", "Yaleo\x0bNe payer\t\tque le clic\n", "x")])
+        assert pages[0].title == "Yaleo Ne payer que le clic"
+
+    @pytest.mark.asyncio
     async def test_hidden_slides_are_left_out_and_pages_numbered_by_visible_position(self):
         pages = await _extract(DECK)
         ids = [p.source_ref["page_object_id"] for p in pages]

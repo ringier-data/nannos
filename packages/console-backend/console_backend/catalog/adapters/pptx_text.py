@@ -178,7 +178,8 @@ def extract_slides(pptx_path: str, file_id: str) -> list[ExtractedPage]:
                 if not text:
                     continue
                 if kind in _TITLES and not title:
-                    title = text
+                    # One line: line breaks (incl. the vertical tab PowerPoint writes) and tabs become spaces.
+                    title = " ".join(text.split())
                 else:
                     body.append(text)
             pages.append(

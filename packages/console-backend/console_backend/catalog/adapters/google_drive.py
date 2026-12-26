@@ -994,7 +994,8 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
                 if not element_text:
                     continue
                 if placeholder_type in _SLIDES_TITLE_PLACEHOLDERS and not title:
-                    title = element_text
+                    # One line: Slides' soft line break (\v), newlines and tabs become spaces.
+                    title = " ".join(element_text.split())
                 else:
                     text_parts.append(element_text)
 

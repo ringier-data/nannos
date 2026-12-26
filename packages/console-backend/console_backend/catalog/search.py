@@ -226,13 +226,18 @@ def postgres_pages(db: AsyncSession) -> PageLoader:
 
 #: A section's visible slides in deck order, as a column expression for a query whose ``s`` is a
 #: catalog_sections row: a JSON array of ``{"slide_index", "title"}`` (one element per slide, so a
-#: position and its title cannot come apart), or NULL for a section with none. The order is total:
+#: position and its title cannot come apart), or NULL for a section with none. An untitled slide
+#: (its title is the extraction's fallback "Slide <n>", a counter) shows its text's first line. The order is total:
 #: page_number is not unique (pages trade numbers within a sync), so page_key breaks ties. A page
 #: without a deck position (indexed before positions were recorded) is left out.
 SECTION_SLIDES_SQL = """(
     SELECT jsonb_agg(
-               jsonb_build_object('slide_index', (p.source_ref->>'slide_index')::int,
-                                  'title', COALESCE(p.title, ''))
+               jsonb_build_object(
+                   'slide_index', (p.source_ref->>'slide_index')::int,
+                   'title', CASE WHEN COALESCE(p.title, '') ~ '^Slide [0-9]+$'
+                                 THEN left(split_part(COALESCE(p.text_content, ''), E'\n', 1), 80)
+                                 ELSE COALESCE(p.title, '') END
+               )
                ORDER BY p.page_number, p.page_key
            )
     FROM catalog_pages p

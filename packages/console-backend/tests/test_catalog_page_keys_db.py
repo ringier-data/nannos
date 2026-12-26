@@ -403,6 +403,10 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
 
     [deck] = out.decks
     assert deck.presentation_id == DECK_ID
+    untitled = await endpoint.catalog_sections_mcp(
+        request, db=pg_session, catalog_id=catalog_id, file_name=None, user=user
+    )
+    assert untitled.decks[0].sections[0].slide_titles[0] == "Blick."
     assert [(s.title, s.start_page_object_id, s.slide_indices, s.slide_titles) for s in deck.sections] == [
         ("Blick.", "blick-div", [1, 2], ["Blick.", "Blick Display"]),
         ("Yaleo.", "yaleo-div", [3, 4], ["Yaleo.", "Yaleo"]),
@@ -411,6 +415,25 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
         request, db=pg_session, catalog_id="00000000-0000-0000-0000-000000000001", file_name=None, user=user
     )
     assert foreign.decks == [] and "No such catalog" in foreign.note
+
+
+@pytest.mark.asyncio
+async def test_an_untitled_slide_is_listed_by_its_texts_first_line(pg_session: AsyncSession):
+    # Its title is the fallback "Slide <n>", a counter that tells an agent nothing.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, YALEO[0], _content("chart", "", "Reach by month\nmore text")], None)
+
+    pairs = (
+        await pg_session.execute(
+            text(f"""
+                SELECT {search.SECTION_SLIDES_SQL} FROM catalog_sections s
+                WHERE s.file_id = :f AND s.section_key = 'yaleo-div'
+            """),
+            {"f": file_db_id},
+        )
+    ).scalar_one()
+    assert [p["title"] for p in search.section_slides(pairs)] == ["Yaleo.", "Reach by month"]
 
 
 @pytest.mark.asyncio
