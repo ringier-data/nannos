@@ -431,21 +431,29 @@ def _json_dict(raw: Any) -> dict[str, Any]:
 
 
 def _page_key(page: ExtractedPage) -> str:
-    """What identifies a page across syncs of its file: the slide id of a native Google Slides page
-    (it keeps it when slides are added, moved or hidden around it), else its page number."""
-    if page.source_ref.get("type") == "google_slides" and page.source_ref.get("page_object_id"):
-        return str(page.source_ref["page_object_id"])
+    """What identifies a page across syncs of its file: a slide's id, which it keeps when slides are
+    added, moved or hidden around it (a native Google Slides page's object id; a .pptx slide's id,
+    prefixed so it never reads as a page number), else the page number (PDF, Google Docs: a page has
+    no identity of its own)."""
+    ref = page.source_ref
+    if ref.get("type") == "google_slides" and ref.get("page_object_id"):
+        return str(ref["page_object_id"])
+    if ref.get("type") == "pptx" and ref.get("slide_id") is not None:
+        return f"s{ref['slide_id']}"
     return str(page.page_number)
 
 
-#: The title the Slides extraction gives a slide without one (``google_drive._extract_google_slides``).
+#: Source types whose pages are keyed by slide id (see ``_page_key``).
+_KEYED_BY_SLIDE = {"google_slides", "pptx"}
+#: The title a slide without one gets from extraction (``google_drive._extract_google_slides``,
+#: ``pptx_text.extract_slides``).
 _UNTITLED_SLIDE = re.compile(r"Slide \d+")
 
 
 def _page_heading(source_type: str | None, page_number: int, total_pages: int | str, title: str) -> str:
     """The page's line in its embedded text. A slide's has no position: a slide moves within its deck
     without its content changing, and its vector is then kept as it is (only metadata is rewritten)."""
-    if source_type == "google_slides":
+    if source_type in _KEYED_BY_SLIDE:
         # An untitled slide's title is its fallback "Slide <n>": a position, so it is left out.
         return "Slide" if _UNTITLED_SLIDE.fullmatch(title or "") else f'Slide: "{title}"'
     return f'Page {page_number} of {total_pages}: "{title}"'

@@ -7065,7 +7065,7 @@ export const consoleListCatalogsOptions = (options?: Options<ConsoleListCatalogs
  *
  * source_ref, by its type:
  * - google_slides: presentation_id; page_object_id (the slide's id); slide_index (0-based position in the whole deck, hidden slides counted: what copy_slides takes, unlike page_number, which counts visible slides from 1); and, when the slide comes after a section divider, section: {title, start_page_object_id (the divider), slide_indices (the section's visible slides in deck order, divider first; a hidden divider is not in it)}, to copy the whole section or a part of it with its front page.
- * - pptx: file_id, slide_index.
+ * - pptx: file_id, slide_index, slide_id.
  * - pdf, google_docs_pdf: file_id, page_number.
  * Hidden slides are never returned.
  */

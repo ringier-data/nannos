@@ -134,6 +134,7 @@ class CatalogSourceRef(BaseModel):
             "0-based position among visible slides."
         ),
     )
+    slide_id: int | None = Field(None, description="pptx: the slide's id in the file, kept when slides move.")
     page_number: int | None = Field(None, description="pdf, google_docs_pdf: the 1-based page in the file.")
     section: CatalogSection | None = Field(
         None,
@@ -278,7 +279,7 @@ async def list_catalogs_mcp(
         "start_page_object_id (the divider), slide_indices (the section's visible slides in deck order, "
         "divider first; a hidden divider is not in it)}, to copy the whole section or a part of it with its "
         "front page.\n"
-        "- pptx: file_id, slide_index.\n"
+        "- pptx: file_id, slide_index, slide_id.\n"
         "- pdf, google_docs_pdf: file_id, page_number.\n"
         "Hidden slides are never returned."
     ),

@@ -218,8 +218,11 @@ class TestSyncLimits:
 class TestPageKeys:
     def test_a_slide_is_keyed_by_its_id_and_other_pages_by_number(self):
         slide = ExtractedPage(3, "t", "", source_ref={"type": "google_slides", "page_object_id": "g1"})
+        pptx = ExtractedPage(3, "t", "", source_ref={"type": "pptx", "slide_index": 2, "slide_id": 258})
         pdf = ExtractedPage(3, "t", "", source_ref={"type": "pdf", "page_number": 3})
-        assert sync._page_key(slide) == "g1" and sync._page_key(pdf) == "3"
+        assert sync._page_key(slide) == "g1" and sync._page_key(pptx) == "s258" and sync._page_key(pdf) == "3"
+        # A .pptx page indexed before slide ids were recorded keeps its number.
+        assert sync._page_key(ExtractedPage(3, "t", "", source_ref={"type": "pptx", "slide_index": 2})) == "3"
         # A numbered page keeps the vector id pages always had: no re-index for PDFs and .pptx.
         assert sync._vector_id("f", sync._page_key(pdf)) == "f#page_3"
 
@@ -227,6 +230,7 @@ class TestPageKeys:
         # A moved slide keeps its embedding: its embedded text must not change when it moves.
         assert sync._page_heading("google_slides", 5, 10, "Yaleo") == 'Slide: "Yaleo"'
         assert sync._page_heading("google_slides", 5, 10, "Slide 5") == "Slide"  # untitled: fallback title
+        assert sync._page_heading("pptx", 5, 10, "Pricing") == 'Slide: "Pricing"'
         assert sync._page_heading("pdf", 5, 10, "Page 5") == 'Page 5 of 10: "Page 5"'
 
     def test_the_hash_is_the_content_only(self):

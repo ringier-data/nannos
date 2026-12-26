@@ -1805,6 +1805,12 @@ export type CatalogSourceRef = {
      */
     slide_index?: number | null;
     /**
+     * Slide Id
+     *
+     * pptx: the slide's id in the file, kept when slides move.
+     */
+    slide_id?: number | null;
+    /**
      * Page Number
      *
      * pdf, google_docs_pdf: the 1-based page in the file.

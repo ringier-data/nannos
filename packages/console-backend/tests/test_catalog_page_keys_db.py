@@ -14,7 +14,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from console_backend.catalog import sync
-from console_backend.catalog.adapters.google_drive import GOOGLE_SLIDES_MIME
+from console_backend.catalog.adapters.base import ExtractedPage
+from console_backend.catalog.adapters.google_drive import GOOGLE_SLIDES_MIME, PPTX_MIME
 from console_backend.catalog.adapters.base import SourceFile
 from tests.test_catalog_slides_sections import _content, _divider, _extract
 
@@ -36,8 +37,8 @@ class _Harness:
         self.loaded_thumbnails: list[str] = []
 
         async def get_all_thumbnails(file, pages, credentials):
-            self.fetched.append([p.source_ref["page_object_id"] for p in pages])
-            return {p.page_number: b"png-" + p.source_ref["page_object_id"].encode() for p in pages}
+            self.fetched.append([sync._page_key(p) for p in pages])
+            return {p.page_number: b"png-" + sync._page_key(p).encode() for p in pages}
 
         async def aadd_documents(docs):
             self.added.append([d.id for d in docs])
@@ -84,9 +85,11 @@ class _Harness:
         p._upload_thumbnail = upload
         p._db_session_factory = session_factory
 
-    async def sync(self, catalog_id: str, file_db_id: str, slides: list[dict], summary: str | None) -> None:
-        pages = await _extract(slides)
-        file = SourceFile(id=DECK_ID, name="Deck", mime_type=GOOGLE_SLIDES_MIME, modified_at=None)  # type: ignore[arg-type]
+    async def sync(
+        self, catalog_id: str, file_db_id: str, slides: list[dict], summary: str | None, *, pages=None, mime=None
+    ) -> None:
+        pages = pages if pages is not None else await _extract(slides)
+        file = SourceFile(id=DECK_ID, name="Deck", mime_type=mime or GOOGLE_SLIDES_MIME, modified_at=None)  # type: ignore[arg-type]
         await self.pipeline._process_file_inner(
             self.db, catalog_id, file_db_id, file, None, None, pages, len(pages), summary
         )
@@ -386,3 +389,40 @@ async def test_a_slide_retitled_and_moved_is_embedded_not_rewritten(pg_session: 
 
     assert f"{DECK_ID}#page_yaleo-1" in h.added[1]
     assert (f"{DECK_ID}#page_yaleo-div", f"{DECK_ID}#page_yaleo-div") in h.rewritten[-1]  # the divider only moved
+
+
+def _pptx(*slides: tuple[int, str, str]) -> list[ExtractedPage]:
+    """Visible .pptx slides as the extractor yields them: (slide id, title, text)."""
+    return [
+        ExtractedPage(
+            n,
+            title,
+            text,
+            source_ref={"type": "pptx", "file_id": DECK_ID, "slide_index": n - 1, "slide_id": slide_id},
+        )
+        for n, (slide_id, title, text) in enumerate(slides, start=1)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pptx_slide_added_at_the_top_embeds_only_the_new_slide(pg_session: AsyncSession):
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    first = _pptx((256, "Intro", "Who we are"), (257, "Pricing", "CPM"))
+    await h.sync(catalog_id, file_db_id, [], None, pages=first, mime=PPTX_MIME)
+    assert h.added == [[f"{DECK_ID}#page_s256", f"{DECK_ID}#page_s257"]]
+
+    second = _pptx((300, "Agenda", "Today"), (256, "Intro", "Who we are"), (257, "Pricing", "CPM"))
+    await h.sync(catalog_id, file_db_id, [], "A deck.", pages=second, mime=PPTX_MIME)
+
+    assert h.fetched[1] == ["s300"]
+    assert h.added[1] == [f"{DECK_ID}#page_s300"]
+    assert sorted(h.rewritten[-1]) == [
+        (f"{DECK_ID}#page_s256", f"{DECK_ID}#page_s256"),
+        (f"{DECK_ID}#page_s257", f"{DECK_ID}#page_s257"),
+    ]
+    assert [(r["page_key"], r["page_number"]) for r in await h.rows(file_db_id)] == [
+        ("s300", 1),
+        ("s256", 2),
+        ("s257", 3),
+    ]
