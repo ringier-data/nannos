@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ringier_a2a_sdk.cost_tracking.attribution import attribution_scope
 from ringier_a2a_sdk.embeddings import GatewayEmbeddings
 
@@ -84,6 +84,67 @@ class CatalogSearchRequest(BaseModel):
     )
 
 
+class CatalogSection(BaseModel):
+    """A section of a Google Slides deck: a divider slide and the slides up to the next divider."""
+
+    title: str = Field(description="The section's title: the title on its divider (front page) slide.")
+    start_page_object_id: str = Field(description="Slide id of the section's divider (front page).")
+    slide_indices: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The section's visible slides as 0-based deck positions, in deck order, the divider first "
+            "(absent from the list when the divider is hidden). Pass them, or a part that keeps the "
+            "divider first, to copy_slides to copy the section."
+        ),
+    )
+
+
+class CatalogSourceRef(BaseModel):
+    """Where a result's page lives in its source file. Which fields are present depends on ``type``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    type: str = Field(
+        description=(
+            "The kind of source: google_slides (a native Google Slides deck, the only kind whose slides can "
+            "be copied with the Slides tools), pptx, pdf or google_docs_pdf."
+        )
+    )
+    file_id: str | None = Field(None, description="Google Drive id of the source file.")
+    presentation_id: str | None = Field(
+        None, description="google_slides: the presentation id, the source_presentation_id for copy_slides."
+    )
+    page_object_id: str | None = Field(None, description="google_slides: the slide's id.")
+    slide_index: int | None = Field(
+        None,
+        description=(
+            "google_slides: the slide's 0-based position in the whole deck, hidden slides counted, as "
+            "copy_slides takes it (unlike page_number, which counts visible slides from 1). pptx: the "
+            "0-based position among visible slides."
+        ),
+    )
+    page_number: int | None = Field(None, description="pdf, google_docs_pdf: the 1-based page in the file.")
+    section: CatalogSection | None = Field(
+        None,
+        description=(
+            "google_slides, when the deck has section dividers and the slide comes after one: the section "
+            "it belongs to, to copy the whole section or a part of it with its front page."
+        ),
+    )
+
+
+def _source_ref(raw: dict[str, Any]) -> CatalogSourceRef | None:
+    """The stored reference as the tool's type. One that does not fit (none stored, no ``type``, an
+    older shape) is left out of its result rather than failing the whole search."""
+    if not raw or not raw.get("type"):
+        return None
+    try:
+        return CatalogSourceRef.model_validate(raw)
+    except ValidationError:
+        logger.warning("Catalog source_ref of type %s does not fit CatalogSourceRef", raw.get("type"))
+        return None
+
+
 class CatalogSearchResult(BaseModel):
     catalog_id: str
     catalog_name: str | None = None
@@ -99,16 +160,9 @@ class CatalogSearchResult(BaseModel):
     thumbnail_url: str | None = Field(
         None, description="Preview image of the page, with include_thumbnails; the link works for one hour."
     )
-    source_ref: dict[str, Any] = Field(
-        default_factory=dict,
-        description=(
-            "Where the page lives in its source file, for extracting the original. For a Google Slides page: "
-            "presentation_id, page_object_id, and slide_index (0-based position in the whole deck, hidden "
-            "slides counted, as the Slides tools take it). When the deck has section dividers, section gives "
-            "the section the slide belongs to: its title, start_page_object_id (the divider) and slide_indices "
-            "(the section's visible slides in deck order, divider first), to copy the whole section or a part "
-            "of it with its front page. Hidden slides are never returned."
-        ),
+    source_ref: CatalogSourceRef | None = Field(
+        None,
+        description="Where the page lives in its source file, to copy or extract the original. Hidden slides are never returned.",
     )
 
 
@@ -205,7 +259,16 @@ async def list_catalogs_mcp(
     description=(
         "Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and "
         "documents). Each result names its file and folder, the page number and title, the start of the "
-        "page's text and a source reference for extracting the original page."
+        "page's text and a source reference for extracting the original page.\n\n"
+        "source_ref, by its type:\n"
+        "- google_slides: presentation_id; page_object_id (the slide's id); slide_index (0-based position "
+        "in the whole deck, hidden slides counted: what copy_slides takes, unlike page_number, which counts "
+        "visible slides from 1); and, when the slide comes after a section divider, section: {title, "
+        "start_page_object_id (the divider), slide_indices (the section's visible slides in deck order, "
+        "divider first)}, to copy the whole section or a part of it with its front page.\n"
+        "- pptx: file_id, slide_index.\n"
+        "- pdf, google_docs_pdf: file_id, page_number.\n"
+        "Hidden slides are never returned."
     ),
 )
 async def catalog_search_mcp(
@@ -302,7 +365,12 @@ async def catalog_search_mcp(
     return CatalogSearchResponse(
         results=[
             CatalogSearchResult(
-                **{k: v for k, v in dataclasses.asdict(h).items() if k in fields and k != "distance"},
+                **{
+                    k: v
+                    for k, v in dataclasses.asdict(h).items()
+                    if k in fields and k not in ("distance", "source_ref")
+                },
+                source_ref=_source_ref(h.source_ref),
                 catalog_name=names.get(h.catalog_id),
                 distance=round(h.distance, 4),
             )
