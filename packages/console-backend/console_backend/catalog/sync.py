@@ -1767,7 +1767,7 @@ class CatalogSyncPipeline:
                 prefix = f"f{idx}"
                 value_clauses.append(
                     f"(:{prefix}_id, :catalog_id, :{prefix}_sfid, :{prefix}_name, :{prefix}_mime,"
-                    f" :{prefix}_folder, 0, CAST(:{prefix}_meta AS jsonb), :{prefix}_mod, 'pending', :now, :now)"
+                    f" :{prefix}_folder, 0, CAST(:{prefix}_meta AS jsonb), NULL, 'pending', :now, :now)"
                 )
                 params[f"{prefix}_id"] = str(uuid4())
                 params[f"{prefix}_sfid"] = file.id
@@ -1775,7 +1775,6 @@ class CatalogSyncPipeline:
                 params[f"{prefix}_mime"] = file.mime_type
                 params[f"{prefix}_folder"] = file.folder_path
                 params[f"{prefix}_meta"] = json.dumps(file.metadata)
-                params[f"{prefix}_mod"] = file.modified_at
 
             values_sql = ",\n".join(value_clauses)
             await db.execute(
@@ -1789,7 +1788,11 @@ class CatalogSyncPipeline:
                         mime_type = EXCLUDED.mime_type,
                         folder_path = EXCLUDED.folder_path,
                         metadata = EXCLUDED.metadata,
-                        source_modified_at = EXCLUDED.source_modified_at,
+                        -- Not source_modified_at: it is the version last processed, which
+                        -- _upsert_catalog_file compares the source's against to see whether the
+                        -- file changed. Writing the new one here made every changed file look
+                        -- unchanged to a full sync. A new file starts with none: changed until
+                        -- processed once.
                         sync_status = 'pending',
                         updated_at = EXCLUDED.updated_at
                 """),

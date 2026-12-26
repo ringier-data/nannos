@@ -343,6 +343,31 @@ async def test_a_page_cannot_name_a_section_its_file_does_not_have(pg_session: A
     assert rows["yaleo-1"]["section_key"] is None and rows["yaleo-1"]["page_number"] == 3
 
 
+@pytest.mark.asyncio
+async def test_a_full_sync_sees_a_changed_file_after_registering_it(pg_session: AsyncSession):
+    # A full sync registers every listed file first; that must not overwrite the version last
+    # processed, or the file looks unchanged when it is processed and is skipped.
+    from datetime import datetime, timezone
+
+    catalog_id, _ = await _seed(pg_session)
+    pipeline = object.__new__(sync.CatalogSyncPipeline)
+    t1 = datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 26, 11, 0, tzinfo=timezone.utc)
+
+    def edited_deck(modified):
+        return SourceFile(id="deck-2", name="Edited deck", mime_type=GOOGLE_SLIDES_MIME, modified_at=modified)
+
+    async def sync_once(modified) -> bool:
+        await pipeline._bulk_register_files(pg_session, catalog_id, [edited_deck(modified)])
+        _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, edited_deck(modified), 0)
+        await pg_session.commit()
+        return changed
+
+    assert await sync_once(t1) is True  # new: changed until processed once
+    assert await sync_once(t1) is False  # processed, not edited since
+    assert await sync_once(t2) is True  # edited in the source
+
+
 # --- what search reads back ----------------------------------------------------------------------
 
 
