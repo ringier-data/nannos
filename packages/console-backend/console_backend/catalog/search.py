@@ -224,15 +224,18 @@ def postgres_pages(db: AsyncSession) -> PageLoader:
     return load
 
 
-def section_pages_sql(column: str) -> str:
-    """A section's visible slides, in deck order, as an array of ``column`` (an expression over
-    ``p``, a catalog_pages row), for a query whose ``s`` is a catalog_sections row."""
-    return f"""COALESCE(
-        (SELECT array_agg({column} ORDER BY p.page_number)
-         FROM catalog_pages p
-         WHERE p.file_id = s.file_id AND p.section_key = s.section_key AND p.source_ref ? 'slide_index'),
-        '{{}}'
-    )"""
+#: A section's visible slides in deck order, read in one pass over its pages: a LATERAL join for
+#: a query whose ``s`` is a catalog_sections row. It yields ``slides.slide_indices`` (their deck
+#: positions) and ``slides.slide_titles``, aligned by construction. A page without a deck position
+#: (indexed before positions were recorded) is left out of both.
+SECTION_SLIDES_JOIN = """
+    LEFT JOIN LATERAL (
+        SELECT array_agg((p.source_ref->>'slide_index')::int ORDER BY p.page_number) AS slide_indices,
+               array_agg(COALESCE(p.title, '') ORDER BY p.page_number) AS slide_titles
+        FROM catalog_pages p
+        WHERE p.file_id = s.file_id AND p.section_key = s.section_key AND p.source_ref ? 'slide_index'
+    ) slides ON TRUE
+"""
 
 
 async def _sections(db: AsyncSession, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
@@ -245,10 +248,10 @@ async def _sections(db: AsyncSession, wanted: set[tuple[str, str]]) -> dict[tupl
         (
             await db.execute(
                 text(f"""
-                SELECT s.file_id::text AS file_id, s.section_key, s.title,
-                       {section_pages_sql("(p.source_ref->>'slide_index')::int")} AS slide_indices
+                SELECT s.file_id::text AS file_id, s.section_key, s.title, slides.slide_indices
                 FROM unnest(CAST(:file_ids AS uuid[]), CAST(:keys AS text[])) AS q(file_id, section_key)
                 JOIN catalog_sections s ON s.file_id = q.file_id AND s.section_key = q.section_key
+                {SECTION_SLIDES_JOIN}
             """),
                 {"file_ids": [f for f, _ in pairs], "keys": [k for _, k in pairs]},
             )

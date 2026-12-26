@@ -23,7 +23,7 @@ from ringier_a2a_sdk.cost_tracking.attribution import attribution_scope
 from ringier_a2a_sdk.embeddings import GatewayEmbeddings
 from sqlalchemy import text
 
-from ..catalog.search import CatalogPagesError, postgres_pages, search_catalogs, section_pages_sql
+from ..catalog.search import SECTION_SLIDES_JOIN, CatalogPagesError, postgres_pages, search_catalogs
 from ..config import config
 from ..db.session import DbSession
 from ..dependencies import get_token_claims_from_request, require_auth_or_bearer_token
@@ -454,11 +454,10 @@ async def catalog_sections_mcp(
             await db.execute(
                 text(f"""
                 SELECT cf.id::text AS file_id, cf.source_file_id, cf.source_file_name,
-                       s.section_key, s.title, s.divider_hidden,
-                       {section_pages_sql("(p.source_ref->>'slide_index')::int")} AS slide_indices,
-                       {section_pages_sql("COALESCE(p.title, '')")} AS slide_titles
+                       s.section_key, s.title, s.divider_hidden, slides.slide_indices, slides.slide_titles
                 FROM catalog_files cf
                 JOIN catalog_sections s ON s.file_id = cf.id
+                {SECTION_SLIDES_JOIN}
                 WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_name ILIKE :name
                 ORDER BY cf.source_file_name, s.position
             """),
