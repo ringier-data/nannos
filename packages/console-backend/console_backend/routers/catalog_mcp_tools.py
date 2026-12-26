@@ -100,7 +100,15 @@ class CatalogSearchResult(BaseModel):
         None, description="Preview image of the page, with include_thumbnails; the link works for one hour."
     )
     source_ref: dict[str, Any] = Field(
-        default_factory=dict, description="Where the page lives in its source file, for extracting the original."
+        default_factory=dict,
+        description=(
+            "Where the page lives in its source file, for extracting the original. For a Google Slides page: "
+            "presentation_id, page_object_id, and slide_index (0-based position in the whole deck, hidden "
+            "slides counted, as the Slides tools take it). When the deck has section dividers, section gives "
+            "the section the slide belongs to: its title, start_page_object_id (the divider) and slide_indices "
+            "(the section's visible slides in deck order, divider first), to copy the whole section or a part "
+            "of it with its front page. Hidden slides are never returned."
+        ),
     )
 
 
