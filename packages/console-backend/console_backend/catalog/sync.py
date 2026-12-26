@@ -488,6 +488,7 @@ class _StoredPage:
     source_ref: dict[str, Any]
     vector_id: str | None
     indexed: bool = False
+    title: str | None = None
 
     @property
     def has_thumbnail(self) -> bool:
@@ -1429,15 +1430,13 @@ class CatalogSyncPipeline:
                 logger.debug("Page %d of %s unchanged but missing thumbnail, retrying", page.page_number, file.name)
             changed_pages_info.append((page, content_hash))
 
-        # A moved page keeps its thumbnail and its embedding: only its row and its vector's metadata
-        # change (Pass 2). Its image is read only if its stored vector turns out to be missing.
+        # A moved page keeps its thumbnail, and usually its embedding: Pass 2 rewrites its vector's
+        # metadata, or embeds it with the stored image when its vector cannot be reused.
         moved_results: list[tuple[ExtractedPage, str, str | None, bytes | None]] = [
             (page, content_hash, stored.thumbnail_s3_key, None) for page, content_hash, stored in moved_pages
         ]
         if moved_results:
-            logger.info(
-                "%d pages of %s moved: re-indexed without fetching or embedding them", len(moved_results), file.name
-            )
+            logger.info("%d pages of %s moved: re-indexed without fetching them", len(moved_results), file.name)
 
         current_keys = [_page_key(page) for page in pages]
         removed_any = bool(set(stored_pages) - set(current_keys))
@@ -1600,7 +1599,9 @@ class CatalogSyncPipeline:
                 for page, content_hash, thumbnail_s3_key, _ in moved_results:
                     key = _page_key(page)
                     stored = stored_pages[key]
-                    if stored.indexed and stored.vector_id == _vector_id(file.id, key):
+                    # Its title is in its embedded text but not in the content hash: a retitled slide is
+                    # embedded too.
+                    if stored.indexed and stored.vector_id == _vector_id(file.id, key) and stored.title == page.title:
                         entries.append(
                             (
                                 stored.vector_id,
@@ -1985,7 +1986,8 @@ class CatalogSyncPipeline:
         """A file's stored pages by page key (1 query instead of N)."""
         result = await db.execute(
             text(
-                "SELECT page_key, page_number, content_hash, thumbnail_s3_key, source_ref, vector_id, indexed_at "
+                "SELECT page_key, page_number, content_hash, thumbnail_s3_key, source_ref, vector_id, indexed_at, "
+                "title "
                 "FROM catalog_pages WHERE file_id = :file_id"
             ),
             {"file_id": file_id},
@@ -1998,6 +2000,7 @@ class CatalogSyncPipeline:
                 source_ref=_json_dict(row["source_ref"]),
                 vector_id=row["vector_id"],
                 indexed=row["indexed_at"] is not None,
+                title=row["title"],
             )
             for row in result.mappings()
         }

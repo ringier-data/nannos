@@ -372,3 +372,17 @@ async def test_a_failed_rewrite_embeds_the_moved_slides_and_the_new_ones_still(p
         [f"{DECK_ID}#page_{k}" for k in ("blick-div", "blick-1", "yaleo-div", "yaleo-1")]
     )
     assert all(r["indexed_at"] is not None for r in await h.rows(file_db_id))
+
+
+@pytest.mark.asyncio
+async def test_a_slide_retitled_and_moved_is_embedded_not_rewritten(pg_session: AsyncSession):
+    # Its title is in its embedded text, not in the content hash.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+
+    retitled = _content("yaleo-1", "Yaleo Performance", "CPC")  # same body, new title
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, YALEO[0], retitled], summary="A sales deck.")
+
+    assert f"{DECK_ID}#page_yaleo-1" in h.added[1]
+    assert (f"{DECK_ID}#page_yaleo-div", f"{DECK_ID}#page_yaleo-div") in h.rewritten[-1]  # the divider only moved
