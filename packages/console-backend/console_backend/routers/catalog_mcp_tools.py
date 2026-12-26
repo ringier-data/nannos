@@ -14,6 +14,7 @@ import logging
 import time
 from collections.abc import Iterable
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -100,15 +101,24 @@ class CatalogSection(BaseModel):
     )
 
 
+class CatalogSourceRefType(StrEnum):
+    """The kind of file a catalog page comes from (a named enum: a stable name in the API schema)."""
+
+    GOOGLE_SLIDES = "google_slides"
+    PPTX = "pptx"
+    PDF = "pdf"
+    GOOGLE_DOCS_PDF = "google_docs_pdf"
+
+
 class CatalogSourceRef(BaseModel):
     """Where a result's page lives in its source file. Which fields are present depends on ``type``."""
 
     model_config = ConfigDict(extra="ignore")
 
-    type: str = Field(
+    type: CatalogSourceRefType = Field(
         description=(
             "The kind of source: google_slides (a native Google Slides deck, the only kind whose slides can "
-            "be copied with the Slides tools), pptx, pdf or google_docs_pdf."
+            "be copied with the Slides tools), pptx, pdf or google_docs_pdf (a Google Doc, read as PDF)."
         )
     )
     file_id: str | None = Field(None, description="Google Drive id of the source file.")
