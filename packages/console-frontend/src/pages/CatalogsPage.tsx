@@ -45,7 +45,7 @@ export function CatalogsPage({ create = false }: { create?: boolean }) {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const debouncedSearch = useDebouncedValue(search);
-  const { embeddingConfigured } = useEmbeddingConfigured();
+  const { embeddingConfigured, embeddingMissing } = useEmbeddingConfigured();
 
   const handleTabChange = useCallback((tab: TabId) => {
     setActiveTab(tab);
@@ -120,7 +120,7 @@ export function CatalogsPage({ create = false }: { create?: boolean }) {
       </div>
 
       {/* Embedding-dependent: catalogs need a default embedding model to index. */}
-      {!embeddingConfigured && (
+      {embeddingMissing && (
         <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>

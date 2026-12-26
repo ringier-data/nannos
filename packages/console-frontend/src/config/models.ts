@@ -165,7 +165,15 @@ export function useEmbeddingConfigured() {
     queryFn: getEmbeddingStatus,
     staleTime: 30_000,
   });
-  return { embeddingConfigured: !!data?.ready, embeddingStatus: data, isLoading };
+  return {
+    // True only once the status says ready: what may start indexing.
+    embeddingConfigured: !!data?.ready,
+    // True only once the status says not ready: what may warn. While the status is loading (or
+    // could not be read) neither holds, so a page does not flash "not configured" on load.
+    embeddingMissing: data !== undefined && !data.ready,
+    embeddingStatus: data,
+    isLoading,
+  };
 }
 
 /**
