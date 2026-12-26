@@ -1466,6 +1466,12 @@ class CatalogSyncPipeline:
             held = self._render_budget.adjust_down(held, prev_page_count)
         _log_memory("budget_acquired", f"{file.name} held={held}/{self._render_budget.capacity}")
 
+        # No transaction stays open across the extraction and the budget wait below: either can
+        # take minutes (a large deck waits for another deck's slide-by-slide thumbnails), longer
+        # than the sync connections' idle-in-transaction limit (db/connection.py: 5 minutes),
+        # which then closes the connection under the next statement.
+        await db.commit()
+
         # Extract pages (with retry).
         # ExtractionResourceError (e.g. soffice not found, ODP parse failure)
         # is not retryable — convert immediately to FileSkippedError.
