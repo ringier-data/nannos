@@ -191,10 +191,10 @@ async def test_catalog_pages_search_matches_title_and_file_name(pg_session: Asyn
     for file_name, number, title, body in pages:
         await pg_session.execute(
             text(
-                "INSERT INTO catalog_pages (catalog_id, file_id, page_number, title, text_content) "
-                "VALUES (:c, :f, :n, :t, :b)"
+                "INSERT INTO catalog_pages (catalog_id, file_id, page_key, page_number, title, text_content) "
+                "VALUES (:c, :f, :k, :n, :t, :b)"
             ),
-            {"c": catalog_id, "f": file_ids[file_name], "n": number, "t": title, "b": body},
+            {"c": catalog_id, "f": file_ids[file_name], "k": str(number), "n": number, "t": title, "b": body},
         )
     repo = CatalogRepository()
 

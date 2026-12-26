@@ -262,10 +262,9 @@ class CatalogService:
         if indexing_excluded and self._sync_pipeline:
             try:
                 vector_store = self._sync_pipeline._get_vector_store(catalog_id, for_delete=True)
-                # Get all page numbers for this file to build document IDs
-                pages = await self.repo.get_file_pages(db, file_id)
-                if pages:
-                    doc_ids = [f"{updated.source_file_id}#page_{p.page_number}" for p in pages]
+                # The vector ids the file's pages are stored under
+                doc_ids = await self._sync_pipeline.file_vector_ids(db, file_id, updated.source_file_id)
+                if doc_ids:
                     await vector_store.adelete(doc_ids)
                     # Reset indexed_at for all pages
                     from sqlalchemy import text
