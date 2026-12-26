@@ -103,7 +103,9 @@ GOOGLE_NATIVE_TYPES = {
 #: CENTERED_TITLE, not TITLE.
 _SLIDES_TITLE_PLACEHOLDERS = {"TITLE", "CENTERED_TITLE"}
 #: The placeholder that marks a slide built on the title layout: a deck's cover and its section
-#: dividers. Each starts a section that runs to the next one.
+#: dividers. Each divider starts a section that runs to the next one; the cover (the deck's first
+#: slide) starts none, so the slides between it and the first divider (an overview, an index)
+#: are not mistaken for a section.
 _SLIDES_SECTION_PLACEHOLDER = "CENTERED_TITLE"
 #: Set in an extracted page's ``metadata`` when its deck has hidden slides. Thumbnails then come
 #: from the Slides API by slide id, not from the deck's PDF export, whose pages would only line up
@@ -933,8 +935,8 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
         position in the whole deck (``slide_index``, hidden slides counted), which is what the
         Slides tools address a slide by.
 
-        Sections: a slide built on the title layout (a ``CENTERED_TITLE`` placeholder, the deck's
-        cover and its dividers) starts a section that runs to the next one. Every page in a section
+        Sections: a slide built on the title layout (a ``CENTERED_TITLE`` placeholder) starts a
+        section that runs to the next one, except the deck's first slide, its cover. Every page in a section
         carries ``source_ref["section"]``: the divider's title and slide id, and the
         ``slide_indices`` of the section's visible slides in deck order, divider first, so a
         caller can copy the whole section or a part of it with its front page. A hidden divider
@@ -959,7 +961,7 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
             for element in slide.get("pageElements", []):
                 shape = element.get("shape", {})
                 placeholder_type = shape.get("placeholder", {}).get("type")
-                if placeholder_type == _SLIDES_SECTION_PLACEHOLDER:
+                if placeholder_type == _SLIDES_SECTION_PLACEHOLDER and slide_index > 0:
                     starts_section = True
                 element_text = self._extract_text_from_text_elements(shape.get("text", {})).strip()
                 if not element_text:
@@ -1003,6 +1005,15 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
                 section_of[slide["slide_index"]] = current
                 if not slide["hidden"]:
                     current["slide_indices"].append(slide["slide_index"])
+
+        if sections:
+            # Deck content, not personal data: lets the first sync show how the deck was grouped.
+            logger.info(
+                "File %s: %d sections: %s",
+                file.name,
+                len(sections),
+                "; ".join(f"{s['title'] or '?'} ({len(s['slide_indices'])})" for s in sections),
+            )
 
         pages: list[ExtractedPage] = []
         for slide in parsed:
