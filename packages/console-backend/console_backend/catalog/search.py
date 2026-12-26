@@ -224,29 +224,24 @@ def postgres_pages(db: AsyncSession) -> PageLoader:
     return load
 
 
-#: A section's visible slides in deck order, read in one pass over its pages: a LATERAL join for
-#: a query whose ``s`` is a catalog_sections row. It yields ``slides.slides``, a JSON array of
-#: ``{"slide_index", "title"}`` (one element per slide, so a position and its title cannot come
-#: apart), or NULL for a section with none. The order is total: page_number is not unique (pages
-#: trade numbers within a sync), so page_key breaks ties. A page without a deck position (indexed
-#: before positions were recorded) is left out.
-SECTION_SLIDES_JOIN = """
-    LEFT JOIN LATERAL (
-        SELECT jsonb_agg(
-                   jsonb_build_object(
-                       'slide_index', (p.source_ref->>'slide_index')::int,
-                       'title', COALESCE(p.title, '')
-                   )
-                   ORDER BY p.page_number, p.page_key
-               ) AS slides
-        FROM catalog_pages p
-        WHERE p.file_id = s.file_id AND p.section_key = s.section_key AND p.source_ref ? 'slide_index'
-    ) slides ON TRUE
-"""
+#: A section's visible slides in deck order, as a column expression for a query whose ``s`` is a
+#: catalog_sections row: a JSON array of ``{"slide_index", "title"}`` (one element per slide, so a
+#: position and its title cannot come apart), or NULL for a section with none. The order is total:
+#: page_number is not unique (pages trade numbers within a sync), so page_key breaks ties. A page
+#: without a deck position (indexed before positions were recorded) is left out.
+SECTION_SLIDES_SQL = """(
+    SELECT jsonb_agg(
+               jsonb_build_object('slide_index', (p.source_ref->>'slide_index')::int,
+                                  'title', COALESCE(p.title, ''))
+               ORDER BY p.page_number, p.page_key
+           )
+    FROM catalog_pages p
+    WHERE p.file_id = s.file_id AND p.section_key = s.section_key AND p.source_ref ? 'slide_index'
+)"""
 
 
 def section_slides(raw: Any) -> list[dict[str, Any]]:
-    """``SECTION_SLIDES_JOIN``'s ``slides`` column as a list of ``{"slide_index", "title"}``."""
+    """``SECTION_SLIDES_SQL``'s value as a list of ``{"slide_index", "title"}``."""
     if isinstance(raw, str):
         raw = json.loads(raw)
     return list(raw or [])
@@ -262,10 +257,10 @@ async def _sections(db: AsyncSession, wanted: set[tuple[str, str]]) -> dict[tupl
         (
             await db.execute(
                 text(f"""
-                SELECT s.file_id::text AS file_id, s.section_key, s.title, slides.slides
+                SELECT s.file_id::text AS file_id, s.section_key, s.title,
+                       {SECTION_SLIDES_SQL} AS slides
                 FROM unnest(CAST(:file_ids AS uuid[]), CAST(:keys AS text[])) AS q(file_id, section_key)
                 JOIN catalog_sections s ON s.file_id = q.file_id AND s.section_key = q.section_key
-                {SECTION_SLIDES_JOIN}
             """),
                 {"file_ids": [f for f, _ in pairs], "keys": [k for _, k in pairs]},
             )

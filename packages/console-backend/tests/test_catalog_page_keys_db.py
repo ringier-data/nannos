@@ -439,7 +439,7 @@ async def test_a_sections_positions_and_titles_stay_paired_when_page_numbers_tie
     pairs = (
         await pg_session.execute(
             text(f"""
-                SELECT slides.slides FROM catalog_sections s {search.SECTION_SLIDES_JOIN}
+                SELECT {search.SECTION_SLIDES_SQL} FROM catalog_sections s
                 WHERE s.file_id = :f AND s.section_key = 'yaleo-div'
             """),
             {"f": file_db_id},
