@@ -104,13 +104,25 @@ GOOGLE_NATIVE_TYPES = {
 _SLIDES_TITLE_PLACEHOLDERS = {"TITLE", "CENTERED_TITLE"}
 #: The placeholder that marks a slide built on the title layout: a deck's cover and its section
 #: dividers. Each divider starts a section that runs to the next one; the cover (the deck's first
-#: slide) starts none, so the slides between it and the first divider (an overview, an index)
+#: visible slide) starts none, so the slides between it and the first divider (an overview, an index)
 #: are not mistaken for a section.
 _SLIDES_SECTION_PLACEHOLDER = "CENTERED_TITLE"
 #: Set in an extracted page's ``metadata`` when its deck has hidden slides. Thumbnails then come
 #: from the Slides API by slide id, not from the deck's PDF export, whose pages would only line up
 #: with the extracted ones if the export left hidden slides out exactly as the extraction does.
 DECK_HAS_HIDDEN_SLIDES = "deck_has_hidden_slides"
+#: Above this stored size a native deck's thumbnails come slide by slide too: its PDF export would be
+#: hundreds of MB on the render volume. The catalog's file-size limit, which native Slides are exempt from.
+_SLIDES_PDF_EXPORT_MAX_BYTES = int(os.environ.get("CATALOG_MAX_FILE_SIZE_MB", "100")) * 1024 * 1024
+
+
+def _slides_thumbnails_by_slide(file: SourceFile, pages: list[ExtractedPage]) -> bool:
+    """Whether a native deck's thumbnails come from the Slides API by slide id, not its PDF export."""
+    if any(p.metadata.get(DECK_HAS_HIDDEN_SLIDES) for p in pages):
+        return True
+    size = file.metadata.get("size")
+    return size is not None and int(size) > _SLIDES_PDF_EXPORT_MAX_BYTES
+
 
 # Binary .pptx thumbnails require a round-trip to the soffice-worker pod.
 # Off by default; set CATALOG_PPTX_THUMBNAILS=1 to re-enable.
@@ -564,8 +576,8 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
         try:
             pdf_path: str | None = None
 
-            if file.mime_type == GOOGLE_SLIDES_MIME and any(p.metadata.get(DECK_HAS_HIDDEN_SLIDES) for p in pages):
-                logger.info("File %s has hidden slides, using Slides API thumbnails", file.name)
+            if file.mime_type == GOOGLE_SLIDES_MIME and _slides_thumbnails_by_slide(file, pages):
+                logger.info("File %s has hidden slides or is large, using Slides API thumbnails", file.name)
                 return await self._get_all_slides_thumbnails(file, pages, credentials)
 
             if file.mime_type in GOOGLE_NATIVE_TYPES:
@@ -936,7 +948,7 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
         Slides tools address a slide by.
 
         Sections: a slide built on the title layout (a ``CENTERED_TITLE`` placeholder) starts a
-        section that runs to the next one, except the deck's first slide, its cover. Every page in a section
+        section that runs to the next one, except the deck's first visible slide, its cover. Every page in a section
         carries ``source_ref["section"]``: the divider's title and slide id, and the
         ``slide_indices`` of the section's visible slides in deck order, divider first, so a
         caller can copy the whole section or a part of it with its front page. A hidden divider
@@ -949,6 +961,9 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
 
         slides = presentation.get("slides", [])
         has_hidden = any(slide.get("slideProperties", {}).get("isSkipped") for slide in slides)
+        cover_index = next(
+            (i for i, slide in enumerate(slides) if not slide.get("slideProperties", {}).get("isSkipped")), None
+        )
 
         # Pass 1: per slide, its text and whether it starts a section.
         parsed: list[dict[str, Any]] = []
@@ -961,7 +976,7 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
             for element in slide.get("pageElements", []):
                 shape = element.get("shape", {})
                 placeholder_type = shape.get("placeholder", {}).get("type")
-                if placeholder_type == _SLIDES_SECTION_PLACEHOLDER and slide_index > 0:
+                if placeholder_type == _SLIDES_SECTION_PLACEHOLDER and slide_index != cover_index:
                     starts_section = True
                 element_text = self._extract_text_from_text_elements(shape.get("text", {})).strip()
                 if not element_text:

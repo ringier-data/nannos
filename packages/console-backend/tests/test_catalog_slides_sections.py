@@ -118,6 +118,13 @@ class TestSlidesSections:
         assert "section" not in pages[1].source_ref
 
     @pytest.mark.asyncio
+    async def test_the_cover_is_the_first_visible_slide(self):
+        # A hidden "how to use this deck" slide before the cover must not turn the cover into a section.
+        pages = await _extract([_content("howto", "How to use", "x", hidden=True), *DECK])
+        assert pages[0].source_ref["page_object_id"] == "cover"
+        assert "section" not in pages[0].source_ref and "section" not in pages[1].source_ref
+
+    @pytest.mark.asyncio
     async def test_a_hidden_divider_still_starts_its_section(self):
         pages = await _extract(DECK)
         old = next(p for p in pages if p.source_ref["page_object_id"] == "old-1")
@@ -164,10 +171,31 @@ def _file(mime_type: str, size: int | None) -> SourceFile:
     )
 
 
+class TestLargeDeckThumbnails:
+    @pytest.mark.asyncio
+    async def test_a_large_deck_without_hidden_slides_skips_the_pdf_export(self, tmp_path):
+        # Its PDF export would be hundreds of MB on the render volume.
+        adapter = GoogleDriveAdapter()
+        file = _file(GOOGLE_SLIDES_MIME, 411_876_690)
+        page = ExtractedPage(1, "t", "", source_ref={"page_object_id": "s"})
+        with (
+            patch.object(adapter, "_get_all_slides_thumbnails", AsyncMock(return_value={})) as per_slide,
+            patch.object(adapter, "_export_to_path", AsyncMock()) as export,
+            patch("console_backend.catalog.adapters.google_drive.tempfile.mkdtemp", return_value=str(tmp_path)),
+        ):
+            await adapter.get_all_thumbnails(file, [page], MagicMock())
+        per_slide.assert_awaited_once()
+        export.assert_not_awaited()
+
+
 class TestSyncLimits:
     def test_native_slides_have_no_size_limit(self):
         # Drive reports ~412 MB for the 535-slide DE master; it is read through the Slides API.
         assert sync._size_limit_error(_file(GOOGLE_SLIDES_MIME, 411_876_690)) is None
+
+    def test_google_docs_keep_the_size_limit(self):
+        # A Doc is exported as PDF (Drive caps that export): over the limit it is skipped, not failed.
+        assert "exceeds limit" in sync._size_limit_error(_file("application/vnd.google-apps.document", 411_876_690))
 
     def test_downloaded_files_keep_the_size_limit(self):
         assert "exceeds limit" in sync._size_limit_error(_file(PPTX_MIME, 411_876_690))
@@ -204,9 +232,24 @@ class TestRemovedPages:
 
         await pipeline._remove_extra_pages(db, "cat-1", "file-db-1", "deck-1", 8)
 
-        assert db.execute.await_args.args[1] == {"file_id": "file-db-1", "max_page": 8}
         pipeline._get_vector_store.assert_called_once_with("cat-1", for_delete=True)
         store.adelete.assert_awaited_once_with(ids=["deck-1#page_9", "deck-1#page_10"])
+        select, delete = (str(call.args[0]) for call in db.execute.await_args_list)
+        assert select.startswith("SELECT") and delete.startswith("DELETE")
+        assert db.execute.await_args.args[1] == {"file_id": "file-db-1", "max_page": 8}
+
+    @pytest.mark.asyncio
+    async def test_a_failed_vector_delete_keeps_the_rows(self):
+        # The rows are what lets a later sync name those vectors again.
+        pipeline = object.__new__(sync.CatalogSyncPipeline)
+        pipeline._get_vector_store = MagicMock(return_value=MagicMock(adelete=AsyncMock(side_effect=RuntimeError)))
+        result = MagicMock()
+        result.mappings.return_value = [{"page_number": 9}]
+        db = MagicMock(execute=AsyncMock(return_value=result))
+
+        await pipeline._remove_extra_pages(db, "cat-1", "file-db-1", "deck-1", 8)
+
+        assert db.execute.await_count == 1  # the SELECT only
 
     @pytest.mark.asyncio
     async def test_nothing_removed_touches_no_vectors(self):
