@@ -693,14 +693,15 @@ def _delete_vector_index(catalog_id: str) -> None:
 async def _rebuild_flagged_catalogs() -> None:
     """Rebuild the vectors of the catalogs migration 131 flagged.
 
-    Per catalog, in an order that converges when retried from any point (a failure leaves the flag
-    set, and this runs at start and on every heal tick):
-    1. its pages are marked unindexed, its slide files' change markers cleared and its change
-       tokens dropped (so the next sync is a full one that re-extracts the decks: slide keys,
-       positions, sections);
-    2. its index is deleted (its vectors hold an older id and text format; a missing index is fine);
-    3. a sync is queued and the flag cleared. That sync embeds the decks' pages from the stored rows
-       and thumbnails, without fetching thumbnails again; the re-index heal embeds the rest.
+    Per catalog, skipped while a job of it runs, in an order that converges when retried from any
+    point (a failure leaves the flag set; this runs at start and on every heal tick):
+    1. its index is deleted (its vectors hold an older id and text format; a missing index is fine,
+       so a retry after this step just goes on);
+    2. in one transaction: its pages are marked unindexed, its slide files' change markers cleared,
+       its change tokens dropped (so the next sync is a full one that re-extracts the decks: slide
+       keys, positions, sections), a sync queued and the flag cleared. That sync embeds the decks'
+       pages from the stored rows and thumbnails, without fetching thumbnails again; the re-index
+       heal embeds the rest.
     """
     from console_backend.catalog.sync import normalize_source_config
     from console_backend.db.connection import get_async_session_factory
@@ -713,13 +714,27 @@ async def _rebuild_flagged_catalogs() -> None:
             .mappings()
             .all()
         )
+    active_job = text("""
+        SELECT 1 FROM catalog_sync_jobs
+        WHERE catalog_id = :cid AND status IN ('pending', 'running', 'reindexing', 'paused', 'cancelling')
+    """)
     for row in rows:
         catalog_id = row["id"]
         try:
+            # Not while a sync or re-index of it runs: it could write between the steps below, or
+            # write back the change tokens dropped here. The next tick tries again.
+            async with session_factory() as db:
+                if (await db.execute(active_job, {"cid": catalog_id})).first():
+                    continue
+
+            await asyncio.to_thread(_delete_vector_index, catalog_id)
+
             sources = normalize_source_config(row["source_config"] or {})
             for source in sources:
                 source.pop("change_token", None)
             async with session_factory() as db:
+                if (await db.execute(active_job, {"cid": catalog_id})).first():
+                    continue  # a job started meanwhile: start over on the next tick
                 await db.execute(
                     text("UPDATE catalog_pages SET indexed_at = NULL, embed_hash = NULL WHERE catalog_id = :cid"),
                     {"cid": catalog_id},
@@ -732,29 +747,10 @@ async def _rebuild_flagged_catalogs() -> None:
                     {"cid": catalog_id, "mimes": list(_SLIDE_MIME_TYPES)},
                 )
                 await db.execute(
-                    text("UPDATE catalogs SET source_config = :cfg WHERE id = :cid"),
+                    text("UPDATE catalogs SET source_config = :cfg, vectors_rebuild_pending = FALSE WHERE id = :cid"),
                     {"cfg": json.dumps({"sources": sources}), "cid": catalog_id},
                 )
-                await db.commit()
-
-            await asyncio.to_thread(_delete_vector_index, catalog_id)
-
-            async with session_factory() as db:
-                active = (
-                    await db.execute(
-                        text("""
-                            SELECT 1 FROM catalog_sync_jobs
-                            WHERE catalog_id = :cid
-                              AND status IN ('pending', 'running', 'reindexing', 'paused', 'cancelling')
-                        """),
-                        {"cid": catalog_id},
-                    )
-                ).first()
-                if not active:
-                    await CatalogRepository().create_sync_job(db, catalog_id)
-                await db.execute(
-                    text("UPDATE catalogs SET vectors_rebuild_pending = FALSE WHERE id = :cid"), {"cid": catalog_id}
-                )
+                await CatalogRepository().create_sync_job(db, catalog_id)
                 await db.commit()
             logger.info("Rebuilding vectors of catalog %s: index deleted, full sync queued", catalog_id)
         except Exception:

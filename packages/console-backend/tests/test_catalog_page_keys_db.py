@@ -305,6 +305,44 @@ async def test_a_pptx_slide_added_at_the_top_embeds_only_the_new_slide(pg_sessio
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_removed_divider_moves_its_slides_to_the_section_before(pg_session: AsyncSession):
+    # The Yaleo divider goes: its slide now belongs to Blick, and the Yaleo section is deleted after
+    # the pages are written (the foreign key never sees a page naming a missing section).
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary=None)
+
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, YALEO[1]], summary="A sales deck.")
+
+    assert await h.sections(file_db_id) == [("blick-div", "Blick.", 0)]
+    assert {r["page_key"]: r["section_key"] for r in await h.rows(file_db_id)}["yaleo-1"] == "blick-div"
+
+
+@pytest.mark.asyncio
+async def test_a_page_cannot_name_a_section_its_file_does_not_have(pg_session: AsyncSession):
+    from sqlalchemy.exc import IntegrityError
+
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+
+    with pytest.raises(IntegrityError):
+        await pg_session.execute(
+            text("UPDATE catalog_pages SET section_key = 'no-such-divider' WHERE file_id = :f AND page_key = 'cover'"),
+            {"f": file_db_id},
+        )
+    await pg_session.rollback()
+
+    # A section deleted while a page still names it: the page loses its section, nothing else.
+    await pg_session.execute(
+        text("DELETE FROM catalog_sections WHERE file_id = :f AND section_key = 'yaleo-div'"), {"f": file_db_id}
+    )
+    await pg_session.commit()
+    rows = {r["page_key"]: r for r in await h.rows(file_db_id)}
+    assert rows["yaleo-1"]["section_key"] is None and rows["yaleo-1"]["page_number"] == 3
+
+
 # --- what search reads back ----------------------------------------------------------------------
 
 
@@ -477,9 +515,9 @@ async def test_a_rebuild_that_fails_on_the_way_is_finished_by_the_next_attempt(p
             )
         ).scalar_one()
 
-    # The pages were reset, the index is still there: flagged, no sync queued, retried later.
+    # The index is still there, so nothing else was touched: flagged, no sync queued, retried later.
     assert await flag() is True and await jobs() == 0
-    assert all(r["indexed_at"] is None for r in await h.rows(file_db_id))
+    assert all(r["indexed_at"] is not None for r in await h.rows(file_db_id))
 
     deleted: list[str] = []
     with (
@@ -489,6 +527,34 @@ async def test_a_rebuild_that_fails_on_the_way_is_finished_by_the_next_attempt(p
         await catalog_worker._rebuild_flagged_catalogs()
 
     assert deleted == [catalog_id] and await flag() is False and await jobs() == 1
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_waits_while_a_job_of_the_catalog_runs(pg_session: AsyncSession):
+    catalog_id, file_db_id = await _seed(pg_session)
+    await pg_session.execute(
+        text("UPDATE catalogs SET vectors_rebuild_pending = TRUE WHERE id = :c"), {"c": catalog_id}
+    )
+    await pg_session.execute(
+        text(
+            "INSERT INTO catalog_sync_jobs (catalog_id, status, started_at, created_at) VALUES (:c, 'running', NOW(), NOW())"
+        ),
+        {"c": catalog_id},
+    )
+    await pg_session.commit()
+    deleted: list[str] = []
+
+    with (
+        patch("console_backend.db.connection.get_async_session_factory", _session_factory(pg_session)),
+        patch.object(catalog_worker, "_delete_vector_index", deleted.append),
+    ):
+        await catalog_worker._rebuild_flagged_catalogs()
+
+    assert deleted == []
+    flag = (
+        await pg_session.execute(text("SELECT vectors_rebuild_pending FROM catalogs WHERE id = :c"), {"c": catalog_id})
+    ).scalar_one()
+    assert flag is True
 
 
 @pytest.mark.asyncio

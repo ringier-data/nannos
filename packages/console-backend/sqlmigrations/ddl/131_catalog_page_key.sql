@@ -47,6 +47,12 @@ CREATE TABLE catalog_sections (
     divider_hidden BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (file_id, section_key)
 );
+-- A page names an existing section of its own file. A section the file no longer has is deleted
+-- after the file's pages are written, so only a page whose own write failed can still name it:
+-- it then loses its section rather than pointing at nothing.
+ALTER TABLE catalog_pages
+    ADD CONSTRAINT catalog_pages_section_fk FOREIGN KEY (file_id, section_key)
+    REFERENCES catalog_sections (file_id, section_key) ON DELETE SET NULL (section_key);
 
 -- Catalogs whose vectors the catalog worker rebuilds once: their index is deleted, their pages
 -- re-embedded from what is stored (rows and thumbnails, no source fetch), and their files
@@ -66,6 +72,7 @@ WHERE EXISTS (
 
 -- rambler down
 ALTER TABLE catalogs DROP COLUMN IF EXISTS vectors_rebuild_pending;
+ALTER TABLE catalog_pages DROP CONSTRAINT IF EXISTS catalog_pages_section_fk;
 DROP TABLE IF EXISTS catalog_sections;
 DROP INDEX IF EXISTS idx_catalog_pages_section;
 ALTER TABLE catalog_pages DROP CONSTRAINT IF EXISTS catalog_pages_file_id_page_key_key;

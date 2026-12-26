@@ -1599,7 +1599,8 @@ class CatalogSyncPipeline:
             summary = existing_summary
 
         if not plan.has_work:
-            await self._write_sections(db, file_db_id, pages)
+            await self._upsert_sections(db, file_db_id, pages)
+            await self._delete_stale_sections(db, file_db_id, pages)
             await db.commit()
             logger.info("All %d pages of %s unchanged, skipping", page_count, file.name)
             return
@@ -1657,8 +1658,12 @@ class CatalogSyncPipeline:
             *((page, ch, stored.thumbnail_s3_key, None, None) for page, ch, stored in plan.embed),
             *((page, ch, stored.thumbnail_s3_key, now, stored.embed_hash) for page, ch, stored in plan.update),
         ]
+        # Sections first, in their own commit: the page upsert's per-row fallback rolls back, and
+        # the pages it then writes reference these sections.
+        await self._upsert_sections(db, file_db_id, pages)
+        await db.commit()
         await self._batch_upsert_catalog_pages(db, catalog_id=catalog_id, file_id=file_db_id, rows=rows)
-        await self._write_sections(db, file_db_id, pages)
+        await self._delete_stale_sections(db, file_db_id, pages)
         if sync_job_id:
             await self._emit_sync_progress(
                 sync_job_id,
@@ -2011,9 +2016,9 @@ class CatalogSyncPipeline:
                 except Exception:
                     logger.error("Failed to upsert page %s of file %s", p["page_key"], file_id, exc_info=True)
 
-    async def _write_sections(self, db: AsyncSession, file_id: str, pages: list[ExtractedPage]) -> None:
-        """Store the file's sections (``catalog_sections``): replaced as a whole on every sync."""
-        await db.execute(text("DELETE FROM catalog_sections WHERE file_id = :file_id"), {"file_id": file_id})
+    async def _upsert_sections(self, db: AsyncSession, file_id: str, pages: list[ExtractedPage]) -> None:
+        """Insert or update the file's current sections (``catalog_sections``). Runs before its pages
+        are written, since a page's ``section_key`` references its section."""
         sections = _sections_of(pages)
         if not sections:
             return
@@ -2031,9 +2036,19 @@ class CatalogSyncPipeline:
         await db.execute(
             text(
                 "INSERT INTO catalog_sections (file_id, section_key, title, position, divider_hidden) "
-                f"VALUES {', '.join(values)}"
+                f"VALUES {', '.join(values)} "
+                "ON CONFLICT (file_id, section_key) DO UPDATE SET "
+                "title = EXCLUDED.title, position = EXCLUDED.position, divider_hidden = EXCLUDED.divider_hidden"
             ),
             params,
+        )
+
+    async def _delete_stale_sections(self, db: AsyncSession, file_id: str, pages: list[ExtractedPage]) -> None:
+        """Delete the sections the file no longer has. Runs after its pages are written: a page still
+        naming one (its own write failed) loses its section_key (the foreign key's SET NULL)."""
+        await db.execute(
+            text("DELETE FROM catalog_sections WHERE file_id = :file_id AND NOT (section_key = ANY(:keys))"),
+            {"file_id": file_id, "keys": [section["key"] for section in _sections_of(pages)]},
         )
 
     async def _get_stored_pages(self, db: AsyncSession, file_id: str) -> dict[str, _StoredPage]:
@@ -2100,6 +2115,13 @@ class CatalogSyncPipeline:
             # A missing index holds no vectors (a catalog being rebuilt, or never indexed): done.
             code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code", "")
             if code in ("NotFoundException", "ResourceNotFoundException"):
+                # S3 Vectors answers a missing bucket the same way: say so, in case it is that.
+                logger.info(
+                    "No vector index for catalog %s: %d vectors for %s count as deleted",
+                    catalog_id,
+                    len(vector_ids),
+                    what,
+                )
                 return True
             logger.warning("Failed to delete vectors for %s in catalog %s", what, catalog_id, exc_info=True)
             return False
