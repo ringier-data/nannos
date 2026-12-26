@@ -145,41 +145,6 @@ class MultimodalS3Vectors(AmazonS3Vectors):
 
         return result_ids
 
-    def rewrite_metadata(self, entries: list[tuple[str, str, str, dict[str, Any]]]) -> set[str]:
-        """Write vectors again with new metadata, and possibly a new id, reusing their stored
-        embeddings: no embedding call. For a page that only moved (its position, not its content).
-
-        ``entries`` are ``(stored_id, new_id, page_content, metadata)``. Returns the new ids written;
-        an entry whose stored vector is not found is left out, for the caller to embed instead.
-        """
-        written: set[str] = set()
-        for i in range(0, len(entries), 100):  # get_vectors takes at most 100 keys
-            chunk = entries[i : i + 100]
-            response = self.client.get_vectors(
-                vectorBucketName=self.vector_bucket_name,
-                indexName=self.index_name,
-                keys=sorted({stored_id for stored_id, _, _, _ in chunk}),
-                returnData=True,
-                returnMetadata=False,
-            )
-            stored = {v["key"]: v["data"] for v in response.get("vectors", []) if v.get("data")}
-            vectors = []
-            for stored_id, new_id, page_content, metadata in chunk:
-                if stored_id not in stored:
-                    continue
-                record = copy.copy(metadata)
-                if self.page_content_metadata_key:
-                    record[self.page_content_metadata_key] = page_content
-                vectors.append({"key": new_id, "data": stored[stored_id], "metadata": record})
-            if vectors:
-                self.client.put_vectors(
-                    vectorBucketName=self.vector_bucket_name,
-                    indexName=self.index_name,
-                    vectors=vectors,
-                )
-                written.update(v["key"] for v in vectors)
-        return written
-
 
 def create_s3_vector_store(
     catalog_id: str,

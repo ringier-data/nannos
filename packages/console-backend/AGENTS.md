@@ -798,6 +798,19 @@ comes through the tool-gateway (an outside app): that rule is the route's, not t
 or cannot be queried is a fault (S3 Vectors answers a wrong bucket name exactly as it answers a
 missing index): one such catalog among others is a note, all of them a 502, never "nothing found".
 
+**A vector holds only its embedding and identity; everything a hit shows comes from Postgres**
+(`search.postgres_pages`): page number, title, text, thumbnail, `source_ref` and the section
+(`catalog_sections`, plus each page's `section_key`; a section's slide list is read from its pages).
+So a slide that moves, changes section or is retitled changes rows, not vectors, and a hit whose page
+is gone is dropped. Pages are keyed by `page_key` (a slide's id for Google Slides and .pptx, else the
+page number), and `sync.plan_pages` is the one place deciding what a sync redoes per page: fetch
+(content changed: thumbnail from the source, then embed), embed (its `embed_hash`, a hash of what the
+vector is embedded from minus the summary, no longer matches), row-only update, or remove. Bump
+`EMBED_RECIPE_VERSION` whenever `_embedded_text` changes what it writes. `console_catalog_sections`
+lists a deck's sections for browsing. The catalog worker runs no migrations: it waits for the schema
+it writes (`_wait_for_catalog_schema`) and rebuilds once the catalogs a migration flags
+(`catalogs.vectors_rebuild_pending`: index deleted, pages re-embedded from stored rows and thumbnails).
+
 ### MCP Tool Endpoints (routers/playbook_router.py)
 
 The playbook router exposes MCP-callable endpoints for agent self-improvement. These are called by agents via the console-backend MCP server:

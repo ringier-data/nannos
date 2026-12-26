@@ -17,9 +17,12 @@ import logging
 import os
 import threading
 from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from langchain_core.embeddings import Embeddings
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import config
 
@@ -28,8 +31,6 @@ logger = logging.getLogger(__name__)
 #: Native Google Slides: the only pages an agent can rebuild as editable slides through the
 #: Google Slides API (a .pptx or PDF page cannot). ``mime_type`` is filterable index metadata.
 GOOGLE_SLIDES_MIME = "application/vnd.google-apps.presentation"
-#: The metadata key ``AmazonS3Vectors`` keeps a document's text under (the contextualised page).
-_PAGE_CONTENT_KEY = "_page_content"
 #: A hit's text is cut to this: a result list is for choosing pages, and it is re-read by
 #: every later model call of the turn.
 CONTENT_CHARS = 600
@@ -103,13 +104,6 @@ def _source_ref(raw: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _int(value: Any) -> int | None:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def _thumbnail_url(key: str) -> str | None:
     if not key:
         return None
@@ -129,23 +123,141 @@ def _sign_thumbnails(hits: list[CatalogHit]) -> None:
         hit.thumbnail_url = _thumbnail_url(hit.thumbnail_key)
 
 
-def _hit(catalog_id: str, vector: dict[str, Any]) -> CatalogHit:
+class CatalogPagesError(RuntimeError):
+    """The pages a search matched could not be read from Postgres (the vectors were queried)."""
+
+
+@dataclass(frozen=True)
+class PageRef:
+    """What a vector names: the page it was embedded from."""
+
+    catalog_id: str
+    file_id: str
+    page_key: str
+
+
+@dataclass
+class PageRow:
+    """A page as Postgres holds it, everything a hit shows (``PageLoader``)."""
+
+    catalog_id: str
+    file_name: str
+    folder_path: str
+    document_summary: str
+    mime_type: str
+    page_number: int | None
+    page_count: int | None
+    title: str
+    content: str
+    source_ref: dict[str, Any]
+    thumbnail_key: str = ""
+
+
+#: Reads the pages a set of vectors name. Search shows a page as Postgres holds it now, so a page
+#: that moved or was retitled since its vector was written is shown as it is; a page no longer
+#: there (removed since) is left out.
+PageLoader = Callable[[list[PageRef]], Awaitable[dict[PageRef, PageRow]]]
+
+
+def _page_ref(catalog_id: str, vector: dict[str, Any]) -> PageRef | None:
+    """The page a vector names: its file from metadata, its key from its id (``sync._vector_id``)."""
     meta = vector.get("metadata") or {}
-    return CatalogHit(
-        catalog_id=str(meta.get("catalog_id") or catalog_id),
-        file_name=meta.get("source_file_name") or "",
-        folder_path=meta.get("folder_path") or "",
-        document_summary=meta.get("document_summary") or "",
-        mime_type=meta.get("mime_type") or "",
-        page_number=_int(meta.get("page_number")),
-        page_count=_int(meta.get("page_count")) or None,
-        title=meta.get("title") or "",
-        # The page's own text; the contextualised text repeats the file, summary and title.
-        content=_cap(meta.get("content") or meta.get(_PAGE_CONTENT_KEY) or ""),
-        distance=float(vector.get("distance") or 0.0),
-        source_ref=_source_ref(meta.get("source_ref")),
-        thumbnail_key=meta.get("thumbnail_s3_key") or "",
+    _, sep, page_key = str(vector.get("key") or "").rpartition("#page_")
+    file_id = meta.get("file_id")
+    if not sep or not page_key or not file_id:
+        return None
+    return PageRef(catalog_id=str(catalog_id), file_id=str(file_id), page_key=page_key)
+
+
+def postgres_pages(db: AsyncSession) -> PageLoader:
+    """The pages a search's vectors name, with their position and section, from Postgres."""
+
+    async def load(refs: list[PageRef]) -> dict[PageRef, PageRow]:
+        if not refs:
+            return {}
+        rows = (
+            (
+                await db.execute(
+                    text("""
+                    SELECT cf.catalog_id::text AS catalog_id, cp.file_id::text AS file_id, cp.page_key,
+                           cp.page_number, cp.title, cp.text_content, cp.thumbnail_s3_key, cp.source_ref,
+                           cp.section_key, cf.source_file_name, cf.folder_path, cf.mime_type, cf.page_count,
+                           cf.summary
+                    FROM unnest(CAST(:catalog_ids AS uuid[]), CAST(:file_ids AS uuid[]), CAST(:keys AS text[]))
+                        AS h(catalog_id, file_id, page_key)
+                    JOIN catalog_pages cp ON cp.file_id = h.file_id AND cp.page_key = h.page_key
+                    JOIN catalog_files cf ON cf.id = cp.file_id AND cf.catalog_id = h.catalog_id
+                """),
+                    {
+                        "catalog_ids": [r.catalog_id for r in refs],
+                        "file_ids": [r.file_id for r in refs],
+                        "keys": [r.page_key for r in refs],
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        sections = await _sections(db, {(r["file_id"], r["section_key"]) for r in rows if r["section_key"]})
+        out: dict[PageRef, PageRow] = {}
+        for r in rows:
+            source_ref = dict(_source_ref(r["source_ref"]))
+            section = sections.get((r["file_id"], r["section_key"])) if r["section_key"] else None
+            if section is not None:
+                source_ref["section"] = section
+            out[PageRef(r["catalog_id"], r["file_id"], r["page_key"])] = PageRow(
+                catalog_id=r["catalog_id"],
+                file_name=r["source_file_name"] or "",
+                folder_path=r["folder_path"] or "",
+                document_summary=r["summary"] or "",
+                mime_type=r["mime_type"] or "",
+                page_number=r["page_number"],
+                page_count=r["page_count"] or None,
+                title=r["title"] or "",
+                content=r["text_content"] or "",
+                source_ref=source_ref,
+                thumbnail_key=r["thumbnail_s3_key"] or "",
+            )
+        return out
+
+    return load
+
+
+async def _sections(db: AsyncSession, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Each wanted section as a hit shows it: title, divider id, and its visible slides' deck
+    positions in order (the divider's first, unless it is hidden). Read from the deck's pages."""
+    if not wanted:
+        return {}
+    pairs = sorted(wanted)
+    rows = (
+        (
+            await db.execute(
+                text("""
+                SELECT s.file_id::text AS file_id, s.section_key, s.title,
+                       COALESCE(
+                           (SELECT array_agg((p.source_ref->>'slide_index')::int ORDER BY p.page_number)
+                            FROM catalog_pages p
+                            WHERE p.file_id = s.file_id AND p.section_key = s.section_key
+                              AND p.source_ref ? 'slide_index'),
+                           '{}'
+                       ) AS slide_indices
+                FROM unnest(CAST(:file_ids AS uuid[]), CAST(:keys AS text[])) AS q(file_id, section_key)
+                JOIN catalog_sections s ON s.file_id = q.file_id AND s.section_key = q.section_key
+            """),
+                {"file_ids": [f for f, _ in pairs], "keys": [k for _, k in pairs]},
+            )
+        )
+        .mappings()
+        .all()
     )
+    return {
+        (r["file_id"], r["section_key"]): {
+            "title": r["title"],
+            "start_page_object_id": r["section_key"],
+            "slide_indices": list(r["slide_indices"] or []),
+        }
+        for r in rows
+    }
 
 
 def _query_index(catalog_id: str, vector: list[float], top_k: int, slides_only: bool) -> list[dict[str, Any]]:
@@ -167,6 +279,7 @@ async def search_catalogs(
     catalog_ids: list[str],
     *,
     embeddings: Embeddings,
+    pages: PageLoader,
     top_k: int = 10,
     slides_only: bool = False,
     thumbnails: bool = False,
@@ -174,11 +287,13 @@ async def search_catalogs(
     """The ``top_k`` pages nearest to ``query`` across ``catalog_ids``, nearest first.
 
     ``embeddings`` must be the query-role embeddings of the model the indexes were built
-    with. A catalog without an index contributes nothing and is reported in
+    with. ``pages`` reads what each hit shows (``postgres_pages`` in production): a vector holds
+    only its embedding and identity. A catalog without an index contributes nothing and is reported in
     ``missing_catalog_ids``; one whose index cannot be queried in ``failed_catalog_ids``.
     ``thumbnails`` signs a preview link per hit (see :data:`THUMBNAIL_URL_SECONDS`): a link
     anyone holding it can open, and close to 2,000 characters each, so only on request.
-    Raises only when the query cannot be embedded.
+    Raises ``CatalogPagesError`` when the matched pages cannot be read, and the embedding call's
+    own error when the query cannot be embedded.
     """
     if not catalog_ids:
         return CatalogSearchRun()
@@ -190,7 +305,7 @@ async def search_catalogs(
     )
 
     run = CatalogSearchRun()
-    found: list[CatalogHit] = []
+    matched: list[tuple[PageRef, float]] = []
     for catalog_id, answer in zip(catalog_ids, answers):
         if isinstance(answer, BaseException):
             if isinstance(answer, Exception) and _is_missing_index(answer):
@@ -199,8 +314,33 @@ async def search_catalogs(
             logger.warning("Catalog search failed for catalog %s: %s", catalog_id, answer)
             run.failed_catalog_ids.append(catalog_id)
             continue
-        found.extend(_hit(catalog_id, vector) for vector in answer)
+        for vector in answer:
+            ref = _page_ref(catalog_id, vector)
+            if ref is not None:
+                matched.append((ref, float(vector.get("distance") or 0.0)))
 
+    try:
+        rows = await pages([ref for ref, _ in matched])
+    except Exception as e:
+        raise CatalogPagesError("the matching pages could not be read") from e
+    found = [
+        CatalogHit(
+            catalog_id=row.catalog_id,
+            file_name=row.file_name,
+            folder_path=row.folder_path,
+            document_summary=row.document_summary,
+            mime_type=row.mime_type,
+            page_number=row.page_number,
+            page_count=row.page_count,
+            title=row.title,
+            content=_cap(row.content),
+            distance=distance,
+            source_ref=row.source_ref,
+            thumbnail_key=row.thumbnail_key,
+        )
+        for ref, distance in matched
+        if (row := rows.get(ref)) is not None
+    ]
     # Cosine distance: lower is nearer.
     found.sort(key=lambda hit: hit.distance)
     run.hits = found[:top_k]

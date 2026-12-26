@@ -6,6 +6,7 @@ No network: S3 Vectors and S3 are a fake client, the embeddings a stub.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,9 +23,42 @@ from console_backend.models.catalog import Catalog
 _USER = SimpleNamespace(sub="real-user", id="u-1")
 
 
-def _vector(distance: float, **meta) -> dict:
-    meta.setdefault("source_file_name", "deck.pptx")
-    return {"key": "k", "distance": distance, "metadata": meta}
+#: The page rows the fake Postgres holds, by (file id, page key): what a hit shows comes from
+#: here, a vector only names its page (``search.postgres_pages`` in production).
+_ROWS: dict[tuple[str, str], dict] = {}
+_KEYS = itertools.count()
+
+
+def _vector(distance: float, **row) -> dict:
+    """A vector naming a page, and that page's row (kept in ``_ROWS``)."""
+    n = next(_KEYS)
+    file_id = f"file-{n}"
+    row.setdefault("source_file_name", "deck.pptx")
+    _ROWS[(file_id, str(n))] = row
+    return {"key": f"src#page_{n}", "distance": distance, "metadata": {"file_id": file_id}}
+
+
+async def _fake_pages(refs: list[search.PageRef]) -> dict[search.PageRef, search.PageRow]:
+    out = {}
+    for ref in refs:
+        row = _ROWS.get((ref.file_id, ref.page_key))
+        if row is None:
+            continue
+        source_ref = row.get("source_ref") or {}
+        out[ref] = search.PageRow(
+            catalog_id=row.get("catalog_id") or ref.catalog_id,
+            file_name=row["source_file_name"],
+            folder_path=row.get("folder_path", ""),
+            document_summary=row.get("document_summary", ""),
+            mime_type=row.get("mime_type", ""),
+            page_number=int(row["page_number"]) if row.get("page_number") is not None else None,
+            page_count=row.get("page_count"),
+            title=row.get("title", ""),
+            content=row.get("content", ""),
+            source_ref=json.loads(source_ref) if isinstance(source_ref, str) else source_ref,
+            thumbnail_key=row.get("thumbnail_s3_key", ""),
+        )
+    return out
 
 
 class _FakeAws:
@@ -54,9 +88,28 @@ class _Embeddings:
         return [0.1, 0.2]
 
 
+class _Patches:
+    """Both stand-ins at once: the AWS clients and the page rows (Postgres)."""
+
+    def __init__(self, fake):
+        self._patches = [
+            patch.object(search, "_client", lambda service: fake),
+            patch.object(endpoint, "postgres_pages", lambda db: _fake_pages),
+        ]
+
+    def __enter__(self):
+        for p in self._patches:
+            p.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        for p in reversed(self._patches):
+            p.__exit__(*exc)
+
+
 def _aws(indexes):
     fake = _FakeAws(indexes)
-    return fake, patch.object(search, "_client", lambda service: fake)
+    return fake, _Patches(fake)
 
 
 def _missing_index() -> ClientError:
@@ -74,18 +127,18 @@ async def test_search_embeds_once_and_merges_by_distance():
                 _vector(0.30, title="A far", content="x" * 2000, thumbnail_s3_key="t/a.png", page_number=3.0),
                 _vector(0.10, title="A near", source_ref=json.dumps({"slide": 4}), page_count=12),
             ],
-            "catalog-b": [_vector(0.20, title="B mid", _page_content="contextualised")],
+            "catalog-b": [_vector(0.20, title="B mid", content="the page's own text")],
         }
     )
     embeddings = _Embeddings()
     with patched:
-        run = await search.search_catalogs("revenue", ["a", "b"], embeddings=embeddings, top_k=2)
+        run = await search.search_catalogs("revenue", ["a", "b"], embeddings=embeddings, pages=_fake_pages, top_k=2)
 
     assert len(embeddings.calls) == 1, "one embedding call, however many catalogs"
     assert [h.title for h in run.hits] == ["A near", "B mid"]
     assert [h.catalog_id for h in run.hits] == ["a", "b"]
     assert run.hits[0].source_ref == {"slide": 4} and run.hits[0].page_count == 12
-    assert run.hits[1].content == "contextualised", "falls back to the contextualised text"
+    assert run.hits[1].content == "the page's own text"
     assert run.failed_catalog_ids == []
     assert all("filter" not in q for q in fake.queries)
     assert {q["indexName"] for q in fake.queries} == {"catalog-a", "catalog-b"}
@@ -98,7 +151,9 @@ async def test_search_caps_text_signs_thumbnails_and_filters_slides():
         {"catalog-a": [_vector(0.3, content="x" * 2000, thumbnail_s3_key="t/a.png", page_number=3.0), _vector(0.4)]}
     )
     with patched:
-        run = await search.search_catalogs("q", ["a"], embeddings=_Embeddings(), slides_only=True, thumbnails=True)
+        run = await search.search_catalogs(
+            "q", ["a"], embeddings=_Embeddings(), pages=_fake_pages, slides_only=True, thumbnails=True
+        )
 
     first, second = run.hits
     assert len(first.content) == search.CONTENT_CHARS and first.content.endswith("…")
@@ -113,7 +168,7 @@ async def test_a_missing_index_and_a_refused_one_are_reported_apart():
     refused = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "QueryVectors")
     _, patched = _aws({"catalog-new": _missing_index(), "catalog-bad": refused, "catalog-ok": [_vector(0.2)]})
     with patched:
-        run = await search.search_catalogs("q", ["new", "bad", "ok"], embeddings=_Embeddings())
+        run = await search.search_catalogs("q", ["new", "bad", "ok"], embeddings=_Embeddings(), pages=_fake_pages)
 
     assert len(run.hits) == 1
     assert run.failed_catalog_ids == ["bad"]
@@ -123,7 +178,7 @@ async def test_a_missing_index_and_a_refused_one_are_reported_apart():
 @pytest.mark.asyncio
 async def test_no_catalogs_means_no_embedding_call():
     embeddings = _Embeddings()
-    run = await search.search_catalogs("q", [], embeddings=embeddings)
+    run = await search.search_catalogs("q", [], embeddings=embeddings, pages=_fake_pages)
     assert run.hits == [] and embeddings.calls == []
 
 
@@ -353,7 +408,7 @@ async def test_thumbnail_links_are_on_request_and_never_for_an_outside_app(asked
     monkeypatch.setattr(endpoint, "get_token_claims_from_request", claims)
     readiness, provider = _ready()
     with (
-        patch.object(search, "_client", lambda service: fake),
+        _Patches(fake),
         readiness,
         provider,
         patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()),

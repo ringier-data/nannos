@@ -17,14 +17,15 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ringier_a2a_sdk.cost_tracking.attribution import attribution_scope
 from ringier_a2a_sdk.embeddings import GatewayEmbeddings
+from sqlalchemy import text
 
-from ..catalog.search import search_catalogs
-from ..db.session import DbSession
+from ..catalog.search import CatalogPagesError, postgres_pages, search_catalogs
 from ..config import config
+from ..db.session import DbSession
 from ..dependencies import get_token_claims_from_request, require_auth_or_bearer_token
 from ..models.catalog import Catalog
 from ..models.user import User
@@ -281,7 +282,8 @@ async def list_catalogs_mcp(
         "front page.\n"
         "- pptx: file_id, slide_index, slide_id.\n"
         "- pdf, google_docs_pdf: file_id, page_number.\n"
-        "Hidden slides are never returned."
+        "Hidden slides are never returned. Positions and sections are as of the catalog's last sync; to "
+        "browse a deck's sections without searching, use console_catalog_sections."
     ),
 )
 async def catalog_search_mcp(
@@ -339,10 +341,14 @@ async def catalog_search_mcp(
                 body.query,
                 [c.id for c in searchable],
                 embeddings=embeddings,
+                pages=postgres_pages(db),
                 top_k=body.top_k,
                 slides_only=body.slides_only,
                 thumbnails=thumbnails,
             )
+        except CatalogPagesError:
+            logger.exception("console_catalog_search: the matched pages could not be read")
+            raise HTTPException(status_code=502, detail="Catalog search failed: the matching pages could not be read.")
         except Exception:
             logger.exception("console_catalog_search: the query could not be embedded (model=%s)", alias)
             raise HTTPException(status_code=502, detail="Catalog search failed: the query could not be embedded.")
@@ -392,3 +398,104 @@ async def catalog_search_mcp(
         searched_catalogs=len(searchable),
         note=" ".join(notes) or None,
     )
+
+
+class CatalogSectionView(BaseModel):
+    title: str = Field(description="The section's title: the title on its divider (front page) slide.")
+    start_page_object_id: str = Field(description="Slide id of the section's divider.")
+    divider_hidden: bool = Field(False, description="The divider is hidden: the section has no front page to copy.")
+    slide_indices: list[int] = Field(
+        default_factory=list,
+        description="The section's visible slides as 0-based deck positions, in order, the divider first (unless hidden).",
+    )
+    slide_titles: list[str] = Field(default_factory=list, description="The titles of those slides, in the same order.")
+
+
+class CatalogDeckSections(BaseModel):
+    catalog_id: str
+    file_name: str
+    presentation_id: str = Field(description="The deck's id, the source_presentation_id for copy_slides.")
+    sections: list[CatalogSectionView] = Field(default_factory=list)
+
+
+class CatalogSectionsResponse(BaseModel):
+    decks: list[CatalogDeckSections] = Field(default_factory=list)
+    note: str | None = None
+
+
+@router.get(
+    "/sections",
+    response_model=CatalogSectionsResponse,
+    response_model_exclude_none=True,
+    tags=["MCP"],
+    operation_id="console_catalog_sections",
+    summary="List the sections of the slide decks in one of your catalogs.",
+    description=(
+        "A deck's sections in order: each section's title, its divider slide's id, and its slides (0-based "
+        "deck positions with their titles), as of the catalog's last sync. Use it to propose whole sections "
+        "(or parts of them, front page first) for a new deck, and copy them with copy_slides from "
+        "presentation_id. Only native Google Slides decks with section dividers have sections."
+    ),
+)
+async def catalog_sections_mcp(
+    request: Request,
+    db: DbSession,
+    catalog_id: str = Query(description="The catalog to read (an id from console_list_catalogs)."),
+    file_name: str | None = Query(
+        None, description="Only decks whose file name contains this text (case ignored). Omit for every deck."
+    ),
+    user: User = Depends(require_auth_or_bearer_token),
+) -> CatalogSectionsResponse:
+    if catalog_id not in {c.id for c in await _own_catalogs(request, db, user)}:
+        return CatalogSectionsResponse(note="No such catalog among yours (see console_list_catalogs).")
+    params: dict[str, Any] = {"catalog_id": catalog_id, "name": f"%{file_name or ''}%"}
+    rows = (
+        (
+            await db.execute(
+                text("""
+                SELECT cf.id::text AS file_id, cf.source_file_id, cf.source_file_name,
+                       s.section_key, s.title, s.divider_hidden,
+                       COALESCE(
+                           (SELECT array_agg((p.source_ref->>'slide_index')::int ORDER BY p.page_number)
+                            FROM catalog_pages p
+                            WHERE p.file_id = s.file_id AND p.section_key = s.section_key
+                              AND p.source_ref ? 'slide_index'),
+                           '{}'
+                       ) AS slide_indices,
+                       COALESCE(
+                           (SELECT array_agg(COALESCE(p.title, '') ORDER BY p.page_number)
+                            FROM catalog_pages p
+                            WHERE p.file_id = s.file_id AND p.section_key = s.section_key
+                              AND p.source_ref ? 'slide_index'),
+                           '{}'
+                       ) AS slide_titles
+                FROM catalog_files cf
+                JOIN catalog_sections s ON s.file_id = cf.id
+                WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_name ILIKE :name
+                ORDER BY cf.source_file_name, s.position
+            """),
+                params,
+            )
+        )
+        .mappings()
+        .all()
+    )
+    decks: dict[str, CatalogDeckSections] = {}
+    for r in rows:
+        deck = decks.setdefault(
+            r["file_id"],
+            CatalogDeckSections(
+                catalog_id=catalog_id, file_name=r["source_file_name"], presentation_id=r["source_file_id"]
+            ),
+        )
+        deck.sections.append(
+            CatalogSectionView(
+                title=r["title"],
+                start_page_object_id=r["section_key"],
+                divider_hidden=r["divider_hidden"],
+                slide_indices=list(r["slide_indices"] or []),
+                slide_titles=list(r["slide_titles"] or []),
+            )
+        )
+    note = None if decks else "No deck in this catalog has sections (or none matches the file name)."
+    return CatalogSectionsResponse(decks=list(decks.values()), note=note)

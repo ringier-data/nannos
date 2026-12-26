@@ -1245,6 +1245,30 @@ export type CatalogCreate = {
 };
 
 /**
+ * CatalogDeckSections
+ */
+export type CatalogDeckSections = {
+    /**
+     * Catalog Id
+     */
+    catalog_id: string;
+    /**
+     * File Name
+     */
+    file_name: string;
+    /**
+     * Presentation Id
+     *
+     * The deck's id, the source_presentation_id for copy_slides.
+     */
+    presentation_id: string;
+    /**
+     * Sections
+     */
+    sections?: Array<CatalogSectionView>;
+};
+
+/**
  * CatalogFile
  *
  * Catalog file (document-level metadata).
@@ -1728,6 +1752,56 @@ export type CatalogSection = {
      * The section's visible slides as 0-based deck positions, in deck order, the divider first. When the divider is hidden it is not in the list (start_page_object_id then names a slide search never returns) and the section has no front page to copy. Pass them, or a part that keeps the divider first, to copy_slides to copy the section.
      */
     slide_indices?: Array<number>;
+};
+
+/**
+ * CatalogSectionView
+ */
+export type CatalogSectionView = {
+    /**
+     * Title
+     *
+     * The section's title: the title on its divider (front page) slide.
+     */
+    title: string;
+    /**
+     * Start Page Object Id
+     *
+     * Slide id of the section's divider.
+     */
+    start_page_object_id: string;
+    /**
+     * Divider Hidden
+     *
+     * The divider is hidden: the section has no front page to copy.
+     */
+    divider_hidden?: boolean;
+    /**
+     * Slide Indices
+     *
+     * The section's visible slides as 0-based deck positions, in order, the divider first (unless hidden).
+     */
+    slide_indices?: Array<number>;
+    /**
+     * Slide Titles
+     *
+     * The titles of those slides, in the same order.
+     */
+    slide_titles?: Array<string>;
+};
+
+/**
+ * CatalogSectionsResponse
+ */
+export type CatalogSectionsResponse = {
+    /**
+     * Decks
+     */
+    decks?: Array<CatalogDeckSections>;
+    /**
+     * Note
+     */
+    note?: string | null;
 };
 
 /**
@@ -21163,6 +21237,44 @@ export type ConsoleCatalogSearchResponses = {
 };
 
 export type ConsoleCatalogSearchResponse = ConsoleCatalogSearchResponses[keyof ConsoleCatalogSearchResponses];
+
+export type ConsoleCatalogSectionsData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Catalog Id
+         *
+         * The catalog to read (an id from console_list_catalogs).
+         */
+        catalog_id: string;
+        /**
+         * File Name
+         *
+         * Only decks whose file name contains this text (case ignored). Omit for every deck.
+         */
+        file_name?: string | null;
+    };
+    url: '/api/v1/catalog-tools/sections';
+};
+
+export type ConsoleCatalogSectionsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ConsoleCatalogSectionsError = ConsoleCatalogSectionsErrors[keyof ConsoleCatalogSectionsErrors];
+
+export type ConsoleCatalogSectionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CatalogSectionsResponse;
+};
+
+export type ConsoleCatalogSectionsResponse = ConsoleCatalogSectionsResponses[keyof ConsoleCatalogSectionsResponses];
 
 export type ConsoleCreateBugReportData = {
     body?: never;

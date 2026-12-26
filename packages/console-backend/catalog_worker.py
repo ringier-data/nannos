@@ -93,6 +93,14 @@ async def main() -> None:
     semaphore = asyncio.Semaphore(MAX_CONCURRENT)
     shutdown_event = asyncio.Event()
 
+    # This worker runs no migrations (console-backend does): sync nothing against an older schema.
+    if not await _wait_for_catalog_schema(shutdown_event):
+        await _cost_logger.shutdown()
+        shutdown_executors()
+        await close_db()
+        return
+    await _rebuild_flagged_catalogs()
+
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda: shutdown_event.set())
@@ -621,6 +629,120 @@ async def _reindex_heal_loop(shutdown: asyncio.Event) -> None:
 # ---------------------------------------------------------------------------
 # Startup helpers
 # ---------------------------------------------------------------------------
+
+#: The schema this worker's sync writes: migration 131 (page keys, sections, vector rebuild).
+_REQUIRED_COLUMN = ("catalogs", "vectors_rebuild_pending")
+_SCHEMA_WAIT_SECONDS = 10
+_SLIDE_MIME_TYPES = (
+    "application/vnd.google-apps.presentation",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+)
+
+
+async def _wait_for_catalog_schema(shutdown: asyncio.Event) -> bool:
+    """Wait until the database has the schema this worker writes. console-backend applies the
+    migrations; a worker rolled out before it would fail every page write. False on shutdown."""
+    from console_backend.db.connection import get_async_session_factory
+
+    table, column = _REQUIRED_COLUMN
+    warned = False
+    while not shutdown.is_set():
+        async with get_async_session_factory()() as db:
+            found = (
+                await db.execute(
+                    text("""
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = current_schema() AND table_name = :t AND column_name = :c
+                    """),
+                    {"t": table, "c": column},
+                )
+            ).first()
+        if found:
+            return True
+        if not warned:
+            logger.warning("Waiting for console-backend's migrations (%s.%s missing); not syncing", table, column)
+            warned = True
+        try:
+            await asyncio.wait_for(shutdown.wait(), timeout=_SCHEMA_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+    return False
+
+
+def _delete_vector_index(catalog_id: str) -> None:
+    """Delete a catalog's S3 Vectors index; one that does not exist is fine."""
+    import boto3
+    from botocore.exceptions import ClientError
+
+    from console_backend.config import config
+
+    client = boto3.client("s3vectors", region_name=os.environ.get("AWS_REGION", "eu-central-1"))
+    try:
+        client.delete_index(vectorBucketName=config.catalog.vector_bucket_name, indexName=f"catalog-{catalog_id}")
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") not in ("NotFoundException", "ResourceNotFoundException"):
+            raise
+
+
+async def _rebuild_flagged_catalogs() -> None:
+    """Rebuild the vectors of the catalogs migration 131 flagged, once each.
+
+    Each one's index is deleted (its vectors hold an older id and text format), its pages marked
+    unindexed, its slide files' change markers cleared and its change tokens dropped, and a sync
+    job queued: the full sync re-extracts the decks (slide keys, positions, sections) and embeds
+    their pages from the stored rows and thumbnails, without fetching thumbnails again; the
+    re-index heal embeds the rest. A failure leaves the flag set, so the next start retries.
+    """
+    from console_backend.catalog.sync import normalize_source_config
+    from console_backend.db.connection import get_async_session_factory
+    from console_backend.repositories.catalog_repository import CatalogRepository
+
+    session_factory = get_async_session_factory()
+    async with session_factory() as db:
+        rows = (
+            (await db.execute(text("SELECT id::text AS id, source_config FROM catalogs WHERE vectors_rebuild_pending")))
+            .mappings()
+            .all()
+        )
+    for row in rows:
+        catalog_id = row["id"]
+        try:
+            await asyncio.to_thread(_delete_vector_index, catalog_id)
+            sources = normalize_source_config(row["source_config"] or {})
+            for source in sources:
+                source.pop("change_token", None)
+            async with session_factory() as db:
+                await db.execute(
+                    text("UPDATE catalog_pages SET indexed_at = NULL, embed_hash = NULL WHERE catalog_id = :cid"),
+                    {"cid": catalog_id},
+                )
+                await db.execute(
+                    text("""
+                        UPDATE catalog_files SET source_modified_at = NULL
+                        WHERE catalog_id = :cid AND mime_type = ANY(:mimes)
+                    """),
+                    {"cid": catalog_id, "mimes": list(_SLIDE_MIME_TYPES)},
+                )
+                await db.execute(
+                    text("UPDATE catalogs SET source_config = :cfg, vectors_rebuild_pending = FALSE WHERE id = :cid"),
+                    {"cfg": json.dumps({"sources": sources}), "cid": catalog_id},
+                )
+                active = (
+                    await db.execute(
+                        text("""
+                            SELECT 1 FROM catalog_sync_jobs
+                            WHERE catalog_id = :cid
+                              AND status IN ('pending', 'running', 'reindexing', 'paused', 'cancelling')
+                        """),
+                        {"cid": catalog_id},
+                    )
+                ).first()
+                if not active:
+                    await CatalogRepository().create_sync_job(db, catalog_id)
+                await db.commit()
+            logger.info("Rebuilding vectors of catalog %s: index deleted, full sync queued", catalog_id)
+        except Exception:
+            logger.exception("Could not start the vector rebuild of catalog %s; retried on next start", catalog_id)
 
 
 async def _heal_stuck_jobs() -> None:
