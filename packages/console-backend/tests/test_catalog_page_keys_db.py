@@ -489,7 +489,7 @@ async def test_search_reads_no_page_of_another_catalog(pg_session: AsyncSession)
 
 
 @pytest.mark.asyncio
-async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: AsyncSession):
+async def test_the_deck_tools_outline_a_deck_and_list_the_slides_of_named_sections(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
     await h.sync(catalog_id, file_db_id, [COVER, *BETA, *ALPHA], summary=None)
@@ -505,37 +505,39 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
     )
     user = SimpleNamespace(id="pk-owner", sub="sub-pk-owner")
 
-    async def sections_of(deck: str, sections: list[str] | None = None, catalog: str = catalog_id):
-        return await endpoint.catalog_sections_mcp(
-            request, db=pg_session, catalog_id=catalog, deck=deck, sections=sections, user=user
+    async def outline(deck: str, catalog: str = catalog_id):
+        return await endpoint.catalog_deck_outline_mcp(request, db=pg_session, catalog_id=catalog, deck=deck, user=user)
+
+    async def slides(deck: str, sections: list[str]):
+        return await endpoint.catalog_section_slides_mcp(
+            request, db=pg_session, catalog_id=catalog_id, deck=deck, sections=sections, user=user
         )
 
-    # The outline of one deck, named by its presentation id: every section with its positions, no titles.
-    out = await sections_of(DECK_ID)
+    # The outline of one deck, named by its presentation id: every section with its positions.
+    out = await outline(DECK_ID)
     assert out.deck.presentation_id == DECK_ID and out.matching_decks is None
-    assert [(s.title, s.start_page_object_id, s.slide_indices, s.slide_titles) for s in out.deck.sections] == [
-        ("Beta.", "beta-div", [1, 2], None),
-        ("Alpha.", "alpha-div", [3, 4], None),
+    assert [(s.title, s.start_page_object_id, s.slide_indices) for s in out.sections] == [
+        ("Beta.", "beta-div", [1, 2]),
+        ("Alpha.", "alpha-div", [3, 4]),
     ]
-    # Sections asked for by title, in one call: only those, with their slides' titles.
-    picked = await sections_of(DECK_ID, ["alpha", "  "])
-    assert [(s.title, s.slide_indices, s.slide_titles) for s in picked.deck.sections] == [
-        ("Alpha.", [3, 4], ["Alpha.", "Alpha"])
+    # The slides of the sections named, in one call, each with its position and title.
+    picked = await slides(DECK_ID, ["alpha", "  "])
+    assert [(s.title, [(x.slide_index, x.title) for x in s.slides]) for s in picked.sections] == [
+        ("Alpha.", [(3, "Alpha."), (4, "Alpha")])
     ]
     # A section can also be named by its divider's id (one of several with the same title).
-    by_id = await sections_of(DECK_ID, ["beta-div"])
-    assert [s.start_page_object_id for s in by_id.deck.sections] == ["beta-div"]
+    assert [s.start_page_object_id for s in (await slides(DECK_ID, ["beta-div"])).sections] == ["beta-div"]
     # An id is matched as an id only: a one-letter id ("l") does not also pick every title with an l.
     await pg_session.execute(
         text("INSERT INTO catalog_sections (file_id, section_key, title, position) VALUES (:f, 'l', 'Extra.', 9)"),
         {"f": file_db_id},
     )
     await pg_session.commit()
-    short = await sections_of(DECK_ID, ["l"])
-    assert all(s.start_page_object_id == "l" for s in short.deck.sections)
+    assert all(s.start_page_object_id == "l" for s in (await slides(DECK_ID, ["l"])).sections)
     # A wildcard in a title is matched as text, and a miss says what was looked for.
-    none = await sections_of(DECK_ID, ["Y%o"])
-    assert none.deck.sections == [] and "Y%o" in none.note
+    none = await slides(DECK_ID, ["Y%o"])
+    assert none.sections == [] and "Y%o" in none.note
+    assert "at least one section" in (await slides(DECK_ID, ["  "])).note
 
     # A second deck: a name both match is ambiguous, and the answer lists them instead of guessing.
     other = (
@@ -552,13 +554,14 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
         {"f": other},
     )
     await pg_session.commit()
-    both = await sections_of("deck")
+    both = await outline("deck")
     assert both.deck is None and sorted(d.presentation_id for d in both.matching_decks) == [DECK_ID, "deck-fr"]
-    fr = await sections_of("FR")  # a name only one deck has
-    assert fr.deck.presentation_id == "deck-fr" and [s.title for s in fr.deck.sections] == ["Gamma."]
-    assert (await sections_of("deck-fr")).deck.file_name == "Deck FR"  # an exact id wins over names
-    assert "No deck" in (await sections_of("nothing like it")).note
-    foreign = await sections_of(DECK_ID, catalog="00000000-0000-0000-0000-000000000001")
+    assert (await slides("deck", ["Gamma"])).matching_decks is not None  # the same lookup for both tools
+    fr = await outline("FR")  # a name only one deck has
+    assert fr.deck.presentation_id == "deck-fr" and [s.title for s in fr.sections] == ["Gamma."]
+    assert (await outline("deck-fr")).deck.file_name == "Deck FR"  # an exact id wins over names
+    assert "No deck" in (await outline("nothing like it")).note
+    foreign = await outline(DECK_ID, catalog="00000000-0000-0000-0000-000000000001")
     assert foreign.deck is None and "No such catalog" in foreign.note
 
 

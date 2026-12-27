@@ -1245,27 +1245,30 @@ export type CatalogCreate = {
 };
 
 /**
- * CatalogDeckRef
+ * CatalogDeckOutlineResponse
  */
-export type CatalogDeckRef = {
+export type CatalogDeckOutlineResponse = {
+    deck?: CatalogDeckRef | null;
     /**
-     * File Name
+     * Sections
      */
-    file_name: string;
+    sections?: Array<CatalogOutlineSection>;
     /**
-     * Presentation Id
+     * Matching Decks
+     *
+     * When `deck` named more than one deck: the decks it matched, to call again with one id.
      */
-    presentation_id: string;
+    matching_decks?: Array<CatalogDeckRef> | null;
+    /**
+     * Note
+     */
+    note?: string | null;
 };
 
 /**
- * CatalogDeckSections
+ * CatalogDeckRef
  */
-export type CatalogDeckSections = {
-    /**
-     * Catalog Id
-     */
-    catalog_id: string;
+export type CatalogDeckRef = {
     /**
      * File Name
      */
@@ -1276,10 +1279,6 @@ export type CatalogDeckSections = {
      * The deck's id, the source_presentation_id for copy_slides.
      */
     presentation_id: string;
-    /**
-     * Sections
-     */
-    sections?: Array<CatalogSectionView>;
 };
 
 /**
@@ -1472,6 +1471,36 @@ export type CatalogModel = {
      * Supports Pdf Input
      */
     supports_pdf_input?: boolean;
+};
+
+/**
+ * CatalogOutlineSection
+ */
+export type CatalogOutlineSection = {
+    /**
+     * Title
+     *
+     * The section's title: the title on its divider (front page) slide.
+     */
+    title: string;
+    /**
+     * Start Page Object Id
+     *
+     * Slide id of the section's divider; names it in sections.
+     */
+    start_page_object_id: string;
+    /**
+     * Divider Hidden
+     *
+     * The divider is hidden: the section has no front page to copy.
+     */
+    divider_hidden?: boolean;
+    /**
+     * Slide Indices
+     *
+     * The section's visible slides as 0-based deck positions, in order, the divider first (unless hidden).
+     */
+    slide_indices?: Array<number>;
 };
 
 /**
@@ -1797,9 +1826,9 @@ export type CatalogSection = {
 };
 
 /**
- * CatalogSectionView
+ * CatalogSectionSlides
  */
-export type CatalogSectionView = {
+export type CatalogSectionSlides = {
     /**
      * Title
      *
@@ -1819,24 +1848,22 @@ export type CatalogSectionView = {
      */
     divider_hidden?: boolean;
     /**
-     * Slide Indices
+     * Slides
      *
-     * The section's visible slides as 0-based deck positions, in order, the divider first (unless hidden).
+     * The section's visible slides in deck order, the divider first (unless hidden).
      */
-    slide_indices?: Array<number>;
-    /**
-     * Slide Titles
-     *
-     * The titles of those slides, in the same order: listed for the sections asked for by name.
-     */
-    slide_titles?: Array<string> | null;
+    slides?: Array<CatalogSlide>;
 };
 
 /**
- * CatalogSectionsResponse
+ * CatalogSectionSlidesResponse
  */
-export type CatalogSectionsResponse = {
-    deck?: CatalogDeckSections | null;
+export type CatalogSectionSlidesResponse = {
+    deck?: CatalogDeckRef | null;
+    /**
+     * Sections
+     */
+    sections?: Array<CatalogSectionSlides>;
     /**
      * Matching Decks
      *
@@ -1847,6 +1874,24 @@ export type CatalogSectionsResponse = {
      * Note
      */
     note?: string | null;
+};
+
+/**
+ * CatalogSlide
+ */
+export type CatalogSlide = {
+    /**
+     * Slide Index
+     *
+     * The slide's 0-based position in the deck, as copy_slides takes it.
+     */
+    slide_index: number;
+    /**
+     * Title
+     *
+     * The slide's title (an untitled slide: the first line of its text).
+     */
+    title: string;
 };
 
 /**
@@ -21283,7 +21328,7 @@ export type ConsoleCatalogSearchResponses = {
 
 export type ConsoleCatalogSearchResponse = ConsoleCatalogSearchResponses[keyof ConsoleCatalogSearchResponses];
 
-export type ConsoleCatalogSectionsData = {
+export type ConsoleCatalogDeckOutlineData = {
     body?: never;
     path?: never;
     query: {
@@ -21296,36 +21341,74 @@ export type ConsoleCatalogSectionsData = {
         /**
          * Deck
          *
-         * The deck to read: its presentation_id (a search result's source_ref.presentation_id), or text its file name contains (case ignored). A text that matches more than one deck returns their names and ids, to call again with one.
+         * The deck: its presentation_id (a search result's source_ref.presentation_id), or text its file name contains (case ignored). A text that matches more than one deck returns their names and ids, to call again with one.
          */
         deck: string;
-        /**
-         * Sections
-         *
-         * Only these sections, listed with their slides' titles: each entry is a text the section's title contains (case ignored, e.g. ["Pricing", "Case studies"]) or a section's start_page_object_id (for one of several sections with the same title, or an untitled one). Omit for the deck's outline.
-         */
-        sections?: Array<string> | null;
     };
-    url: '/api/v1/catalog-tools/sections';
+    url: '/api/v1/catalog-tools/deck-outline';
 };
 
-export type ConsoleCatalogSectionsErrors = {
+export type ConsoleCatalogDeckOutlineErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type ConsoleCatalogSectionsError = ConsoleCatalogSectionsErrors[keyof ConsoleCatalogSectionsErrors];
+export type ConsoleCatalogDeckOutlineError = ConsoleCatalogDeckOutlineErrors[keyof ConsoleCatalogDeckOutlineErrors];
 
-export type ConsoleCatalogSectionsResponses = {
+export type ConsoleCatalogDeckOutlineResponses = {
     /**
      * Successful Response
      */
-    200: CatalogSectionsResponse;
+    200: CatalogDeckOutlineResponse;
 };
 
-export type ConsoleCatalogSectionsResponse = ConsoleCatalogSectionsResponses[keyof ConsoleCatalogSectionsResponses];
+export type ConsoleCatalogDeckOutlineResponse = ConsoleCatalogDeckOutlineResponses[keyof ConsoleCatalogDeckOutlineResponses];
+
+export type ConsoleCatalogSectionSlidesData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Catalog Id
+         *
+         * The catalog to read (an id from console_list_catalogs).
+         */
+        catalog_id: string;
+        /**
+         * Deck
+         *
+         * The deck: its presentation_id (a search result's source_ref.presentation_id), or text its file name contains (case ignored). A text that matches more than one deck returns their names and ids, to call again with one.
+         */
+        deck: string;
+        /**
+         * Sections
+         *
+         * The sections: each a text its title contains (case ignored, e.g. "Pricing") or its start_page_object_id, from console_catalog_deck_outline or a search result's source_ref.section (needed when several sections share a title, or one has none).
+         */
+        sections: Array<string>;
+    };
+    url: '/api/v1/catalog-tools/section-slides';
+};
+
+export type ConsoleCatalogSectionSlidesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ConsoleCatalogSectionSlidesError = ConsoleCatalogSectionSlidesErrors[keyof ConsoleCatalogSectionSlidesErrors];
+
+export type ConsoleCatalogSectionSlidesResponses = {
+    /**
+     * Successful Response
+     */
+    200: CatalogSectionSlidesResponse;
+};
+
+export type ConsoleCatalogSectionSlidesResponse = ConsoleCatalogSectionSlidesResponses[keyof ConsoleCatalogSectionSlidesResponses];
 
 export type ConsoleCreateBugReportData = {
     body?: never;
