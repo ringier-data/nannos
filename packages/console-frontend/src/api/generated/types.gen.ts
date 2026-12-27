@@ -21285,7 +21285,7 @@ export type ConsoleCatalogSectionsData = {
         /**
          * Sections
          *
-         * Only the sections whose title contains one of these texts (case ignored), e.g. ["Yaleo", "Native Flex"], listed with their slides' titles. Omit for the deck's outline.
+         * Only the sections whose title contains one of these texts (case ignored), e.g. ["Pricing", "Case studies"], listed with their slides' titles. Omit for the deck's outline.
          */
         sections?: Array<string> | null;
     };

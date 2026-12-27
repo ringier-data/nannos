@@ -89,8 +89,8 @@ class TestSlidesSections:
     @pytest.mark.asyncio
     async def test_a_title_is_one_line(self):
         # Slides writes a soft line break as \v; titles also carry newlines and tabs.
-        pages = await _extract([_content("t", "Yaleo\x0bNe payer\t\tque le clic\n", "x")])
-        assert pages[0].title == "Yaleo Ne payer que le clic"
+        pages = await _extract([_content("t", "Alpha\x0bPay\t\tper click\n", "x")])
+        assert pages[0].title == "Alpha Pay per click"
 
     @pytest.mark.asyncio
     async def test_hidden_slides_are_left_out_and_pages_numbered_by_visible_position(self):
@@ -113,20 +113,20 @@ class TestSlidesSections:
         # deck's pages at search time, not repeated on every page.
         pages = await _extract(DECK)
         by_id = {p.source_ref["page_object_id"]: p for p in pages}
-        for object_id in ("yaleo-div", "yaleo-1", "yaleo-2"):
+        for object_id in ("alpha-div", "alpha-1", "alpha-2"):
             assert by_id[object_id].metadata[SECTION] == {
-                "key": "yaleo-div",
-                "title": "Yaleo.",
+                "key": "alpha-div",
+                "title": "Alpha.",
                 "divider_hidden": False,
             }
-        assert by_id["blick-1"].metadata[SECTION]["key"] == "blick-div"
+        assert by_id["beta-1"].metadata[SECTION]["key"] == "beta-div"
         assert all("section" not in p.source_ref for p in pages)
 
     @pytest.mark.asyncio
     async def test_the_cover_and_the_slides_before_the_first_divider_have_no_section(self):
         # The cover uses the dividers' title layout; it must not turn the overview into a section.
         pages = await _extract(DECK)
-        assert pages[0].title == "Onepager & Formatpräsentation."
+        assert pages[0].title == "Product catalog."
         assert SECTION not in pages[0].metadata and SECTION not in pages[1].metadata
 
     @pytest.mark.asyncio
@@ -147,7 +147,7 @@ class TestSlidesSections:
     async def test_a_hidden_divider_still_starts_its_section(self):
         pages = await _extract(DECK)
         old = next(p for p in pages if p.source_ref["page_object_id"] == "old-1")
-        # Its slides do not join the Yaleo section; the section has no visible front page.
+        # Its slides do not join the Alpha section; the section has no visible front page.
         assert old.metadata[SECTION] == {"key": "old-div", "title": "Archiv.", "divider_hidden": True}
 
     @pytest.mark.asyncio
@@ -229,7 +229,7 @@ class TestPageKeys:
 
     def test_a_slide_heading_holds_no_position(self):
         # A moved slide keeps its embedding: its embedded text must not change when it moves.
-        assert sync._page_heading("google_slides", 5, "Yaleo") == 'Slide: "Yaleo"'
+        assert sync._page_heading("google_slides", 5, "Alpha") == 'Slide: "Alpha"'
         assert sync._page_heading("google_slides", 5, "Slide 5") == "Slide"  # untitled: fallback title
         assert sync._page_heading("pptx", 5, "Pricing") == 'Slide: "Pricing"'
         # A numbered page: its number is its identity; the page count is left out (appends move it).
@@ -245,14 +245,14 @@ class TestPageKeys:
             folder_path="Sales",
             source_type="google_slides",
             page_number=4,
-            title="Yaleo",
+            title="Alpha",
             text_content="CPC",
             speaker_notes="",
             with_image=True,
         )
         h = sync._embed_hash(**base)
         assert sync._embed_hash(**dict(base, page_number=9)) == h  # a slide's position is not embedded
-        assert sync._embed_hash(**dict(base, title="Yaleo Hunt")) != h
+        assert sync._embed_hash(**dict(base, title="Alpha Plus")) != h
         assert sync._embed_hash(**dict(base, file_name="Deck v2")) != h
         assert sync._embed_hash(**dict(base, with_image=False)) != h
         # The summary is not an input: a page whose own input is unchanged keeps its vector.
@@ -330,13 +330,13 @@ class TestPlanPages:
         assert [sync._page_key(p) for p, _, _ in plan.update] == ["g1"] and not plan.embed and not plan.fetch
 
     def test_a_section_change_updates_the_row_only(self):
-        before = _slide("g1", 3, section="yaleo")
-        plan = _plan({"g1": _stored_from(before)}, [_slide("g1", 3, section="blick")])
+        before = _slide("g1", 3, section="alpha")
+        plan = _plan({"g1": _stored_from(before)}, [_slide("g1", 3, section="beta")])
         assert len(plan.update) == 1 and not plan.embed
 
     def test_a_retitled_slide_is_embedded_again_with_its_stored_image(self):
-        before = _slide("g1", 3, title="Yaleo")
-        plan = _plan({"g1": _stored_from(before)}, [_slide("g1", 3, title="Yaleo Hunt")])
+        before = _slide("g1", 3, title="Alpha")
+        plan = _plan({"g1": _stored_from(before)}, [_slide("g1", 3, title="Alpha Plus")])
         assert len(plan.embed) == 1 and not plan.fetch
 
     def test_an_untitled_slide_that_moves_keeps_its_vector(self):
@@ -363,18 +363,18 @@ class TestPlanPages:
         assert len(plan.embed) == 1 and not plan.fetch
 
     def test_a_copied_vector_is_kept_while_the_slide_keeps_its_title(self):
-        before = _slide("g1", 3, title="Yaleo\vNe payer que le clic")
+        before = _slide("g1", 3, title="Alpha\vPay per click")
         copied = {"g1": _stored_from(before, embed_hash=sync.copied_vector_mark(before.title))}
-        moved = _plan(copied, [_slide("g1", 5, title="Yaleo Ne payer que le clic")])  # folded as extraction folds it
+        moved = _plan(copied, [_slide("g1", 5, title="Alpha Pay per click")])  # folded as extraction folds it
         assert len(moved.update) == 1 and not moved.embed
-        assert len(_plan(copied, [_slide("g1", 3, title="Yaleo Hunt")]).embed) == 1
+        assert len(_plan(copied, [_slide("g1", 3, title="Alpha Plus")]).embed) == 1
 
     def test_the_copy_mark_is_the_sha256_of_the_folded_title(self):
         # Pinned: the one-time upgrade job outside this repo writes the same value with its own copy.
-        assert sync.copied_vector_mark("Yaleo") == (
-            "copied:c8e9518ef0de5aa1148d7571792920735bf80bdc9b9bc40ef1685d4a2d8133aa"
+        assert sync.copied_vector_mark("Alpha") == (
+            "copied:b1a96dd646bccaa24cef7a3db22a6f995f05658f4f1c3272913e258c03e6fb24"
         )
-        assert sync.copied_vector_mark("  Yaleo\vNe payer  ") == sync.copied_vector_mark("Yaleo Ne payer")
+        assert sync.copied_vector_mark("  Alpha\vPay  ") == sync.copied_vector_mark("Alpha Pay")
         assert (
             sync.copied_vector_mark("Slide 3")
             == sync.copied_vector_mark("")

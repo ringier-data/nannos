@@ -485,7 +485,7 @@ async def catalog_sections_mcp(
         None,
         description=(
             "Only these sections, listed with their slides' titles: each entry is a text the section's "
-            'title contains (case ignored, e.g. ["Yaleo", "Native Flex"]) or a section\'s '
+            'title contains (case ignored, e.g. ["Pricing", "Case studies"]) or a section\'s '
             "start_page_object_id (for one of several sections with the same title, or an untitled one). "
             "Omit for the deck's outline."
         ),

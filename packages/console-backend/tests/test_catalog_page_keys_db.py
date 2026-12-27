@@ -136,9 +136,9 @@ async def _seed(db: AsyncSession) -> tuple[str, str]:
     return str(catalog_id), str(file_db_id)
 
 
-COVER = _divider("cover", "Formatpräsentation.", "Ringier")
-YALEO = [_divider("yaleo-div", "Yaleo.", "Nur den Klick bezahlen"), _content("yaleo-1", "Yaleo", "CPC")]
-BLICK = [_divider("blick-div", "Blick.", "Die Nr. 1"), _content("blick-1", "Blick Display", "Formats")]
+COVER = _divider("cover", "Product catalog.", "Example Media")
+ALPHA = [_divider("alpha-div", "Alpha.", "Pay per click"), _content("alpha-1", "Alpha", "CPC")]
+BETA = [_divider("beta-div", "Beta.", "Display formats"), _content("beta-1", "Beta Display", "Formats")]
 
 
 # --- what a sync redoes --------------------------------------------------------------------------
@@ -149,30 +149,30 @@ async def test_a_front_page_added_at_the_top_fetches_and_embeds_only_the_new_sli
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
 
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
-    assert h.fetched == [["cover", "yaleo-div", "yaleo-1"]]
-    assert h.embedded == [[f"{DECK_ID}#page_cover", f"{DECK_ID}#page_yaleo-div", f"{DECK_ID}#page_yaleo-1"]]
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary=None)
+    assert h.fetched == [["cover", "alpha-div", "alpha-1"]]
+    assert h.embedded == [[f"{DECK_ID}#page_cover", f"{DECK_ID}#page_alpha-div", f"{DECK_ID}#page_alpha-1"]]
     before = {r["page_key"]: r for r in await h.rows(file_db_id)}
 
-    # A new section goes in front of Yaleo.
-    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
+    # A new section goes in front of Alpha.
+    await h.sync(catalog_id, file_db_id, [COVER, *BETA, *ALPHA], summary="A sales deck.")
 
-    assert h.fetched[1] == ["blick-div", "blick-1"]  # only the new slides come from the source
-    assert h.embedded[1] == [f"{DECK_ID}#page_blick-div", f"{DECK_ID}#page_blick-1"]  # and only they are embedded
+    assert h.fetched[1] == ["beta-div", "beta-1"]  # only the new slides come from the source
+    assert h.embedded[1] == [f"{DECK_ID}#page_beta-div", f"{DECK_ID}#page_beta-1"]  # and only they are embedded
     assert h.loaded_thumbnails == [] and h.deleted == []
     rows = await h.rows(file_db_id)
     assert [(r["page_key"], r["page_number"], r["section_key"]) for r in rows] == [
         ("cover", 1, None),
-        ("blick-div", 2, "blick-div"),
-        ("blick-1", 3, "blick-div"),
-        ("yaleo-div", 4, "yaleo-div"),
-        ("yaleo-1", 5, "yaleo-div"),
+        ("beta-div", 2, "beta-div"),
+        ("beta-1", 3, "beta-div"),
+        ("alpha-div", 4, "alpha-div"),
+        ("alpha-1", 5, "alpha-div"),
     ]
-    yaleo_1 = rows[4]
-    assert yaleo_1["source_ref"]["slide_index"] == 4 and "section" not in yaleo_1["source_ref"]
+    alpha_1 = rows[4]
+    assert alpha_1["source_ref"]["slide_index"] == 4 and "section" not in alpha_1["source_ref"]
     # Moved, not re-embedded: still indexed, with the embed hash of its first embed.
-    assert yaleo_1["indexed_at"] is not None and yaleo_1["embed_hash"] == before["yaleo-1"]["embed_hash"]
-    assert await h.sections(file_db_id) == [("blick-div", "Blick.", 0), ("yaleo-div", "Yaleo.", 1)]
+    assert alpha_1["indexed_at"] is not None and alpha_1["embed_hash"] == before["alpha-1"]["embed_hash"]
+    assert await h.sections(file_db_id) == [("beta-div", "Beta.", 0), ("alpha-div", "Alpha.", 1)]
 
 
 @pytest.mark.asyncio
@@ -182,23 +182,21 @@ async def test_a_slide_from_before_page_keys_is_embedded_again_and_its_old_vecto
     # hits taking top-k slots. A row the copy marked keeps its vector.
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary=None)
     await pg_session.execute(
-        text("UPDATE catalog_pages SET embed_hash = NULL WHERE file_id = :f AND page_key <> 'yaleo-1'"),
+        text("UPDATE catalog_pages SET embed_hash = NULL WHERE file_id = :f AND page_key <> 'alpha-1'"),
         {"f": file_db_id},
     )
     await pg_session.execute(
-        text("UPDATE catalog_pages SET embed_hash = :m WHERE file_id = :f AND page_key = 'yaleo-1'"),
-        {"m": sync.copied_vector_mark("Yaleo"), "f": file_db_id},
+        text("UPDATE catalog_pages SET embed_hash = :m WHERE file_id = :f AND page_key = 'alpha-1'"),
+        {"m": sync.copied_vector_mark("Alpha"), "f": file_db_id},
     )
     await pg_session.commit()
 
-    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
+    await h.sync(catalog_id, file_db_id, [COVER, *BETA, *ALPHA], summary="A sales deck.")
 
-    assert sorted(h.embedded[1]) == sorted(
-        f"{DECK_ID}#page_{k}" for k in ("blick-div", "blick-1", "cover", "yaleo-div")
-    )
-    assert sorted(h.deleted) == [f"{DECK_ID}#page_1", f"{DECK_ID}#page_2"]  # cover and divider, not yaleo-1 (#3)
+    assert sorted(h.embedded[1]) == sorted(f"{DECK_ID}#page_{k}" for k in ("beta-div", "beta-1", "cover", "alpha-div"))
+    assert sorted(h.deleted) == [f"{DECK_ID}#page_1", f"{DECK_ID}#page_2"]  # cover and divider, not alpha-1 (#3)
     assert all(r["embed_hash"] for r in await h.rows(file_db_id))
 
 
@@ -206,8 +204,8 @@ async def test_a_slide_from_before_page_keys_is_embedded_again_and_its_old_vecto
 async def test_an_unchanged_deck_redoes_nothing(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary="A sales deck.")
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary="A sales deck.")
     assert len(h.fetched) == 1 and len(h.embedded) == 1
 
 
@@ -215,10 +213,10 @@ async def test_an_unchanged_deck_redoes_nothing(pg_session: AsyncSession):
 async def test_a_pure_reorder_keeps_the_summary_and_every_vector(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *BETA, *ALPHA], summary=None)
     calls = h.pipeline._generate_document_summary.await_count
 
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO, *BLICK], summary="A sales deck.")
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA, *BETA], summary="A sales deck.")
 
     assert h.fetched[1:] == [] and h.embedded[1:] == []
     assert h.pipeline._generate_document_summary.await_count == calls
@@ -228,16 +226,16 @@ async def test_a_pure_reorder_keeps_the_summary_and_every_vector(pg_session: Asy
 async def test_a_removed_slide_loses_its_row_vector_and_thumbnail_and_the_summary_is_redone(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary=None)
-    h.pipeline._generate_document_summary.return_value = "A sales deck without Blick Display."
+    await h.sync(catalog_id, file_db_id, [COVER, *BETA, *ALPHA], summary=None)
+    h.pipeline._generate_document_summary.return_value = "A sales deck without Beta Display."
 
-    await h.sync(catalog_id, file_db_id, [COVER, BLICK[0], *YALEO], summary="A sales deck.")
+    await h.sync(catalog_id, file_db_id, [COVER, BETA[0], *ALPHA], summary="A sales deck.")
 
-    assert [r["page_key"] for r in await h.rows(file_db_id)] == ["cover", "blick-div", "yaleo-div", "yaleo-1"]
-    assert h.deleted == [f"{DECK_ID}#page_blick-1"]
-    assert h.deleted_thumbnails == [f"{catalog_id}/{file_db_id}/page_blick-1.png"]
+    assert [r["page_key"] for r in await h.rows(file_db_id)] == ["cover", "beta-div", "alpha-div", "alpha-1"]
+    assert h.deleted == [f"{DECK_ID}#page_beta-1"]
+    assert h.deleted_thumbnails == [f"{catalog_id}/{file_db_id}/page_beta-1.png"]
     assert h.embedded[1:] == []  # the others only moved
-    assert await h.summary(file_db_id) == "A sales deck without Blick Display."
+    assert await h.summary(file_db_id) == "A sales deck without Beta Display."
 
 
 @pytest.mark.asyncio
@@ -245,13 +243,13 @@ async def test_a_retitled_slide_is_embedded_again_from_its_stored_image(pg_sessi
     # Its title is in its embedded text but not in the content hash: it used to be skipped.
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary=None)
 
-    await h.sync(catalog_id, file_db_id, [COVER, YALEO[0], _content("yaleo-1", "Yaleo Performance", "CPC")], "x")
+    await h.sync(catalog_id, file_db_id, [COVER, ALPHA[0], _content("alpha-1", "Alpha Plus", "CPC")], "x")
 
     assert h.fetched[1:] == []  # not fetched from the source
-    assert h.embedded[1] == [f"{DECK_ID}#page_yaleo-1"]
-    assert h.loaded_thumbnails == [f"{catalog_id}/{file_db_id}/page_yaleo-1.png"]
+    assert h.embedded[1] == [f"{DECK_ID}#page_alpha-1"]
+    assert h.loaded_thumbnails == [f"{catalog_id}/{file_db_id}/page_alpha-1.png"]
 
 
 @pytest.mark.asyncio
@@ -262,7 +260,7 @@ async def test_an_untitled_slide_that_moves_keeps_its_vector(pg_session: AsyncSe
     picture = _content("picture", "", "")
     await h.sync(catalog_id, file_db_id, [COVER, picture], summary=None)
 
-    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, picture], summary="A sales deck.")
+    await h.sync(catalog_id, file_db_id, [COVER, *BETA, picture], summary="A sales deck.")
 
     assert f"{DECK_ID}#page_picture" not in h.embedded[1]
 
@@ -271,30 +269,30 @@ async def test_an_untitled_slide_that_moves_keeps_its_vector(pg_session: AsyncSe
 async def test_a_failing_summary_does_not_keep_a_removed_slide(pg_session: AsyncSession, monkeypatch):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary=None)
     monkeypatch.setattr(sync, "_retry_async", lambda factory, **_: factory())
     h.pipeline._generate_document_summary.side_effect = RuntimeError("Bedrock unavailable")
 
     with pytest.raises(RuntimeError):
-        await h.sync(catalog_id, file_db_id, [COVER, YALEO[0]], summary="A sales deck.")
+        await h.sync(catalog_id, file_db_id, [COVER, ALPHA[0]], summary="A sales deck.")
 
-    assert [r["page_key"] for r in await h.rows(file_db_id)] == ["cover", "yaleo-div"]
-    assert f"{DECK_ID}#page_yaleo-1" in h.deleted
+    assert [r["page_key"] for r in await h.rows(file_db_id)] == ["cover", "alpha-div"]
+    assert f"{DECK_ID}#page_alpha-1" in h.deleted
 
 
 @pytest.mark.asyncio
 async def test_a_number_named_image_replaced_under_the_slide_id_is_deleted(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary=None)
     old_image = f"{catalog_id}/{file_db_id}/page_3.png"
     await pg_session.execute(
-        text("UPDATE catalog_pages SET thumbnail_s3_key = :k WHERE file_id = :f AND page_key = 'yaleo-1'"),
+        text("UPDATE catalog_pages SET thumbnail_s3_key = :k WHERE file_id = :f AND page_key = 'alpha-1'"),
         {"k": old_image, "f": file_db_id},
     )
     await pg_session.commit()
 
-    await h.sync(catalog_id, file_db_id, [COVER, YALEO[0], _content("yaleo-1", "Yaleo", "CPC, new price")], "x")
+    await h.sync(catalog_id, file_db_id, [COVER, ALPHA[0], _content("alpha-1", "Alpha", "CPC, new price")], "x")
 
     assert h.deleted_thumbnails == [old_image]
 
@@ -334,16 +332,16 @@ async def test_a_pptx_slide_added_at_the_top_embeds_only_the_new_slide(pg_sessio
 
 @pytest.mark.asyncio
 async def test_a_removed_divider_moves_its_slides_to_the_section_before(pg_session: AsyncSession):
-    # The Yaleo divider goes: its slide now belongs to Blick, and the Yaleo section is deleted after
+    # The Alpha divider goes: its slide now belongs to Beta, and the Alpha section is deleted after
     # the pages are written (the foreign key never sees a page naming a missing section).
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *BETA, *ALPHA], summary=None)
 
-    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, YALEO[1]], summary="A sales deck.")
+    await h.sync(catalog_id, file_db_id, [COVER, *BETA, ALPHA[1]], summary="A sales deck.")
 
-    assert await h.sections(file_db_id) == [("blick-div", "Blick.", 0)]
-    assert {r["page_key"]: r["section_key"] for r in await h.rows(file_db_id)}["yaleo-1"] == "blick-div"
+    assert await h.sections(file_db_id) == [("beta-div", "Beta.", 0)]
+    assert {r["page_key"]: r["section_key"] for r in await h.rows(file_db_id)}["alpha-1"] == "beta-div"
 
 
 @pytest.mark.asyncio
@@ -352,7 +350,7 @@ async def test_a_page_cannot_name_a_section_its_file_does_not_have(pg_session: A
 
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary=None)
 
     with pytest.raises(IntegrityError):
         await pg_session.execute(
@@ -363,11 +361,11 @@ async def test_a_page_cannot_name_a_section_its_file_does_not_have(pg_session: A
 
     # A section deleted while a page still names it: the page loses its section, nothing else.
     await pg_session.execute(
-        text("DELETE FROM catalog_sections WHERE file_id = :f AND section_key = 'yaleo-div'"), {"f": file_db_id}
+        text("DELETE FROM catalog_sections WHERE file_id = :f AND section_key = 'alpha-div'"), {"f": file_db_id}
     )
     await pg_session.commit()
     rows = {r["page_key"]: r for r in await h.rows(file_db_id)}
-    assert rows["yaleo-1"]["section_key"] is None and rows["yaleo-1"]["page_number"] == 3
+    assert rows["alpha-1"]["section_key"] is None and rows["alpha-1"]["page_number"] == 3
 
 
 @pytest.mark.asyncio
@@ -460,41 +458,41 @@ async def test_search_shows_a_page_as_postgres_holds_it_now(pg_session: AsyncSes
     # and section, read from the rows.
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
-    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *BETA, *ALPHA], summary="A sales deck.")
 
     load = search.postgres_pages(pg_session)
-    yaleo_1 = search.PageRef(catalog_id, file_db_id, "yaleo-1")
+    alpha_1 = search.PageRef(catalog_id, file_db_id, "alpha-1")
     gone = search.PageRef(catalog_id, file_db_id, "no-such-slide")
-    rows = await load([yaleo_1, gone])
+    rows = await load([alpha_1, gone])
 
     assert gone not in rows  # a page no longer there is left out
-    row = rows[yaleo_1]
-    assert (row.page_number, row.title, row.file_name) == (5, "Yaleo", "Deck")
+    row = rows[alpha_1]
+    assert (row.page_number, row.title, row.file_name) == (5, "Alpha", "Deck")
     assert row.source_ref["slide_index"] == 4
     assert row.source_ref["section"] == {
-        "title": "Yaleo.",
-        "start_page_object_id": "yaleo-div",
+        "title": "Alpha.",
+        "start_page_object_id": "alpha-div",
         "slide_indices": [3, 4],
     }
-    assert row.thumbnail_key == f"{catalog_id}/{file_db_id}/page_yaleo-1.png"
+    assert row.thumbnail_key == f"{catalog_id}/{file_db_id}/page_alpha-1.png"
 
 
 @pytest.mark.asyncio
 async def test_search_reads_no_page_of_another_catalog(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA], summary=None)
     other = "00000000-0000-0000-0000-000000000001"
 
-    assert await search.postgres_pages(pg_session)([search.PageRef(other, file_db_id, "yaleo-1")]) == {}
+    assert await search.postgres_pages(pg_session)([search.PageRef(other, file_db_id, "alpha-1")]) == {}
 
 
 @pytest.mark.asyncio
 async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary=None)
+    await h.sync(catalog_id, file_db_id, [COVER, *BETA, *ALPHA], summary=None)
     catalog = Catalog(
         id=catalog_id, name="Deck", owner_user_id="pk-owner", source_type="google_drive", total_pages=5, indexed_pages=5
     )
@@ -515,21 +513,21 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
     [deck] = out.decks
     assert deck.presentation_id == DECK_ID
     assert [(s.title, s.start_page_object_id, s.slide_indices, s.slide_titles) for s in deck.sections] == [
-        ("Blick.", "blick-div", [1, 2], None),
-        ("Yaleo.", "yaleo-div", [3, 4], None),
+        ("Beta.", "beta-div", [1, 2], None),
+        ("Alpha.", "alpha-div", [3, 4], None),
     ]
     # Sections asked for by title, in one call: only those, with their slides' titles.
     picked = await endpoint.catalog_sections_mcp(
-        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["yaleo", "  "], user=user
+        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["alpha", "  "], user=user
     )
     assert [(s.title, s.slide_indices, s.slide_titles) for s in picked.decks[0].sections] == [
-        ("Yaleo.", [3, 4], ["Yaleo.", "Yaleo"])
+        ("Alpha.", [3, 4], ["Alpha.", "Alpha"])
     ]
     # A section can also be named by its divider's id (one of several with the same title).
     by_id = await endpoint.catalog_sections_mcp(
-        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["blick-div"], user=user
+        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["beta-div"], user=user
     )
-    assert [s.start_page_object_id for s in by_id.decks[0].sections] == ["blick-div"]
+    assert [s.start_page_object_id for s in by_id.decks[0].sections] == ["beta-div"]
     # An id is matched as an id only: a one-letter id ("l") does not also pick every title with an l.
     await pg_session.execute(
         text("INSERT INTO catalog_sections (file_id, section_key, title, position) VALUES (:f, 'l', 'Extra.', 9)"),
@@ -561,18 +559,18 @@ async def test_an_untitled_slide_is_listed_by_its_texts_first_line(pg_session: A
     # Its title is the fallback "Slide <n>", a counter that tells an agent nothing.
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, YALEO[0], _content("chart", "", "Reach by month\nmore text")], None)
+    await h.sync(catalog_id, file_db_id, [COVER, ALPHA[0], _content("chart", "", "Reach by month\nmore text")], None)
 
     pairs = (
         await pg_session.execute(
             text(f"""
                 SELECT {search.SECTION_SLIDES_SQL} FROM catalog_sections s
-                WHERE s.file_id = :f AND s.section_key = 'yaleo-div'
+                WHERE s.file_id = :f AND s.section_key = 'alpha-div'
             """),
             {"f": file_db_id},
         )
     ).scalar_one()
-    assert [p["title"] for p in search.section_slides(pairs)] == ["Yaleo.", "Reach by month"]
+    assert [p["title"] for p in search.section_slides(pairs)] == ["Alpha.", "Reach by month"]
 
 
 @pytest.mark.asyncio
@@ -581,14 +579,14 @@ async def test_a_sections_positions_and_titles_stay_paired_when_page_numbers_tie
     # with its own title.
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
-    await h.sync(catalog_id, file_db_id, [COVER, *YALEO, _content("yaleo-2", "Yaleo Hunt", "Recruiting")], None)
+    await h.sync(catalog_id, file_db_id, [COVER, *ALPHA, _content("alpha-2", "Alpha Plus", "Recruiting")], None)
     await pg_session.execute(
-        text("UPDATE catalog_pages SET page_number = 3 WHERE file_id = :f AND page_key = 'yaleo-2'"), {"f": file_db_id}
+        text("UPDATE catalog_pages SET page_number = 3 WHERE file_id = :f AND page_key = 'alpha-2'"), {"f": file_db_id}
     )
     await pg_session.commit()
 
-    rows = await search.postgres_pages(pg_session)([search.PageRef(catalog_id, file_db_id, "yaleo-1")])
-    section = rows[search.PageRef(catalog_id, file_db_id, "yaleo-1")].source_ref["section"]
+    rows = await search.postgres_pages(pg_session)([search.PageRef(catalog_id, file_db_id, "alpha-1")])
+    section = rows[search.PageRef(catalog_id, file_db_id, "alpha-1")].source_ref["section"]
     titles = dict(
         (
             await pg_session.execute(
@@ -602,7 +600,7 @@ async def test_a_sections_positions_and_titles_stay_paired_when_page_numbers_tie
         await pg_session.execute(
             text(f"""
                 SELECT {search.SECTION_SLIDES_SQL} FROM catalog_sections s
-                WHERE s.file_id = :f AND s.section_key = 'yaleo-div'
+                WHERE s.file_id = :f AND s.section_key = 'alpha-div'
             """),
             {"f": file_db_id},
         )
@@ -611,9 +609,9 @@ async def test_a_sections_positions_and_titles_stay_paired_when_page_numbers_tie
     # Ties broken by page key, the same way every time; each position keeps its own title.
     assert section["slide_indices"] == [1, 2, 3]
     assert [(p["slide_index"], p["title"]) for p in search.section_slides(pairs)] == [
-        (1, titles["yaleo-div"]),
-        (2, titles["yaleo-1"]),
-        (3, titles["yaleo-2"]),
+        (1, titles["alpha-div"]),
+        (2, titles["alpha-1"]),
+        (3, titles["alpha-2"]),
     ]
 
 
