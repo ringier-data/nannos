@@ -176,6 +176,33 @@ async def test_a_front_page_added_at_the_top_fetches_and_embeds_only_the_new_sli
 
 
 @pytest.mark.asyncio
+async def test_a_slide_from_before_page_keys_is_embedded_again_and_its_old_vector_deleted(pg_session: AsyncSession):
+    # The one-time copy did not reach these rows (no embed_hash): their vectors still sit under
+    # their page numbers. Embedding them under their keys must not leave the old ones as dropped
+    # hits taking top-k slots. A row the copy marked keeps its vector.
+    catalog_id, file_db_id = await _seed(pg_session)
+    h = _Harness(pg_session)
+    await h.sync(catalog_id, file_db_id, [COVER, *YALEO], summary=None)
+    await pg_session.execute(
+        text("UPDATE catalog_pages SET embed_hash = NULL WHERE file_id = :f AND page_key <> 'yaleo-1'"),
+        {"f": file_db_id},
+    )
+    await pg_session.execute(
+        text("UPDATE catalog_pages SET embed_hash = :m WHERE file_id = :f AND page_key = 'yaleo-1'"),
+        {"m": sync.copied_vector_mark("Yaleo"), "f": file_db_id},
+    )
+    await pg_session.commit()
+
+    await h.sync(catalog_id, file_db_id, [COVER, *BLICK, *YALEO], summary="A sales deck.")
+
+    assert sorted(h.embedded[1]) == sorted(
+        f"{DECK_ID}#page_{k}" for k in ("blick-div", "blick-1", "cover", "yaleo-div")
+    )
+    assert sorted(h.deleted) == [f"{DECK_ID}#page_1", f"{DECK_ID}#page_2"]  # cover and divider, not yaleo-1 (#3)
+    assert all(r["embed_hash"] for r in await h.rows(file_db_id))
+
+
+@pytest.mark.asyncio
 async def test_an_unchanged_deck_redoes_nothing(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
@@ -358,9 +385,11 @@ async def test_a_full_sync_sees_a_changed_file_after_registering_it(pg_session: 
         return SourceFile(id="deck-2", name="Edited deck", mime_type=GOOGLE_SLIDES_MIME, modified_at=modified)
 
     async def sync_once(modified) -> bool:
-        await pipeline._bulk_register_files(pg_session, catalog_id, [edited_deck(modified)])
-        _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, edited_deck(modified), 0)
+        deck = edited_deck(modified)
+        await pipeline._bulk_register_files(pg_session, catalog_id, [deck])
+        _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
         await pg_session.commit()
+        await pipeline._set_file_sync_status(pg_session, catalog_id, deck.id, "synced", processed_version=modified)
         return changed
 
     assert await sync_once(t1) is True  # new: changed until processed once
@@ -369,44 +398,37 @@ async def test_a_full_sync_sees_a_changed_file_after_registering_it(pg_session: 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["failed", "skipped"])
-async def test_a_file_that_failed_after_its_version_was_stored_is_retried(pg_session: AsyncSession, status):
-    # Processing commits before extraction, so the version a file was given is stored by the time a
-    # later step fails; the next sync must not take the file as unchanged.
+@pytest.mark.parametrize("outcome", ["failed", "skipped", "cancelled"])
+async def test_a_version_is_recorded_only_when_its_run_succeeds(pg_session: AsyncSession, outcome):
+    # Processing commits along the way (before extraction, after removing pages). A run that fails,
+    # is skipped, or is cancelled or killed before it ends must leave the version last processed,
+    # so the next sync takes the file up again.
     from datetime import datetime, timezone
 
     catalog_id, _ = await _seed(pg_session)
     pipeline = object.__new__(sync.CatalogSyncPipeline)
-    deck = SourceFile(
-        id="deck-3",
-        name="Failing deck",
-        mime_type=GOOGLE_SLIDES_MIME,
-        modified_at=datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc),
-    )
-    await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
+    v1 = datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)
+    v2 = datetime(2026, 12, 26, 11, 0, tzinfo=timezone.utc)
+
+    def deck(version):
+        return SourceFile(id="deck-3", name="Deck", mime_type=GOOGLE_SLIDES_MIME, modified_at=version)
+
+    await pipeline._upsert_catalog_file(pg_session, catalog_id, deck(v1), 0)
     await pg_session.commit()
+    await pipeline._set_file_sync_status(pg_session, catalog_id, "deck-3", "synced", processed_version=v1)
 
-    await pipeline._set_file_sync_status(pg_session, catalog_id, deck.id, status)
-
-    _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
+    _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, deck(v2), 0)
+    await pg_session.commit()  # what processing commits before a later step fails
     assert changed is True
+    if outcome != "cancelled":  # a cancelled run or a killed pod sets no status at all
+        await pipeline._set_file_sync_status(pg_session, catalog_id, "deck-3", outcome)
 
-
-@pytest.mark.asyncio
-async def test_a_synced_file_keeps_its_version(pg_session: AsyncSession):
-    from datetime import datetime, timezone
-
-    catalog_id, _ = await _seed(pg_session)
-    pipeline = object.__new__(sync.CatalogSyncPipeline)
-    deck = SourceFile(
-        id="deck-4", name="Deck", mime_type=GOOGLE_SLIDES_MIME, modified_at=datetime(2026, 12, 26, tzinfo=timezone.utc)
-    )
-    await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
-    await pg_session.commit()
-    await pipeline._set_file_sync_status(pg_session, catalog_id, deck.id, "synced")
-
-    _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
-    assert changed is False
+    _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, deck(v2), 0)
+    assert changed is True
+    stored = (
+        await pg_session.execute(text("SELECT source_modified_at FROM catalog_files WHERE source_file_id = 'deck-3'"))
+    ).scalar_one()
+    assert stored == v1  # the version last processed stays shown
 
 
 # --- what search reads back ----------------------------------------------------------------------
@@ -483,6 +505,11 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
     assert [(s.title, s.slide_indices, s.slide_titles) for s in picked.decks[0].sections] == [
         ("Yaleo.", [3, 4], ["Yaleo.", "Yaleo"])
     ]
+    # A section can also be named by its divider's id (one of several with the same title).
+    by_id = await endpoint.catalog_sections_mcp(
+        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["blick-div"], user=user
+    )
+    assert [s.start_page_object_id for s in by_id.decks[0].sections] == ["blick-div"]
     # A wildcard in a title is matched as text, and a miss says what was looked for.
     none = await endpoint.catalog_sections_mcp(
         request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["Y%o"], user=user

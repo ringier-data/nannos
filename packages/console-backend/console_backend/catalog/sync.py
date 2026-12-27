@@ -34,6 +34,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 from uuid import uuid4
 
@@ -679,6 +680,16 @@ def plan_pages(
     return plan
 
 
+def _legacy_vector_ids(source_file_id: str, stored: dict[str, _StoredPage], keys: Iterable[str]) -> list[str]:
+    """The vector ids, under their old page numbers, of the given pages that were indexed before
+    page keys: a slide-keyed row with no ``embed_hash`` (the one-time copy marks the rows it moved)."""
+    return [
+        _vector_id(source_file_id, str(row.page_number))
+        for key in keys
+        if (row := stored.get(key)) is not None and row.embed_hash is None and key != str(row.page_number)
+    ]
+
+
 def _sections_of(pages: list[ExtractedPage]) -> list[dict[str, Any]]:
     """A file's sections in deck order, from its extracted pages (a hidden divider's section is
     known from its visible slides)."""
@@ -1022,7 +1033,9 @@ class CatalogSyncPipeline:
                                 held = await self._process_file(
                                     file_db, catalog_id, file, credentials, sync_job_id, held
                                 )
-                                await self._set_file_sync_status(file_db, catalog_id, file.id, "synced")
+                                await self._set_file_sync_status(
+                                    file_db, catalog_id, file.id, "synced", processed_version=file.modified_at
+                                )
                         except FileSkippedError as skip_exc:
                             logger.warning(
                                 "File %s skipped: %s",
@@ -1188,7 +1201,9 @@ class CatalogSyncPipeline:
                                 held = await self._process_file(
                                     file_db, catalog_id, file, credentials, sync_job_id, held
                                 )
-                                await self._set_file_sync_status(file_db, catalog_id, file.id, "synced")
+                                await self._set_file_sync_status(
+                                    file_db, catalog_id, file.id, "synced", processed_version=file.modified_at
+                                )
                         except FileSkippedError as skip_exc:
                             logger.warning(
                                 "File %s skipped: %s",
@@ -1761,6 +1776,13 @@ class CatalogSyncPipeline:
             logger.info("Indexed %d pages from %s into vector store", len(docs), file.name)
         except Exception:
             logger.exception("Failed to index pages from %s into vector store", file.name)
+        else:
+            # A slide indexed before page keys still has its vector under its page number. Embedded
+            # under its key now, that old vector would stay as a hit search drops (its key names no
+            # row), taking a top-k slot: delete it. Best effort; one left behind costs a slot, no more.
+            await self._delete_vectors(
+                catalog_id, _legacy_vector_ids(file.id, stored_pages, embed_hashes), "superseded page numbers"
+            )
         _log_memory("after_index", file.name)
 
     async def _bulk_register_files(
@@ -1832,24 +1854,27 @@ class CatalogSyncPipeline:
         status: str,
         *,
         skip_reason: str | None = None,
+        processed_version: datetime | None = None,
     ) -> None:
         """Update sync_status (and optionally skip_reason) for a single file.
 
-        A failed or skipped file also loses its ``source_modified_at``: processing commits along the
-        way (before extraction, after removing pages), so the version it was given is already stored,
-        and the next sync would otherwise take the file as unchanged and never retry it."""
+        ``processed_version`` is the source version a successful run processed: only then is it
+        recorded as ``source_modified_at``, the version a later sync compares against. A file that
+        failed, was skipped, or whose run was cancelled or killed keeps the version it had, so the
+        next sync processes it again."""
         await db.execute(
             text("""
                 UPDATE catalog_files
                 SET sync_status = :status,
                     skip_reason = :skip_reason,
-                    source_modified_at = CASE WHEN :retry THEN NULL ELSE source_modified_at END,
+                    source_modified_at = CASE WHEN :record THEN :version ELSE source_modified_at END,
                     updated_at = :now
                 WHERE catalog_id = :catalog_id AND source_file_id = :source_file_id
             """),
             {
                 "status": status,
-                "retry": status in ("failed", "skipped"),
+                "record": processed_version is not None,
+                "version": processed_version,
                 "catalog_id": catalog_id,
                 "source_file_id": source_file_id,
                 "skip_reason": skip_reason,
@@ -1889,7 +1914,7 @@ class CatalogSyncPipeline:
                 INSERT INTO catalog_files (id, catalog_id, source_file_id, source_file_name, mime_type,
                     folder_path, page_count, metadata, source_modified_at, sync_status, synced_at, created_at, updated_at)
                 VALUES (:id, :catalog_id, :source_file_id, :name, :mime_type,
-                    :folder_path, :page_count, CAST(:metadata AS jsonb), :source_modified_at, 'syncing', :now, :now, :now)
+                    :folder_path, :page_count, CAST(:metadata AS jsonb), NULL, 'syncing', :now, :now, :now)
                 ON CONFLICT (catalog_id, source_file_id)
                 DO UPDATE SET
                     source_file_name = EXCLUDED.source_file_name,
@@ -1897,7 +1922,8 @@ class CatalogSyncPipeline:
                     folder_path = EXCLUDED.folder_path,
                     page_count = catalog_files.page_count,
                     metadata = EXCLUDED.metadata,
-                    source_modified_at = EXCLUDED.source_modified_at,
+                    -- Not source_modified_at: the version last processed, recorded only when a run
+                    -- succeeds (_set_file_sync_status), so a failed or cancelled run is retried.
                     sync_status = 'syncing',
                     synced_at = EXCLUDED.synced_at,
                     updated_at = EXCLUDED.updated_at
@@ -1912,7 +1938,6 @@ class CatalogSyncPipeline:
                 "folder_path": file.folder_path,
                 "page_count": page_count,
                 "metadata": __import__("json").dumps(file.metadata),
-                "source_modified_at": file.modified_at,
                 "now": now,
             },
         )

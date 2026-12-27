@@ -369,6 +369,18 @@ class TestPlanPages:
         assert len(moved.update) == 1 and not moved.embed
         assert len(_plan(copied, [_slide("g1", 3, title="Yaleo Hunt")]).embed) == 1
 
+    def test_the_copy_mark_is_the_sha256_of_the_folded_title(self):
+        # Pinned: the one-time upgrade job outside this repo writes the same value with its own copy.
+        assert sync.copied_vector_mark("Yaleo") == (
+            "copied:c8e9518ef0de5aa1148d7571792920735bf80bdc9b9bc40ef1685d4a2d8133aa"
+        )
+        assert sync.copied_vector_mark("  Yaleo\vNe payer  ") == sync.copied_vector_mark("Yaleo Ne payer")
+        assert (
+            sync.copied_vector_mark("Slide 3")
+            == sync.copied_vector_mark("")
+            == ("copied:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        )
+
     def test_a_copied_untitled_slide_keeps_its_vector_when_it_moves(self):
         before = _slide("g1", 3, title="Slide 3")
         copied = {"g1": _stored_from(before, embed_hash=sync.copied_vector_mark("Slide 3"))}

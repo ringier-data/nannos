@@ -468,7 +468,7 @@ class CatalogSectionsResponse(BaseModel):
         "divider first, to copy_slides with presentation_id).\n\n"
         "Two uses, one call each:\n"
         "- the outline of a deck (no `sections`): every section with its positions, no slide titles;\n"
-        "- the slides of the sections you picked (`sections`: their titles, all in one call): each with its "
+        "- the slides of the sections you picked (`sections`: their titles or ids, all in one call): each with its "
         "slides' titles, to choose the part of a section to take.\n"
         "A search result's source_ref.section already gives its section's positions: call this only to pick "
         "slides by title or to browse. Only native Google Slides decks with section dividers have sections."
@@ -484,8 +484,10 @@ async def catalog_sections_mcp(
     sections: list[str] | None = Query(
         None,
         description=(
-            "Only the sections whose title contains one of these texts (case ignored), e.g. "
-            '["Yaleo", "Native Flex"], listed with their slides\' titles. Omit for the deck\'s outline.'
+            "Only these sections, listed with their slides' titles: each entry is a text the section's "
+            'title contains (case ignored, e.g. ["Yaleo", "Native Flex"]) or a section\'s '
+            "start_page_object_id (for one of several sections with the same title, or an untitled one). "
+            "Omit for the deck's outline."
         ),
     ),
     user: User = Depends(require_auth_or_bearer_token),
@@ -497,6 +499,7 @@ async def catalog_sections_mcp(
         "catalog_id": catalog_id,
         "name": f"%{file_name or ''}%",
         "titles": [f"%{_like_escape(t)}%" for t in wanted],
+        "keys": wanted,
     }
     rows = (
         (
@@ -508,7 +511,11 @@ async def catalog_sections_mcp(
                 FROM catalog_files cf
                 JOIN catalog_sections s ON s.file_id = cf.id
                 WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_name ILIKE :name
-                  AND (cardinality(CAST(:titles AS text[])) = 0 OR s.title ILIKE ANY(CAST(:titles AS text[])))
+                  AND (
+                    cardinality(CAST(:titles AS text[])) = 0
+                    OR s.title ILIKE ANY(CAST(:titles AS text[]))
+                    OR s.section_key = ANY(CAST(:keys AS text[]))
+                  )
                 ORDER BY cf.source_file_name, s.position
             """),
                 params,
@@ -538,7 +545,7 @@ async def catalog_sections_mcp(
     if decks:
         note = None
     elif wanted:
-        note = "No section of these decks has a title containing any of: " + ", ".join(wanted) + "."
+        note = "No section of these decks matches, by title or id, any of: " + ", ".join(wanted) + "."
     else:
         note = "No deck in this catalog has sections (or none matches the file name)."
     return CatalogSectionsResponse(decks=list(decks.values()), note=note)
