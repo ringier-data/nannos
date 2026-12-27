@@ -376,9 +376,9 @@ _SLIDES_REF = {
     "type": "google_slides",
     "file_id": "deck-1",
     "presentation_id": "deck-1",
-    "page_object_id": "yaleo-1",
+    "page_object_id": "alpha-1",
     "slide_index": 5,
-    "section": {"title": "Yaleo.", "start_page_object_id": "yaleo-div", "slide_indices": [4, 5, 7]},
+    "section": {"title": "Alpha.", "start_page_object_id": "alpha-div", "slide_indices": [4, 5, 7]},
 }
 
 
@@ -397,7 +397,7 @@ async def test_a_slides_result_carries_its_slide_position_and_section_typed():
     out = await _search_with_refs(json.dumps(_SLIDES_REF))
     ref = out.results[0].source_ref
     assert ref.slide_index == 5 and ref.presentation_id == "deck-1"
-    assert ref.section.title == "Yaleo." and ref.section.slide_indices == [4, 5, 7]
+    assert ref.section.title == "Alpha." and ref.section.slide_indices == [4, 5, 7]
 
 
 @pytest.mark.asyncio

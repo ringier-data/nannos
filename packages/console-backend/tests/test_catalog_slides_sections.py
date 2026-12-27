@@ -1,7 +1,7 @@
-"""Google Slides extraction for sales master decks: section dividers, hidden slides, slide positions,
+"""Google Slides extraction for large master decks: section dividers, hidden slides, slide positions,
 and the sync's size/page limits and change hash for native Slides.
 
-The deck shape follows a real sales master deck: a cover and section dividers on the
+The deck shape follows a typical master deck: a cover and section dividers on the
 title layout (``CENTERED_TITLE`` + ``SUBTITLE``), product slides on a titled layout, hidden slides.
 """
 
@@ -49,7 +49,7 @@ async def _extract(slides: list[dict]) -> list[ExtractedPage]:
     service.presentations.return_value.get.return_value.execute.return_value = {"slides": slides}
     file = SourceFile(
         id="deck-1",
-        name="Formatpräsentationen_DE",
+        name="Catalog_DE",
         mime_type=GOOGLE_SLIDES_MIME,
         modified_at=datetime.now(timezone.utc),
     )
@@ -64,14 +64,14 @@ async def _extract(slides: list[dict]) -> list[ExtractedPage]:
 
 
 DECK = [
-    _divider("cover", "Onepager & Formatpräsentation.", "Ringier Advertising"),  # 0: the cover
-    _content("intro", "Übersicht Werbeformate", "Klick auf ein Werbeformat"),  # 1: before any divider
-    _divider("blick-div", "Blick.", "Die Nr. 1"),  # 2
-    _content("blick-1", "Blick Display", "Formats"),  # 3
-    _divider("yaleo-div", "Yaleo.", "Nur den Klick bezahlen"),  # 4
-    _content("yaleo-1", "Yaleo", "CPC"),  # 5
-    _content("yaleo-old", "Yaleo Collect", "Retired", hidden=True),  # 6
-    _content("yaleo-2", "Yaleo Hunt", "Recruiting"),  # 7
+    _divider("cover", "Product catalog.", "Example Media"),  # 0: the cover
+    _content("intro", "Format overview", "Click a format"),  # 1: before any divider
+    _divider("beta-div", "Beta.", "Display formats"),  # 2
+    _content("beta-1", "Beta Display", "Formats"),  # 3
+    _divider("alpha-div", "Alpha.", "Pay per click"),  # 4
+    _content("alpha-1", "Alpha", "CPC"),  # 5
+    _content("alpha-old", "Alpha Classic", "Retired", hidden=True),  # 6
+    _content("alpha-2", "Alpha Plus", "Recruiting"),  # 7
     _divider("old-div", "Archiv.", "Alt", hidden=True),  # 8
     _content("old-1", "Old format", "Still visible"),  # 9
 ]
@@ -81,15 +81,15 @@ class TestSlidesSections:
     @pytest.mark.asyncio
     async def test_divider_title_is_read_from_centered_title(self):
         pages = await _extract(DECK)
-        divider = next(p for p in pages if p.source_ref["page_object_id"] == "yaleo-div")
-        assert divider.title == "Yaleo."
-        assert "Nur den Klick bezahlen" in divider.text_content
+        divider = next(p for p in pages if p.source_ref["page_object_id"] == "alpha-div")
+        assert divider.title == "Alpha."
+        assert "Pay per click" in divider.text_content
 
     @pytest.mark.asyncio
     async def test_hidden_slides_are_left_out_and_pages_numbered_by_visible_position(self):
         pages = await _extract(DECK)
         ids = [p.source_ref["page_object_id"] for p in pages]
-        assert "yaleo-old" not in ids and "old-div" not in ids
+        assert "alpha-old" not in ids and "old-div" not in ids
         assert [p.page_number for p in pages] == list(range(1, len(pages) + 1))
 
     @pytest.mark.asyncio
@@ -97,23 +97,23 @@ class TestSlidesSections:
         pages = await _extract(DECK)
         by_id = {p.source_ref["page_object_id"]: p for p in pages}
         # Hidden slides still count: the Slides tools address the deck as it is.
-        assert by_id["yaleo-2"].source_ref["slide_index"] == 7
+        assert by_id["alpha-2"].source_ref["slide_index"] == 7
         assert by_id["old-1"].source_ref["slide_index"] == 9
 
     @pytest.mark.asyncio
     async def test_every_page_of_a_section_lists_its_visible_slides_divider_first(self):
         pages = await _extract(DECK)
         by_id = {p.source_ref["page_object_id"]: p for p in pages}
-        expected = {"title": "Yaleo.", "start_page_object_id": "yaleo-div", "slide_indices": [4, 5, 7]}
-        for object_id in ("yaleo-div", "yaleo-1", "yaleo-2"):
+        expected = {"title": "Alpha.", "start_page_object_id": "alpha-div", "slide_indices": [4, 5, 7]}
+        for object_id in ("alpha-div", "alpha-1", "alpha-2"):
             assert by_id[object_id].source_ref["section"] == expected
-        assert by_id["blick-1"].source_ref["section"]["slide_indices"] == [2, 3]
+        assert by_id["beta-1"].source_ref["section"]["slide_indices"] == [2, 3]
 
     @pytest.mark.asyncio
     async def test_the_cover_and_the_slides_before_the_first_divider_have_no_section(self):
         # The cover uses the dividers' title layout; it must not turn the overview into a section.
         pages = await _extract(DECK)
-        assert pages[0].title == "Onepager & Formatpräsentation."
+        assert pages[0].title == "Product catalog."
         assert "section" not in pages[0].source_ref
         assert "section" not in pages[1].source_ref
 
@@ -135,7 +135,7 @@ class TestSlidesSections:
     async def test_a_hidden_divider_still_starts_its_section(self):
         pages = await _extract(DECK)
         old = next(p for p in pages if p.source_ref["page_object_id"] == "old-1")
-        # Its slides do not join the Yaleo section; the section has no visible front page.
+        # Its slides do not join the Alpha section; the section has no visible front page.
         assert old.source_ref["section"] == {
             "title": "Archiv.",
             "start_page_object_id": "old-div",
@@ -145,7 +145,7 @@ class TestSlidesSections:
     @pytest.mark.asyncio
     async def test_section_lists_are_not_shared_between_pages(self):
         pages = await _extract(DECK)
-        a, b = (p for p in pages if p.source_ref.get("section", {}).get("title") == "Blick.")
+        a, b = (p for p in pages if p.source_ref.get("section", {}).get("title") == "Beta.")
         a.source_ref["section"]["slide_indices"].append(99)
         assert b.source_ref["section"]["slide_indices"] == [2, 3]
 

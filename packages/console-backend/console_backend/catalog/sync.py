@@ -136,7 +136,7 @@ def _log_memory(stage: str, detail: str = "") -> None:
 MAX_FILE_SIZE_MB = int(os.environ.get("CATALOG_MAX_FILE_SIZE_MB", "100"))
 MAX_PAGE_COUNT = int(os.environ.get("CATALOG_MAX_PAGE_COUNT", "500"))
 #: Native Google Slides: text comes from one Slides API read and thumbnails slide by slide, so a
-#: large sales master deck (500+ slides) is indexable where a PDF of that size would not be.
+#: large master deck (500+ slides) is indexable where a PDF of that size would not be.
 MAX_SLIDES_PAGE_COUNT = int(os.environ.get("CATALOG_MAX_SLIDES_PAGE_COUNT", "1000"))
 
 
@@ -663,9 +663,7 @@ class CatalogSyncPipeline:
         raises if anyone tries to add through it.
         """
         if for_delete:
-            return CatalogVectorStoreFactory.create(
-                catalog_id=catalog_id, index_embedding=None, query_embedding=None
-            )
+            return CatalogVectorStoreFactory.create(catalog_id=catalog_id, index_embedding=None, query_embedding=None)
         state = self._job_state.get(sync_job_id) if sync_job_id else None
         if state is None:
             raise RuntimeError(
