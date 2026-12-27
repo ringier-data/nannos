@@ -450,9 +450,21 @@ class CatalogDeckSections(BaseModel):
     sections: list[CatalogSectionView] = Field(default_factory=list)
 
 
+class CatalogDeckRef(BaseModel):
+    file_name: str
+    presentation_id: str
+
+
 class CatalogSectionsResponse(BaseModel):
-    decks: list[CatalogDeckSections] = Field(default_factory=list)
+    deck: CatalogDeckSections | None = None
+    matching_decks: list[CatalogDeckRef] | None = Field(
+        None, description="When `deck` named more than one deck: the decks it matched, to call again with one id."
+    )
     note: str | None = None
+
+
+#: Decks named in an ambiguity note, at most.
+_DECK_CANDIDATES = 20
 
 
 @router.get(
@@ -461,13 +473,13 @@ class CatalogSectionsResponse(BaseModel):
     response_model_exclude_none=True,
     tags=["MCP"],
     operation_id="console_catalog_sections",
-    summary="List the sections of the slide decks in one of your catalogs.",
+    summary="List the sections of one slide deck in your catalogs.",
     description=(
-        "A deck's sections in order, as of the catalog's last sync: each section's title, its divider slide's "
+        "One deck's sections in order, as of the catalog's last sync: each section's title, its divider slide's "
         "id and its slides as 0-based deck positions, the divider first (pass them, or a part that keeps the "
         "divider first, to copy_slides with presentation_id).\n\n"
         "Two uses, one call each:\n"
-        "- the outline of a deck (no `sections`): every section with its positions, no slide titles;\n"
+        "- the outline of the deck (no `sections`): every section with its positions, no slide titles;\n"
         "- the slides of the sections you picked (`sections`: their titles or ids, all in one call): each with its "
         "slides' titles, to choose the part of a section to take.\n"
         "A search result's source_ref.section already gives its section's positions: call this only to pick "
@@ -478,8 +490,12 @@ async def catalog_sections_mcp(
     request: Request,
     db: DbSession,
     catalog_id: str = Query(description="The catalog to read (an id from console_list_catalogs)."),
-    file_name: str | None = Query(
-        None, description="Only decks whose file name contains this text (case ignored). Omit for every deck."
+    deck: str = Query(
+        description=(
+            "The deck to read: its presentation_id (a search result's source_ref.presentation_id), or text its "
+            "file name contains (case ignored). A text that matches more than one deck returns their names and "
+            "ids, to call again with one."
+        )
     ),
     sections: list[str] | None = Query(
         None,
@@ -494,23 +510,56 @@ async def catalog_sections_mcp(
 ) -> CatalogSectionsResponse:
     if catalog_id not in {c.id for c in await _own_catalogs(request, db, user)}:
         return CatalogSectionsResponse(note="No such catalog among yours (see console_list_catalogs).")
+    deck = deck.strip()
+    if not deck:
+        return CatalogSectionsResponse(note="Name the deck: its presentation_id or text its file name contains.")
+    # The deck: an exact id wins; otherwise the files whose name contains the text, among those with sections.
+    candidates = (
+        (
+            await db.execute(
+                text("""
+                    SELECT cf.id::text AS file_id, cf.source_file_id, cf.source_file_name,
+                           cf.source_file_id = :deck AS exact
+                    FROM catalog_files cf
+                    WHERE cf.catalog_id = CAST(:catalog_id AS uuid)
+                      AND (cf.source_file_id = :deck OR cf.source_file_name ILIKE :name)
+                      AND EXISTS (SELECT 1 FROM catalog_sections s WHERE s.file_id = cf.id)
+                    ORDER BY exact DESC, cf.source_file_name
+                    LIMIT :limit
+                """),
+                {
+                    "catalog_id": catalog_id,
+                    "deck": deck,
+                    "name": f"%{_like_escape(deck)}%",
+                    "limit": _DECK_CANDIDATES + 1,
+                },
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if candidates and candidates[0]["exact"]:
+        candidates = candidates[:1]
+    if not candidates:
+        return CatalogSectionsResponse(note=f"No deck with sections in this catalog matches {deck!r}.")
+    if len(candidates) > 1:
+        shown = candidates[:_DECK_CANDIDATES]
+        more = " (and more: name it more precisely)" if len(candidates) > _DECK_CANDIDATES else ""
+        return CatalogSectionsResponse(
+            matching_decks=[
+                CatalogDeckRef(file_name=c["source_file_name"], presentation_id=c["source_file_id"]) for c in shown
+            ],
+            note=f"{len(shown)} decks match {deck!r}{more}: call again with one presentation_id.",
+        )
+    file = candidates[0]
     wanted = [t.strip() for t in sections or [] if t.strip()]
-    params: dict[str, Any] = {
-        "catalog_id": catalog_id,
-        "name": f"%{file_name or ''}%",
-        "entries": wanted,
-        "patterns": [f"%{_like_escape(t)}%" for t in wanted],
-    }
     rows = (
         (
             await db.execute(
                 text(f"""
-                SELECT cf.id::text AS file_id, cf.source_file_id, cf.source_file_name,
-                       s.section_key, s.title, s.divider_hidden,
-                       {SECTION_SLIDES_SQL} AS slides
-                FROM catalog_files cf
-                JOIN catalog_sections s ON s.file_id = cf.id
-                WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_name ILIKE :name
+                SELECT s.section_key, s.title, s.divider_hidden, {SECTION_SLIDES_SQL} AS slides
+                FROM catalog_sections s
+                WHERE s.file_id = CAST(:file_id AS uuid)
                   AND (
                     cardinality(CAST(:entries AS text[])) = 0
                     OR EXISTS (
@@ -526,24 +575,24 @@ async def catalog_sections_mcp(
                          )
                     )
                   )
-                ORDER BY cf.source_file_name, s.position
+                ORDER BY s.position
             """),
-                params,
+                {
+                    "file_id": file["file_id"],
+                    "entries": wanted,
+                    "patterns": [f"%{_like_escape(t)}%" for t in wanted],
+                },
             )
         )
         .mappings()
         .all()
     )
-    decks: dict[str, CatalogDeckSections] = {}
+    found = CatalogDeckSections(
+        catalog_id=catalog_id, file_name=file["source_file_name"], presentation_id=file["source_file_id"]
+    )
     for r in rows:
-        deck = decks.setdefault(
-            r["file_id"],
-            CatalogDeckSections(
-                catalog_id=catalog_id, file_name=r["source_file_name"], presentation_id=r["source_file_id"]
-            ),
-        )
         slides = section_slides(r["slides"])
-        deck.sections.append(
+        found.sections.append(
             CatalogSectionView(
                 title=r["title"],
                 start_page_object_id=r["section_key"],
@@ -552,10 +601,7 @@ async def catalog_sections_mcp(
                 slide_titles=[slide["title"] for slide in slides] if wanted else None,
             )
         )
-    if decks:
-        note = None
-    elif wanted:
-        note = "No section of these decks matches, by title or id, any of: " + ", ".join(wanted) + "."
-    else:
-        note = "No deck in this catalog has sections (or none matches the file name)."
-    return CatalogSectionsResponse(decks=list(decks.values()), note=note)
+    note = None
+    if wanted and not found.sections:
+        note = "No section of this deck matches, by title or id, any of: " + ", ".join(wanted) + "."
+    return CatalogSectionsResponse(deck=found, note=note)

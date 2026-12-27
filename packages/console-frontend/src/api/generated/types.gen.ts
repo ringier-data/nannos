@@ -1245,6 +1245,20 @@ export type CatalogCreate = {
 };
 
 /**
+ * CatalogDeckRef
+ */
+export type CatalogDeckRef = {
+    /**
+     * File Name
+     */
+    file_name: string;
+    /**
+     * Presentation Id
+     */
+    presentation_id: string;
+};
+
+/**
  * CatalogDeckSections
  */
 export type CatalogDeckSections = {
@@ -1822,10 +1836,13 @@ export type CatalogSectionView = {
  * CatalogSectionsResponse
  */
 export type CatalogSectionsResponse = {
+    deck?: CatalogDeckSections | null;
     /**
-     * Decks
+     * Matching Decks
+     *
+     * When `deck` named more than one deck: the decks it matched, to call again with one id.
      */
-    decks?: Array<CatalogDeckSections>;
+    matching_decks?: Array<CatalogDeckRef> | null;
     /**
      * Note
      */
@@ -21277,15 +21294,15 @@ export type ConsoleCatalogSectionsData = {
          */
         catalog_id: string;
         /**
-         * File Name
+         * Deck
          *
-         * Only decks whose file name contains this text (case ignored). Omit for every deck.
+         * The deck to read: its presentation_id (a search result's source_ref.presentation_id), or text its file name contains (case ignored). A text that matches more than one deck returns their names and ids, to call again with one.
          */
-        file_name?: string | null;
+        deck: string;
         /**
          * Sections
          *
-         * Only the sections whose title contains one of these texts (case ignored), e.g. ["Pricing", "Case studies"], listed with their slides' titles. Omit for the deck's outline.
+         * Only these sections, listed with their slides' titles: each entry is a text the section's title contains (case ignored, e.g. ["Pricing", "Case studies"]) or a section's start_page_object_id (for one of several sections with the same title, or an untitled one). Omit for the deck's outline.
          */
         sections?: Array<string> | null;
     };

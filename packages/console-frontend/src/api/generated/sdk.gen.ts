@@ -3319,13 +3319,13 @@ export const consoleCatalogSearch = <ThrowOnError extends boolean = false>(optio
 });
 
 /**
- * List the sections of the slide decks in one of your catalogs.
+ * List the sections of one slide deck in your catalogs.
  *
- * A deck's sections in order, as of the catalog's last sync: each section's title, its divider slide's id and its slides as 0-based deck positions, the divider first (pass them, or a part that keeps the divider first, to copy_slides with presentation_id).
+ * One deck's sections in order, as of the catalog's last sync: each section's title, its divider slide's id and its slides as 0-based deck positions, the divider first (pass them, or a part that keeps the divider first, to copy_slides with presentation_id).
  *
  * Two uses, one call each:
- * - the outline of a deck (no `sections`): every section with its positions, no slide titles;
- * - the slides of the sections you picked (`sections`: their titles, all in one call): each with its slides' titles, to choose the part of a section to take.
+ * - the outline of the deck (no `sections`): every section with its positions, no slide titles;
+ * - the slides of the sections you picked (`sections`: their titles or ids, all in one call): each with its slides' titles, to choose the part of a section to take.
  * A search result's source_ref.section already gives its section's positions: call this only to pick slides by title or to browse. Only native Google Slides decks with section dividers have sections.
  */
 export const consoleCatalogSections = <ThrowOnError extends boolean = false>(options: Options<ConsoleCatalogSectionsData, ThrowOnError>) => (options.client ?? client).get<ConsoleCatalogSectionsResponses, ConsoleCatalogSectionsErrors, ThrowOnError>({ url: '/api/v1/catalog-tools/sections', ...options });

@@ -505,53 +505,61 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
     )
     user = SimpleNamespace(id="pk-owner", sub="sub-pk-owner")
 
-    out = await endpoint.catalog_sections_mcp(
-        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=None, user=user
-    )
+    async def sections_of(deck: str, sections: list[str] | None = None, catalog: str = catalog_id):
+        return await endpoint.catalog_sections_mcp(
+            request, db=pg_session, catalog_id=catalog, deck=deck, sections=sections, user=user
+        )
 
-    # The outline: every section with its positions, no slide titles.
-    [deck] = out.decks
-    assert deck.presentation_id == DECK_ID
-    assert [(s.title, s.start_page_object_id, s.slide_indices, s.slide_titles) for s in deck.sections] == [
+    # The outline of one deck, named by its presentation id: every section with its positions, no titles.
+    out = await sections_of(DECK_ID)
+    assert out.deck.presentation_id == DECK_ID and out.matching_decks is None
+    assert [(s.title, s.start_page_object_id, s.slide_indices, s.slide_titles) for s in out.deck.sections] == [
         ("Beta.", "beta-div", [1, 2], None),
         ("Alpha.", "alpha-div", [3, 4], None),
     ]
     # Sections asked for by title, in one call: only those, with their slides' titles.
-    picked = await endpoint.catalog_sections_mcp(
-        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["alpha", "  "], user=user
-    )
-    assert [(s.title, s.slide_indices, s.slide_titles) for s in picked.decks[0].sections] == [
+    picked = await sections_of(DECK_ID, ["alpha", "  "])
+    assert [(s.title, s.slide_indices, s.slide_titles) for s in picked.deck.sections] == [
         ("Alpha.", [3, 4], ["Alpha.", "Alpha"])
     ]
     # A section can also be named by its divider's id (one of several with the same title).
-    by_id = await endpoint.catalog_sections_mcp(
-        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["beta-div"], user=user
-    )
-    assert [s.start_page_object_id for s in by_id.decks[0].sections] == ["beta-div"]
+    by_id = await sections_of(DECK_ID, ["beta-div"])
+    assert [s.start_page_object_id for s in by_id.deck.sections] == ["beta-div"]
     # An id is matched as an id only: a one-letter id ("l") does not also pick every title with an l.
     await pg_session.execute(
         text("INSERT INTO catalog_sections (file_id, section_key, title, position) VALUES (:f, 'l', 'Extra.', 9)"),
         {"f": file_db_id},
     )
     await pg_session.commit()
-    short = await endpoint.catalog_sections_mcp(
-        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["l"], user=user
-    )
-    assert all(s.start_page_object_id == "l" for d in short.decks for s in d.sections)
+    short = await sections_of(DECK_ID, ["l"])
+    assert all(s.start_page_object_id == "l" for s in short.deck.sections)
     # A wildcard in a title is matched as text, and a miss says what was looked for.
-    none = await endpoint.catalog_sections_mcp(
-        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["Y%o"], user=user
+    none = await sections_of(DECK_ID, ["Y%o"])
+    assert none.deck.sections == [] and "Y%o" in none.note
+
+    # A second deck: a name both match is ambiguous, and the answer lists them instead of guessing.
+    other = (
+        await pg_session.execute(
+            text(
+                "INSERT INTO catalog_files (catalog_id, source_file_id, source_file_name, mime_type) "
+                "VALUES (:c, 'deck-fr', 'Deck FR', :m) RETURNING id"
+            ),
+            {"c": catalog_id, "m": GOOGLE_SLIDES_MIME},
+        )
+    ).scalar_one()
+    await pg_session.execute(
+        text("INSERT INTO catalog_sections (file_id, section_key, title, position) VALUES (:f, 'fr-div', 'Gamma.', 0)"),
+        {"f": other},
     )
-    assert none.decks == [] and "Y%o" in none.note
-    foreign = await endpoint.catalog_sections_mcp(
-        request,
-        db=pg_session,
-        catalog_id="00000000-0000-0000-0000-000000000001",
-        file_name=None,
-        sections=None,
-        user=user,
-    )
-    assert foreign.decks == [] and "No such catalog" in foreign.note
+    await pg_session.commit()
+    both = await sections_of("deck")
+    assert both.deck is None and sorted(d.presentation_id for d in both.matching_decks) == [DECK_ID, "deck-fr"]
+    fr = await sections_of("FR")  # a name only one deck has
+    assert fr.deck.presentation_id == "deck-fr" and [s.title for s in fr.deck.sections] == ["Gamma."]
+    assert (await sections_of("deck-fr")).deck.file_name == "Deck FR"  # an exact id wins over names
+    assert "No deck" in (await sections_of("nothing like it")).note
+    foreign = await sections_of(DECK_ID, catalog="00000000-0000-0000-0000-000000000001")
+    assert foreign.deck is None and "No such catalog" in foreign.note
 
 
 @pytest.mark.asyncio
