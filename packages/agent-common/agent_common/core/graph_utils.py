@@ -85,6 +85,7 @@ from agent_common.core.ptc_discovery import (
     build_discovery_tools,
 )
 from agent_common.core.ptc_signatures import render_tools_namespace
+from agent_common.core.stream_watchdog import _env_float
 from agent_common.middleware.continue_on_truncation import ContinueOnTruncationMiddleware
 from agent_common.middleware.premature_final_response import PrematureFinalResponseMiddleware
 from agent_common.middleware.turn_scoped_response import TurnScopedResponseMiddleware
@@ -646,7 +647,7 @@ def _with_quickjs_slot(request: Any) -> Any:
 #: The longest one ``eval`` may run, wall clock. Its own timeout counts only QuickJS execution
 #: time, not waiting on ``tools.*``, and a tool without a deadline of its own (a database
 #: query) could otherwise keep a script, fed by keepalives, running indefinitely.
-PTC_EVAL_WALL_TIMEOUT_SECONDS = float(os.getenv("PTC_EVAL_WALL_TIMEOUT_SECONDS", "900"))
+PTC_EVAL_WALL_TIMEOUT_SECONDS = _env_float("PTC_EVAL_WALL_TIMEOUT_SECONDS", 900.0, minimum=60.0)
 
 
 def _with_wall_clock_cap(handler: Any) -> Any:
@@ -660,9 +661,11 @@ def _with_wall_clock_cap(handler: Any) -> Any:
 
     async def run(request: Any) -> Any:
         try:
-            async with asyncio.timeout(PTC_EVAL_WALL_TIMEOUT_SECONDS):
+            async with asyncio.timeout(PTC_EVAL_WALL_TIMEOUT_SECONDS) as scope:
                 return await handler(request)
         except TimeoutError:
+            if not scope.expired():  # a timeout from inside the script: its own error, not the cap
+                raise
             tool_call = getattr(request, "tool_call", None) or {}
             logger.warning("[PTC] eval stopped after %.0f s", PTC_EVAL_WALL_TIMEOUT_SECONDS)
             return ToolMessage(
