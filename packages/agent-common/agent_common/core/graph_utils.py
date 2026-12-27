@@ -84,6 +84,7 @@ from agent_common.core.ptc_discovery import (
     build_discovery_tools,
 )
 from agent_common.core.ptc_signatures import render_tools_namespace
+from agent_common.core.stream_watchdog import await_with_keepalive
 from agent_common.middleware.continue_on_truncation import ContinueOnTruncationMiddleware
 from agent_common.middleware.premature_final_response import PrematureFinalResponseMiddleware
 from agent_common.middleware.turn_scoped_response import TurnScopedResponseMiddleware
@@ -570,9 +571,13 @@ def _not_a_function_hint(code: str, exposed_names: Iterable[str]) -> str:
             if has_search:
                 lines.append(f"`tools.{ident}` does not exist — use `tools.{_DISCOVERY_SYNONYMS[ident]}`.")
             else:
-                lines.append(f"`tools.{ident}` does not exist and this eval has no discovery helper. Callable here: {callable_list}. {outside}")
+                lines.append(
+                    f"`tools.{ident}` does not exist and this eval has no discovery helper. Callable here: {callable_list}. {outside}"
+                )
         elif ident == "call_tool":
-            lines.append("`tools.call_tool` does not exist — call the tool directly, e.g. `await tools.githubGetMe({...})`.")
+            lines.append(
+                "`tools.call_tool` does not exist — call the tool directly, e.g. `await tools.githubGetMe({...})`."
+            )
         elif camel in known:
             lines.append(f"`tools.{ident}` does not exist — tool names are camelCase here: use `tools.{camel}`.")
         elif ident in _RAW_LISTING_TOOL_NAMES or camel in raw_listers_camel:
@@ -587,7 +592,9 @@ def _not_a_function_hint(code: str, exposed_names: Iterable[str]) -> str:
         else:
             close = difflib.get_close_matches(camel, sorted(known), n=3, cutoff=0.6)
             hint = f" Did you mean {', '.join(f'`tools.{c}`' for c in close)}?" if close else ""
-            lines.append(f"`tools.{ident}` is not available inside eval.{hint} Callable here: {callable_list}. {outside}")
+            lines.append(
+                f"`tools.{ident}` is not available inside eval.{hint} Callable here: {callable_list}. {outside}"
+            )
     if not lines:
         return ""
     return "\n<hint>\n" + "\n".join(lines) + "\n</hint>"
@@ -634,6 +641,28 @@ def _with_quickjs_slot(request: Any) -> Any:
         overrides["runtime"] = dataclasses.replace(runtime, state=patched)
     logger.info("[PTC] eval resumed without a QuickJS slot id (pre-0.3.7 thread); using a fresh one")
     return request.override(**overrides)
+
+
+def _with_keepalive(handler: Any) -> Any:
+    """``handler`` (one ``eval`` run) feeding the stream watchdog while it runs.
+
+    An MCP call sends a keepalive only once it has waited half the watchdog's inter-chunk
+    budget (``await_with_keepalive``), and each call starts that count afresh. A script that
+    makes several calls, each shorter than that, sends none however long it runs: five
+    slide copies of ~15 s in one ``eval`` were silent for over a minute, the watchdog took
+    the stream for hung, aborted the turn and auto-resumed from the checkpoint taken before
+    the tool, which ran the script, and every write in it, a second time. Counted over the
+    whole run instead, the keepalive flows whatever the script does inside. A script that
+    truly hangs is still stopped: a busy loop by ``eval``'s own timeout (QuickJS execution
+    time, which excludes waiting on ``tools.*``), a hung tool call by its own deadline
+    (``mcp_tool_call_timeout``), and the number of tool calls one script may make is capped
+    (``max_ptc_calls``).
+    """
+
+    async def run(request: Any) -> Any:
+        return await await_with_keepalive(handler(request), source="eval")
+
+    return run
 
 
 class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
@@ -1296,6 +1325,7 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
         tool_call = getattr(request, "tool_call", None) or {}
         if tool_call.get("name") != self._tool_name:
             return await handler(request)
+        handler = _with_keepalive(handler)
         request = _with_quickjs_slot(request)
         runtime = getattr(request, "runtime", None)
         thread_id = resolve_ptc_thread_id(runtime)
@@ -1330,9 +1360,7 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
             # calls against. Deep-copied so the guard's appends cannot mutate the
             # state's lists in place. What gets written BACK is the delta the guard
             # records alongside it, not this dict.
-            turn.tool_call_history = {
-                k: list(v) for k, v in (state.get(TOOL_CALL_HISTORY_STATE_KEY) or {}).items()
-            }
+            turn.tool_call_history = {k: list(v) for k, v in (state.get(TOOL_CALL_HISTORY_STATE_KEY) or {}).items()}
             # Repopulate the PTC namespace before EITHER path runs the code. On an
             # interrupt resume the graph may have been rebuilt (fresh middleware
             # instance, different request or pod), so the upstream
@@ -1373,13 +1401,9 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
             return
         rebuilt = tuple(self._collect_ptc_tools(request))
         self._ptc_tools_by_slot[slot_id] = rebuilt
-        logger.info(
-            "[PTC] rebuilt the eval namespace for a replayed tool node: %d tools", len(rebuilt)
-        )
+        logger.info("[PTC] rebuilt the eval namespace for a replayed tool node: %d tools", len(rebuilt))
 
-    async def _run_guarded_eval(
-        self, request: Any, handler: Any, thread_id: Any, turn: Any
-    ) -> Any:
+    async def _run_guarded_eval(self, request: Any, handler: Any, thread_id: Any, turn: Any) -> Any:
         """The HITL loop for a guarded ``eval`` — see ``awrap_tool_call``."""
         runtime = getattr(request, "runtime", None)
         context = getattr(runtime, "context", None)
