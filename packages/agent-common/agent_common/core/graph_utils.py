@@ -644,19 +644,26 @@ def _with_quickjs_slot(request: Any) -> Any:
     return request.override(**overrides)
 
 
-#: The longest one ``eval`` may run, wall clock. Its own timeout counts only QuickJS execution
-#: time, not waiting on ``tools.*``, and a tool without a deadline of its own (a database
-#: query) could otherwise keep a script, fed by keepalives, running indefinitely.
+#: The longest one ``eval`` may run, wall clock: the only bound on a whole script (see
+#: ``_with_wall_clock_cap``).
 PTC_EVAL_WALL_TIMEOUT_SECONDS = _env_float("PTC_EVAL_WALL_TIMEOUT_SECONDS", 900.0, minimum=60.0)
 
 
 def _with_wall_clock_cap(handler: Any) -> Any:
     """``handler`` (one ``eval`` run) stopped after ``PTC_EVAL_WALL_TIMEOUT_SECONDS``.
 
-    A busy loop is stopped by ``eval``'s own timeout and each MCP call by its deadline, but
-    nothing else bounds a whole script, and keepalives (``ToolStatusMiddleware``) keep the
-    stream watchdog from ending it. A stopped script answers as a tool error that says its
-    calls may have run, so the model checks their effect before running it again.
+    The other limits each bound a part of a script, never the whole of it:
+
+    - ``eval``'s own timeout counts only QuickJS execution time, not time spent waiting on
+      ``tools.*``: it stops a busy loop, not a script that waits on its tools;
+    - an MCP call's deadline (``mcp_tool_call_timeout``) is per call, and covers only MCP
+      tools: a script may make up to ``max_ptc_calls`` calls, each within its deadline, and a
+      tool that is not an MCP call (a docstore query) has no deadline at all.
+
+    The stream watchdog used to end a long script anyway, after a minute without output (and
+    the resume then ran it again); keepalives (``ToolStatusMiddleware``) now keep it from
+    doing so, so this cap is the one bound left. A stopped script answers as a tool error that
+    says its calls may have run, so the model checks their effect before running it again.
     """
 
     async def run(request: Any) -> Any:
