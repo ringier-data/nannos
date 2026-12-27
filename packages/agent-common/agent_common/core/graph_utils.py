@@ -25,6 +25,7 @@ build_sub_agent_graph
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import Iterable, Mapping
 import contextvars
@@ -84,7 +85,6 @@ from agent_common.core.ptc_discovery import (
     build_discovery_tools,
 )
 from agent_common.core.ptc_signatures import render_tools_namespace
-from agent_common.core.stream_watchdog import await_with_keepalive
 from agent_common.middleware.continue_on_truncation import ContinueOnTruncationMiddleware
 from agent_common.middleware.premature_final_response import PrematureFinalResponseMiddleware
 from agent_common.middleware.turn_scoped_response import TurnScopedResponseMiddleware
@@ -643,24 +643,37 @@ def _with_quickjs_slot(request: Any) -> Any:
     return request.override(**overrides)
 
 
-def _with_keepalive(handler: Any) -> Any:
-    """``handler`` (one ``eval`` run) feeding the stream watchdog while it runs.
+#: The longest one ``eval`` may run, wall clock. Its own timeout counts only QuickJS execution
+#: time, not waiting on ``tools.*``, and a tool without a deadline of its own (a database
+#: query) could otherwise keep a script, fed by keepalives, running indefinitely.
+PTC_EVAL_WALL_TIMEOUT_SECONDS = float(os.getenv("PTC_EVAL_WALL_TIMEOUT_SECONDS", "900"))
 
-    An MCP call sends a keepalive only once it has waited half the watchdog's inter-chunk
-    budget (``await_with_keepalive``), and each call starts that count afresh. A script that
-    makes several calls, each shorter than that, sends none however long it runs: five
-    slide copies of ~15 s in one ``eval`` were silent for over a minute, the watchdog took
-    the stream for hung, aborted the turn and auto-resumed from the checkpoint taken before
-    the tool, which ran the script, and every write in it, a second time. Counted over the
-    whole run instead, the keepalive flows whatever the script does inside. A script that
-    truly hangs is still stopped: a busy loop by ``eval``'s own timeout (QuickJS execution
-    time, which excludes waiting on ``tools.*``), a hung tool call by its own deadline
-    (``mcp_tool_call_timeout``), and the number of tool calls one script may make is capped
-    (``max_ptc_calls``).
+
+def _with_wall_clock_cap(handler: Any) -> Any:
+    """``handler`` (one ``eval`` run) stopped after ``PTC_EVAL_WALL_TIMEOUT_SECONDS``.
+
+    A busy loop is stopped by ``eval``'s own timeout and each MCP call by its deadline, but
+    nothing else bounds a whole script, and keepalives (``ToolStatusMiddleware``) keep the
+    stream watchdog from ending it. A stopped script answers as a tool error that says its
+    calls may have run, so the model checks their effect before running it again.
     """
 
     async def run(request: Any) -> Any:
-        return await await_with_keepalive(handler(request), source="eval")
+        try:
+            async with asyncio.timeout(PTC_EVAL_WALL_TIMEOUT_SECONDS):
+                return await handler(request)
+        except TimeoutError:
+            tool_call = getattr(request, "tool_call", None) or {}
+            logger.warning("[PTC] eval stopped after %.0f s", PTC_EVAL_WALL_TIMEOUT_SECONDS)
+            return ToolMessage(
+                content=(
+                    f"eval did not finish within {PTC_EVAL_WALL_TIMEOUT_SECONDS:g} s and was stopped. The tool "
+                    "calls it made may have run: check their effect before running it again."
+                ),
+                tool_call_id=str(tool_call.get("id") or ""),
+                name=str(tool_call.get("name") or "eval"),
+                status="error",
+            )
 
     return run
 
@@ -1325,7 +1338,7 @@ class _PTCToleranceCodeInterpreterMiddleware(CodeInterpreterMiddleware):
         tool_call = getattr(request, "tool_call", None) or {}
         if tool_call.get("name") != self._tool_name:
             return await handler(request)
-        handler = _with_keepalive(handler)
+        handler = _with_wall_clock_cap(handler)
         request = _with_quickjs_slot(request)
         runtime = getattr(request, "runtime", None)
         thread_id = resolve_ptc_thread_id(runtime)
