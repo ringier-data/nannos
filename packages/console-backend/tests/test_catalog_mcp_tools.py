@@ -388,8 +388,29 @@ async def test_a_result_carries_every_field_of_a_hit_but_the_storage_key():
     [result] = out.results
     assert result.thumbnail_url.endswith("/t/a.png?for=3600") and result.title == "T" and result.mime_type == "m"
     assert "thumbnail_key" not in result.model_dump()
-    hit_fields = {f.name for f in dataclasses.fields(search.CatalogHit)} - {"thumbnail_key"}
+    # The file's summary is in `documents`, once per file, not repeated in each of its results.
+    hit_fields = {f.name for f in dataclasses.fields(search.CatalogHit)} - {"thumbnail_key", "document_summary"}
     assert hit_fields <= set(endpoint.CatalogSearchResult.model_fields), "a new hit field must reach the result"
+
+
+@pytest.mark.asyncio
+async def test_a_files_summary_is_listed_once_however_many_of_its_pages_match():
+    fake, patched = _aws(
+        {
+            "catalog-a": [
+                _vector(0.2, page_number=1, document_summary="A deck."),
+                _vector(0.3, page_number=2, document_summary="A deck."),
+            ]
+        }
+    )
+    readiness, provider = _ready()
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        out = await endpoint.catalog_search_mcp(
+            _req(_Service([_catalog("a")])), endpoint.CatalogSearchRequest(query="q"), db=None, user=_USER
+        )
+    assert len(out.results) == 2
+    assert [(d.file_name, d.summary) for d in out.documents] == [(out.results[0].file_name, "A deck.")]
+    assert "document_summary" not in out.results[0].model_dump()
 
 
 @pytest.mark.asyncio

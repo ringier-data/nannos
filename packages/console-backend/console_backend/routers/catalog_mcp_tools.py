@@ -163,7 +163,6 @@ class CatalogSearchResult(BaseModel):
     catalog_name: str | None = None
     file_name: str
     folder_path: str
-    document_summary: str
     mime_type: str
     page_number: int | None = None
     page_count: int | None = None
@@ -179,8 +178,20 @@ class CatalogSearchResult(BaseModel):
     )
 
 
+class CatalogSearchDocument(BaseModel):
+    """A file the results come from, named once however many of its pages matched."""
+
+    catalog_id: str
+    file_name: str
+    folder_path: str
+    summary: str = Field(description="What the whole file is about.")
+
+
 class CatalogSearchResponse(BaseModel):
     results: list[CatalogSearchResult] = Field(default_factory=list)
+    documents: list[CatalogSearchDocument] = Field(
+        default_factory=list, description="The files of the results, each once, with a summary of the file."
+    )
     searched_catalogs: int = 0
     note: str | None = None
 
@@ -272,7 +283,9 @@ async def list_catalogs_mcp(
     description=(
         "Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and "
         "documents). Each result names its file and folder, the page number and title, the start of the "
-        "page's text and a source reference for extracting the original page.\n\n"
+        "page's text and a source reference for extracting the original page; `documents` summarizes each "
+        "file the results come from, once. Several searches for different aspects of a request can run "
+        "in parallel.\n\n"
         "source_ref, by its type:\n"
         "- google_slides: presentation_id; page_object_id (the slide's id); slide_index (0-based position "
         "in the whole deck, hidden slides counted: what copy_slides takes, unlike page_number, which counts "
@@ -395,9 +408,26 @@ async def catalog_search_mcp(
             )
             for h in run.hits
         ],
+        documents=list(
+            {
+                (h.catalog_id, h.folder_path, h.file_name): CatalogSearchDocument(
+                    catalog_id=h.catalog_id,
+                    file_name=h.file_name,
+                    folder_path=h.folder_path,
+                    summary=h.document_summary,
+                )
+                for h in run.hits
+                if h.document_summary
+            }.values()
+        ),
         searched_catalogs=len(searchable),
         note=" ".join(notes) or None,
     )
+
+
+def _like_escape(value: str) -> str:
+    """``value`` as literal text inside an ILIKE pattern (its % and _ match themselves)."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class CatalogSectionView(BaseModel):
@@ -408,7 +438,9 @@ class CatalogSectionView(BaseModel):
         default_factory=list,
         description="The section's visible slides as 0-based deck positions, in order, the divider first (unless hidden).",
     )
-    slide_titles: list[str] = Field(default_factory=list, description="The titles of those slides, in the same order.")
+    slide_titles: list[str] | None = Field(
+        None, description="The titles of those slides, in the same order: listed for the sections asked for by name."
+    )
 
 
 class CatalogDeckSections(BaseModel):
@@ -431,10 +463,15 @@ class CatalogSectionsResponse(BaseModel):
     operation_id="console_catalog_sections",
     summary="List the sections of the slide decks in one of your catalogs.",
     description=(
-        "A deck's sections in order: each section's title, its divider slide's id, and its slides (0-based "
-        "deck positions with their titles), as of the catalog's last sync. Use it to propose whole sections "
-        "(or parts of them, front page first) for a new deck, and copy them with copy_slides from "
-        "presentation_id. Only native Google Slides decks with section dividers have sections."
+        "A deck's sections in order, as of the catalog's last sync: each section's title, its divider slide's "
+        "id and its slides as 0-based deck positions, the divider first (pass them, or a part that keeps the "
+        "divider first, to copy_slides with presentation_id).\n\n"
+        "Two uses, one call each:\n"
+        "- the outline of a deck (no `sections`): every section with its positions, no slide titles;\n"
+        "- the slides of the sections you picked (`sections`: their titles, all in one call): each with its "
+        "slides' titles, to choose the part of a section to take.\n"
+        "A search result's source_ref.section already gives its section's positions: call this only to pick "
+        "slides by title or to browse. Only native Google Slides decks with section dividers have sections."
     ),
 )
 async def catalog_sections_mcp(
@@ -444,11 +481,23 @@ async def catalog_sections_mcp(
     file_name: str | None = Query(
         None, description="Only decks whose file name contains this text (case ignored). Omit for every deck."
     ),
+    sections: list[str] | None = Query(
+        None,
+        description=(
+            "Only the sections whose title contains one of these texts (case ignored), e.g. "
+            '["Yaleo", "Native Flex"], listed with their slides\' titles. Omit for the deck\'s outline.'
+        ),
+    ),
     user: User = Depends(require_auth_or_bearer_token),
 ) -> CatalogSectionsResponse:
     if catalog_id not in {c.id for c in await _own_catalogs(request, db, user)}:
         return CatalogSectionsResponse(note="No such catalog among yours (see console_list_catalogs).")
-    params: dict[str, Any] = {"catalog_id": catalog_id, "name": f"%{file_name or ''}%"}
+    wanted = [t.strip() for t in sections or [] if t.strip()]
+    params: dict[str, Any] = {
+        "catalog_id": catalog_id,
+        "name": f"%{file_name or ''}%",
+        "titles": [f"%{_like_escape(t)}%" for t in wanted],
+    }
     rows = (
         (
             await db.execute(
@@ -459,6 +508,7 @@ async def catalog_sections_mcp(
                 FROM catalog_files cf
                 JOIN catalog_sections s ON s.file_id = cf.id
                 WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_name ILIKE :name
+                  AND (cardinality(CAST(:titles AS text[])) = 0 OR s.title ILIKE ANY(CAST(:titles AS text[])))
                 ORDER BY cf.source_file_name, s.position
             """),
                 params,
@@ -482,8 +532,13 @@ async def catalog_sections_mcp(
                 start_page_object_id=r["section_key"],
                 divider_hidden=r["divider_hidden"],
                 slide_indices=[slide["slide_index"] for slide in slides],
-                slide_titles=[slide["title"] for slide in slides],
+                slide_titles=[slide["title"] for slide in slides] if wanted else None,
             )
         )
-    note = None if decks else "No deck in this catalog has sections (or none matches the file name)."
+    if decks:
+        note = None
+    elif wanted:
+        note = "No section of these decks has a title containing any of: " + ", ".join(wanted) + "."
+    else:
+        note = "No deck in this catalog has sections (or none matches the file name)."
     return CatalogSectionsResponse(decks=list(decks.values()), note=note)

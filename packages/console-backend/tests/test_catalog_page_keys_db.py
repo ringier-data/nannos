@@ -465,20 +465,36 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
     )
     user = SimpleNamespace(id="pk-owner", sub="sub-pk-owner")
 
-    out = await endpoint.catalog_sections_mcp(request, db=pg_session, catalog_id=catalog_id, file_name=None, user=user)
+    out = await endpoint.catalog_sections_mcp(
+        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=None, user=user
+    )
 
+    # The outline: every section with its positions, no slide titles.
     [deck] = out.decks
     assert deck.presentation_id == DECK_ID
-    untitled = await endpoint.catalog_sections_mcp(
-        request, db=pg_session, catalog_id=catalog_id, file_name=None, user=user
-    )
-    assert untitled.decks[0].sections[0].slide_titles[0] == "Blick."
     assert [(s.title, s.start_page_object_id, s.slide_indices, s.slide_titles) for s in deck.sections] == [
-        ("Blick.", "blick-div", [1, 2], ["Blick.", "Blick Display"]),
-        ("Yaleo.", "yaleo-div", [3, 4], ["Yaleo.", "Yaleo"]),
+        ("Blick.", "blick-div", [1, 2], None),
+        ("Yaleo.", "yaleo-div", [3, 4], None),
     ]
+    # Sections asked for by title, in one call: only those, with their slides' titles.
+    picked = await endpoint.catalog_sections_mcp(
+        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["yaleo", "  "], user=user
+    )
+    assert [(s.title, s.slide_indices, s.slide_titles) for s in picked.decks[0].sections] == [
+        ("Yaleo.", [3, 4], ["Yaleo.", "Yaleo"])
+    ]
+    # A wildcard in a title is matched as text, and a miss says what was looked for.
+    none = await endpoint.catalog_sections_mcp(
+        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["Y%o"], user=user
+    )
+    assert none.decks == [] and "Y%o" in none.note
     foreign = await endpoint.catalog_sections_mcp(
-        request, db=pg_session, catalog_id="00000000-0000-0000-0000-000000000001", file_name=None, user=user
+        request,
+        db=pg_session,
+        catalog_id="00000000-0000-0000-0000-000000000001",
+        file_name=None,
+        sections=None,
+        user=user,
     )
     assert foreign.decks == [] and "No such catalog" in foreign.note
 

@@ -3301,13 +3301,13 @@ export const consoleListCatalogs = <ThrowOnError extends boolean = false>(option
 /**
  * Search your document catalogs for relevant slides, pages and content.
  *
- * Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and documents). Each result names its file and folder, the page number and title, the start of the page's text and a source reference for extracting the original page.
+ * Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and documents). Each result names its file and folder, the page number and title, the start of the page's text and a source reference for extracting the original page; `documents` summarizes each file the results come from, once. Several searches for different aspects of a request can run in parallel.
  *
  * source_ref, by its type:
  * - google_slides: presentation_id; page_object_id (the slide's id); slide_index (0-based position in the whole deck, hidden slides counted: what copy_slides takes, unlike page_number, which counts visible slides from 1); and, when the slide comes after a section divider, section: {title, start_page_object_id (the divider), slide_indices (the section's visible slides in deck order, divider first; a hidden divider is not in it)}, to copy the whole section or a part of it with its front page.
  * - pptx: file_id, slide_index, slide_id.
  * - pdf, google_docs_pdf: file_id, page_number.
- * Hidden slides are never returned. Positions and sections are as of the catalog's last sync; to browse a deck's sections without searching, use console_catalog_sections.
+ * Hidden slides are never returned. Positions and sections are as of the catalog's last sync; where console_catalog_sections is among your tools, it lists a deck's sections without searching.
  */
 export const consoleCatalogSearch = <ThrowOnError extends boolean = false>(options: Options<ConsoleCatalogSearchData, ThrowOnError>) => (options.client ?? client).post<ConsoleCatalogSearchResponses, ConsoleCatalogSearchErrors, ThrowOnError>({
     url: '/api/v1/catalog-tools/search',
@@ -3321,7 +3321,12 @@ export const consoleCatalogSearch = <ThrowOnError extends boolean = false>(optio
 /**
  * List the sections of the slide decks in one of your catalogs.
  *
- * A deck's sections in order: each section's title, its divider slide's id, and its slides (0-based deck positions with their titles), as of the catalog's last sync. Use it to propose whole sections (or parts of them, front page first) for a new deck, and copy them with copy_slides from presentation_id. Only native Google Slides decks with section dividers have sections.
+ * A deck's sections in order, as of the catalog's last sync: each section's title, its divider slide's id and its slides as 0-based deck positions, the divider first (pass them, or a part that keeps the divider first, to copy_slides with presentation_id).
+ *
+ * Two uses, one call each:
+ * - the outline of a deck (no `sections`): every section with its positions, no slide titles;
+ * - the slides of the sections you picked (`sections`: their titles, all in one call): each with its slides' titles, to choose the part of a section to take.
+ * A search result's source_ref.section already gives its section's positions: call this only to pick slides by title or to browse. Only native Google Slides decks with section dividers have sections.
  */
 export const consoleCatalogSections = <ThrowOnError extends boolean = false>(options: Options<ConsoleCatalogSectionsData, ThrowOnError>) => (options.client ?? client).get<ConsoleCatalogSectionsResponses, ConsoleCatalogSectionsErrors, ThrowOnError>({ url: '/api/v1/catalog-tools/sections', ...options });
 

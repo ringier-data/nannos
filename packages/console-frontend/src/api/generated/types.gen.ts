@@ -1611,6 +1611,32 @@ export type CatalogPermissionUpdate = {
 };
 
 /**
+ * CatalogSearchDocument
+ *
+ * A file the results come from, named once however many of its pages matched.
+ */
+export type CatalogSearchDocument = {
+    /**
+     * Catalog Id
+     */
+    catalog_id: string;
+    /**
+     * File Name
+     */
+    file_name: string;
+    /**
+     * Folder Path
+     */
+    folder_path: string;
+    /**
+     * Summary
+     *
+     * What the whole file is about.
+     */
+    summary: string;
+};
+
+/**
  * CatalogSearchRequest
  */
 export type CatalogSearchRequest = {
@@ -1655,6 +1681,12 @@ export type CatalogSearchResponse = {
      */
     results?: Array<CatalogSearchResult>;
     /**
+     * Documents
+     *
+     * The files of the results, each once, with a summary of the file.
+     */
+    documents?: Array<CatalogSearchDocument>;
+    /**
      * Searched Catalogs
      */
     searched_catalogs?: number;
@@ -1684,10 +1716,6 @@ export type CatalogSearchResult = {
      * Folder Path
      */
     folder_path: string;
-    /**
-     * Document Summary
-     */
-    document_summary: string;
     /**
      * Mime Type
      */
@@ -1785,9 +1813,9 @@ export type CatalogSectionView = {
     /**
      * Slide Titles
      *
-     * The titles of those slides, in the same order.
+     * The titles of those slides, in the same order: listed for the sections asked for by name.
      */
-    slide_titles?: Array<string>;
+    slide_titles?: Array<string> | null;
 };
 
 /**
@@ -21254,6 +21282,12 @@ export type ConsoleCatalogSectionsData = {
          * Only decks whose file name contains this text (case ignored). Omit for every deck.
          */
         file_name?: string | null;
+        /**
+         * Sections
+         *
+         * Only the sections whose title contains one of these texts (case ignored), e.g. ["Yaleo", "Native Flex"], listed with their slides' titles. Omit for the deck's outline.
+         */
+        sections?: Array<string> | null;
     };
     url: '/api/v1/catalog-tools/sections';
 };
