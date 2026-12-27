@@ -368,6 +368,47 @@ async def test_a_full_sync_sees_a_changed_file_after_registering_it(pg_session: 
     assert await sync_once(t2) is True  # edited in the source
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["failed", "skipped"])
+async def test_a_file_that_failed_after_its_version_was_stored_is_retried(pg_session: AsyncSession, status):
+    # Processing commits before extraction, so the version a file was given is stored by the time a
+    # later step fails; the next sync must not take the file as unchanged.
+    from datetime import datetime, timezone
+
+    catalog_id, _ = await _seed(pg_session)
+    pipeline = object.__new__(sync.CatalogSyncPipeline)
+    deck = SourceFile(
+        id="deck-3",
+        name="Failing deck",
+        mime_type=GOOGLE_SLIDES_MIME,
+        modified_at=datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc),
+    )
+    await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
+    await pg_session.commit()
+
+    await pipeline._set_file_sync_status(pg_session, catalog_id, deck.id, status)
+
+    _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
+    assert changed is True
+
+
+@pytest.mark.asyncio
+async def test_a_synced_file_keeps_its_version(pg_session: AsyncSession):
+    from datetime import datetime, timezone
+
+    catalog_id, _ = await _seed(pg_session)
+    pipeline = object.__new__(sync.CatalogSyncPipeline)
+    deck = SourceFile(
+        id="deck-4", name="Deck", mime_type=GOOGLE_SLIDES_MIME, modified_at=datetime(2026, 12, 26, tzinfo=timezone.utc)
+    )
+    await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
+    await pg_session.commit()
+    await pipeline._set_file_sync_status(pg_session, catalog_id, deck.id, "synced")
+
+    _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
+    assert changed is False
+
+
 # --- what search reads back ----------------------------------------------------------------------
 
 

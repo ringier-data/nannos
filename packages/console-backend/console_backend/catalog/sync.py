@@ -450,6 +450,18 @@ _UNTITLED_SLIDE = re.compile(r"Slide \d+")
 #: text re-embeds by itself; bump this for a change the text does not show (the embedding model's
 #: input format, how the image is attached).
 EMBED_RECIPE_VERSION = "2"
+#: Prefix of the ``embed_hash`` the one-time vector copy writes (see ``copied_vector_mark``).
+COPIED_VECTOR_MARK = "copied:"
+
+
+def copied_vector_mark(title: str | None) -> str:
+    """The ``embed_hash`` of a page whose vector predates page keys and was copied, unchanged, to the
+    page's slide-id key by the one-time upgrade job (which writes it with this function's twin). Such a
+    vector was embedded by an older recipe and is kept while the slide keeps the title it had when it
+    was copied; a retitle re-embeds it. An untitled slide's "Slide <n>" counts as no title, so a move
+    keeps the vector, and whitespace is folded as extraction folds it."""
+    title = "" if _UNTITLED_SLIDE.fullmatch(title or "") else " ".join((title or "").split())
+    return COPIED_VECTOR_MARK + hashlib.sha256(title.encode()).hexdigest()
 
 
 def _page_heading(source_type: str | None, page_number: int, title: str) -> str:
@@ -618,13 +630,18 @@ def plan_pages(
     """Decide, per page, what a sync redoes: the one place that reads stored state against the
     extracted pages. Pure, so it is tested on its own.
 
-    A vector is kept when its ``embed_hash`` matches what the page would be embedded from now. A
-    NULL ``embed_hash`` (written before the hash existed) is trusted while the page is indexed.
+    A vector is kept when its ``embed_hash`` matches what the page would be embedded from now. A row
+    written before the hash existed has none: its vector is trusted only where it is still under the
+    page's key, which is so for a page keyed by its number (PDF, Docs). A slide-keyed page's old vector
+    sits under its old page number: the one-time copy moves it and marks the row (``copied_vector_mark``),
+    and a row it did not reach (not run yet, failed, run after the new worker renumbered the deck) is
+    embedded again from its stored image.
     """
     plan = PagePlan()
     for page in pages:
         content_hash = _content_hash(page.text_content, page.speaker_notes)
-        row = stored.get(_page_key(page))
+        key = _page_key(page)
+        row = stored.get(key)
         if row is None or row.content_hash != content_hash or (thumbnails_expected and not row.has_thumbnail):
             plan.fetch.append((page, content_hash))
             continue
@@ -638,7 +655,12 @@ def plan_pages(
             speaker_notes=page.speaker_notes,
             with_image=row.has_thumbnail,
         )
-        vector_fits = row.indexed and (row.embed_hash is None or row.embed_hash == wanted)
+        if row.embed_hash is None:
+            vector_fits = row.indexed and key == str(row.page_number)
+        elif row.embed_hash.startswith(COPIED_VECTOR_MARK):
+            vector_fits = row.indexed and row.embed_hash == copied_vector_mark(page.title)
+        else:
+            vector_fits = row.indexed and row.embed_hash == wanted
         section = _section_of(page)
         row_moved = (
             row.page_number != page.page_number
@@ -1811,17 +1833,23 @@ class CatalogSyncPipeline:
         *,
         skip_reason: str | None = None,
     ) -> None:
-        """Update sync_status (and optionally skip_reason) for a single file."""
+        """Update sync_status (and optionally skip_reason) for a single file.
+
+        A failed or skipped file also loses its ``source_modified_at``: processing commits along the
+        way (before extraction, after removing pages), so the version it was given is already stored,
+        and the next sync would otherwise take the file as unchanged and never retry it."""
         await db.execute(
             text("""
                 UPDATE catalog_files
                 SET sync_status = :status,
                     skip_reason = :skip_reason,
+                    source_modified_at = CASE WHEN :retry THEN NULL ELSE source_modified_at END,
                     updated_at = :now
                 WHERE catalog_id = :catalog_id AND source_file_id = :source_file_id
             """),
             {
                 "status": status,
+                "retry": status in ("failed", "skipped"),
                 "catalog_id": catalog_id,
                 "source_file_id": source_file_id,
                 "skip_reason": skip_reason,

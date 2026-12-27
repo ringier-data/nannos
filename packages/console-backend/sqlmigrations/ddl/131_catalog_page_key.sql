@@ -12,7 +12,8 @@
 ALTER TABLE catalog_pages ADD COLUMN page_key TEXT;
 -- A hash of what the page's vector was embedded from (its embedded text without the document
 -- summary, whether an image was embedded, and the format version). A vector is embedded again
--- only when this changes. NULL: written before the hash existed, trusted as it is.
+-- only when this changes. NULL: written before the hash existed (see sync.plan_pages for when that
+-- vector is still trusted); "copied:...": a vector the one-time upgrade copied to the slide-id key.
 ALTER TABLE catalog_pages ADD COLUMN embed_hash TEXT;
 -- The section the page belongs to: its divider's page key (NULL before the first divider).
 ALTER TABLE catalog_pages ADD COLUMN section_key TEXT;

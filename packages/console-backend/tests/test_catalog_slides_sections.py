@@ -349,9 +349,31 @@ class TestPlanPages:
         page = _slide("g1", 1)
         assert len(_plan({"g1": _stored_from(page, indexed=False)}, [page]).embed) == 1
 
-    def test_a_vector_from_before_the_embed_hash_is_trusted_while_indexed(self):
-        page = _slide("g1", 1)
-        assert _plan({"g1": _stored_from(page, embed_hash=None)}, [page]).unchanged == 1
+    def test_a_numbered_pages_vector_from_before_the_embed_hash_is_trusted_while_indexed(self):
+        # Its key is its number, as its vector id always was.
+        page = ExtractedPage(2, "Prices", "body", source_ref={"type": "pdf", "page_number": 2})
+        stored = {"2": _stored_from(page, embed_hash=None)}
+        assert _plan(stored, [page]).unchanged == 1
+        assert len(_plan({"2": _stored_from(page, embed_hash=None, indexed=False)}, [page]).embed) == 1
+
+    def test_a_slide_the_vector_copy_did_not_reach_is_embedded_again(self):
+        # No hash and a key that is not its number: its old vector is under its page number, not its key.
+        page = _slide("g1", 3)
+        plan = _plan({"g1": _stored_from(page, embed_hash=None)}, [page])
+        assert len(plan.embed) == 1 and not plan.fetch
+
+    def test_a_copied_vector_is_kept_while_the_slide_keeps_its_title(self):
+        before = _slide("g1", 3, title="Yaleo\vNe payer que le clic")
+        copied = {"g1": _stored_from(before, embed_hash=sync.copied_vector_mark(before.title))}
+        moved = _plan(copied, [_slide("g1", 5, title="Yaleo Ne payer que le clic")])  # folded as extraction folds it
+        assert len(moved.update) == 1 and not moved.embed
+        assert len(_plan(copied, [_slide("g1", 3, title="Yaleo Hunt")]).embed) == 1
+
+    def test_a_copied_untitled_slide_keeps_its_vector_when_it_moves(self):
+        before = _slide("g1", 3, title="Slide 3")
+        copied = {"g1": _stored_from(before, embed_hash=sync.copied_vector_mark("Slide 3"))}
+        plan = _plan(copied, [_slide("g1", 4, title="Slide 4")])
+        assert len(plan.update) == 1 and not plan.embed
 
     def test_a_vector_of_an_older_format_is_embedded_again(self):
         page = _slide("g1", 1)
