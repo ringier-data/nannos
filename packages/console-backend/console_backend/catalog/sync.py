@@ -1049,6 +1049,9 @@ class CatalogSyncPipeline:
                                     file.id,
                                     "skipped",
                                     skip_reason=skip_exc.reason,
+                                    # A skip is decided by the file itself (too large, no pages,
+                                    # unreadable): not retried until the file changes.
+                                    processed_version=file.modified_at,
                                 )
                             # Not a failure — file was intentionally skipped
                             return FileTaskResult(
@@ -1217,6 +1220,9 @@ class CatalogSyncPipeline:
                                     file.id,
                                     "skipped",
                                     skip_reason=skip_exc.reason,
+                                    # A skip is decided by the file itself (too large, no pages,
+                                    # unreadable): not retried until the file changes.
+                                    processed_version=file.modified_at,
                                 )
                             return FileTaskResult(
                                 file_id=payload.source_file_id,
@@ -1858,10 +1864,10 @@ class CatalogSyncPipeline:
     ) -> None:
         """Update sync_status (and optionally skip_reason) for a single file.
 
-        ``processed_version`` is the source version a successful run processed: only then is it
-        recorded as ``source_modified_at``, the version a later sync compares against. A file that
-        failed, was skipped, or whose run was cancelled or killed keeps the version it had, so the
-        next sync processes it again."""
+        ``processed_version`` is the source version a run finished with (processed, or skipped
+        for a reason in the file itself): only then is it recorded as ``source_modified_at``, the
+        version a later sync compares against. A file whose run failed, or was cancelled or killed,
+        keeps the version it had, so the next sync processes it again."""
         await db.execute(
             text("""
                 UPDATE catalog_files

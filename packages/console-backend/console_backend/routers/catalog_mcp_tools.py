@@ -498,8 +498,8 @@ async def catalog_sections_mcp(
     params: dict[str, Any] = {
         "catalog_id": catalog_id,
         "name": f"%{file_name or ''}%",
-        "titles": [f"%{_like_escape(t)}%" for t in wanted],
-        "keys": wanted,
+        "entries": wanted,
+        "patterns": [f"%{_like_escape(t)}%" for t in wanted],
     }
     rows = (
         (
@@ -512,9 +512,19 @@ async def catalog_sections_mcp(
                 JOIN catalog_sections s ON s.file_id = cf.id
                 WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_name ILIKE :name
                   AND (
-                    cardinality(CAST(:titles AS text[])) = 0
-                    OR s.title ILIKE ANY(CAST(:titles AS text[]))
-                    OR s.section_key = ANY(CAST(:keys AS text[]))
+                    cardinality(CAST(:entries AS text[])) = 0
+                    OR EXISTS (
+                      -- An entry that is one of this deck's section ids names that section only;
+                      -- any other entry is a text the title contains (% and _ as themselves).
+                      SELECT 1 FROM unnest(CAST(:entries AS text[]), CAST(:patterns AS text[])) AS e(v, pattern)
+                      WHERE s.section_key = e.v
+                         OR (
+                           s.title ILIKE e.pattern
+                           AND NOT EXISTS (
+                             SELECT 1 FROM catalog_sections k WHERE k.file_id = s.file_id AND k.section_key = e.v
+                           )
+                         )
+                    )
                   )
                 ORDER BY cf.source_file_name, s.position
             """),

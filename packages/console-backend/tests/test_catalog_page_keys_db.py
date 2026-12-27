@@ -398,7 +398,7 @@ async def test_a_full_sync_sees_a_changed_file_after_registering_it(pg_session: 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["failed", "skipped", "cancelled"])
+@pytest.mark.parametrize("outcome", ["failed", "cancelled"])
 async def test_a_version_is_recorded_only_when_its_run_succeeds(pg_session: AsyncSession, outcome):
     # Processing commits along the way (before extraction, after removing pages). A run that fails,
     # is skipped, or is cancelled or killed before it ends must leave the version last processed,
@@ -429,6 +429,26 @@ async def test_a_version_is_recorded_only_when_its_run_succeeds(pg_session: Asyn
         await pg_session.execute(text("SELECT source_modified_at FROM catalog_files WHERE source_file_id = 'deck-3'"))
     ).scalar_one()
     assert stored == v1  # the version last processed stays shown
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_file_is_not_retried_until_it_changes(pg_session: AsyncSession):
+    # A skip is decided by the file itself (too large, no pages, unreadable): extracting it again
+    # on every full sync would only hold the render budget for the same outcome.
+    from datetime import datetime, timezone
+
+    catalog_id, _ = await _seed(pg_session)
+    pipeline = object.__new__(sync.CatalogSyncPipeline)
+    v1 = datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)
+    deck = SourceFile(id="deck-5", name="Huge deck", mime_type=GOOGLE_SLIDES_MIME, modified_at=v1)
+    await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
+    await pg_session.commit()
+    await pipeline._set_file_sync_status(
+        pg_session, catalog_id, deck.id, "skipped", skip_reason="too large", processed_version=v1
+    )
+
+    _, changed, _, _ = await pipeline._upsert_catalog_file(pg_session, catalog_id, deck, 0)
+    assert changed is False
 
 
 # --- what search reads back ----------------------------------------------------------------------
@@ -510,6 +530,16 @@ async def test_the_sections_tool_lists_a_decks_sections_in_order(pg_session: Asy
         request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["blick-div"], user=user
     )
     assert [s.start_page_object_id for s in by_id.decks[0].sections] == ["blick-div"]
+    # An id is matched as an id only: a one-letter id ("l") does not also pick every title with an l.
+    await pg_session.execute(
+        text("INSERT INTO catalog_sections (file_id, section_key, title, position) VALUES (:f, 'l', 'Extra.', 9)"),
+        {"f": file_db_id},
+    )
+    await pg_session.commit()
+    short = await endpoint.catalog_sections_mcp(
+        request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["l"], user=user
+    )
+    assert all(s.start_page_object_id == "l" for d in short.decks for s in d.sections)
     # A wildcard in a title is matched as text, and a miss says what was looked for.
     none = await endpoint.catalog_sections_mcp(
         request, db=pg_session, catalog_id=catalog_id, file_name=None, sections=["Y%o"], user=user
