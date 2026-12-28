@@ -414,15 +414,19 @@ export function SourceManager({ catalogId, canEdit }: SourceManagerProps) {
     [addMutation],
   );
 
+  // With nothing ticked, the target is the folder being browsed, not the root.
+  const driveTargetFolder = selectedFolder ?? folderPath.at(-1) ?? null;
+  const sharedTargetFolder = selectedSharedSubfolder ?? sharedFolderPath.at(-1) ?? sharedFolderRoot;
+
   const handleSaveDriveSource = useCallback(async (): Promise<ActionOutcome> => {
     if (!selectedDrive) return { ok: false, detail: 'No drive selected' };
-    const base: Omit<CatalogSource, 'id'> = selectedFolder
+    const base: Omit<CatalogSource, 'id'> = driveTargetFolder
       ? {
           type: 'drive_folder',
           drive_id: selectedDrive.id,
           drive_name: selectedDrive.name,
-          folder_id: selectedFolder.id,
-          folder_name: selectedFolder.name,
+          folder_id: driveTargetFolder.id,
+          folder_name: driveTargetFolder.name,
         }
       : {
           type: 'shared_drive',
@@ -433,11 +437,11 @@ export function SourceManager({ catalogId, canEdit }: SourceManagerProps) {
       base.exclude_folder_patterns = wizardExcludePatterns;
     }
     return addSourceOutcome(base);
-  }, [selectedDrive, selectedFolder, wizardExcludePatterns, addSourceOutcome]);
+  }, [selectedDrive, driveTargetFolder, wizardExcludePatterns, addSourceOutcome]);
 
   const handleSaveSharedFolder = useCallback(async (): Promise<ActionOutcome> => {
-    if (!sharedFolderRoot) return { ok: false, detail: 'No shared folder selected' };
-    const target = selectedSharedSubfolder ?? sharedFolderRoot;
+    const target = sharedTargetFolder;
+    if (!target) return { ok: false, detail: 'No shared folder selected' };
     const base: Omit<CatalogSource, 'id'> = {
       type: 'shared_folder',
       folder_id: target.id,
@@ -447,7 +451,7 @@ export function SourceManager({ catalogId, canEdit }: SourceManagerProps) {
       base.exclude_folder_patterns = wizardExcludePatterns;
     }
     return addSourceOutcome(base);
-  }, [sharedFolderRoot, selectedSharedSubfolder, wizardExcludePatterns, addSourceOutcome]);
+  }, [sharedTargetFolder, wizardExcludePatterns, addSourceOutcome]);
 
   const handleUpdateExclusions = useCallback(
     (sourceId: string, patterns: string[]) => {
@@ -650,8 +654,8 @@ export function SourceManager({ catalogId, canEdit }: SourceManagerProps) {
           onFolderOpen={handleDriveFolderOpen}
           onFolderSelect={handleSelectDriveFolder}
           summaryText={
-            selectedFolder
-              ? (<span>Adding: <strong>{selectedDrive.name}</strong> / <strong>{selectedFolder.name}</strong></span>)
+            driveTargetFolder
+              ? (<span>Adding: <strong>{selectedDrive.name}</strong> / <strong>{driveTargetFolder.name}</strong>{!selectedFolder && ' (entire folder)'}</span>)
               : (<span>Adding entire drive: <strong>{selectedDrive.name}</strong></span>)
           }
           excludePatterns={wizardExcludePatterns}
@@ -720,7 +724,7 @@ export function SourceManager({ catalogId, canEdit }: SourceManagerProps) {
           summaryText={
             selectedSharedSubfolder
               ? (<span>Adding: <strong>{selectedSharedSubfolder.name}</strong></span>)
-              : (<span>Adding: <strong>{sharedFolderRoot.name}</strong> (entire folder)</span>)
+              : (<span>Adding: <strong>{(sharedTargetFolder ?? sharedFolderRoot).name}</strong> (entire folder)</span>)
           }
           excludePatterns={wizardExcludePatterns}
           onExcludePatternsChange={setWizardExcludePatterns}
