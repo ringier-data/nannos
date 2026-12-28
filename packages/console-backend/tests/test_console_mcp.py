@@ -26,7 +26,6 @@ from console_backend.routers.console_mcp import TRIAGE_ONLY_TOOLS, ConsoleMcp, t
 #: name them: a rename breaks every stored reference, so this list changes only on purpose.
 CONSOLE_TOOL_NAMES = [
     "console_activate_skill",
-    "console_catalog_deck_outline",
     "console_catalog_search",
     "console_catalog_section_slides",
     "console_create_bug_report",
@@ -120,7 +119,6 @@ async def test_the_wire_listing_is_the_catalogue():
 
 #: The console tools that only read: every GET route, and the POSTs whose body is a query.
 READ_ONLY_TOOLS = {
-    "console_catalog_deck_outline",
     "console_catalog_search",
     "console_catalog_section_slides",
     "console_list_bug_reports",

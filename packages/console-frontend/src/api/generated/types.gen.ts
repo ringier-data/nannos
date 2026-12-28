@@ -1245,27 +1245,6 @@ export type CatalogCreate = {
 };
 
 /**
- * CatalogDeckOutlineResponse
- */
-export type CatalogDeckOutlineResponse = {
-    deck?: CatalogDeckRef | null;
-    /**
-     * Sections
-     */
-    sections?: Array<CatalogOutlineSection>;
-    /**
-     * Matching Decks
-     *
-     * When `deck` named more than one deck: the decks it matched, to call again with one id.
-     */
-    matching_decks?: Array<CatalogDeckRef> | null;
-    /**
-     * Note
-     */
-    note?: string | null;
-};
-
-/**
  * CatalogDeckRef
  */
 export type CatalogDeckRef = {
@@ -1471,36 +1450,6 @@ export type CatalogModel = {
      * Supports Pdf Input
      */
     supports_pdf_input?: boolean;
-};
-
-/**
- * CatalogOutlineSection
- */
-export type CatalogOutlineSection = {
-    /**
-     * Title
-     *
-     * The section's title: the title on its divider (front page) slide.
-     */
-    title: string;
-    /**
-     * Start Page Object Id
-     *
-     * Slide id of the section's divider; names it in sections.
-     */
-    start_page_object_id: string;
-    /**
-     * Divider Hidden
-     *
-     * The divider is hidden: the section has no front page to copy.
-     */
-    divider_hidden?: boolean;
-    /**
-     * Slide Indices
-     *
-     * The section's visible slides as 0-based deck positions, in order, the divider first (unless hidden).
-     */
-    slide_indices?: Array<number>;
 };
 
 /**
@@ -1864,12 +1813,6 @@ export type CatalogSectionSlidesResponse = {
      * Sections
      */
     sections?: Array<CatalogSectionSlides>;
-    /**
-     * Matching Decks
-     *
-     * When `deck` named more than one deck: the decks it matched, to call again with one id.
-     */
-    matching_decks?: Array<CatalogDeckRef> | null;
     /**
      * Note
      */
@@ -21328,44 +21271,6 @@ export type ConsoleCatalogSearchResponses = {
 
 export type ConsoleCatalogSearchResponse = ConsoleCatalogSearchResponses[keyof ConsoleCatalogSearchResponses];
 
-export type ConsoleCatalogDeckOutlineData = {
-    body?: never;
-    path?: never;
-    query: {
-        /**
-         * Catalog Id
-         *
-         * The catalog to read (an id from console_list_catalogs).
-         */
-        catalog_id: string;
-        /**
-         * Deck
-         *
-         * The deck: its presentation_id (a search result's source_ref.presentation_id), or text its file name contains (case ignored). A text that matches more than one deck returns their names and ids, to call again with one.
-         */
-        deck: string;
-    };
-    url: '/api/v1/catalog-tools/deck-outline';
-};
-
-export type ConsoleCatalogDeckOutlineErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type ConsoleCatalogDeckOutlineError = ConsoleCatalogDeckOutlineErrors[keyof ConsoleCatalogDeckOutlineErrors];
-
-export type ConsoleCatalogDeckOutlineResponses = {
-    /**
-     * Successful Response
-     */
-    200: CatalogDeckOutlineResponse;
-};
-
-export type ConsoleCatalogDeckOutlineResponse = ConsoleCatalogDeckOutlineResponses[keyof ConsoleCatalogDeckOutlineResponses];
-
 export type ConsoleCatalogSectionSlidesData = {
     body?: never;
     path?: never;
@@ -21377,15 +21282,15 @@ export type ConsoleCatalogSectionSlidesData = {
          */
         catalog_id: string;
         /**
-         * Deck
+         * Presentation Id
          *
-         * The deck: its presentation_id (a search result's source_ref.presentation_id), or text its file name contains (case ignored). A text that matches more than one deck returns their names and ids, to call again with one.
+         * The deck: a search result's source_ref.presentation_id.
          */
-        deck: string;
+        presentation_id: string;
         /**
          * Sections
          *
-         * The sections: each a text its title contains (case ignored, e.g. "Pricing") or its start_page_object_id, from console_catalog_deck_outline or a search result's source_ref.section (needed when several sections share a title, or one has none).
+         * The sections: each a text its title contains (case ignored, e.g. "Pricing") or its start_page_object_id from a search result's source_ref.section (needed when several sections share a title, or one has none).
          */
         sections: Array<string>;
     };

@@ -807,9 +807,9 @@ page number), and `sync.plan_pages` is the one place deciding what a sync redoes
 (content changed: thumbnail from the source, then embed), embed (its `embed_hash`, a hash of what the
 vector is embedded from minus the summary, no longer matches; a NULL or `copied:` hash is the upgrade
 from page-number keys, see its docstring), row-only update, or remove. Bump
-`EMBED_RECIPE_VERSION` whenever `_embedded_text` changes what it writes. Two read-only tools
-browse a deck's sections: `console_catalog_deck_outline` (every section with its slide positions) and
-`console_catalog_section_slides` (the slides, with titles, of the sections named); both take one deck. The catalog worker runs no migrations: it waits for the schema
+`EMBED_RECIPE_VERSION` whenever `_embedded_text` changes what it writes. The read-only
+`console_catalog_section_slides` lists the slides, with titles, of the sections an agent picked in one deck,
+named by its exact `presentation_id` (from a search result). The catalog worker runs no migrations: it waits for the schema
 it writes (`_wait_for_catalog_schema`).
 
 ### MCP Tool Endpoints (routers/playbook_router.py)

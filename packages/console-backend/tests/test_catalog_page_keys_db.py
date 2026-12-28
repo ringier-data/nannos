@@ -489,7 +489,7 @@ async def test_search_reads_no_page_of_another_catalog(pg_session: AsyncSession)
 
 
 @pytest.mark.asyncio
-async def test_the_deck_tools_outline_a_deck_and_list_the_slides_of_named_sections(pg_session: AsyncSession):
+async def test_the_section_slides_tool_lists_the_slides_of_named_sections(pg_session: AsyncSession):
     catalog_id, file_db_id = await _seed(pg_session)
     h = _Harness(pg_session)
     await h.sync(catalog_id, file_db_id, [COVER, *BETA, *ALPHA], summary=None)
@@ -505,25 +505,17 @@ async def test_the_deck_tools_outline_a_deck_and_list_the_slides_of_named_sectio
     )
     user = SimpleNamespace(id="pk-owner", sub="sub-pk-owner")
 
-    async def outline(deck: str, catalog: str = catalog_id):
-        return await endpoint.catalog_deck_outline_mcp(request, db=pg_session, catalog_id=catalog, deck=deck, user=user)
-
-    async def slides(deck: str, sections: list[str]):
+    async def slides(presentation_id: str, sections: list[str], catalog: str = catalog_id):
         return await endpoint.catalog_section_slides_mcp(
-            request, db=pg_session, catalog_id=catalog_id, deck=deck, sections=sections, user=user
+            request, db=pg_session, catalog_id=catalog, presentation_id=presentation_id, sections=sections, user=user
         )
 
-    # The outline of one deck, named by its presentation id: every section with its positions.
-    out = await outline(DECK_ID)
-    assert out.deck.presentation_id == DECK_ID and out.matching_decks is None
-    assert [(s.title, s.start_page_object_id, s.slide_indices) for s in out.sections] == [
-        ("Beta.", "beta-div", [1, 2]),
-        ("Alpha.", "alpha-div", [3, 4]),
-    ]
-    # The slides of the sections named, in one call, each with its position and title.
-    picked = await slides(DECK_ID, ["alpha", "  "])
+    # The slides of the sections named, in one call, each with its position and title, in deck order.
+    picked = await slides(DECK_ID, ["alpha", "beta", "  "])
+    assert picked.deck.presentation_id == DECK_ID and picked.deck.file_name == "Deck"
     assert [(s.title, [(x.slide_index, x.title) for x in s.slides]) for s in picked.sections] == [
-        ("Alpha.", [(3, "Alpha."), (4, "Alpha")])
+        ("Beta.", [(1, "Beta."), (2, "Beta Display")]),
+        ("Alpha.", [(3, "Alpha."), (4, "Alpha")]),
     ]
     # A section can also be named by its divider's id (one of several with the same title).
     assert [s.start_page_object_id for s in (await slides(DECK_ID, ["beta-div"])).sections] == ["beta-div"]
@@ -538,30 +530,11 @@ async def test_the_deck_tools_outline_a_deck_and_list_the_slides_of_named_sectio
     none = await slides(DECK_ID, ["Y%o"])
     assert none.sections == [] and "Y%o" in none.note
     assert "at least one section" in (await slides(DECK_ID, ["  "])).note
-
-    # A second deck: a name both match is ambiguous, and the answer lists them instead of guessing.
-    other = (
-        await pg_session.execute(
-            text(
-                "INSERT INTO catalog_files (catalog_id, source_file_id, source_file_name, mime_type) "
-                "VALUES (:c, 'deck-fr', 'Deck FR', :m) RETURNING id"
-            ),
-            {"c": catalog_id, "m": GOOGLE_SLIDES_MIME},
-        )
-    ).scalar_one()
-    await pg_session.execute(
-        text("INSERT INTO catalog_sections (file_id, section_key, title, position) VALUES (:f, 'fr-div', 'Gamma.', 0)"),
-        {"f": other},
-    )
-    await pg_session.commit()
-    both = await outline("deck")
-    assert both.deck is None and sorted(d.presentation_id for d in both.matching_decks) == [DECK_ID, "deck-fr"]
-    assert (await slides("deck", ["Gamma"])).matching_decks is not None  # the same lookup for both tools
-    fr = await outline("FR")  # a name only one deck has
-    assert fr.deck.presentation_id == "deck-fr" and [s.title for s in fr.sections] == ["Gamma."]
-    assert (await outline("deck-fr")).deck.file_name == "Deck FR"  # an exact id wins over names
-    assert "No deck" in (await outline("nothing like it")).note
-    foreign = await outline(DECK_ID, catalog="00000000-0000-0000-0000-000000000001")
+    # The deck is named by its exact presentation id: a name, or a deck of another catalog, is not found.
+    for unknown in ("Deck", "deck-elsewhere"):
+        missing = await slides(unknown, ["alpha"])
+        assert missing.deck is None and "No deck" in missing.note
+    foreign = await slides(DECK_ID, ["alpha"], catalog="00000000-0000-0000-0000-000000000001")
     assert foreign.deck is None and "No such catalog" in foreign.note
 
 
