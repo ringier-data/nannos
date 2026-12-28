@@ -62,7 +62,7 @@ function CatalogDetail() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user, adminMode } = useAuth();
-  const { embeddingConfigured } = useEmbeddingConfigured();
+  const { embeddingConfigured, embeddingMissing } = useEmbeddingConfigured();
 
   const [showEditDialog, setShowEditDialog] = useState(false);
   const [showPermissionsDialog, setShowPermissionsDialog] = useState(false);
@@ -253,7 +253,7 @@ function CatalogDetail() {
               variant="outline"
               size="sm"
               disabled={!isReady || isSyncing || !embeddingConfigured}
-              title={!embeddingConfigured ? 'Set a default embedding model in Admin → Model Gateway first' : undefined}
+              title={embeddingMissing ? 'Set a default embedding model in Admin → Model Gateway first' : undefined}
               onClick={() => syncMutation.mutate({ path: { catalog_id: id! } })}
             >
               <RefreshCw className={`mr-2 h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`} />
@@ -264,7 +264,7 @@ function CatalogDetail() {
                 variant="outline"
                 size="sm"
                 disabled={isSyncing || isReindexing || !embeddingConfigured}
-                title={!embeddingConfigured ? 'Set a default embedding model in Admin → Model Gateway first' : undefined}
+                title={embeddingMissing ? 'Set a default embedding model in Admin → Model Gateway first' : undefined}
                 onClick={() => reindexMutation.mutate({ path: { catalog_id: id! } })}
               >
                 <SearchCheck className={`mr-2 h-4 w-4 ${isReindexing ? 'animate-spin' : ''}`} />
@@ -284,7 +284,7 @@ function CatalogDetail() {
       </div>
 
       {/* Embedding-dependent: indexing needs a default embedding model. */}
-      {!embeddingConfigured && (
+      {embeddingMissing && (
         <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>

@@ -59,7 +59,14 @@ def test_titles_body_groups_tables_and_notes(tmp_path):
     assert pages[0].text_content == "Sales up" and pages[0].speaker_notes == "Say hello first"
     assert pages[1].text_content == "First point\nSecond point\n\nGrouped note\n\nQ1\n42"
     assert pages[2].text_content == "Plain text box" and pages[2].speaker_notes == ""
-    assert pages[1].source_ref == {"type": "pptx", "file_id": "file-1", "slide_index": 1}
+    assert pages[1].source_ref == {
+        "type": "pptx",
+        "file_id": "file-1",
+        "slide_index": 1,
+        "slide_id": pages[1].source_ref["slide_id"],
+    }
+    # The slide's id in the file: distinct per slide, kept when slides move.
+    assert pages[0].source_ref["slide_id"] != pages[1].source_ref["slide_id"]
 
 
 def test_hidden_slides_are_skipped_and_numbering_follows_the_visible_ones(tmp_path):

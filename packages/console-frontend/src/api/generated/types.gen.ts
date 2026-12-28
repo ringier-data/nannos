@@ -1245,6 +1245,36 @@ export type CatalogCreate = {
 };
 
 /**
+ * CatalogDeckSlides
+ *
+ * One pick's answer: the deck and the sections of it that matched.
+ */
+export type CatalogDeckSlides = {
+    /**
+     * Presentation Id
+     *
+     * The deck asked for, as the slide tools take it.
+     */
+    presentation_id: string;
+    /**
+     * File Name
+     *
+     * The deck's file name (absent when no such deck was found).
+     */
+    file_name?: string | null;
+    /**
+     * Sections
+     */
+    sections?: Array<CatalogSectionSlides>;
+    /**
+     * Note
+     *
+     * Why this pick returned less than asked: deck not found, or sections named that matched none.
+     */
+    note?: string | null;
+};
+
+/**
  * CatalogFile
  *
  * Catalog file (document-level metadata).
@@ -1587,6 +1617,32 @@ export type CatalogPermissionUpdate = {
 };
 
 /**
+ * CatalogSearchDocument
+ *
+ * A file the results come from, named once however many of its pages matched.
+ */
+export type CatalogSearchDocument = {
+    /**
+     * Catalog Id
+     */
+    catalog_id: string;
+    /**
+     * File Name
+     */
+    file_name: string;
+    /**
+     * Folder Path
+     */
+    folder_path: string;
+    /**
+     * Summary
+     *
+     * What the whole file is about.
+     */
+    summary: string;
+};
+
+/**
  * CatalogSearchRequest
  */
 export type CatalogSearchRequest = {
@@ -1620,6 +1676,12 @@ export type CatalogSearchRequest = {
      * Search only these catalogs (ids from console_list_catalogs). Omit to search all of yours.
      */
     catalog_ids?: Array<string> | null;
+    /**
+     * Presentation Ids
+     *
+     * Search only these files: their presentation_id or file_id from earlier results (e.g. only the deck in the output language). Omit to search every file of the catalogs.
+     */
+    presentation_ids?: Array<string> | null;
 };
 
 /**
@@ -1630,6 +1692,12 @@ export type CatalogSearchResponse = {
      * Results
      */
     results?: Array<CatalogSearchResult>;
+    /**
+     * Documents
+     *
+     * The files of the results, each once, with a summary of the file.
+     */
+    documents?: Array<CatalogSearchDocument>;
     /**
      * Searched Catalogs
      */
@@ -1661,10 +1729,6 @@ export type CatalogSearchResult = {
      */
     folder_path: string;
     /**
-     * Document Summary
-     */
-    document_summary: string;
-    /**
      * Mime Type
      */
     mime_type: string;
@@ -1689,7 +1753,7 @@ export type CatalogSearchResult = {
     /**
      * Distance
      *
-     * Cosine distance to the query: lower is closer.
+     * Cosine distance to the query: lower is closer. Only meaningful compared with the other results of the same search, never as an absolute score.
      */
     distance: number;
     /**
@@ -1725,9 +1789,135 @@ export type CatalogSection = {
     /**
      * Slide Indices
      *
-     * The section's visible slides as 0-based deck positions, in deck order, the divider first. When the divider is hidden it is not in the list (start_page_object_id then names a slide search never returns) and the section has no front page to copy. Pass them, or a part that keeps the divider first, to copy_slides to copy the section.
+     * The section's visible slides as 0-based deck positions, in deck order, the divider first. When the divider is hidden it is not in the list (start_page_object_id then names a slide search never returns) and the section has no front page to copy.
      */
     slide_indices?: Array<number>;
+    /**
+     * Slide Ids
+     *
+     * The ids of the same slides, aligned with slide_indices: prefer them where a slide tool takes ids.
+     */
+    slide_ids?: Array<string>;
+    /**
+     * Matched Slide Indices
+     *
+     * The slides of this section that matched the query, in deck order (this result's slide among them): a section is returned once, as its nearest slide.
+     */
+    matched_slide_indices?: Array<number> | null;
+    /**
+     * Matched Slide Ids
+     *
+     * The ids of the same slides, aligned with matched_slide_indices.
+     */
+    matched_slide_ids?: Array<string> | null;
+};
+
+/**
+ * CatalogSectionPick
+ *
+ * The sections wanted from one deck.
+ */
+export type CatalogSectionPick = {
+    /**
+     * Presentation Id
+     *
+     * The deck: a search result's source_ref.presentation_id.
+     */
+    presentation_id: string;
+    /**
+     * Sections
+     *
+     * The sections: each a text its title contains (case ignored, e.g. "Pricing") or its start_page_object_id from a search result's source_ref.section (needed when several sections share a title, or one has none).
+     */
+    sections: Array<string>;
+};
+
+/**
+ * CatalogSectionSlides
+ */
+export type CatalogSectionSlides = {
+    /**
+     * Title
+     *
+     * The section's title: the title on its divider (front page) slide.
+     */
+    title: string;
+    /**
+     * Start Page Object Id
+     *
+     * Slide id of the section's divider.
+     */
+    start_page_object_id: string;
+    /**
+     * Divider Hidden
+     *
+     * The divider is hidden: the section has no front page to copy.
+     */
+    divider_hidden?: boolean;
+    /**
+     * Slides
+     *
+     * The section's visible slides in deck order, the divider first (unless hidden).
+     */
+    slides?: Array<CatalogSlide>;
+};
+
+/**
+ * CatalogSectionSlidesRequest
+ */
+export type CatalogSectionSlidesRequest = {
+    /**
+     * Catalog Id
+     *
+     * The catalog to read (an id from console_list_catalogs).
+     */
+    catalog_id: string;
+    /**
+     * Picks
+     *
+     * One entry per deck, with the sections wanted from it: every deck and section in one call.
+     */
+    picks: Array<CatalogSectionPick>;
+};
+
+/**
+ * CatalogSectionSlidesResponse
+ */
+export type CatalogSectionSlidesResponse = {
+    /**
+     * Decks
+     *
+     * One entry per pick, in the order asked.
+     */
+    decks?: Array<CatalogDeckSlides>;
+    /**
+     * Note
+     */
+    note?: string | null;
+};
+
+/**
+ * CatalogSlide
+ */
+export type CatalogSlide = {
+    /**
+     * Page Object Id
+     *
+     * The slide's id: it still names this slide after slides move.
+     */
+    page_object_id?: string | null;
+    /**
+     * Slide Index
+     *
+     * The slide's 0-based position in the deck as of the last sync.
+     */
+    slide_index: number;
+    /**
+     * Title
+     *
+     * The slide's title (an untitled slide: the first line of its text).
+     */
+    title: string;
 };
 
 /**
@@ -1789,21 +1979,27 @@ export type CatalogSourceRef = {
     /**
      * Presentation Id
      *
-     * google_slides: the presentation id, the source_presentation_id for copy_slides.
+     * google_slides: the presentation id, the source deck for the slide tools.
      */
     presentation_id?: string | null;
     /**
      * Page Object Id
      *
-     * google_slides: the slide's id.
+     * google_slides: the slide's id, which still names it after slides are added or moved.
      */
     page_object_id?: string | null;
     /**
      * Slide Index
      *
-     * google_slides: the slide's 0-based position in the whole deck, hidden slides counted, as copy_slides takes it (unlike page_number, which counts visible slides from 1). pptx: the 0-based position among visible slides.
+     * google_slides: the slide's 0-based position in the whole deck, hidden slides counted, as the slide tools take it (unlike page_number, which counts visible slides from 1). pptx: the 0-based position among visible slides.
      */
     slide_index?: number | null;
+    /**
+     * Slide Id
+     *
+     * pptx: the slide's id in the file, kept when slides move.
+     */
+    slide_id?: number | null;
     /**
      * Page Number
      *
@@ -21157,6 +21353,31 @@ export type ConsoleCatalogSearchResponses = {
 };
 
 export type ConsoleCatalogSearchResponse = ConsoleCatalogSearchResponses[keyof ConsoleCatalogSearchResponses];
+
+export type ConsoleCatalogSectionSlidesData = {
+    body: CatalogSectionSlidesRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/catalog-tools/section-slides';
+};
+
+export type ConsoleCatalogSectionSlidesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ConsoleCatalogSectionSlidesError = ConsoleCatalogSectionSlidesErrors[keyof ConsoleCatalogSectionSlidesErrors];
+
+export type ConsoleCatalogSectionSlidesResponses = {
+    /**
+     * Successful Response
+     */
+    200: CatalogSectionSlidesResponse;
+};
+
+export type ConsoleCatalogSectionSlidesResponse = ConsoleCatalogSectionSlidesResponses[keyof ConsoleCatalogSectionSlidesResponses];
 
 export type ConsoleCreateBugReportData = {
     body?: never;

@@ -111,6 +111,10 @@ _SLIDES_SECTION_PLACEHOLDER = "CENTERED_TITLE"
 #: from the Slides API by slide id, not from the deck's PDF export, whose pages would only line up
 #: with the extracted ones if the export left hidden slides out exactly as the extraction does.
 DECK_HAS_HIDDEN_SLIDES = "deck_has_hidden_slides"
+#: Set in an extracted page's ``metadata`` when the page belongs to a section: its divider's slide
+#: id (``key``), ``title`` and ``divider_hidden``. The sync moves it to ``catalog_sections`` and the
+#: page's ``section_key``; it is not stored with the page.
+SECTION = "section"
 #: Above this stored size a native deck's thumbnails come slide by slide too: its PDF export would be
 #: hundreds of MB on the render volume. The catalog's file-size limit, which native Slides are exempt from.
 _SLIDES_PDF_EXPORT_MAX_BYTES = int(os.environ.get("CATALOG_MAX_FILE_SIZE_MB", "100")) * 1024 * 1024
@@ -951,12 +955,12 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
         Slides tools address a slide by.
 
         Sections: a slide built on the title layout (a ``CENTERED_TITLE`` placeholder) starts a
-        section that runs to the next one, except the deck's first visible slide, its cover. Every page in a section
-        carries ``source_ref["section"]``: the divider's title and slide id, and the
-        ``slide_indices`` of the section's visible slides in deck order, divider first, so a
-        caller can copy the whole section or a part of it with its front page. A hidden divider
-        still starts its section (it only has no visible front page). Slides before the first
-        divider have no section.
+        section that runs to the next one, except the deck's first visible slide, its cover. Every
+        page in a section carries ``metadata[SECTION]``: its divider's slide id (``key``), title
+        and whether the divider is hidden. The sync stores a deck's sections once
+        (``catalog_sections``) and each page's divider id; a section's slide list is read from its
+        pages. A hidden divider still starts its section (it only has no visible front page).
+        Slides before the first divider have no section.
         """
         service = _build_slides_service(credentials)
         request = service.presentations().get(presentationId=file.id)
@@ -990,7 +994,8 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
                 if not element_text:
                     continue
                 if placeholder_type in _SLIDES_TITLE_PLACEHOLDERS and not title:
-                    title = element_text
+                    # One line: Slides' soft line break (\v), newlines and tabs become spaces.
+                    title = " ".join(element_text.split())
                 else:
                     text_parts.append(element_text)
 
@@ -1012,22 +1017,19 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
                 }
             )
 
-        # Pass 2: group slides into sections (hidden dividers included, hidden slides not listed).
+        # Pass 2: group slides into sections (hidden dividers included, hidden slides not counted).
         sections: list[dict[str, Any]] = []
         section_of: dict[int, dict[str, Any]] = {}
+        visible_count: dict[str, int] = {}
         current: dict[str, Any] | None = None
         for slide in parsed:
             if slide["starts_section"]:
-                current = {
-                    "title": slide["title"],
-                    "start_page_object_id": slide["object_id"],
-                    "slide_indices": [],
-                }
+                current = {"key": slide["object_id"], "title": slide["title"], "divider_hidden": slide["hidden"]}
                 sections.append(current)
             if current is not None:
                 section_of[slide["slide_index"]] = current
                 if not slide["hidden"]:
-                    current["slide_indices"].append(slide["slide_index"])
+                    visible_count[current["key"]] = visible_count.get(current["key"], 0) + 1
 
         if sections:
             # Deck content, not personal data: lets the first sync show how the deck was grouped.
@@ -1035,7 +1037,7 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
                 "File %s: %d sections: %s",
                 file.name,
                 len(sections),
-                "; ".join(f"{s['title'] or '?'} ({len(s['slide_indices'])})" for s in sections),
+                "; ".join(f"{s['title'] or '?'} ({visible_count.get(s['key'], 0)})" for s in sections),
             )
 
         pages: list[ExtractedPage] = []
@@ -1050,9 +1052,10 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
                 "presentation_id": file.id,
                 "slide_index": slide["slide_index"],
             }
+            metadata: dict[str, Any] = {DECK_HAS_HIDDEN_SLIDES: True} if has_hidden else {}
             section = section_of.get(slide["slide_index"])
             if section is not None:
-                source_ref["section"] = dict(section, slide_indices=list(section["slide_indices"]))
+                metadata[SECTION] = dict(section)
             pages.append(
                 ExtractedPage(
                     page_number=page_number,
@@ -1060,7 +1063,7 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
                     text_content=slide["text"],
                     speaker_notes=slide["notes"],
                     source_ref=source_ref,
-                    metadata={DECK_HAS_HIDDEN_SLIDES: True} if has_hidden else {},
+                    metadata=metadata,
                 )
             )
 

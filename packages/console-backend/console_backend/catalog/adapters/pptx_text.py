@@ -10,7 +10,9 @@ image and pushed image-heavy decks past the soffice-worker pod's memory limit.
 The result has the shape soffice-worker's ``/extract-text`` returned: one entry per visible slide,
 numbered by visible position, ``title`` from the title placeholder (else ``Slide N``),
 ``text_content`` the other text frames and tables joined by blank lines, ``speaker_notes`` the
-notes text, and ``source_ref`` ``{"type": "pptx", "file_id", "slide_index"}``.
+notes text, and ``source_ref`` ``{"type": "pptx", "file_id", "slide_index", "slide_id"}``. ``slide_id`` is
+the slide's id in the file (``p:sldId``), which PowerPoint keeps when slides are added, moved or
+hidden around it: the catalog keys the page by it.
 """
 
 from __future__ import annotations
@@ -176,7 +178,8 @@ def extract_slides(pptx_path: str, file_id: str) -> list[ExtractedPage]:
                 if not text:
                     continue
                 if kind in _TITLES and not title:
-                    title = text
+                    # One line: line breaks (incl. the vertical tab PowerPoint writes) and tabs become spaces.
+                    title = " ".join(text.split())
                 else:
                     body.append(text)
             pages.append(
@@ -185,7 +188,12 @@ def extract_slides(pptx_path: str, file_id: str) -> list[ExtractedPage]:
                     title=title or f"Slide {visible}",
                     text_content="\n\n".join(body),
                     speaker_notes=_notes(slide),
-                    source_ref={"type": "pptx", "file_id": file_id, "slide_index": visible - 1},
+                    source_ref={
+                        "type": "pptx",
+                        "file_id": file_id,
+                        "slide_index": visible - 1,
+                        "slide_id": slide.slide_id,
+                    },
                 )
             )
         return pages

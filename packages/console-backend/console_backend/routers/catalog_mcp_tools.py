@@ -21,10 +21,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ringier_a2a_sdk.cost_tracking.attribution import attribution_scope
 from ringier_a2a_sdk.embeddings import GatewayEmbeddings
+from sqlalchemy import text
 
-from ..catalog.search import search_catalogs
-from ..db.session import DbSession
+from ..catalog.search import SECTION_SLIDES_SQL, CatalogPagesError, postgres_pages, search_catalogs, section_slides
 from ..config import config
+from ..db.session import DbSession
 from ..dependencies import get_token_claims_from_request, require_auth_or_bearer_token
 from ..models.catalog import Catalog
 from ..models.user import User
@@ -83,6 +84,13 @@ class CatalogSearchRequest(BaseModel):
         None,
         description="Search only these catalogs (ids from console_list_catalogs). Omit to search all of yours.",
     )
+    presentation_ids: list[str] | None = Field(
+        None,
+        description=(
+            "Search only these files: their presentation_id or file_id from earlier results (e.g. only the "
+            "deck in the output language). Omit to search every file of the catalogs."
+        ),
+    )
 
 
 class CatalogSection(BaseModel):
@@ -95,9 +103,22 @@ class CatalogSection(BaseModel):
         description=(
             "The section's visible slides as 0-based deck positions, in deck order, the divider first. "
             "When the divider is hidden it is not in the list (start_page_object_id then names a slide "
-            "search never returns) and the section has no front page to copy. Pass them, or a part that "
-            "keeps the divider first, to copy_slides to copy the section."
+            "search never returns) and the section has no front page to copy."
         ),
+    )
+    slide_ids: list[str] = Field(
+        default_factory=list,
+        description="The ids of the same slides, aligned with slide_indices: prefer them where a slide tool takes ids.",
+    )
+    matched_slide_indices: list[int] | None = Field(
+        None,
+        description=(
+            "The slides of this section that matched the query, in deck order (this result's slide among "
+            "them): a section is returned once, as its nearest slide."
+        ),
+    )
+    matched_slide_ids: list[str] | None = Field(
+        None, description="The ids of the same slides, aligned with matched_slide_indices."
     )
 
 
@@ -123,17 +144,20 @@ class CatalogSourceRef(BaseModel):
     )
     file_id: str | None = Field(None, description="Google Drive id of the source file.")
     presentation_id: str | None = Field(
-        None, description="google_slides: the presentation id, the source_presentation_id for copy_slides."
+        None, description="google_slides: the presentation id, the source deck for the slide tools."
     )
-    page_object_id: str | None = Field(None, description="google_slides: the slide's id.")
+    page_object_id: str | None = Field(
+        None, description="google_slides: the slide's id, which still names it after slides are added or moved."
+    )
     slide_index: int | None = Field(
         None,
         description=(
             "google_slides: the slide's 0-based position in the whole deck, hidden slides counted, as "
-            "copy_slides takes it (unlike page_number, which counts visible slides from 1). pptx: the "
+            "the slide tools take it (unlike page_number, which counts visible slides from 1). pptx: the "
             "0-based position among visible slides."
         ),
     )
+    slide_id: int | None = Field(None, description="pptx: the slide's id in the file, kept when slides move.")
     page_number: int | None = Field(None, description="pdf, google_docs_pdf: the 1-based page in the file.")
     section: CatalogSection | None = Field(
         None,
@@ -161,13 +185,17 @@ class CatalogSearchResult(BaseModel):
     catalog_name: str | None = None
     file_name: str
     folder_path: str
-    document_summary: str
     mime_type: str
     page_number: int | None = None
     page_count: int | None = None
     title: str
     content: str = Field(description="The start of the page's text.")
-    distance: float = Field(description="Cosine distance to the query: lower is closer.")
+    distance: float = Field(
+        description=(
+            "Cosine distance to the query: lower is closer. Only meaningful compared with the other results "
+            "of the same search, never as an absolute score."
+        )
+    )
     thumbnail_url: str | None = Field(
         None, description="Preview image of the page, with include_thumbnails; the link works for one hour."
     )
@@ -177,8 +205,20 @@ class CatalogSearchResult(BaseModel):
     )
 
 
+class CatalogSearchDocument(BaseModel):
+    """A file the results come from, named once however many of its pages matched."""
+
+    catalog_id: str
+    file_name: str
+    folder_path: str
+    summary: str = Field(description="What the whole file is about.")
+
+
 class CatalogSearchResponse(BaseModel):
     results: list[CatalogSearchResult] = Field(default_factory=list)
+    documents: list[CatalogSearchDocument] = Field(
+        default_factory=list, description="The files of the results, each once, with a summary of the file."
+    )
     searched_catalogs: int = 0
     note: str | None = None
 
@@ -270,17 +310,26 @@ async def list_catalogs_mcp(
     description=(
         "Semantic search over the pages of your catalogs (indexed Google Drive presentations, PDFs and "
         "documents). Each result names its file and folder, the page number and title, the start of the "
-        "page's text and a source reference for extracting the original page.\n\n"
+        "page's text and a source reference for extracting the original page; `documents` summarizes each "
+        "file the results come from, once. Several searches for different aspects of a request can run "
+        "in parallel; presentation_ids limits a search to given files.\n\n"
+        "A deck section is returned once, as its nearest slide, with source_ref.section.matched_slide_ids "
+        "(and matched_slide_indices) listing all its slides that matched the query. distance only ranks the results of one search: when no "
+        "result's title or text is about what you asked, the catalog does not have it, and rewording the "
+        "query will not find it.\n\n"
         "source_ref, by its type:\n"
-        "- google_slides: presentation_id; page_object_id (the slide's id); slide_index (0-based position "
-        "in the whole deck, hidden slides counted: what copy_slides takes, unlike page_number, which counts "
-        "visible slides from 1); and, when the slide comes after a section divider, section: {title, "
-        "start_page_object_id (the divider), slide_indices (the section's visible slides in deck order, "
-        "divider first; a hidden divider is not in it)}, to copy the whole section or a part of it with its "
-        "front page.\n"
-        "- pptx: file_id, slide_index.\n"
+        "- google_slides: presentation_id; page_object_id (the slide's id: prefer it where a slide tool takes "
+        "ids, it still names the slide after slides are added or moved); slide_index (0-based position in the "
+        "whole deck, hidden slides counted, as of the last sync; unlike page_number, which counts visible slides "
+        "from 1); and, when the slide comes after a section divider, section: {title, start_page_object_id (the "
+        "divider), slide_ids and slide_indices (the section's visible slides in deck order, divider first; a "
+        "hidden divider is not in it), matched_slide_ids and matched_slide_indices (those of them that matched "
+        "the query, in deck order)}, to take the whole section or a part of it with its front page.\n"
+        "- pptx: file_id, slide_index, slide_id.\n"
         "- pdf, google_docs_pdf: file_id, page_number.\n"
-        "Hidden slides are never returned."
+        "Hidden slides are never returned. Positions and sections are as of the catalog's last sync; "
+        "where console_catalog_section_slides is among your tools, it lists the slides, with their titles, of "
+        "the sections you pick."
     ),
 )
 async def catalog_search_mcp(
@@ -312,6 +361,33 @@ async def catalog_search_mcp(
     if not searchable:
         notes.append("None of the catalogs to search has indexed pages yet.")
         return CatalogSearchResponse(note=" ".join(notes))
+    file_ids: dict[str, list[str]] | None = None
+    wanted = sorted({p.strip() for p in body.presentation_ids or [] if p.strip()})
+    if wanted:
+        rows = (
+            (
+                await db.execute(
+                    text("""
+                    SELECT catalog_id::text AS catalog_id, id::text AS file_id, source_file_id
+                    FROM catalog_files
+                    WHERE catalog_id = ANY(CAST(:catalogs AS uuid[])) AND source_file_id = ANY(CAST(:ids AS text[]))
+                """),
+                    {"catalogs": [c.id for c in searchable], "ids": wanted},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        file_ids = {}
+        for r in rows:
+            file_ids.setdefault(r["catalog_id"], []).append(r["file_id"])
+        unknown = set(wanted) - {r["source_file_id"] for r in rows}
+        if unknown:
+            notes.append(f"{len(unknown)} of the given presentation_ids are not files of the searched catalogs.")
+        if not file_ids:
+            return CatalogSearchResponse(searched_catalogs=0, note=" ".join(notes))
+        # Only these catalogs are queried: counted, and an outage of theirs reported, as searched.
+        searchable = [c for c in searchable if c.id in file_ids]
 
     status, alias, reason = await get_embedding_readiness(request, db)
     if status != "ready" or not alias:
@@ -338,10 +414,15 @@ async def catalog_search_mcp(
                 body.query,
                 [c.id for c in searchable],
                 embeddings=embeddings,
+                pages=postgres_pages(db),
                 top_k=body.top_k,
                 slides_only=body.slides_only,
                 thumbnails=thumbnails,
+                file_ids=file_ids,
             )
+        except CatalogPagesError:
+            logger.exception("console_catalog_search: the matched pages could not be read")
+            raise HTTPException(status_code=502, detail="Catalog search failed: the matching pages could not be read.")
         except Exception:
             logger.exception("console_catalog_search: the query could not be embedded (model=%s)", alias)
             raise HTTPException(status_code=502, detail="Catalog search failed: the query could not be embedded.")
@@ -371,6 +452,12 @@ async def catalog_search_mcp(
         )
     if not run.hits:
         notes.append("No relevant pages found.")
+    elif run.short_after_folding:
+        notes.append(
+            f"Fewer results than the {body.top_k} asked: nearby slides were folded into their sections "
+            "(matched_slide_ids), and more sections may lie further out. Narrow the query, or search "
+            "again with a larger top_k."
+        )
 
     names = {c.id: c.name for c in searchable}
     fields = CatalogSearchResult.model_fields
@@ -388,6 +475,203 @@ async def catalog_search_mcp(
             )
             for h in run.hits
         ],
+        documents=list(
+            {
+                (h.catalog_id, h.folder_path, h.file_name): CatalogSearchDocument(
+                    catalog_id=h.catalog_id,
+                    file_name=h.file_name,
+                    folder_path=h.folder_path,
+                    summary=h.document_summary,
+                )
+                for h in run.hits
+                if h.document_summary
+            }.values()
+        ),
         searched_catalogs=len(searchable),
         note=" ".join(notes) or None,
     )
+
+
+def _like_escape(value: str) -> str:
+    """``value`` as literal text inside an ILIKE pattern (its % and _ match themselves)."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+#: Most decks, and most sections per deck, one call may ask for.
+_MAX_PICKS = 10
+_MAX_SECTIONS_PER_PICK = 20
+
+
+class CatalogSectionPick(BaseModel):
+    """The sections wanted from one deck."""
+
+    presentation_id: str = Field(min_length=1, description="The deck: a search result's source_ref.presentation_id.")
+    sections: list[str] = Field(
+        min_length=1,
+        max_length=_MAX_SECTIONS_PER_PICK,
+        description=(
+            'The sections: each a text its title contains (case ignored, e.g. "Pricing") or its '
+            "start_page_object_id from a search result's source_ref.section (needed when several sections share a "
+            "title, or one has none)."
+        ),
+    )
+
+
+class CatalogSectionSlidesRequest(BaseModel):
+    catalog_id: str = Field(description="The catalog to read (an id from console_list_catalogs).")
+    picks: list[CatalogSectionPick] = Field(
+        min_length=1,
+        max_length=_MAX_PICKS,
+        description="One entry per deck, with the sections wanted from it: every deck and section in one call.",
+    )
+
+
+class CatalogSlide(BaseModel):
+    page_object_id: str | None = Field(None, description="The slide's id: it still names this slide after slides move.")
+    slide_index: int = Field(description="The slide's 0-based position in the deck as of the last sync.")
+    title: str = Field(description="The slide's title (an untitled slide: the first line of its text).")
+
+
+class CatalogSectionSlides(BaseModel):
+    title: str = Field(description="The section's title: the title on its divider (front page) slide.")
+    start_page_object_id: str = Field(description="Slide id of the section's divider.")
+    divider_hidden: bool = Field(False, description="The divider is hidden: the section has no front page to copy.")
+    slides: list[CatalogSlide] = Field(
+        default_factory=list,
+        description="The section's visible slides in deck order, the divider first (unless hidden).",
+    )
+
+
+class CatalogDeckSlides(BaseModel):
+    """One pick's answer: the deck and the sections of it that matched."""
+
+    presentation_id: str = Field(description="The deck asked for, as the slide tools take it.")
+    file_name: str | None = Field(None, description="The deck's file name (absent when no such deck was found).")
+    sections: list[CatalogSectionSlides] = Field(default_factory=list)
+    note: str | None = Field(
+        None, description="Why this pick returned less than asked: deck not found, or sections named that matched none."
+    )
+
+
+class CatalogSectionSlidesResponse(BaseModel):
+    decks: list[CatalogDeckSlides] = Field(default_factory=list, description="One entry per pick, in the order asked.")
+    note: str | None = None
+
+
+def _unmatched(wanted: list[str], found: list[CatalogSectionSlides]) -> list[str]:
+    """The entries of ``wanted`` that picked none of the sections ``found``: an entry matched by id,
+    or by being text a found section's title contains (case ignored)."""
+    return [
+        e for e in wanted if not any(s.start_page_object_id == e or e.casefold() in s.title.casefold() for s in found)
+    ]
+
+
+async def _section_slides_of(db: DbSession, file_id: str, wanted: list[str]) -> list[CatalogSectionSlides]:
+    """The sections of one deck that ``wanted`` names, in deck order, each with its slides. An entry that
+    is one of the deck's section ids names that section only; any other entry is a text the title
+    contains (% and _ as themselves)."""
+    rows = (
+        (
+            await db.execute(
+                text(f"""
+                SELECT s.section_key, s.title, s.divider_hidden, {SECTION_SLIDES_SQL} AS slides
+                FROM catalog_sections s
+                WHERE s.file_id = CAST(:file_id AS uuid)
+                  AND EXISTS (
+                    SELECT 1 FROM unnest(CAST(:entries AS text[]), CAST(:patterns AS text[])) AS e(v, pattern)
+                    WHERE s.section_key = e.v
+                       OR (
+                         s.title ILIKE e.pattern
+                         AND NOT EXISTS (
+                           SELECT 1 FROM catalog_sections k WHERE k.file_id = s.file_id AND k.section_key = e.v
+                         )
+                       )
+                  )
+                ORDER BY s.position
+            """),
+                {"file_id": file_id, "entries": wanted, "patterns": [f"%{_like_escape(t)}%" for t in wanted]},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return [
+        CatalogSectionSlides(
+            title=r["title"],
+            start_page_object_id=r["section_key"],
+            divider_hidden=r["divider_hidden"],
+            slides=[
+                CatalogSlide(page_object_id=x.get("page_object_id"), slide_index=x["slide_index"], title=x["title"])
+                for x in section_slides(r["slides"])
+            ],
+        )
+        for r in rows
+    ]
+
+
+@router.post(
+    "/section-slides",
+    response_model=CatalogSectionSlidesResponse,
+    response_model_exclude_none=True,
+    tags=["MCP"],
+    operation_id="console_catalog_section_slides",
+    summary="The slides, with their titles, of the sections you pick in your slide decks.",
+    description=(
+        "For the sections you picked, in one or more decks: each section's slides in deck order, the divider "
+        "first, each with its id (page_object_id), its 0-based deck position as of the catalog's last sync, and "
+        "its title. A search result's source_ref.section already gives a section's positions; use this to choose "
+        "which of its slides to take (front page first). Prefer the ids when a slide tool takes them: a position "
+        "is wrong once slides are added or moved in the deck, an id still names its slide. Put every deck "
+        "and section in one call. A deck not found, or a section not matched, is noted on that deck's entry "
+        "without failing the others."
+    ),
+)
+async def catalog_section_slides_mcp(
+    request: Request,
+    body: CatalogSectionSlidesRequest,
+    db: DbSession,
+    user: User = Depends(require_auth_or_bearer_token),
+) -> CatalogSectionSlidesResponse:
+    if body.catalog_id not in {c.id for c in await _own_catalogs(request, db, user)}:
+        return CatalogSectionSlidesResponse(note="No such catalog among yours (see console_list_catalogs).")
+    ids = sorted({p.presentation_id.strip() for p in body.picks})
+    files = {
+        r["source_file_id"]: r
+        for r in (
+            await db.execute(
+                text("""
+                    SELECT cf.id::text AS file_id, cf.source_file_id, cf.source_file_name
+                    FROM catalog_files cf
+                    WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_id = ANY(CAST(:ids AS text[]))
+                """),
+                {"catalog_id": body.catalog_id, "ids": ids},
+            )
+        )
+        .mappings()
+        .all()
+    }
+    decks: list[CatalogDeckSlides] = []
+    for pick in body.picks:
+        pid = pick.presentation_id.strip()
+        file = files.get(pid)
+        if file is None:
+            decks.append(
+                CatalogDeckSlides(
+                    presentation_id=pid,
+                    note="No deck in this catalog has this presentation_id (take it from a search result).",
+                )
+            )
+            continue
+        wanted = [t.strip() for t in pick.sections if t.strip()]
+        found = await _section_slides_of(db, file["file_id"], wanted) if wanted else []
+        note = None
+        if not wanted:
+            note = "Name at least one section, by title or id."
+        elif not found:
+            note = "No section of this deck matches, by title or id, any of: " + ", ".join(wanted) + "."
+        elif missed := _unmatched(wanted, found):
+            note = "No section matched, by title or id: " + ", ".join(missed) + "."
+        decks.append(
+            CatalogDeckSlides(presentation_id=pid, file_name=file["source_file_name"], sections=found, note=note)
+        )
+    return CatalogSectionSlidesResponse(decks=decks)

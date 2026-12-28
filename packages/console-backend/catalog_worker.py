@@ -93,6 +93,13 @@ async def main() -> None:
     semaphore = asyncio.Semaphore(MAX_CONCURRENT)
     shutdown_event = asyncio.Event()
 
+    # This worker runs no migrations (console-backend does): sync nothing against an older schema.
+    if not await _wait_for_catalog_schema(shutdown_event):
+        await _cost_logger.shutdown()
+        shutdown_executors()
+        await close_db()
+        return
+
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda: shutdown_event.set())
@@ -621,6 +628,40 @@ async def _reindex_heal_loop(shutdown: asyncio.Event) -> None:
 # ---------------------------------------------------------------------------
 # Startup helpers
 # ---------------------------------------------------------------------------
+
+#: The schema this worker's sync writes: migration 131 (page keys, sections).
+_REQUIRED_COLUMN = ("catalog_pages", "section_key")
+_SCHEMA_WAIT_SECONDS = 10
+
+
+async def _wait_for_catalog_schema(shutdown: asyncio.Event) -> bool:
+    """Wait until the database has the schema this worker writes. console-backend applies the
+    migrations; a worker rolled out before it would fail every page write. False on shutdown."""
+    from console_backend.db.connection import get_async_session_factory
+
+    table, column = _REQUIRED_COLUMN
+    warned = False
+    while not shutdown.is_set():
+        async with get_async_session_factory()() as db:
+            found = (
+                await db.execute(
+                    text("""
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = current_schema() AND table_name = :t AND column_name = :c
+                    """),
+                    {"t": table, "c": column},
+                )
+            ).first()
+        if found:
+            return True
+        if not warned:
+            logger.warning("Waiting for console-backend's migrations (%s.%s missing); not syncing", table, column)
+            warned = True
+        try:
+            await asyncio.wait_for(shutdown.wait(), timeout=_SCHEMA_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+    return False
 
 
 async def _heal_stuck_jobs() -> None:

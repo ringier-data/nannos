@@ -14,6 +14,7 @@ from console_backend.catalog import sync
 from console_backend.catalog.adapters.base import ExtractedPage, SourceFile
 from console_backend.catalog.adapters.google_drive import (
     DECK_HAS_HIDDEN_SLIDES,
+    SECTION,
     GOOGLE_SLIDES_MIME,
     PPTX_MIME,
     GoogleDriveAdapter,
@@ -86,6 +87,12 @@ class TestSlidesSections:
         assert "Pay per click" in divider.text_content
 
     @pytest.mark.asyncio
+    async def test_a_title_is_one_line(self):
+        # Slides writes a soft line break as \v; titles also carry newlines and tabs.
+        pages = await _extract([_content("t", "Alpha\x0bPay\t\tper click\n", "x")])
+        assert pages[0].title == "Alpha Pay per click"
+
+    @pytest.mark.asyncio
     async def test_hidden_slides_are_left_out_and_pages_numbered_by_visible_position(self):
         pages = await _extract(DECK)
         ids = [p.source_ref["page_object_id"] for p in pages]
@@ -101,53 +108,47 @@ class TestSlidesSections:
         assert by_id["old-1"].source_ref["slide_index"] == 9
 
     @pytest.mark.asyncio
-    async def test_every_page_of_a_section_lists_its_visible_slides_divider_first(self):
+    async def test_every_page_of_a_section_names_its_divider(self):
+        # The page carries which section it belongs to; the section's slide list is read from the
+        # deck's pages at search time, not repeated on every page.
         pages = await _extract(DECK)
         by_id = {p.source_ref["page_object_id"]: p for p in pages}
-        expected = {"title": "Alpha.", "start_page_object_id": "alpha-div", "slide_indices": [4, 5, 7]}
         for object_id in ("alpha-div", "alpha-1", "alpha-2"):
-            assert by_id[object_id].source_ref["section"] == expected
-        assert by_id["beta-1"].source_ref["section"]["slide_indices"] == [2, 3]
+            assert by_id[object_id].metadata[SECTION] == {
+                "key": "alpha-div",
+                "title": "Alpha.",
+                "divider_hidden": False,
+            }
+        assert by_id["beta-1"].metadata[SECTION]["key"] == "beta-div"
+        assert all("section" not in p.source_ref for p in pages)
 
     @pytest.mark.asyncio
     async def test_the_cover_and_the_slides_before_the_first_divider_have_no_section(self):
         # The cover uses the dividers' title layout; it must not turn the overview into a section.
         pages = await _extract(DECK)
         assert pages[0].title == "Product catalog."
-        assert "section" not in pages[0].source_ref
-        assert "section" not in pages[1].source_ref
+        assert SECTION not in pages[0].metadata and SECTION not in pages[1].metadata
 
     @pytest.mark.asyncio
     async def test_the_cover_is_the_first_visible_slide(self):
         # A hidden "how to use this deck" slide before the cover must not turn the cover into a section.
         pages = await _extract([_content("howto", "How to use", "x", hidden=True), *DECK])
         assert pages[0].source_ref["page_object_id"] == "cover"
-        assert "section" not in pages[0].source_ref and "section" not in pages[1].source_ref
+        assert SECTION not in pages[0].metadata and SECTION not in pages[1].metadata
 
     @pytest.mark.asyncio
     async def test_a_hidden_title_slide_before_the_cover_starts_no_section(self):
         # An old cover kept hidden in front of the current one must not pull the overview into a section.
         pages = await _extract([_divider("old-cover", "Alt.", "x", hidden=True), *DECK])
         assert pages[0].source_ref["page_object_id"] == "cover"
-        assert "section" not in pages[0].source_ref and "section" not in pages[1].source_ref
+        assert SECTION not in pages[0].metadata and SECTION not in pages[1].metadata
 
     @pytest.mark.asyncio
     async def test_a_hidden_divider_still_starts_its_section(self):
         pages = await _extract(DECK)
         old = next(p for p in pages if p.source_ref["page_object_id"] == "old-1")
         # Its slides do not join the Alpha section; the section has no visible front page.
-        assert old.source_ref["section"] == {
-            "title": "Archiv.",
-            "start_page_object_id": "old-div",
-            "slide_indices": [9],
-        }
-
-    @pytest.mark.asyncio
-    async def test_section_lists_are_not_shared_between_pages(self):
-        pages = await _extract(DECK)
-        a, b = (p for p in pages if p.source_ref.get("section", {}).get("title") == "Beta.")
-        a.source_ref["section"]["slide_indices"].append(99)
-        assert b.source_ref["section"]["slide_indices"] == [2, 3]
+        assert old.metadata[SECTION] == {"key": "old-div", "title": "Archiv.", "divider_hidden": True}
 
     @pytest.mark.asyncio
     async def test_hidden_slides_are_flagged_on_every_page(self):
@@ -215,56 +216,258 @@ class TestSyncLimits:
         assert sync.MAX_SLIDES_PAGE_COUNT >= 535
 
 
-class TestSlidesChangeHash:
-    def test_a_slide_whose_section_changed_is_reindexed(self):
-        ref = {"type": "google_slides", "slide_index": 4, "section": {"slide_indices": [3, 4]}}
-        grown = {"type": "google_slides", "slide_index": 4, "section": {"slide_indices": [3, 4, 5]}}
-        assert sync._content_hash("t", "n", ref) != sync._content_hash("t", "n", grown)
+class TestPageKeys:
+    def test_a_slide_is_keyed_by_its_id_and_other_pages_by_number(self):
+        slide = ExtractedPage(3, "t", "", source_ref={"type": "google_slides", "page_object_id": "g1"})
+        pptx = ExtractedPage(3, "t", "", source_ref={"type": "pptx", "slide_index": 2, "slide_id": 258})
+        pdf = ExtractedPage(3, "t", "", source_ref={"type": "pdf", "page_number": 3})
+        assert sync._page_key(slide) == "g1" and sync._page_key(pptx) == "s258" and sync._page_key(pdf) == "3"
+        # A .pptx page indexed before slide ids were recorded keeps its number.
+        assert sync._page_key(ExtractedPage(3, "t", "", source_ref={"type": "pptx", "slide_index": 2})) == "3"
+        # A numbered page keeps the vector id pages always had: no re-index for PDFs and Docs.
+        assert sync._vector_id("f", sync._page_key(pdf)) == "f#page_3"
 
-    def test_other_files_hash_only_their_text(self):
-        # Unchanged hashes for PDF/.pptx pages: deploying this does not re-index them.
-        assert sync._content_hash("t", "n", {"type": "pptx", "slide_index": 1}) == sync._content_hash("t", "n")
+    def test_a_slide_heading_holds_no_position(self):
+        # A moved slide keeps its embedding: its embedded text must not change when it moves.
+        assert sync._page_heading("google_slides", 5, "Alpha") == 'Slide: "Alpha"'
+        assert sync._page_heading("google_slides", 5, "Slide 5") == "Slide"  # untitled: fallback title
+        assert sync._page_heading("pptx", 5, "Pricing") == 'Slide: "Pricing"'
+        # A numbered page: its number is its identity; the page count is left out (appends move it).
+        assert sync._page_heading("pdf", 5, "Page 5") == 'Page 5: "Page 5"'
+
+    def test_the_hash_is_the_content_only(self):
+        assert sync._content_hash("t", "n") == sync._content_hash("t", "n")
+        assert sync._content_hash("t", "n") != sync._content_hash("t", "other notes")
+
+    def test_the_embed_hash_follows_what_is_embedded_but_not_the_summary(self):
+        base = dict(
+            file_name="Deck",
+            folder_path="Sales",
+            source_type="google_slides",
+            page_number=4,
+            title="Alpha",
+            text_content="CPC",
+            speaker_notes="",
+            with_image=True,
+        )
+        h = sync._embed_hash(**base)
+        assert sync._embed_hash(**dict(base, page_number=9)) == h  # a slide's position is not embedded
+        assert sync._embed_hash(**dict(base, title="Alpha Plus")) != h
+        assert sync._embed_hash(**dict(base, file_name="Deck v2")) != h
+        assert sync._embed_hash(**dict(base, with_image=False)) != h
+        # The summary is not an input: a page whose own input is unchanged keeps its vector.
+        assert "summary" not in sync._embed_hash.__code__.co_varnames
+
+
+def _slide(
+    object_id: str, n: int, title: str = "T", text: str = "body", *, slide_index: int | None = None, section=None
+):
+    page = ExtractedPage(
+        n,
+        title,
+        text,
+        source_ref={
+            "type": "google_slides",
+            "page_object_id": object_id,
+            "slide_index": n if slide_index is None else slide_index,
+        },
+    )
+    if section:
+        page.metadata[SECTION] = {"key": section, "title": section, "divider_hidden": False}
+    return page
+
+
+def _stored_from(page: ExtractedPage, **overrides) -> "sync._StoredPage":
+    """The row a page leaves after a successful sync (embedded with its image)."""
+    section = page.metadata.get(SECTION)
+    fields = dict(
+        content_hash=sync._content_hash(page.text_content, page.speaker_notes),
+        thumbnail_s3_key=f"c/f/page_{sync._page_key(page)}.png",
+        page_number=page.page_number,
+        source_ref=page.source_ref,
+        title=page.title,
+        section_key=section["key"] if section else None,
+        embed_hash=sync._embed_hash(
+            file_name="Deck",
+            folder_path="",
+            source_type="google_slides",
+            page_number=page.page_number,
+            title=page.title,
+            text_content=page.text_content,
+            speaker_notes=page.speaker_notes,
+            with_image=True,
+        ),
+        indexed=True,
+    )
+    fields.update(overrides)
+    return sync._StoredPage(**fields)
+
+
+def _plan(stored, pages, *, thumbnails_expected=True):
+    return sync.plan_pages(stored, pages, file_name="Deck", folder_path="", thumbnails_expected=thumbnails_expected)
+
+
+class TestPlanPages:
+    def test_an_unchanged_page_is_left_alone(self):
+        page = _slide("g1", 1)
+        plan = _plan({"g1": _stored_from(page)}, [page])
+        assert plan.unchanged == 1 and not plan.has_work and plan.remove == []
+
+    def test_a_new_page_and_a_changed_one_are_fetched(self):
+        old = _slide("g1", 1, text="old")
+        plan = _plan({"g1": _stored_from(old)}, [_slide("g1", 1, text="new"), _slide("g2", 2)])
+        assert [sync._page_key(p) for p, _ in plan.fetch] == ["g1", "g2"]
+
+    def test_a_missing_thumbnail_is_fetched_again_unless_none_is_expected(self):
+        page = _slide("g1", 1)
+        stored = {"g1": _stored_from(page, thumbnail_s3_key=None)}
+        assert len(_plan(stored, [page]).fetch) == 1
+        assert not _plan(stored, [page], thumbnails_expected=False).fetch  # .pptx with thumbnails off
+
+    def test_a_moved_slide_updates_its_row_and_keeps_its_vector(self):
+        before = _slide("g1", 3)
+        plan = _plan({"g1": _stored_from(before)}, [_slide("g1", 4)])
+        assert [sync._page_key(p) for p, _, _ in plan.update] == ["g1"] and not plan.embed and not plan.fetch
+
+    def test_a_section_change_updates_the_row_only(self):
+        before = _slide("g1", 3, section="alpha")
+        plan = _plan({"g1": _stored_from(before)}, [_slide("g1", 3, section="beta")])
+        assert len(plan.update) == 1 and not plan.embed
+
+    def test_a_retitled_slide_is_embedded_again_with_its_stored_image(self):
+        before = _slide("g1", 3, title="Alpha")
+        plan = _plan({"g1": _stored_from(before)}, [_slide("g1", 3, title="Alpha Plus")])
+        assert len(plan.embed) == 1 and not plan.fetch
+
+    def test_an_untitled_slide_that_moves_keeps_its_vector(self):
+        # Its fallback title "Slide <n>" changes with the move; its embedded heading ("Slide") does not.
+        before = _slide("g1", 3, title="Slide 3")
+        plan = _plan({"g1": _stored_from(before)}, [_slide("g1", 4, title="Slide 4")])
+        assert len(plan.update) == 1 and not plan.embed
+
+    def test_a_page_not_indexed_is_embedded(self):
+        page = _slide("g1", 1)
+        assert len(_plan({"g1": _stored_from(page, indexed=False)}, [page]).embed) == 1
+
+    def test_a_numbered_pages_vector_from_before_the_embed_hash_is_trusted_while_indexed(self):
+        # Its key is its number, as its vector id always was.
+        page = ExtractedPage(2, "Prices", "body", source_ref={"type": "pdf", "page_number": 2})
+        stored = {"2": _stored_from(page, embed_hash=None)}
+        assert _plan(stored, [page]).unchanged == 1
+        assert len(_plan({"2": _stored_from(page, embed_hash=None, indexed=False)}, [page]).embed) == 1
+
+    def test_a_slide_the_vector_copy_did_not_reach_is_embedded_again(self):
+        # No hash and a key that is not its number: its old vector is under its page number, not its key.
+        page = _slide("g1", 3)
+        plan = _plan({"g1": _stored_from(page, embed_hash=None)}, [page])
+        assert len(plan.embed) == 1 and not plan.fetch
+
+    def test_a_copied_vector_is_kept_while_the_slide_keeps_its_title(self):
+        before = _slide("g1", 3, title="Alpha\vPay per click")
+        copied = {"g1": _stored_from(before, embed_hash=sync.copied_vector_mark(before.title))}
+        moved = _plan(copied, [_slide("g1", 5, title="Alpha Pay per click")])  # folded as extraction folds it
+        assert len(moved.update) == 1 and not moved.embed
+        assert len(_plan(copied, [_slide("g1", 3, title="Alpha Plus")]).embed) == 1
+
+    def test_the_copy_mark_is_the_sha256_of_the_folded_title(self):
+        # Pinned: the one-time upgrade job outside this repo writes the same value with its own copy.
+        assert sync.copied_vector_mark("Alpha") == (
+            "copied:b1a96dd646bccaa24cef7a3db22a6f995f05658f4f1c3272913e258c03e6fb24"
+        )
+        assert sync.copied_vector_mark("  Alpha\vPay  ") == sync.copied_vector_mark("Alpha Pay")
+        assert (
+            sync.copied_vector_mark("Slide 3")
+            == sync.copied_vector_mark("")
+            == ("copied:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        )
+
+    def test_a_copied_untitled_slide_keeps_its_vector_when_it_moves(self):
+        before = _slide("g1", 3, title="Slide 3")
+        copied = {"g1": _stored_from(before, embed_hash=sync.copied_vector_mark("Slide 3"))}
+        plan = _plan(copied, [_slide("g1", 4, title="Slide 4")])
+        assert len(plan.update) == 1 and not plan.embed
+
+    def test_a_vector_of_an_older_format_is_embedded_again(self):
+        page = _slide("g1", 1)
+        assert len(_plan({"g1": _stored_from(page, embed_hash="older-recipe")}, [page]).embed) == 1
+
+    def test_pages_the_file_no_longer_has_are_removed(self):
+        a, b = _slide("g1", 1), _slide("g2", 2)
+        plan = _plan({"g1": _stored_from(a), "g2": _stored_from(b)}, [a])
+        assert plan.remove == ["g2"]
+
+    def test_a_decks_sections_are_listed_once_in_order(self):
+        pages = [
+            _slide("c", 1),
+            _slide("d1", 2, section="d1"),
+            _slide("x", 3, section="d1"),
+            _slide("d2", 4, section="d2"),
+        ]
+        assert [s["key"] for s in sync._sections_of(pages)] == ["d1", "d2"]
+
+
+def _pipeline_for_removal(adelete: AsyncMock) -> sync.CatalogSyncPipeline:
+    pipeline = object.__new__(sync.CatalogSyncPipeline)
+    pipeline._get_vector_store = MagicMock(return_value=MagicMock(adelete=adelete))
+    pipeline._delete_thumbnails = AsyncMock()
+    return pipeline
 
 
 class TestRemovedPages:
     @pytest.mark.asyncio
-    async def test_removed_pages_lose_their_vectors_too(self):
+    async def test_removed_pages_lose_their_vectors_and_return_their_thumbnails(self):
         # A deck that shrinks (slides deleted, or now hidden) must not keep old pages in search.
-        pipeline = object.__new__(sync.CatalogSyncPipeline)
-        store = MagicMock(adelete=AsyncMock())
-        pipeline._get_vector_store = MagicMock(return_value=store)
+        adelete = AsyncMock()
+        pipeline = _pipeline_for_removal(adelete)
         result = MagicMock()
-        result.mappings.return_value = [{"page_number": 9}, {"page_number": 10}]
+        result.mappings.return_value = [
+            {"page_key": "g9", "thumbnail_s3_key": "c/f/page_g9.png"},
+            {"page_key": "g10", "thumbnail_s3_key": None},
+        ]
         db = MagicMock(execute=AsyncMock(return_value=result))
 
-        await pipeline._remove_extra_pages(db, "cat-1", "file-db-1", "deck-1", 8)
+        thumbnails = await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["g1", "g2"])
 
-        pipeline._get_vector_store.assert_called_once_with("cat-1", for_delete=True)
-        store.adelete.assert_awaited_once_with(ids=["deck-1#page_9", "deck-1#page_10"])
+        adelete.assert_awaited_once_with(ids=["deck-1#page_g9", "deck-1#page_g10"])
         select, delete = (str(call.args[0]) for call in db.execute.await_args_list)
         assert select.startswith("SELECT") and delete.startswith("DELETE")
-        assert db.execute.await_args.args[1] == {"file_id": "file-db-1", "max_page": 8}
+        # Returned, not deleted: the caller deletes them once the removal is committed.
+        assert thumbnails == ["c/f/page_g9.png"]
+        pipeline._delete_thumbnails.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_failed_vector_delete_keeps_the_rows(self):
         # The rows are what lets a later sync name those vectors again.
-        pipeline = object.__new__(sync.CatalogSyncPipeline)
-        pipeline._get_vector_store = MagicMock(return_value=MagicMock(adelete=AsyncMock(side_effect=RuntimeError)))
+        pipeline = _pipeline_for_removal(AsyncMock(side_effect=RuntimeError))
         result = MagicMock()
-        result.mappings.return_value = [{"page_number": 9}]
+        result.mappings.return_value = [{"page_key": "9", "thumbnail_s3_key": None}]
         db = MagicMock(execute=AsyncMock(return_value=result))
 
-        await pipeline._remove_extra_pages(db, "cat-1", "file-db-1", "deck-1", 8)
-
+        assert await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["1"]) == []
         assert db.execute.await_count == 1  # the SELECT only
 
     @pytest.mark.asyncio
+    async def test_removing_from_a_missing_index_counts_as_done(self):
+        # A catalog being rebuilt has no index yet: its removed pages' rows must still go, or the
+        # re-index heal would bring them back as duplicate hits.
+        from botocore.exceptions import ClientError
+
+        missing = ClientError({"Error": {"Code": "NotFoundException", "Message": "no index"}}, "DeleteVectors")
+        pipeline = _pipeline_for_removal(AsyncMock(side_effect=missing))
+        result = MagicMock()
+        result.mappings.return_value = [{"page_key": "9", "thumbnail_s3_key": None}]
+        db = MagicMock(execute=AsyncMock(return_value=result))
+
+        await pipeline._remove_missing_pages(db, "cat-1", "file-db-1", "deck-1", ["1"])
+
+        assert db.execute.await_count == 2  # the SELECT, then the DELETE
+
+    @pytest.mark.asyncio
     async def test_nothing_removed_touches_no_vectors(self):
-        pipeline = object.__new__(sync.CatalogSyncPipeline)
-        pipeline._get_vector_store = MagicMock()
+        pipeline = _pipeline_for_removal(AsyncMock())
         result = MagicMock()
         result.mappings.return_value = []
-        await pipeline._remove_extra_pages(MagicMock(execute=AsyncMock(return_value=result)), "c", "f", "s", 3)
+        await pipeline._remove_missing_pages(MagicMock(execute=AsyncMock(return_value=result)), "c", "f", "s", ["1"])
         pipeline._get_vector_store.assert_not_called()
 
 

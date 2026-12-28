@@ -28,11 +28,13 @@ import json
 import logging
 import os
 import random
+import re
 import time
 from collections import deque
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 from uuid import uuid4
 
@@ -45,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..catalog.adapters.base import CatalogSourceAdapter, ExtractedPage, ExtractionResourceError, SourceFile
 from ..catalog.adapters.google_drive import (
+    SECTION,
     _PPTX_THUMBNAILS_ENABLED,
     GOOGLE_SLIDES_MIME,
     PPTX_MIME,
@@ -407,17 +410,297 @@ async def _retry_async(
             await asyncio.sleep(total_delay)
 
 
-def _content_hash(text_content: str, speaker_notes: str, source_ref: dict[str, Any] | None = None) -> str:
-    """Compute sha256 hash of text content + speaker notes.
-
-    A native Google Slides page also hashes its ``source_ref``: its slide position and section
-    change when slides around it are added, moved or hidden while its own text stays the same,
-    and the index has to carry the new ones (a copy addresses the slide by them).
-    """
+def _content_hash(text_content: str, speaker_notes: str) -> str:
+    """Compute sha256 hash of text content + speaker notes: whether the page itself changed (a
+    changed page is thumbnailed again). Its position is compared with its stored row instead, and
+    what its vector was embedded from with ``embed_hash`` (see ``plan_pages``)."""
     combined = f"{text_content}\n---\n{speaker_notes}"
-    if source_ref and source_ref.get("type") == "google_slides":
-        combined += "\n---\n" + json.dumps(source_ref, sort_keys=True)
     return hashlib.sha256(combined.encode()).hexdigest()
+
+
+def _json_dict(raw: Any) -> dict[str, Any]:
+    """A jsonb column as a dict (drivers hand it over parsed or as text)."""
+    if isinstance(raw, dict):
+        return raw
+    try:
+        parsed = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _page_key(page: ExtractedPage) -> str:
+    """What identifies a page across syncs of its file: a slide's id, which it keeps when slides are
+    added, moved or hidden around it (a native Google Slides page's object id; a .pptx slide's id,
+    prefixed so it never reads as a page number), else the page number (PDF, Google Docs: a page has
+    no identity of its own)."""
+    ref = page.source_ref
+    if ref.get("type") == "google_slides" and ref.get("page_object_id"):
+        return str(ref["page_object_id"])
+    if ref.get("type") == "pptx" and ref.get("slide_id") is not None:
+        return f"s{ref['slide_id']}"
+    return str(page.page_number)
+
+
+#: Source types whose pages are keyed by slide id (see ``_page_key``).
+_KEYED_BY_SLIDE = {"google_slides", "pptx"}
+#: The title a slide without one gets from extraction (``google_drive._extract_google_slides``,
+#: ``pptx_text.extract_slides``).
+_UNTITLED_SLIDE = re.compile(r"Slide \d+")
+#: Part of every embed hash. ``_embed_hash`` hashes ``_embedded_text``'s output, so a change to the
+#: text re-embeds by itself; bump this for a change the text does not show (the embedding model's
+#: input format, how the image is attached).
+EMBED_RECIPE_VERSION = "2"
+#: Prefix of the ``embed_hash`` the one-time vector copy writes (see ``copied_vector_mark``).
+COPIED_VECTOR_MARK = "copied:"
+
+
+def copied_vector_mark(title: str | None) -> str:
+    """The ``embed_hash`` of a page whose vector predates page keys and was copied, unchanged, to the
+    page's slide-id key by the one-time upgrade job (which writes it with this function's twin). Such a
+    vector was embedded by an older recipe and is kept while the slide keeps the title it had when it
+    was copied; a retitle re-embeds it. An untitled slide's "Slide <n>" counts as no title, so a move
+    keeps the vector, and whitespace is folded as extraction folds it."""
+    title = "" if _UNTITLED_SLIDE.fullmatch(title or "") else " ".join((title or "").split())
+    return COPIED_VECTOR_MARK + hashlib.sha256(title.encode()).hexdigest()
+
+
+def _page_heading(source_type: str | None, page_number: int, title: str) -> str:
+    """The page's line in its embedded text. A slide's holds no position (it moves within its deck
+    without its content changing, and its vector is then kept); a numbered page's holds its number,
+    which is its identity, but not the page count, which changes whenever a page is appended."""
+    if source_type in _KEYED_BY_SLIDE:
+        # An untitled slide's title is its fallback "Slide <n>": a position, so it is left out.
+        return "Slide" if _UNTITLED_SLIDE.fullmatch(title or "") else f'Slide: "{title}"'
+    return f'Page {page_number}: "{title}"'
+
+
+def _embedded_text(
+    *,
+    file_name: str,
+    folder_path: str,
+    summary: str,
+    source_type: str | None,
+    page_number: int,
+    title: str,
+    text_content: str,
+    speaker_notes: str,
+) -> str:
+    """What a page's vector is embedded from: the one builder, for the sync and the re-index."""
+    parts = [
+        f'Document: "{file_name}" ({folder_path})',
+        f"Summary: {summary}",
+        "",
+        _page_heading(source_type, page_number, title),
+        "",
+        text_content,
+    ]
+    if speaker_notes:
+        parts.append(f"\nSpeaker notes: {speaker_notes}")
+    return "\n".join(parts)
+
+
+def _embed_hash(
+    *,
+    file_name: str,
+    folder_path: str,
+    source_type: str | None,
+    page_number: int,
+    title: str,
+    text_content: str,
+    speaker_notes: str,
+    with_image: bool,
+) -> str:
+    """A hash of what a page's vector is embedded from: ``_embedded_text``'s own output, with the
+    summary left blank, and whether an image was embedded. Equal hashes mean the stored vector
+    still fits the page, so it is kept; any change to the builder changes the hash by itself.
+
+    The summary is still embedded (it gives a sparse slide its document's context), but it is left
+    out of this hash on purpose: it is regenerated whenever any page of the file changes, and a page
+    whose own input did not change keeps its vector, embedded with the summary of its last embed
+    (as unchanged pages always have). Bump ``EMBED_RECIPE_VERSION`` to re-embed every page.
+    """
+    embedded = _embedded_text(
+        file_name=file_name,
+        folder_path=folder_path,
+        summary="",
+        source_type=source_type,
+        page_number=page_number,
+        title=title,
+        text_content=text_content,
+        speaker_notes=speaker_notes,
+    )
+    marker = "image" if with_image else "text"
+    return hashlib.sha256(f"{EMBED_RECIPE_VERSION}\n{marker}\n{embedded}".encode()).hexdigest()
+
+
+def _vector_id(source_file_id: str, page_key: str) -> str:
+    """The vector id a page is written under. For a numbered page it is the id pages always had."""
+    return f"{source_file_id}#page_{page_key}"
+
+
+def _page_key_of_vector(vector_id: str) -> str | None:
+    """The page key a vector id names (``_vector_id``'s inverse)."""
+    _, sep, key = vector_id.rpartition("#page_")
+    return key if sep else None
+
+
+def _vector_metadata(
+    *, catalog_id: str, file_db_id: str, mime_type: str, folder_path: str, content_type: str, page_key: str
+) -> dict[str, Any]:
+    """A page vector's metadata: its identity and the filterable keys, nothing a search shows.
+    Search reads a hit's page, position, section and text from Postgres (``search.py``), so a
+    page that moves or is retitled changes a row, not its vector."""
+    return {
+        "catalog_id": catalog_id,
+        "file_id": file_db_id,
+        "page_key": page_key,
+        "mime_type": mime_type,
+        "folder_path": folder_path,
+        "content_type": content_type,
+    }
+
+
+def _section_of(page: ExtractedPage) -> dict[str, Any] | None:
+    """The page's section as extraction reported it (``google_drive.SECTION``), or None."""
+    section = page.metadata.get(SECTION)
+    return section if isinstance(section, dict) and section.get("key") else None
+
+
+def _stored_metadata(page: ExtractedPage) -> dict[str, Any]:
+    """The page's metadata as stored with its row: without its section, which has a table."""
+    return {k: v for k, v in page.metadata.items() if k != SECTION}
+
+
+async def _fetch_thumbnail(s3: Any, bucket: str, key: str, semaphore: asyncio.Semaphore) -> bytes | None:
+    """One stored thumbnail from S3, or None (logged) when it cannot be read."""
+    async with semaphore:
+        try:
+            resp = await s3.get_object(Bucket=bucket, Key=key)
+            return await resp["Body"].read()
+        except Exception:
+            logger.warning("Failed to load stored thumbnail %s", key)
+            return None
+
+
+@dataclass(frozen=True)
+class _StoredPage:
+    """What the database holds of one page, to decide what a sync has to redo for it."""
+
+    content_hash: str | None
+    thumbnail_s3_key: str | None
+    page_number: int
+    source_ref: dict[str, Any]
+    title: str | None = None
+    section_key: str | None = None
+    embed_hash: str | None = None
+    indexed: bool = False
+
+    @property
+    def has_thumbnail(self) -> bool:
+        return self.thumbnail_s3_key is not None
+
+
+@dataclass
+class PagePlan:
+    """What a sync does with each page of a file (``plan_pages``)."""
+
+    #: New, changed content, or a thumbnail to retry: thumbnailed from the source, then embedded.
+    fetch: list[tuple[ExtractedPage, str]] = field(default_factory=list)
+    #: Same content and thumbnail, but its vector no longer fits (or was never written): embedded
+    #: again with the stored thumbnail. Its row is updated too.
+    embed: list[tuple[ExtractedPage, str, _StoredPage]] = field(default_factory=list)
+    #: Same content and vector, but a stored field moved (position, section, title): the row is
+    #: updated, the vector left as it is.
+    update: list[tuple[ExtractedPage, str, _StoredPage]] = field(default_factory=list)
+    #: Keys of stored pages the file no longer has: removed with their vectors and thumbnails.
+    remove: list[str] = field(default_factory=list)
+    unchanged: int = 0
+
+    @property
+    def has_work(self) -> bool:
+        return bool(self.fetch or self.embed or self.update)
+
+
+def plan_pages(
+    stored: dict[str, _StoredPage],
+    pages: list[ExtractedPage],
+    *,
+    file_name: str,
+    folder_path: str,
+    thumbnails_expected: bool,
+) -> PagePlan:
+    """Decide, per page, what a sync redoes: the one place that reads stored state against the
+    extracted pages. Pure, so it is tested on its own.
+
+    A vector is kept when its ``embed_hash`` matches what the page would be embedded from now. A row
+    written before the hash existed has none: its vector is trusted only where it is still under the
+    page's key, which is so for a page keyed by its number (PDF, Docs). A slide-keyed page's old vector
+    sits under its old page number: the one-time copy moves it and marks the row (``copied_vector_mark``),
+    and a row it did not reach (not run yet, failed, run after the new worker renumbered the deck) is
+    embedded again from its stored image.
+    """
+    plan = PagePlan()
+    for page in pages:
+        content_hash = _content_hash(page.text_content, page.speaker_notes)
+        key = _page_key(page)
+        row = stored.get(key)
+        if row is None or row.content_hash != content_hash or (thumbnails_expected and not row.has_thumbnail):
+            plan.fetch.append((page, content_hash))
+            continue
+        wanted = _embed_hash(
+            file_name=file_name,
+            folder_path=folder_path,
+            source_type=page.source_ref.get("type"),
+            page_number=page.page_number,
+            title=page.title,
+            text_content=page.text_content,
+            speaker_notes=page.speaker_notes,
+            with_image=row.has_thumbnail,
+        )
+        if row.embed_hash is None:
+            vector_fits = row.indexed and key == str(row.page_number)
+        elif row.embed_hash.startswith(COPIED_VECTOR_MARK):
+            vector_fits = row.indexed and row.embed_hash == copied_vector_mark(page.title)
+        else:
+            vector_fits = row.indexed and row.embed_hash == wanted
+        section = _section_of(page)
+        row_moved = (
+            row.page_number != page.page_number
+            or row.source_ref != page.source_ref
+            or row.title != page.title
+            or row.section_key != (section["key"] if section else None)
+        )
+        if not vector_fits:
+            plan.embed.append((page, content_hash, row))
+        elif row_moved:
+            plan.update.append((page, content_hash, row))
+        else:
+            plan.unchanged += 1
+    current = {_page_key(page) for page in pages}
+    plan.remove = sorted(key for key in stored if key not in current)
+    return plan
+
+
+def _legacy_vector_ids(source_file_id: str, stored: dict[str, _StoredPage], keys: Iterable[str]) -> list[str]:
+    """The vector ids, under their old page numbers, of the given pages that were indexed before
+    page keys: a slide-keyed row with no ``embed_hash`` (the one-time copy marks the rows it moved)."""
+    return [
+        _vector_id(source_file_id, str(row.page_number))
+        for key in keys
+        if (row := stored.get(key)) is not None and row.embed_hash is None and key != str(row.page_number)
+    ]
+
+
+def _sections_of(pages: list[ExtractedPage]) -> list[dict[str, Any]]:
+    """A file's sections in deck order, from its extracted pages (a hidden divider's section is
+    known from its visible slides)."""
+    seen: dict[str, dict[str, Any]] = {}
+    for page in pages:
+        section = _section_of(page)
+        if section and section["key"] not in seen:
+            seen[section["key"]] = section
+    return list(seen.values())
 
 
 def normalize_source_config(source_config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -752,7 +1035,9 @@ class CatalogSyncPipeline:
                                 held = await self._process_file(
                                     file_db, catalog_id, file, credentials, sync_job_id, held
                                 )
-                                await self._set_file_sync_status(file_db, catalog_id, file.id, "synced")
+                                await self._set_file_sync_status(
+                                    file_db, catalog_id, file.id, "synced", processed_version=file.modified_at
+                                )
                         except FileSkippedError as skip_exc:
                             logger.warning(
                                 "File %s skipped: %s",
@@ -766,6 +1051,9 @@ class CatalogSyncPipeline:
                                     file.id,
                                     "skipped",
                                     skip_reason=skip_exc.reason,
+                                    # A skip is decided by the file itself (too large, no pages,
+                                    # unreadable): not retried until the file changes.
+                                    processed_version=file.modified_at,
                                 )
                             # Not a failure — file was intentionally skipped
                             return FileTaskResult(
@@ -918,7 +1206,9 @@ class CatalogSyncPipeline:
                                 held = await self._process_file(
                                     file_db, catalog_id, file, credentials, sync_job_id, held
                                 )
-                                await self._set_file_sync_status(file_db, catalog_id, file.id, "synced")
+                                await self._set_file_sync_status(
+                                    file_db, catalog_id, file.id, "synced", processed_version=file.modified_at
+                                )
                         except FileSkippedError as skip_exc:
                             logger.warning(
                                 "File %s skipped: %s",
@@ -932,6 +1222,9 @@ class CatalogSyncPipeline:
                                     file.id,
                                     "skipped",
                                     skip_reason=skip_exc.reason,
+                                    # A skip is decided by the file itself (too large, no pages,
+                                    # unreadable): not retried until the file changes.
+                                    processed_version=file.modified_at,
                                 )
                             return FileTaskResult(
                                 file_id=payload.source_file_id,
@@ -1036,7 +1329,7 @@ class CatalogSyncPipeline:
             # Fetch unindexed pages with their file info
             result = await db.execute(
                 text("""
-                    SELECT cp.id AS page_id, cp.file_id, cp.page_number, cp.title,
+                    SELECT cp.id AS page_id, cp.file_id, cp.page_key, cp.page_number, cp.title,
                            cp.text_content, cp.speaker_notes, cp.content_hash,
                            cp.thumbnail_s3_key, cp.source_ref,
                            cf.source_file_id, cf.source_file_name, cf.mime_type,
@@ -1071,14 +1364,7 @@ class CatalogSyncPipeline:
         async with self._s3_session.create_client("s3", region_name=_AWS_REGION) as s3_client:
 
             async def _load_thumbnail(s3_key: str) -> bytes | None:
-                """Load a single thumbnail from S3 with concurrency limiting."""
-                async with thumb_semaphore:
-                    try:
-                        resp = await s3_client.get_object(Bucket=bucket, Key=s3_key)
-                        return await resp["Body"].read()
-                    except Exception:
-                        logger.warning("Failed to load thumbnail for re-index: %s", s3_key)
-                        return None
+                return await _fetch_thumbnail(s3_client, bucket, s3_key, thumb_semaphore)
 
             for i in range(0, total, batch_size):
                 batch_rows = rows[i : i + batch_size]
@@ -1094,68 +1380,46 @@ class CatalogSyncPipeline:
                         thumb_coros.append(fut)
                 thumb_results = await asyncio.gather(*thumb_coros)
 
-                # Build documents for this batch
+                # Build documents for this batch (the sync's own builders)
                 batch_docs: list[Document] = []
-                batch_keys: list[tuple[str, int]] = []
+                hashes_by_file: dict[str, dict[str, str]] = {}
                 for row, thumb_bytes in zip(batch_rows, thumb_results):
-                    parts = [
-                        f'Document: "{row["source_file_name"]}" ({row["folder_path"]})',
-                        f"Summary: {row['summary'] or ''}",
-                        "",
-                        f'Page {row["page_number"]} of {row["page_count"] or "?"}: "{row["title"] or ""}"',
-                        "",
-                        row["text_content"] or "",
-                    ]
-                    if row["speaker_notes"]:
-                        parts.append(f"\nSpeaker notes: {row['speaker_notes']}")
-                    contextualized = "\n".join(parts)
-
-                    meta = {
-                        "catalog_id": catalog_id,
-                        "file_id": str(row["file_id"]),
-                        "page_number": row["page_number"],
-                        "mime_type": row["mime_type"],
-                        "folder_path": row["folder_path"],
-                        "source_file_name": row["source_file_name"],
-                        "document_summary": row["summary"] or "",
-                        "page_count": row["page_count"] or 0,
-                        "title": row["title"] or "",
-                        "content": row["text_content"] or "",
-                        "speaker_notes": row["speaker_notes"] or "",
-                        "thumbnail_s3_key": row["thumbnail_s3_key"] or "",
-                        "source_ref": json.dumps(row["source_ref"]) if row["source_ref"] else "{}",
-                        "content_hash": row["content_hash"] or "",
-                    }
-
+                    source_type = _json_dict(row["source_ref"]).get("type")
+                    embedded = dict(
+                        file_name=row["source_file_name"],
+                        folder_path=row["folder_path"] or "",
+                        source_type=source_type,
+                        page_number=row["page_number"],
+                        title=row["title"] or "",
+                        text_content=row["text_content"] or "",
+                        speaker_notes=row["speaker_notes"] or "",
+                    )
+                    meta = _vector_metadata(
+                        catalog_id=catalog_id,
+                        file_db_id=str(row["file_id"]),
+                        mime_type=row["mime_type"],
+                        folder_path=row["folder_path"] or "",
+                        content_type=source_type or "",
+                        page_key=row["page_key"],
+                    )
                     if thumb_bytes:
                         meta[IMAGE_METADATA_KEY] = thumb_bytes
-
-                    doc = Document(
-                        id=f"{row['source_file_id']}#page_{row['page_number']}",
-                        page_content=contextualized,
-                        metadata=meta,
+                    batch_docs.append(
+                        Document(
+                            id=_vector_id(row["source_file_id"], row["page_key"]),
+                            page_content=_embedded_text(**embedded, summary=row["summary"] or ""),
+                            metadata=meta,
+                        )
                     )
-                    batch_docs.append(doc)
-                    batch_keys.append((str(row["file_id"]), row["page_number"]))
+                    hashes_by_file.setdefault(str(row["file_id"]), {})[row["page_key"]] = _embed_hash(
+                        **embedded, with_image=bool(thumb_bytes)
+                    )
 
                 # Index batch and update DB
                 try:
                     await vector_store.aadd_documents(batch_docs)
-                    now = datetime.now(timezone.utc)
-                    # Batch-update indexed_at grouped by file_id
-                    async with self._db_session_factory() as idx_db:
-                        by_file: dict[str, list[int]] = {}
-                        for file_id, page_number in batch_keys:
-                            by_file.setdefault(file_id, []).append(page_number)
-                        for file_id, page_numbers in by_file.items():
-                            await idx_db.execute(
-                                text("""
-                                    UPDATE catalog_pages SET indexed_at = :now
-                                    WHERE file_id = :file_id AND page_number = ANY(:page_numbers)
-                                """),
-                                {"now": now, "file_id": file_id, "page_numbers": page_numbers},
-                            )
-                        await idx_db.commit()
+                    for file_id, embed_hashes in hashes_by_file.items():
+                        await self._mark_indexed(file_id, embed_hashes)
                     indexed += len(batch_docs)
                     logger.info("Re-indexed batch %d-%d of %d", i + 1, i + len(batch_docs), total)
                     if progress_callback:
@@ -1206,18 +1470,18 @@ class CatalogSyncPipeline:
         if not content_changed:
             # File was already synced and source_modified_at hasn't changed.
             # Verify we actually have pages stored (first sync may have failed).
-            existing_hashes = await self._get_all_page_hashes(db, file_db_id)
-            if existing_hashes:
+            stored_pages = await self._get_stored_pages(db, file_db_id)
+            if stored_pages:
                 # Also check if any pages are missing thumbnails — if so, fall
                 # through to full processing so thumbnails can be retried.
                 # Skip retry for PPTX when thumbnails are disabled — they'll
                 # never be generated so retrying is pointless.
-                all_have_thumbs = all(has_thumb for _, has_thumb in existing_hashes.values())
+                all_have_thumbs = all(p.has_thumbnail for p in stored_pages.values())
                 if not all_have_thumbs and file.mime_type == PPTX_MIME and not _PPTX_THUMBNAILS_ENABLED:
                     logger.info(
                         "File %s unchanged, %d pages missing thumbnails but PPTX thumbnails disabled, skipping",
                         file.name,
-                        sum(1 for _, has_thumb in existing_hashes.values() if not has_thumb),
+                        sum(1 for p in stored_pages.values() if not p.has_thumbnail),
                     )
                     all_have_thumbs = True
                 if all_have_thumbs:
@@ -1227,7 +1491,7 @@ class CatalogSyncPipeline:
                 logger.info(
                     "File %s unchanged but %d pages missing thumbnails, retrying",
                     file.name,
-                    sum(1 for _, has_thumb in existing_hashes.values() if not has_thumb),
+                    sum(1 for p in stored_pages.values() if not p.has_thumbnail),
                 )
             else:
                 # No pages yet — fall through to full processing
@@ -1246,6 +1510,12 @@ class CatalogSyncPipeline:
         if prev_page_count and prev_page_count < held:
             held = self._render_budget.adjust_down(held, prev_page_count)
         _log_memory("budget_acquired", f"{file.name} held={held}/{self._render_budget.capacity}")
+
+        # No transaction stays open across the extraction and the budget wait below: either can
+        # take minutes (a large deck waits for another deck's slide-by-slide thumbnails), longer
+        # than the sync connections' idle-in-transaction limit (db/connection.py: 5 minutes),
+        # which then closes the connection under the next statement.
+        await db.commit()
 
         # Extract pages (with retry).
         # ExtractionResourceError (e.g. soffice not found, ODP parse failure)
@@ -1334,61 +1604,73 @@ class CatalogSyncPipeline:
 
         Called inside the slide-budget context manager so memory is bounded.
         """
-        # --- Batch fetch existing content hashes (1 query instead of N) ---
-        existing_hashes = await self._get_all_page_hashes(db, file_db_id)
+        # --- What to redo, page by page (plan_pages) ---
+        stored_pages = await self._get_stored_pages(db, file_db_id)
+        # A .pptx gets no thumbnails while they are off: a missing one is then not a reason to redo
+        # the page (the file-level fast path above makes the same exemption).
+        thumbnails_expected = not (file.mime_type == PPTX_MIME and not _PPTX_THUMBNAILS_ENABLED)
+        plan = plan_pages(
+            stored_pages,
+            pages,
+            file_name=file.name,
+            folder_path=file.folder_path,
+            thumbnails_expected=thumbnails_expected,
+        )
+        current_keys = [_page_key(page) for page in pages]
+        logger.info(
+            "plan(%s): %d fetch, %d embed, %d row-only, %d unchanged, %d removed",
+            file.name,
+            len(plan.fetch),
+            len(plan.embed),
+            len(plan.update),
+            plan.unchanged,
+            len(plan.remove),
+        )
 
-        # Determine which pages actually changed OR are missing thumbnails
-        changed_pages_info: list[tuple[ExtractedPage, str]] = []
-        for page in pages:
-            content_hash = _content_hash(page.text_content, page.speaker_notes, page.source_ref)
-            existing = existing_hashes.get(page.page_number)
-            if existing is not None:
-                existing_hash, has_thumbnail = existing
-                if existing_hash == content_hash and has_thumbnail:
-                    logger.debug("Page %d of %s unchanged, skipping", page.page_number, file.name)
-                    continue
-                if existing_hash == content_hash:
-                    logger.debug("Page %d of %s unchanged but missing thumbnail, retrying", page.page_number, file.name)
-            changed_pages_info.append((page, content_hash))
-
-        if not changed_pages_info:
-            logger.info("All %d pages of %s unchanged, skipping", page_count, file.name)
-            # Re-use existing summary if available (no Bedrock call needed)
-            if not existing_summary:
-                summary = await _retry_async(
-                    lambda: self._generate_document_summary(file, pages, sync_job_id),
-                    operation=f"summary({file.name})",
-                )
-                await self._update_file_summary(db, file_db_id, summary)
-            await self._remove_extra_pages(db, catalog_id, file_db_id, file.id, page_count)
-            await db.commit()
-            return
+        # Removed pages go first, before anything that can fail on the way (summary, thumbnails):
+        # a removed page must not stay searchable.
+        removed_thumbnails = await self._remove_missing_pages(db, catalog_id, file_db_id, file.id, current_keys)
+        await db.commit()
+        await self._delete_thumbnails(removed_thumbnails)
 
         # --- Pass 1: Document summary (once per file, with retry) ---
-        t0 = time.monotonic()
-        summary = await _retry_async(
-            lambda: self._generate_document_summary(file, pages, sync_job_id),
-            operation=f"summary({file.name})",
-        )
-        await self._update_file_summary(db, file_db_id, summary)
-        await db.commit()  # Release row lock before the long thumbnail pipeline
-        logger.info("summary(%s): %.1fs", file.name, time.monotonic() - t0)
-        _log_memory("after_summary", file.name)
-
-        # --- Batch fetch all thumbnails (download PDF/PPTX once, render all) ---
-        t0 = time.monotonic()
-        changed_page_list = [page for page, _ in changed_pages_info]
-        all_thumbnails: dict[int, bytes] = {}
-        _log_memory("before_thumbnails", file.name)
-        try:
-            all_thumbnails = await _retry_async(
-                lambda: self._adapter.get_all_thumbnails(file, changed_page_list, credentials),
-                operation=f"get_all_thumbnails({file.name})",
+        # Pages that only moved leave the content as it was: the stored summary still holds. A new,
+        # changed or removed page does not.
+        if plan.fetch or plan.remove or not existing_summary:
+            t0 = time.monotonic()
+            summary = await _retry_async(
+                lambda: self._generate_document_summary(file, pages, sync_job_id),
+                operation=f"summary({file.name})",
             )
-        except Exception:
-            logger.warning("Failed to get thumbnails for %s, continuing without", file.name, exc_info=True)
-        logger.info("thumbnails(%s): %d thumbs in %.1fs", file.name, len(all_thumbnails), time.monotonic() - t0)
-        _log_memory("after_thumbnails", file.name)
+            await self._update_file_summary(db, file_db_id, summary)
+            await db.commit()  # Release row lock before the long thumbnail pipeline
+            logger.info("summary(%s): %.1fs", file.name, time.monotonic() - t0)
+            _log_memory("after_summary", file.name)
+        else:
+            summary = existing_summary
+
+        if not plan.has_work:
+            await self._upsert_sections(db, file_db_id, pages)
+            await self._delete_stale_sections(db, file_db_id, pages)
+            await db.commit()
+            logger.info("All %d pages of %s unchanged, skipping", page_count, file.name)
+            return
+
+        # --- Batch fetch thumbnails of the fetched pages (download PDF/PPTX once, render all) ---
+        all_thumbnails: dict[int, bytes] = {}
+        if plan.fetch:
+            t0 = time.monotonic()
+            fetch_list = [page for page, _ in plan.fetch]
+            _log_memory("before_thumbnails", file.name)
+            try:
+                all_thumbnails = await _retry_async(
+                    lambda: self._adapter.get_all_thumbnails(file, fetch_list, credentials),
+                    operation=f"get_all_thumbnails({file.name})",
+                )
+            except Exception:
+                logger.warning("Failed to get thumbnails for %s, continuing without", file.name, exc_info=True)
+            logger.info("thumbnails(%s): %d thumbs in %.1fs", file.name, len(all_thumbnails), time.monotonic() - t0)
+            _log_memory("after_thumbnails", file.name)
 
         # --- Concurrent S3 thumbnail uploads ---
         thumb_semaphore = asyncio.Semaphore(THUMB_CONCURRENCY)
@@ -1399,111 +1681,117 @@ class CatalogSyncPipeline:
             async with thumb_semaphore:
                 thumbnail_bytes = all_thumbnails.get(page.page_number)
                 thumbnail_s3_key = None
-
                 if thumbnail_bytes:
                     try:
                         thumbnail_s3_key = await _retry_async(
                             lambda p=page, tb=thumbnail_bytes: self._upload_thumbnail(
-                                catalog_id, file_db_id, p.page_number, tb
+                                catalog_id, file_db_id, _page_key(p), tb
                             ),
                             operation=f"upload_thumb({file.name}#p{page.page_number})",
                         )
                     except Exception:
                         logger.warning("Failed to upload thumbnail for page %d of %s", page.page_number, file.name)
-
                 return page, content_hash, thumbnail_s3_key, thumbnail_bytes
 
-        upload_results = await asyncio.gather(
-            *[_upload_thumbnail_for_page(page, ch) for page, ch in changed_pages_info]
-        )
-
+        fetched = await asyncio.gather(*[_upload_thumbnail_for_page(page, ch) for page, ch in plan.fetch])
         # Free the bulk thumbnail dict — individual bytes are still
-        # referenced in upload_results tuples for vector indexing. clear(), not del: the
+        # referenced in the fetched tuples for vector indexing. clear(), not del: the
         # upload closure above reads the name, and a del makes it an undefined name (F821).
         all_thumbnails.clear()
         _log_memory("after_s3_upload", file.name)
 
         # --- Batch DB upserts (single multi-row INSERT) ---
-        await self._batch_upsert_catalog_pages(
-            db,
-            catalog_id=catalog_id,
-            file_id=file_db_id,
-            rows=[
-                (page, content_hash, thumbnail_s3_key) for page, content_hash, thumbnail_s3_key, _tb in upload_results
-            ],
-        )
+        # Fetched and re-embedded pages are left unindexed until their vector is written; a row-only
+        # page keeps its vector, so it stays indexed with its embed hash.
+        now = datetime.now(timezone.utc)
+        rows: list[tuple[ExtractedPage, str, str | None, datetime | None, str | None]] = [
+            *((page, ch, key, None, None) for page, ch, key, _ in fetched),
+            *((page, ch, stored.thumbnail_s3_key, None, None) for page, ch, stored in plan.embed),
+            *((page, ch, stored.thumbnail_s3_key, now, stored.embed_hash) for page, ch, stored in plan.update),
+        ]
+        # Sections first, in their own commit: the page upsert's per-row fallback rolls back, and
+        # the pages it then writes reference these sections.
+        await self._upsert_sections(db, file_db_id, pages)
+        await db.commit()
+        await self._batch_upsert_catalog_pages(db, catalog_id=catalog_id, file_id=file_db_id, rows=rows)
+        await self._delete_stale_sections(db, file_db_id, pages)
         if sync_job_id:
             await self._emit_sync_progress(
                 sync_job_id,
                 current_file_name=file.name,
-                current_file_pages_done=len(upload_results),
+                current_file_pages_done=len(rows),
                 current_file_pages_total=page_count,
             )
-
-        changed_pages = upload_results
-
-        # Remove pages that no longer exist (e.g. slides were deleted)
-        await self._remove_extra_pages(db, catalog_id, file_db_id, file.id, page_count)
         await db.commit()
 
-        # --- Pass 2: Contextualize & index changed pages into vector store ---
-        if changed_pages:
-            vector_store = self._get_vector_store(catalog_id, sync_job_id)
-            docs: list[Document] = []
+        # An image replaced under a new name (a slide's number-named image from before slide ids).
+        # Nothing but the row links an image (search signs links from rows), so it goes now.
+        await self._delete_thumbnails(
+            [
+                stored.thumbnail_s3_key
+                for page, _, new_key, _ in fetched
+                if new_key
+                and (stored := stored_pages.get(_page_key(page)))
+                and stored.thumbnail_s3_key
+                and stored.thumbnail_s3_key != new_key
+            ]
+        )
 
-            for page, content_hash, thumbnail_s3_key, thumbnail_bytes in changed_pages:
-                contextualized = self._build_contextualized_content(file, summary, page, page_count)
-
-                meta = {
-                    # Filterable metadata
-                    "catalog_id": catalog_id,
-                    "file_id": file_db_id,
-                    "page_number": page.page_number,
-                    "mime_type": file.mime_type,
-                    "folder_path": file.folder_path,
-                    "content_type": page.source_ref.get("type", ""),
-                    # Non-filterable metadata (large text fields)
-                    "source_file_name": file.name,
-                    "document_summary": summary,
-                    "page_count": page_count,
-                    "title": (page.title or "")[:500],
-                    "content": page.text_content,
-                    "speaker_notes": page.speaker_notes,
-                    "thumbnail_s3_key": thumbnail_s3_key or "",
-                    "source_ref": json.dumps(page.source_ref),
-                    "content_hash": content_hash,
-                }
-
-                # Attach thumbnail bytes for multimodal embedding.
-                # MultimodalS3Vectors.add_texts() consumes & strips this key.
-                if thumbnail_bytes:
-                    meta[IMAGE_METADATA_KEY] = thumbnail_bytes
-
-                doc = Document(
-                    id=f"{file.id}#page_{page.page_number}",
-                    page_content=contextualized,
-                    metadata=meta,
+        # --- Pass 2: embed the fetched and re-embedded pages ---
+        stored_images = await self._load_stored_thumbnails([stored.thumbnail_s3_key for _, _, stored in plan.embed])
+        to_embed: list[tuple[ExtractedPage, bytes | None]] = [
+            *((page, image) for page, _, _, image in fetched),
+            *((page, stored_images.get(stored.thumbnail_s3_key or "")) for page, _, stored in plan.embed),
+        ]
+        if not to_embed:
+            return
+        vector_store = self._get_vector_store(catalog_id, sync_job_id)
+        docs: list[Document] = []
+        embed_hashes: dict[str, str] = {}
+        for page, image in to_embed:
+            key = _page_key(page)
+            source_type = page.source_ref.get("type")
+            meta = _vector_metadata(
+                catalog_id=catalog_id,
+                file_db_id=file_db_id,
+                mime_type=file.mime_type,
+                folder_path=file.folder_path,
+                content_type=source_type or "",
+                page_key=key,
+            )
+            # Attach thumbnail bytes for multimodal embedding.
+            # MultimodalS3Vectors.add_texts() consumes & strips this key.
+            if image:
+                meta[IMAGE_METADATA_KEY] = image
+            embedded = dict(
+                file_name=file.name,
+                folder_path=file.folder_path,
+                source_type=source_type,
+                page_number=page.page_number,
+                title=page.title,
+                text_content=page.text_content,
+                speaker_notes=page.speaker_notes,
+            )
+            embed_hashes[key] = _embed_hash(**embedded, with_image=bool(image))
+            docs.append(
+                Document(
+                    id=_vector_id(file.id, key), page_content=_embedded_text(**embedded, summary=summary), metadata=meta
                 )
-                docs.append(doc)
-
-            try:
-                await vector_store.aadd_documents(docs)
-                # Mark pages as indexed (single batch UPDATE)
-                now = datetime.now(timezone.utc)
-                page_numbers = [page.page_number for page, _, _, _ in changed_pages]
-                async with self._db_session_factory() as index_db:
-                    await index_db.execute(
-                        text("""
-                            UPDATE catalog_pages SET indexed_at = :now
-                            WHERE file_id = :file_id AND page_number = ANY(:page_numbers)
-                        """),
-                        {"now": now, "file_id": file_db_id, "page_numbers": page_numbers},
-                    )
-                    await index_db.commit()
-                logger.info("Indexed %d pages from %s into vector store", len(docs), file.name)
-            except Exception:
-                logger.exception("Failed to index pages from %s into vector store", file.name)
-            _log_memory("after_index", file.name)
+            )
+        try:
+            await vector_store.aadd_documents(docs)
+            await self._mark_indexed(file_db_id, embed_hashes)
+            logger.info("Indexed %d pages from %s into vector store", len(docs), file.name)
+        except Exception:
+            logger.exception("Failed to index pages from %s into vector store", file.name)
+        else:
+            # A slide indexed before page keys still has its vector under its page number. Embedded
+            # under its key now, that old vector would stay as a hit search drops (its key names no
+            # row), taking a top-k slot: delete it. Best effort; one left behind costs a slot, no more.
+            await self._delete_vectors(
+                catalog_id, _legacy_vector_ids(file.id, stored_pages, embed_hashes), "superseded page numbers"
+            )
+        _log_memory("after_index", file.name)
 
     async def _bulk_register_files(
         self,
@@ -1531,7 +1819,7 @@ class CatalogSyncPipeline:
                 prefix = f"f{idx}"
                 value_clauses.append(
                     f"(:{prefix}_id, :catalog_id, :{prefix}_sfid, :{prefix}_name, :{prefix}_mime,"
-                    f" :{prefix}_folder, 0, CAST(:{prefix}_meta AS jsonb), :{prefix}_mod, 'pending', :now, :now)"
+                    f" :{prefix}_folder, 0, CAST(:{prefix}_meta AS jsonb), NULL, 'pending', :now, :now)"
                 )
                 params[f"{prefix}_id"] = str(uuid4())
                 params[f"{prefix}_sfid"] = file.id
@@ -1539,7 +1827,6 @@ class CatalogSyncPipeline:
                 params[f"{prefix}_mime"] = file.mime_type
                 params[f"{prefix}_folder"] = file.folder_path
                 params[f"{prefix}_meta"] = json.dumps(file.metadata)
-                params[f"{prefix}_mod"] = file.modified_at
 
             values_sql = ",\n".join(value_clauses)
             await db.execute(
@@ -1553,7 +1840,11 @@ class CatalogSyncPipeline:
                         mime_type = EXCLUDED.mime_type,
                         folder_path = EXCLUDED.folder_path,
                         metadata = EXCLUDED.metadata,
-                        source_modified_at = EXCLUDED.source_modified_at,
+                        -- Not source_modified_at: it is the version last processed, which
+                        -- _upsert_catalog_file compares the source's against to see whether the
+                        -- file changed. Writing the new one here made every changed file look
+                        -- unchanged to a full sync. A new file starts with none: changed until
+                        -- processed once.
                         sync_status = 'pending',
                         updated_at = EXCLUDED.updated_at
                 """),
@@ -1571,18 +1862,27 @@ class CatalogSyncPipeline:
         status: str,
         *,
         skip_reason: str | None = None,
+        processed_version: datetime | None = None,
     ) -> None:
-        """Update sync_status (and optionally skip_reason) for a single file."""
+        """Update sync_status (and optionally skip_reason) for a single file.
+
+        ``processed_version`` is the source version a run finished with (processed, or skipped
+        for a reason in the file itself): only then is it recorded as ``source_modified_at``, the
+        version a later sync compares against. A file whose run failed, or was cancelled or killed,
+        keeps the version it had, so the next sync processes it again."""
         await db.execute(
             text("""
                 UPDATE catalog_files
                 SET sync_status = :status,
                     skip_reason = :skip_reason,
+                    source_modified_at = CASE WHEN :record THEN :version ELSE source_modified_at END,
                     updated_at = :now
                 WHERE catalog_id = :catalog_id AND source_file_id = :source_file_id
             """),
             {
                 "status": status,
+                "record": processed_version is not None,
+                "version": processed_version,
                 "catalog_id": catalog_id,
                 "source_file_id": source_file_id,
                 "skip_reason": skip_reason,
@@ -1622,7 +1922,7 @@ class CatalogSyncPipeline:
                 INSERT INTO catalog_files (id, catalog_id, source_file_id, source_file_name, mime_type,
                     folder_path, page_count, metadata, source_modified_at, sync_status, synced_at, created_at, updated_at)
                 VALUES (:id, :catalog_id, :source_file_id, :name, :mime_type,
-                    :folder_path, :page_count, CAST(:metadata AS jsonb), :source_modified_at, 'syncing', :now, :now, :now)
+                    :folder_path, :page_count, CAST(:metadata AS jsonb), NULL, 'syncing', :now, :now, :now)
                 ON CONFLICT (catalog_id, source_file_id)
                 DO UPDATE SET
                     source_file_name = EXCLUDED.source_file_name,
@@ -1630,7 +1930,8 @@ class CatalogSyncPipeline:
                     folder_path = EXCLUDED.folder_path,
                     page_count = catalog_files.page_count,
                     metadata = EXCLUDED.metadata,
-                    source_modified_at = EXCLUDED.source_modified_at,
+                    -- Not source_modified_at: the version last processed, recorded only when a run
+                    -- succeeds (_set_file_sync_status), so a failed or cancelled run is retried.
                     sync_status = 'syncing',
                     synced_at = EXCLUDED.synced_at,
                     updated_at = EXCLUDED.updated_at
@@ -1645,7 +1946,6 @@ class CatalogSyncPipeline:
                 "folder_path": file.folder_path,
                 "page_count": page_count,
                 "metadata": __import__("json").dumps(file.metadata),
-                "source_modified_at": file.modified_at,
                 "now": now,
             },
         )
@@ -1663,138 +1963,114 @@ class CatalogSyncPipeline:
         content_changed = prev_modified is None or prev_modified != file.modified_at
         return db_id, content_changed, existing_summary, prev_page_count
 
-    async def _upsert_catalog_page(
-        self,
-        db: AsyncSession,
+    @staticmethod
+    def _page_row_params(
         catalog_id: str,
         file_id: str,
         page: ExtractedPage,
         content_hash: str,
         thumbnail_s3_key: str | None,
-    ) -> str:
-        """Upsert a catalog_pages record, returning the DB ID."""
+        indexed_at: datetime | None,
+        embed_hash: str | None,
+        now: datetime,
+    ) -> dict[str, Any]:
+        section = _section_of(page)
+        return {
+            "id": str(uuid4()),
+            "catalog_id": catalog_id,
+            "file_id": file_id,
+            "page_key": _page_key(page),
+            "page_number": page.page_number,
+            "title": page.title,
+            "text_content": page.text_content,
+            "speaker_notes": page.speaker_notes,
+            "content_hash": content_hash,
+            "thumbnail_s3_key": thumbnail_s3_key,
+            "source_ref": json.dumps(page.source_ref),
+            "metadata": json.dumps(_stored_metadata(page)),
+            "section_key": section["key"] if section else None,
+            "embed_hash": embed_hash,
+            "indexed_at": indexed_at,
+            "now": now,
+        }
 
-        now = datetime.now(timezone.utc)
-        result = await db.execute(
-            text("""
-                INSERT INTO catalog_pages (id, catalog_id, file_id, page_number, title, text_content,
-                    speaker_notes, content_hash, thumbnail_s3_key, source_ref, metadata,
-                    indexed_at, created_at, updated_at)
-                VALUES (:id, :catalog_id, :file_id, :page_number, :title, :text_content,
-                    :speaker_notes, :content_hash, :thumbnail_s3_key, CAST(:source_ref AS jsonb), CAST(:metadata AS jsonb),
-                    NULL, :now, :now)
-                ON CONFLICT (file_id, page_number)
-                DO UPDATE SET
-                    title = EXCLUDED.title,
-                    text_content = EXCLUDED.text_content,
-                    speaker_notes = EXCLUDED.speaker_notes,
-                    content_hash = EXCLUDED.content_hash,
-                    -- The old image only for the same content: a page whose content changed (another slide
-                    -- now at this number) and whose new thumbnail failed keeps none. The missing-thumbnail
-                    -- retry restores it the next time the file is processed (after its next edit, on
-                    -- incremental syncs); a missing image beats another slide's.
-                    thumbnail_s3_key = CASE WHEN catalog_pages.content_hash = EXCLUDED.content_hash
-                        THEN COALESCE(EXCLUDED.thumbnail_s3_key, catalog_pages.thumbnail_s3_key)
-                        ELSE EXCLUDED.thumbnail_s3_key END,
-                    source_ref = EXCLUDED.source_ref,
-                    metadata = EXCLUDED.metadata,
-                    indexed_at = NULL,
-                    updated_at = EXCLUDED.updated_at
-                RETURNING id
-            """),
-            {
-                "id": str(uuid4()),
-                "catalog_id": catalog_id,
-                "file_id": file_id,
-                "page_number": page.page_number,
-                "title": page.title,
-                "text_content": page.text_content,
-                "speaker_notes": page.speaker_notes,
-                "content_hash": content_hash,
-                "thumbnail_s3_key": thumbnail_s3_key,
-                "source_ref": json.dumps(page.source_ref),
-                "metadata": json.dumps(page.metadata),
-                "now": now,
-            },
+    #: The page upsert's columns, in VALUES order (``_page_row_params`` keys, ``now`` twice).
+    _PAGE_COLUMNS = (
+        "id, catalog_id, file_id, page_key, page_number, title, text_content, speaker_notes, content_hash, "
+        "thumbnail_s3_key, source_ref, metadata, section_key, embed_hash, indexed_at, created_at, updated_at"
+    )
+    #: What an upsert of an existing page sets. ``indexed_at`` and ``embed_hash`` come from the
+    #: caller: NULL for a page whose vector is about to be written, kept for a row-only update.
+    _PAGE_ON_CONFLICT = """
+        ON CONFLICT (file_id, page_key)
+        DO UPDATE SET
+            page_number = EXCLUDED.page_number,
+            title = EXCLUDED.title,
+            text_content = EXCLUDED.text_content,
+            speaker_notes = EXCLUDED.speaker_notes,
+            content_hash = EXCLUDED.content_hash,
+            -- The old image only for the same content: a page whose content changed (another page now
+            -- at this number, in a numbered file) and whose new thumbnail failed keeps none, so the
+            -- missing-thumbnail retry restores it the next time the file is processed.
+            thumbnail_s3_key = CASE WHEN catalog_pages.content_hash = EXCLUDED.content_hash
+                THEN COALESCE(EXCLUDED.thumbnail_s3_key, catalog_pages.thumbnail_s3_key)
+                ELSE EXCLUDED.thumbnail_s3_key END,
+            source_ref = EXCLUDED.source_ref,
+            metadata = EXCLUDED.metadata,
+            section_key = EXCLUDED.section_key,
+            embed_hash = EXCLUDED.embed_hash,
+            indexed_at = EXCLUDED.indexed_at,
+            updated_at = EXCLUDED.updated_at
+    """
+
+    @staticmethod
+    def _page_values(suffix: str = "") -> str:
+        return (
+            f"(:id{suffix}, :catalog_id{suffix}, :file_id{suffix}, :page_key{suffix}, :page_number{suffix}, "
+            f":title{suffix}, :text_content{suffix}, :speaker_notes{suffix}, :content_hash{suffix}, "
+            f":thumbnail_s3_key{suffix}, CAST(:source_ref{suffix} AS jsonb), CAST(:metadata{suffix} AS jsonb), "
+            f":section_key{suffix}, :embed_hash{suffix}, :indexed_at{suffix}, :now{suffix}, :now{suffix})"
         )
-        row = result.mappings().first()
-        return str(row["id"])
+
+    async def _upsert_catalog_page(self, db: AsyncSession, params: dict[str, Any]) -> None:
+        """Upsert one catalog_pages row (``_page_row_params``)."""
+        await db.execute(
+            text(
+                f"INSERT INTO catalog_pages ({self._PAGE_COLUMNS}) VALUES {self._page_values()} {self._PAGE_ON_CONFLICT}"
+            ),
+            params,
+        )
 
     async def _batch_upsert_catalog_pages(
         self,
         db: AsyncSession,
         catalog_id: str,
         file_id: str,
-        rows: list[tuple["ExtractedPage", str, str | None]],
+        rows: list[tuple[ExtractedPage, str, str | None, datetime | None, str | None]],
     ) -> None:
-        """Upsert multiple catalog_pages in a single multi-row INSERT.
+        """Upsert pages in one multi-row INSERT: ``(page, content_hash, thumbnail_s3_key,
+        indexed_at, embed_hash)`` each.
 
         Falls back to individual inserts if the batch fails (e.g. a single row
         has bad data), so one corrupt page cannot lose an entire file.
         """
         if not rows:
             return
-
         now = datetime.now(timezone.utc)
-        params: list[dict] = []
-        for page, content_hash, thumbnail_s3_key in rows:
-            params.append(
-                {
-                    "id": str(uuid4()),
-                    "catalog_id": catalog_id,
-                    "file_id": file_id,
-                    "page_number": page.page_number,
-                    "title": page.title,
-                    "text_content": page.text_content,
-                    "speaker_notes": page.speaker_notes,
-                    "content_hash": content_hash,
-                    "thumbnail_s3_key": thumbnail_s3_key,
-                    "source_ref": json.dumps(page.source_ref),
-                    "metadata": json.dumps(page.metadata),
-                    "now": now,
-                }
-            )
-
-        # Build a single multi-row VALUES clause with numbered placeholders
-        value_clauses = []
-        flat_params: dict = {}
+        params = [
+            self._page_row_params(catalog_id, file_id, page, ch, key, indexed_at, embed_hash, now)
+            for page, ch, key, indexed_at, embed_hash in rows
+        ]
+        flat: dict[str, Any] = {}
+        values = []
         for i, p in enumerate(params):
-            suffix = f"_{i}"
-            value_clauses.append(
-                f"(:id{suffix}, :catalog_id{suffix}, :file_id{suffix}, :page_number{suffix}, "
-                f":title{suffix}, :text_content{suffix}, :speaker_notes{suffix}, :content_hash{suffix}, "
-                f":thumbnail_s3_key{suffix}, CAST(:source_ref{suffix} AS jsonb), "
-                f"CAST(:metadata{suffix} AS jsonb), NULL, :now{suffix}, :now{suffix})"
-            )
-            for key, val in p.items():
-                flat_params[f"{key}{suffix}"] = val
-
-        sql = text(f"""
-            INSERT INTO catalog_pages (id, catalog_id, file_id, page_number, title, text_content,
-                speaker_notes, content_hash, thumbnail_s3_key, source_ref, metadata,
-                indexed_at, created_at, updated_at)
-            VALUES {", ".join(value_clauses)}
-            ON CONFLICT (file_id, page_number)
-            DO UPDATE SET
-                title = EXCLUDED.title,
-                text_content = EXCLUDED.text_content,
-                speaker_notes = EXCLUDED.speaker_notes,
-                content_hash = EXCLUDED.content_hash,
-                -- The old image only for the same content: a page whose content changed (another slide
-                -- now at this number) and whose new thumbnail failed keeps none. The missing-thumbnail
-                -- retry restores it the next time the file is processed (after its next edit, on
-                -- incremental syncs); a missing image beats another slide's.
-                thumbnail_s3_key = CASE WHEN catalog_pages.content_hash = EXCLUDED.content_hash
-                    THEN COALESCE(EXCLUDED.thumbnail_s3_key, catalog_pages.thumbnail_s3_key)
-                    ELSE EXCLUDED.thumbnail_s3_key END,
-                source_ref = EXCLUDED.source_ref,
-                metadata = EXCLUDED.metadata,
-                indexed_at = NULL,
-                updated_at = EXCLUDED.updated_at
-        """)
-
+            values.append(self._page_values(f"_{i}"))
+            flat.update({f"{k}_{i}": v for k, v in p.items()})
+        sql = text(
+            f"INSERT INTO catalog_pages ({self._PAGE_COLUMNS}) VALUES {', '.join(values)} {self._PAGE_ON_CONFLICT}"
+        )
         try:
-            await db.execute(sql, flat_params)
+            await db.execute(sql, flat)
         except Exception:
             logger.warning(
                 "Batch upsert failed for file %s (%d pages), falling back to individual inserts",
@@ -1804,65 +2080,172 @@ class CatalogSyncPipeline:
             )
             # Rollback the failed statement, then insert one by one
             await db.rollback()
-            for page, content_hash, thumbnail_s3_key in rows:
+            for p in params:
                 try:
-                    await self._upsert_catalog_page(
-                        db,
-                        catalog_id,
-                        file_id,
-                        page,
-                        content_hash,
-                        thumbnail_s3_key,
-                    )
+                    await self._upsert_catalog_page(db, p)
                 except Exception:
-                    logger.error(
-                        "Failed to upsert page %d of file %s",
-                        page.page_number,
-                        file_id,
-                        exc_info=True,
-                    )
+                    logger.error("Failed to upsert page %s of file %s", p["page_key"], file_id, exc_info=True)
 
-    async def _get_all_page_hashes(self, db: AsyncSession, file_id: str) -> dict[int, tuple[str, bool]]:
-        """Batch-fetch content hashes and thumbnail status for a file's pages.
+    async def _upsert_sections(self, db: AsyncSession, file_id: str, pages: list[ExtractedPage]) -> None:
+        """Insert or update the file's current sections (``catalog_sections``). Runs before its pages
+        are written, since a page's ``section_key`` references its section."""
+        sections = _sections_of(pages)
+        if not sections:
+            return
+        params: dict[str, Any] = {"file_id": file_id}
+        values = []
+        for i, section in enumerate(sections):
+            values.append(f"(:file_id, :key_{i}, :title_{i}, {i}, :hidden_{i})")
+            params.update(
+                {
+                    f"key_{i}": section["key"],
+                    f"title_{i}": section.get("title") or "",
+                    f"hidden_{i}": bool(section.get("divider_hidden")),
+                }
+            )
+        await db.execute(
+            text(
+                "INSERT INTO catalog_sections (file_id, section_key, title, position, divider_hidden) "
+                f"VALUES {', '.join(values)} "
+                "ON CONFLICT (file_id, section_key) DO UPDATE SET "
+                "title = EXCLUDED.title, position = EXCLUDED.position, divider_hidden = EXCLUDED.divider_hidden"
+            ),
+            params,
+        )
 
-        Returns:
-            Dict mapping page_number → (content_hash, has_thumbnail).
-        """
+    async def _delete_stale_sections(self, db: AsyncSession, file_id: str, pages: list[ExtractedPage]) -> None:
+        """Delete the sections the file no longer has. Runs after its pages are written: a page still
+        naming one (its own write failed) loses its section_key (the foreign key's SET NULL)."""
+        await db.execute(
+            text("DELETE FROM catalog_sections WHERE file_id = :file_id AND NOT (section_key = ANY(:keys))"),
+            {"file_id": file_id, "keys": [section["key"] for section in _sections_of(pages)]},
+        )
+
+    async def _get_stored_pages(self, db: AsyncSession, file_id: str) -> dict[str, _StoredPage]:
+        """A file's stored pages by page key (1 query instead of N)."""
         result = await db.execute(
-            text("SELECT page_number, content_hash, thumbnail_s3_key FROM catalog_pages WHERE file_id = :file_id"),
+            text(
+                "SELECT page_key, page_number, content_hash, thumbnail_s3_key, source_ref, title, section_key, "
+                "embed_hash, indexed_at FROM catalog_pages WHERE file_id = :file_id"
+            ),
             {"file_id": file_id},
         )
         return {
-            row["page_number"]: (row["content_hash"], row["thumbnail_s3_key"] is not None) for row in result.mappings()
+            row["page_key"]: _StoredPage(
+                content_hash=row["content_hash"],
+                thumbnail_s3_key=row["thumbnail_s3_key"],
+                page_number=row["page_number"],
+                source_ref=_json_dict(row["source_ref"]),
+                title=row["title"],
+                section_key=row["section_key"],
+                embed_hash=row["embed_hash"],
+                indexed=row["indexed_at"] is not None,
+            )
+            for row in result.mappings()
         }
 
-    async def _remove_extra_pages(
-        self, db: AsyncSession, catalog_id: str, file_id: str, source_file_id: str, max_page: int
-    ) -> None:
-        """Remove pages beyond the current page count (slides deleted or hidden), with their vectors.
+    async def _remove_missing_pages(
+        self, db: AsyncSession, catalog_id: str, file_id: str, source_file_id: str, current_keys: list[str]
+    ) -> list[str]:
+        """Remove the pages the file no longer has (slides deleted or hidden), with their vectors.
+        Returns their thumbnails' S3 keys, for the caller to delete once the removal is committed.
 
-        Without the vectors, search kept returning a page that no longer exists. The vectors go first:
-        when their delete fails the rows stay, so a later sync of the file can still name and remove
-        them (search reads the vectors, not the rows).
+        The vectors go first: when their delete fails the rows stay, so a later sync of the file can
+        still name and remove them (a hit whose row is gone is dropped by search anyway).
         """
         result = await db.execute(
-            text("SELECT page_number FROM catalog_pages WHERE file_id = :file_id AND page_number > :max_page"),
-            {"file_id": file_id, "max_page": max_page},
+            text(
+                "SELECT page_key, thumbnail_s3_key FROM catalog_pages "
+                "WHERE file_id = :file_id AND NOT (page_key = ANY(:keys))"
+            ),
+            {"file_id": file_id, "keys": current_keys},
         )
-        vector_ids = [f"{source_file_id}#page_{row['page_number']}" for row in result.mappings()]
+        rows = [dict(r) for r in result.mappings()]
+        if not rows:
+            return []
+        vector_ids = [_vector_id(source_file_id, r["page_key"]) for r in rows]
+        if not await self._delete_vectors(catalog_id, vector_ids, "removed pages"):
+            return []
+        await db.execute(
+            text("DELETE FROM catalog_pages WHERE file_id = :file_id AND NOT (page_key = ANY(:keys))"),
+            {"file_id": file_id, "keys": current_keys},
+        )
+        return [r["thumbnail_s3_key"] for r in rows if r["thumbnail_s3_key"]]
+
+    async def _delete_vectors(self, catalog_id: str, vector_ids: list[str], what: str) -> bool:
+        """Delete vectors by id; False (logged) when the store refused. No ids: nothing to do."""
         if not vector_ids:
-            return
+            return True
         try:
             vector_store = self._get_vector_store(catalog_id, for_delete=True)
             await vector_store.adelete(ids=vector_ids)
-            logger.info("Deleted %d vectors for removed pages of file %s", len(vector_ids), source_file_id)
-        except Exception:
-            logger.warning("Failed to delete vectors for removed pages of file %s", source_file_id, exc_info=True)
+            logger.info("Deleted %d vectors for %s in catalog %s", len(vector_ids), what, catalog_id)
+            return True
+        except Exception as e:
+            # A missing index holds no vectors (a catalog being rebuilt, or never indexed): done.
+            code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code", "")
+            if code in ("NotFoundException", "ResourceNotFoundException"):
+                # S3 Vectors answers a missing bucket the same way: say so, in case it is that.
+                logger.info(
+                    "No vector index for catalog %s: %d vectors for %s count as deleted",
+                    catalog_id,
+                    len(vector_ids),
+                    what,
+                )
+                return True
+            logger.warning("Failed to delete vectors for %s in catalog %s", what, catalog_id, exc_info=True)
+            return False
+
+    async def _delete_thumbnails(self, keys: list[str]) -> None:
+        """Delete page thumbnails from S3, best effort: an orphaned image is served by nothing."""
+        if not keys:
             return
-        await db.execute(
-            text("DELETE FROM catalog_pages WHERE file_id = :file_id AND page_number > :max_page"),
-            {"file_id": file_id, "max_page": max_page},
+        bucket = config.catalog.thumbnails_s3_bucket
+        try:
+            async with self._s3_session.create_client("s3", region_name=_AWS_REGION) as s3:
+                for start in range(0, len(keys), 1000):
+                    await s3.delete_objects(
+                        Bucket=bucket,
+                        Delete={"Objects": [{"Key": k} for k in keys[start : start + 1000]], "Quiet": True},
+                    )
+        except Exception:
+            logger.warning("Failed to delete %d page thumbnails", len(keys), exc_info=True)
+
+    async def _load_stored_thumbnails(self, keys: list[str | None]) -> dict[str, bytes]:
+        """Thumbnails already in our bucket, by S3 key, for embedding a page again (best effort)."""
+        wanted = sorted({k for k in keys if k})
+        if not wanted:
+            return {}
+        bucket = config.catalog.thumbnails_s3_bucket
+        semaphore = asyncio.Semaphore(THUMB_CONCURRENCY)
+        async with self._s3_session.create_client("s3", region_name=_AWS_REGION) as s3:
+            loaded = await asyncio.gather(*[_fetch_thumbnail(s3, bucket, k, semaphore) for k in wanted])
+        return {k: b for k, b in zip(wanted, loaded) if b}
+
+    async def _mark_indexed(self, file_id: str, embed_hashes: dict[str, str]) -> None:
+        """Record that these pages' vectors are written, and what they were embedded from."""
+        if not embed_hashes:
+            return
+        now = datetime.now(timezone.utc)
+        async with self._db_session_factory() as index_db:
+            await index_db.execute(
+                text("""
+                    UPDATE catalog_pages AS cp
+                    SET indexed_at = :now, embed_hash = v.embed_hash
+                    FROM unnest(CAST(:keys AS text[]), CAST(:hashes AS text[])) AS v(page_key, embed_hash)
+                    WHERE cp.file_id = :file_id AND cp.page_key = v.page_key
+                """),
+                {"now": now, "file_id": file_id, "keys": list(embed_hashes), "hashes": list(embed_hashes.values())},
+            )
+            await index_db.commit()
+
+    async def file_vector_ids(self, db: AsyncSession, file_id: str, source_file_id: str) -> list[str]:
+        """The vector ids of a file's pages (for removing the file from the index)."""
+        result = await db.execute(
+            text("SELECT page_key FROM catalog_pages WHERE file_id = :file_id"),
+            {"file_id": file_id},
         )
+        return [_vector_id(source_file_id, row["page_key"]) for row in result.mappings()]
 
     async def _remove_deleted_files(self, db: AsyncSession, catalog_id: str, current_source_ids: set[str]) -> None:
         """Remove files that no longer exist in the source, including their vectors."""
@@ -1874,12 +2257,7 @@ class CatalogSyncPipeline:
         for row in result.mappings():
             if row["source_file_id"] not in current_source_ids:
                 # Collect vector IDs before deleting DB rows
-                pages_result = await db.execute(
-                    text("SELECT page_number FROM catalog_pages WHERE file_id = :file_id"),
-                    {"file_id": row["id"]},
-                )
-                for page_row in pages_result.mappings():
-                    vector_ids_to_delete.append(f"{row['source_file_id']}#page_{page_row['page_number']}")
+                vector_ids_to_delete += await self.file_vector_ids(db, row["id"], row["source_file_id"])
                 # CASCADE handles pages
                 await db.execute(
                     text("DELETE FROM catalog_files WHERE id = :id"),
@@ -1897,7 +2275,7 @@ class CatalogSyncPipeline:
 
     async def _delete_file_by_source_id(self, db: AsyncSession, catalog_id: str, source_file_id: str) -> None:
         """Delete a specific file by its source ID, including its vectors."""
-        # Collect page numbers for vector ID construction
+        # Collect the pages' vector ids before the rows go
         file_result = await db.execute(
             text("SELECT id FROM catalog_files WHERE catalog_id = :catalog_id AND source_file_id = :source_file_id"),
             {"catalog_id": catalog_id, "source_file_id": source_file_id},
@@ -1905,11 +2283,7 @@ class CatalogSyncPipeline:
         file_row = file_result.mappings().first()
         vector_ids: list[str] = []
         if file_row:
-            pages_result = await db.execute(
-                text("SELECT page_number FROM catalog_pages WHERE file_id = :file_id"),
-                {"file_id": file_row["id"]},
-            )
-            vector_ids = [f"{source_file_id}#page_{r['page_number']}" for r in pages_result.mappings()]
+            vector_ids = await self.file_vector_ids(db, file_row["id"], source_file_id)
 
         await db.execute(
             text("DELETE FROM catalog_files WHERE catalog_id = :catalog_id AND source_file_id = :source_file_id"),
@@ -1930,12 +2304,13 @@ class CatalogSyncPipeline:
         self,
         catalog_id: str,
         file_id: str,
-        page_number: int,
+        page_key: str,
         image_bytes: bytes,
     ) -> str:
-        """Upload a thumbnail to S3 and return the S3 key."""
+        """Upload a thumbnail to S3 and return the S3 key. Named by page key: a slide's image keeps
+        its name when the slide moves, and no other slide's image can take it."""
         bucket = config.catalog.thumbnails_s3_bucket
-        key = f"{catalog_id}/{file_id}/page_{page_number}.png"
+        key = f"{catalog_id}/{file_id}/page_{page_key}.png"
 
         async with self._s3_session.create_client("s3", region_name=_AWS_REGION) as s3:
             await s3.put_object(
@@ -2039,31 +2414,6 @@ class CatalogSyncPipeline:
         except Exception:
             logger.warning("Failed to generate summary for %s, using fallback", file.name)
             return f"Document: {file.name}"
-
-    @staticmethod
-    def _build_contextualized_content(
-        file: SourceFile,
-        summary: str,
-        page: ExtractedPage,
-        total_pages: int,
-    ) -> str:
-        """Build contextualized content for a page (Pass 2).
-
-        Prepends document summary + file metadata to each page's text.
-        This becomes the content used for embedding.
-        """
-        parts = [
-            f'Document: "{file.name}" ({file.folder_path})',
-            f"Summary: {summary}",
-            "",
-            f'Page {page.page_number} of {total_pages}: "{page.title}"',
-            "",
-            page.text_content,
-        ]
-        if page.speaker_notes:
-            parts.append(f"\nSpeaker notes: {page.speaker_notes}")
-
-        return "\n".join(parts)
 
     async def _update_file_summary(self, db: AsyncSession, file_id: str, summary: str) -> None:
         """Update the summary field on a catalog_files record."""
