@@ -1699,13 +1699,35 @@ export type CatalogSearchResult = {
      */
     thumbnail_url?: string | null;
     /**
-     * Source Ref
-     *
-     * Where the page lives in its source file, for extracting the original.
+     * Where the page lives in its source file, to copy or extract the original. Hidden slides are never returned.
      */
-    source_ref?: {
-        [key: string]: unknown;
-    };
+    source_ref?: CatalogSourceRef | null;
+};
+
+/**
+ * CatalogSection
+ *
+ * A section of a Google Slides deck: a divider slide and the slides up to the next divider.
+ */
+export type CatalogSection = {
+    /**
+     * Title
+     *
+     * The section's title: the title on its divider (front page) slide.
+     */
+    title: string;
+    /**
+     * Start Page Object Id
+     *
+     * Slide id of the section's divider (front page).
+     */
+    start_page_object_id: string;
+    /**
+     * Slide Indices
+     *
+     * The section's visible slides as 0-based deck positions, in deck order, the divider first. When the divider is hidden it is not in the list (start_page_object_id then names a slide search never returns) and the section has no front page to copy. Pass them, or a part that keeps the divider first, to copy_slides to copy the section.
+     */
+    slide_indices?: Array<number>;
 };
 
 /**
@@ -1747,6 +1769,59 @@ export type CatalogSource = {
  * Kind of source within a catalog (e.g. entire shared drive, subfolder, or user-shared folder).
  */
 export type CatalogSourceKind = 'shared_drive' | 'drive_folder' | 'shared_folder';
+
+/**
+ * CatalogSourceRef
+ *
+ * Where a result's page lives in its source file. Which fields are present depends on ``type``.
+ */
+export type CatalogSourceRef = {
+    /**
+     * The kind of source: google_slides (a native Google Slides deck, the only kind whose slides can be copied with the Slides tools), pptx, pdf or google_docs_pdf (a Google Doc, read as PDF).
+     */
+    type: CatalogSourceRefType;
+    /**
+     * File Id
+     *
+     * Google Drive id of the source file.
+     */
+    file_id?: string | null;
+    /**
+     * Presentation Id
+     *
+     * google_slides: the presentation id, the source_presentation_id for copy_slides.
+     */
+    presentation_id?: string | null;
+    /**
+     * Page Object Id
+     *
+     * google_slides: the slide's id.
+     */
+    page_object_id?: string | null;
+    /**
+     * Slide Index
+     *
+     * google_slides: the slide's 0-based position in the whole deck, hidden slides counted, as copy_slides takes it (unlike page_number, which counts visible slides from 1). pptx: the 0-based position among visible slides.
+     */
+    slide_index?: number | null;
+    /**
+     * Page Number
+     *
+     * pdf, google_docs_pdf: the 1-based page in the file.
+     */
+    page_number?: number | null;
+    /**
+     * google_slides, when the deck has section dividers and the slide comes after one: the section it belongs to, to copy the whole section or a part of it with its front page.
+     */
+    section?: CatalogSection | null;
+};
+
+/**
+ * CatalogSourceRefType
+ *
+ * The kind of file a catalog page comes from (a named enum: a stable name in the API schema).
+ */
+export type CatalogSourceRefType = 'google_slides' | 'pptx' | 'pdf' | 'google_docs_pdf';
 
 /**
  * CatalogSourceType
