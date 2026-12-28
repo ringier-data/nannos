@@ -179,7 +179,9 @@ async def watch_stream_with_resume(
                 chunk_budget = stall.budget * stall_resume_budget_multiplier()
             continue
         if resuming and not parts_seen:
-            logger.error("[watchdog] %s resume yielded no parts — checkpoint had no pending work; failing loudly", label)
+            logger.error(
+                "[watchdog] %s resume yielded no parts — checkpoint had no pending work; failing loudly", label
+            )
             raise first_stall
         return
 
@@ -214,6 +216,35 @@ def _stream_writer() -> Callable[[Any], Any] | None:
         return get_stream_writer()
     except Exception:  # outside a graph run: nothing is watching, nothing to feed
         return None
+
+
+async def keepalive_while(aw: Awaitable[T], *, source: str) -> T:
+    """Await `aw` in the caller's own task while a side task feeds the graph's idle watchdog.
+
+    For a tool call: it may run longer than LLM_INTER_CHUNK_TIMEOUT without a stream part
+    (a long sandbox command, or a code-mode script making several quick calls, none of
+    which waits long enough to send its own keepalive), and a tripped watchdog resumes
+    from the checkpoint taken before the tool node, running the tool, and its writes,
+    again. Unlike ``await_with_keepalive`` the work is not moved to a new task, so context
+    variables it sets stay visible to the caller. Outside a graph run this is a plain await.
+    """
+    writer = _stream_writer()
+    if writer is None:
+        return await aw
+    tick = keepalive_tick()
+
+    async def feed() -> None:
+        waited = 0.0
+        while True:
+            await asyncio.sleep(tick)
+            waited += tick
+            await emit_keepalive(writer, source, waited)
+
+    feeder = asyncio.ensure_future(feed())
+    try:
+        return await aw
+    finally:
+        feeder.cancel()
 
 
 async def await_with_keepalive(

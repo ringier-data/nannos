@@ -38,6 +38,8 @@ from langgraph.config import get_stream_writer
 from langgraph.types import Command
 from langgraph.typing import ContextT
 
+from agent_common.core.stream_watchdog import keepalive_while
+
 from agent_common.core.notify_user_tool import NOTIFY_USER_TOOL_NAME
 from agent_common.core.load_skill_tool import LOAD_SKILL_TOOL_NAME
 from agent_common.middleware.ptc_guard import PTC_CODE_INTERPRETER_TOOL_NAME
@@ -111,7 +113,9 @@ class ToolStatusMiddleware(AgentMiddleware[AgentState, ContextT]):
             if status:
                 await emit_tool_status(status, tool_name)
 
-        return await handler(request)
+        # Every tool, while it runs: a silent one longer than the watchdog's idle budget would
+        # otherwise read as a hung stream and be run again by the resume (see keepalive_while).
+        return await keepalive_while(handler(request), source=f"tool:{tool_name or '?'}")
 
 
 def _skill_name(path: str) -> str | None:
