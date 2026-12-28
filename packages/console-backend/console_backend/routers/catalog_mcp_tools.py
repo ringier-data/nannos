@@ -84,6 +84,13 @@ class CatalogSearchRequest(BaseModel):
         None,
         description="Search only these catalogs (ids from console_list_catalogs). Omit to search all of yours.",
     )
+    presentation_ids: list[str] | None = Field(
+        None,
+        description=(
+            "Search only these files: their presentation_id or file_id from earlier results (e.g. only the "
+            "deck in the output language). Omit to search every file of the catalogs."
+        ),
+    )
 
 
 class CatalogSection(BaseModel):
@@ -98,6 +105,13 @@ class CatalogSection(BaseModel):
             "When the divider is hidden it is not in the list (start_page_object_id then names a slide "
             "search never returns) and the section has no front page to copy. Pass them, or a part that "
             "keeps the divider first, to copy_slides to copy the section."
+        ),
+    )
+    matched_slide_indices: list[int] | None = Field(
+        None,
+        description=(
+            "The slides of this section that matched the query, in deck order (this result's slide among "
+            "them): a section is returned once, as its nearest slide."
         ),
     )
 
@@ -168,7 +182,12 @@ class CatalogSearchResult(BaseModel):
     page_count: int | None = None
     title: str
     content: str = Field(description="The start of the page's text.")
-    distance: float = Field(description="Cosine distance to the query: lower is closer.")
+    distance: float = Field(
+        description=(
+            "Cosine distance to the query: lower is closer. Only meaningful compared with the other results "
+            "of the same search, never as an absolute score."
+        )
+    )
     thumbnail_url: str | None = Field(
         None, description="Preview image of the page, with include_thumbnails; the link works for one hour."
     )
@@ -285,7 +304,11 @@ async def list_catalogs_mcp(
         "documents). Each result names its file and folder, the page number and title, the start of the "
         "page's text and a source reference for extracting the original page; `documents` summarizes each "
         "file the results come from, once. Several searches for different aspects of a request can run "
-        "in parallel.\n\n"
+        "in parallel; presentation_ids limits a search to given files.\n\n"
+        "A deck section is returned once, as its nearest slide, with source_ref.section.matched_slide_indices "
+        "listing all its slides that matched. distance only ranks the results of one search: when no "
+        "result's title or text is about what you asked, the catalog does not have it, and rewording the "
+        "query will not find it.\n\n"
         "source_ref, by its type:\n"
         "- google_slides: presentation_id; page_object_id (the slide's id); slide_index (0-based position "
         "in the whole deck, hidden slides counted: what copy_slides takes, unlike page_number, which counts "
@@ -329,6 +352,31 @@ async def catalog_search_mcp(
     if not searchable:
         notes.append("None of the catalogs to search has indexed pages yet.")
         return CatalogSearchResponse(note=" ".join(notes))
+    file_ids: dict[str, list[str]] | None = None
+    if body.presentation_ids:
+        wanted = sorted({p.strip() for p in body.presentation_ids if p.strip()})
+        rows = (
+            (
+                await db.execute(
+                    text("""
+                    SELECT catalog_id::text AS catalog_id, id::text AS file_id, source_file_id
+                    FROM catalog_files
+                    WHERE catalog_id = ANY(CAST(:catalogs AS uuid[])) AND source_file_id = ANY(CAST(:ids AS text[]))
+                """),
+                    {"catalogs": [c.id for c in searchable], "ids": wanted},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        file_ids = {}
+        for r in rows:
+            file_ids.setdefault(r["catalog_id"], []).append(r["file_id"])
+        unknown = set(wanted) - {r["source_file_id"] for r in rows}
+        if unknown:
+            notes.append(f"{len(unknown)} of the given presentation_ids are not files of the searched catalogs.")
+        if not file_ids:
+            return CatalogSearchResponse(searched_catalogs=0, note=" ".join(notes))
 
     status, alias, reason = await get_embedding_readiness(request, db)
     if status != "ready" or not alias:
@@ -359,6 +407,7 @@ async def catalog_search_mcp(
                 top_k=body.top_k,
                 slides_only=body.slides_only,
                 thumbnails=thumbnails,
+                file_ids=file_ids,
             )
         except CatalogPagesError:
             logger.exception("console_catalog_search: the matched pages could not be read")

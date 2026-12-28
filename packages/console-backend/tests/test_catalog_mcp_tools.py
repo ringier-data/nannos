@@ -29,10 +29,10 @@ _ROWS: dict[tuple[str, str], dict] = {}
 _KEYS = itertools.count()
 
 
-def _vector(distance: float, **row) -> dict:
-    """A vector naming a page, and that page's row (kept in ``_ROWS``)."""
+def _vector(distance: float, file: str | None = None, **row) -> dict:
+    """A vector naming a page, and that page's row (kept in ``_ROWS``); ``file`` puts several in one file."""
     n = next(_KEYS)
-    file_id = f"file-{n}"
+    file_id = file or f"file-{n}"
     row.setdefault("source_file_name", "deck.pptx")
     _ROWS[(file_id, str(n))] = row
     return {"key": f"src#page_{n}", "distance": distance, "metadata": {"file_id": file_id}}
@@ -161,6 +161,55 @@ async def test_search_caps_text_signs_thumbnails_and_filters_slides():
     assert first.thumbnail_url.endswith(f"/t/a.png?for={search.THUMBNAIL_URL_SECONDS}")
     assert second.thumbnail_url is None and second.source_ref == {}
     assert fake.queries[0]["filter"] == {"mime_type": search.GOOGLE_SLIDES_MIME}
+
+
+def _slide_in(section: str | None, index: int) -> str:
+    ref = {"type": "google_slides", "presentation_id": "deck", "slide_index": index}
+    if section:
+        ref["section"] = {"title": section.title() + ".", "start_page_object_id": section, "slide_indices": [0]}
+    return json.dumps(ref)
+
+
+@pytest.mark.asyncio
+async def test_a_section_is_one_result_listing_its_matched_slides():
+    # Three hits of one section count once, so the next sections still fit in top_k.
+    fake, patched = _aws(
+        {
+            "catalog-a": [
+                _vector(0.10, file="deck", title="Alpha 2", source_ref=_slide_in("alpha", 7)),
+                _vector(0.11, file="deck", title="Alpha 1", source_ref=_slide_in("alpha", 5)),
+                _vector(0.12, file="deck", title="Alpha 3", source_ref=_slide_in("alpha", 9)),
+                _vector(0.20, file="deck", title="Beta 1", source_ref=_slide_in("beta", 12)),
+                _vector(0.30, file="deck", title="Intro", source_ref=_slide_in(None, 1)),
+            ]
+        }
+    )
+    with patched:
+        run = await search.search_catalogs("q", ["a"], embeddings=_Embeddings(), pages=_fake_pages, top_k=3)
+
+    assert [h.title for h in run.hits] == ["Alpha 2", "Beta 1", "Intro"]
+    assert run.hits[0].source_ref["section"]["matched_slide_indices"] == [5, 7, 9]
+    assert run.hits[1].source_ref["section"]["matched_slide_indices"] == [12]
+    assert "section" not in run.hits[2].source_ref
+    assert fake.queries[0]["topK"] == 9  # three candidates per result asked for
+
+
+@pytest.mark.asyncio
+async def test_a_search_can_be_limited_to_given_files():
+    fake, patched = _aws({"catalog-a": [_vector(0.2)], "catalog-b": [_vector(0.1)]})
+    with patched:
+        run = await search.search_catalogs(
+            "q", ["a", "b"], embeddings=_Embeddings(), pages=_fake_pages, slides_only=True, file_ids={"a": ["f1"]}
+        )
+
+    assert [q["indexName"] for q in fake.queries] == ["catalog-a"]  # a catalog with none of the files is not asked
+    assert fake.queries[0]["filter"] == {
+        "$and": [{"mime_type": search.GOOGLE_SLIDES_MIME}, {"file_id": {"$in": ["f1"]}}]
+    }
+    assert len(run.hits) == 1
+    with patched:
+        nothing = await search.search_catalogs("q", ["a"], embeddings=_Embeddings(), pages=_fake_pages, file_ids={})
+    assert nothing.hits == []
 
 
 @pytest.mark.asyncio

@@ -283,7 +283,9 @@ async def _sections(db: AsyncSession, wanted: set[tuple[str, str]]) -> dict[tupl
     }
 
 
-def _query_index(catalog_id: str, vector: list[float], top_k: int, slides_only: bool) -> list[dict[str, Any]]:
+def _query_index(
+    catalog_id: str, vector: list[float], top_k: int, slides_only: bool, file_ids: list[str] | None = None
+) -> list[dict[str, Any]]:
     request: dict[str, Any] = {
         "vectorBucketName": config.catalog.vector_bucket_name,
         "indexName": f"catalog-{catalog_id}",
@@ -292,9 +294,46 @@ def _query_index(catalog_id: str, vector: list[float], top_k: int, slides_only: 
         "returnMetadata": True,
         "returnDistance": True,
     }
+    clauses: list[dict[str, Any]] = []
     if slides_only:
-        request["filter"] = {"mime_type": GOOGLE_SLIDES_MIME}
+        clauses.append({"mime_type": GOOGLE_SLIDES_MIME})
+    if file_ids is not None:
+        clauses.append({"file_id": {"$in": file_ids}})
+    if clauses:
+        request["filter"] = clauses[0] if len(clauses) == 1 else {"$and": clauses}
     return _client("s3vectors").query_vectors(**request)["vectors"]
+
+
+#: Nearest pages fetched per catalog for each result asked for: several hits of one section are
+#: folded into one result, so more are fetched to fill ``top_k`` with different sections.
+_CANDIDATES_PER_RESULT = 3
+_MAX_CANDIDATES = 100
+
+
+def _one_per_section(hits: list[tuple[PageRef, "CatalogHit"]]) -> list["CatalogHit"]:
+    """``hits`` (nearest first) with each deck section kept once, as its nearest hit; that hit's
+    ``source_ref.section.matched_slide_indices`` lists every slide of the section that matched, in
+    deck order. Hits outside a section are kept as they are."""
+    kept: list[CatalogHit] = []
+    by_section: dict[tuple[str, str], CatalogHit] = {}
+    for ref, hit in hits:
+        section = hit.source_ref.get("section") if isinstance(hit.source_ref, dict) else None
+        key = section.get("start_page_object_id") if isinstance(section, dict) else None
+        if not key:
+            kept.append(hit)
+            continue
+        first = by_section.get((ref.file_id, key))
+        index = hit.source_ref.get("slide_index")
+        if first is None:
+            hit.source_ref = {**hit.source_ref, "section": {**section, "matched_slide_indices": [index]}}
+            by_section[(ref.file_id, key)] = hit
+            kept.append(hit)
+        else:
+            first.source_ref["section"]["matched_slide_indices"].append(index)
+    for hit in by_section.values():
+        matched = hit.source_ref["section"]["matched_slide_indices"]
+        hit.source_ref["section"]["matched_slide_indices"] = sorted(i for i in set(matched) if i is not None)
+    return kept
 
 
 async def search_catalogs(
@@ -306,6 +345,7 @@ async def search_catalogs(
     top_k: int = 10,
     slides_only: bool = False,
     thumbnails: bool = False,
+    file_ids: dict[str, list[str]] | None = None,
 ) -> CatalogSearchRun:
     """The ``top_k`` pages nearest to ``query`` across ``catalog_ids``, nearest first.
 
@@ -315,15 +355,27 @@ async def search_catalogs(
     ``missing_catalog_ids``; one whose index cannot be queried in ``failed_catalog_ids``.
     ``thumbnails`` signs a preview link per hit (see :data:`THUMBNAIL_URL_SECONDS`): a link
     anyone holding it can open, and close to 2,000 characters each, so only on request.
+    ``file_ids`` limits each catalog to the given files (catalog id -> file ids); a catalog not in
+    it is not queried. Several hits of one deck section count as one result (``_one_per_section``).
     Raises ``CatalogPagesError`` when the matched pages cannot be read, and the embedding call's
     own error when the query cannot be embedded.
     """
     if not catalog_ids:
         return CatalogSearchRun()
     # to_thread copies the context, so the caller's attribution scope reaches the gateway call.
+    if file_ids is not None:
+        catalog_ids = [cid for cid in catalog_ids if file_ids.get(cid)]
+        if not catalog_ids:
+            return CatalogSearchRun()
     vector = await asyncio.to_thread(embeddings.embed_query, query)
+    candidates = min(top_k * _CANDIDATES_PER_RESULT, _MAX_CANDIDATES)
     answers = await asyncio.gather(
-        *(asyncio.to_thread(_query_index, cid, vector, top_k, slides_only) for cid in catalog_ids),
+        *(
+            asyncio.to_thread(
+                _query_index, cid, vector, candidates, slides_only, None if file_ids is None else file_ids[cid]
+            )
+            for cid in catalog_ids
+        ),
         return_exceptions=True,
     )
 
@@ -351,26 +403,29 @@ async def search_catalogs(
         # A vector whose page is gone: removed since, or its vector outlived a failed delete.
         logger.warning("Catalog search dropped %d hits of catalog %s: their pages are gone", count, catalog_id)
     found = [
-        CatalogHit(
-            catalog_id=row.catalog_id,
-            file_name=row.file_name,
-            folder_path=row.folder_path,
-            document_summary=row.document_summary,
-            mime_type=row.mime_type,
-            page_number=row.page_number,
-            page_count=row.page_count,
-            title=row.title,
-            content=_cap(row.content),
-            distance=distance,
-            source_ref=row.source_ref,
-            thumbnail_key=row.thumbnail_key,
+        (
+            ref,
+            CatalogHit(
+                catalog_id=row.catalog_id,
+                file_name=row.file_name,
+                folder_path=row.folder_path,
+                document_summary=row.document_summary,
+                mime_type=row.mime_type,
+                page_number=row.page_number,
+                page_count=row.page_count,
+                title=row.title,
+                content=_cap(row.content),
+                distance=distance,
+                source_ref=row.source_ref,
+                thumbnail_key=row.thumbnail_key,
+            ),
         )
         for ref, distance in matched
         if (row := rows.get(ref)) is not None
     ]
     # Cosine distance: lower is nearer.
-    found.sort(key=lambda hit: hit.distance)
-    run.hits = found[:top_k]
+    found.sort(key=lambda pair: pair[1].distance)
+    run.hits = _one_per_section(found)[:top_k]
     if thumbnails:
         # Off the event loop: building the S3 client and refreshing credentials both block.
         await asyncio.to_thread(_sign_thumbnails, run.hits)
