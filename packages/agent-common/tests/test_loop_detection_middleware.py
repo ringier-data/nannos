@@ -862,3 +862,20 @@ class TestClientActionPerKind:
             {"messages": [AIMessage(content="", tool_calls=[retry])], "tool_call_history": history}, MagicMock()
         )
         assert result.get("messages") or result.get("jump_to"), "the same fill is refused again"
+
+
+def test_the_previous_turn_ends_at_the_users_message_not_the_saved_page_context():
+    """A saved page block follows the user's message; turns are still split at what the
+    user wrote, so the turn before keeps its calls."""
+    from agent_common.middleware.loop_detection_middleware import _previous_turn
+    from agent_common.middleware.utils import embedded_context_message
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    first = HumanMessage(content="turn 1")
+    page1 = embedded_context_message([first], "PAGE A")
+    call = AIMessage(content="", tool_calls=[{"name": "t", "args": {}, "id": "c1"}])
+    result = ToolMessage(content="r", tool_call_id="c1")
+    second = HumanMessage(content="turn 2")
+    page2 = embedded_context_message([first, page1, call, result, AIMessage(content="done"), second], "PAGE B")
+    turn = _previous_turn([first, page1, call, result, AIMessage(content="done"), second, page2])
+    assert call in turn and result in turn

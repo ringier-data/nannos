@@ -1,5 +1,7 @@
 """Utility functions for middleware."""
 
+from typing import Any
+
 from langchain_core.messages import AIMessage, AnyMessage, ContentBlock, HumanMessage, SystemMessage
 
 
@@ -23,54 +25,56 @@ def append_to_system_message(
     return SystemMessage(content_blocks=new_content)
 
 
-VOLATILE_CONTEXT_KEY = "volatile_context"
-"""``additional_kwargs`` flag on the per-call context message placed by
-:func:`place_volatile_context_message`. Consumers that reason about the
-"real" conversation (e.g. the prompt-caching breakpoint) skip it."""
+EMBEDDED_CONTEXT_KEY = "embedded_context"
+"""``additional_kwargs`` flag on a saved page-context message (see
+:func:`embedded_context_message`). Code that looks for the user's own words (the
+question a turn answers, where one turn ends) skips it: :func:`is_user_message`."""
 
 
-def place_volatile_context_message(
-    messages: list[AnyMessage],
-    text: str,
-) -> list[AnyMessage]:
-    """Place ``text`` as a flagged :class:`HumanMessage` just before the current step.
+def is_embedded_context(message: Any) -> bool:
+    """A page-context message saved by :func:`embedded_context_message`."""
+    return isinstance(message, HumanMessage) and bool(message.additional_kwargs.get(EMBEDDED_CONTEXT_KEY))
 
-    For volatile, per-call context (the on-screen ``<current_page>`` /
-    ``<client_objects>`` block), applied to the model request only, never
-    checkpointed. "The current step" is the last model call that called tools, and
-    their results, when it comes after the last user message; otherwise (a turn's
-    first step) the block goes last, after the user's message.
 
-    Not last: after the tool results, a user message reads as a NEW ask. Replaying a
-    captured console request (set a field and save, then Reject), with the block last
-    the model acted on the page again instead of answering: Claude Sonnet 4.6 re-sent
-    the rejected save 5/5, Haiku 4.5 2/5, and gpt-6-sol read or highlighted the page
-    9/9. Placed before the step, all three answered (5/5, 5/5, 5/5).
+def is_user_message(message: Any) -> bool:
+    """A message the user wrote: a human message that is not saved page context."""
+    return isinstance(message, HumanMessage) and not is_embedded_context(message)
 
-    Not after the user's message either: the block is not persisted, so wherever it
-    sits, the next request's token stream diverges there. Right after the user's
-    message, every step that changed it and every next turn re-sent the whole tool
-    loop past the provider prompt cache. Before the current step, a call re-sends one
-    step (the previous call and its results); a new turn, only the last step of the
-    previous one. On Anthropic/Bedrock that needs a breakpoint in front of the block,
-    which ``LiteLLMPromptCachingMiddleware`` writes (``_tag_before_current_step``).
 
-    Role validity: ``[..., Tool, Human(block), AI, Tool]`` and ``[..., Human,
-    Human(block)]`` are valid chat-completions requests, and the Anthropic/Bedrock
-    adapters fold consecutive user-role messages (tool results are user-role there)
-    into one turn.
+def embedded_context_message(messages: list[AnyMessage], text: str) -> HumanMessage | None:
+    """The page context to save into the conversation for this turn, or None.
+
+    The on-screen ``<current_page>`` / ``<client_objects>`` block goes into the
+    conversation once, right after the user's message that starts a turn, and only
+    when it differs from the last one saved. Once saved it never moves or changes.
+
+    Sent per model call instead (it used to be placed just before the current step,
+    never saved), it sat somewhere else on every step. Two things depend on the
+    request never changing behind its newest message:
+
+    - Prompt caching reads a prefix only as it was written, so a block that moves
+      re-sends what follows it.
+    - Models that bind a thinking block's signature to everything before it (Claude
+      Opus 5.6 on Bedrock) refuse the next request once anything in front of a signed
+      block changed: "Invalid `signature` in `thinking` block … Content before this
+      block was rewritten". An orchestrator turn that thought on step 2 and took a
+      step 3 failed outright.
+
+    Saved after the user's message it reads as context for their ask, not as a new ask
+    (as a user message after tool results did: models re-sent a save the user had just
+    refused). Nothing is saved on a resume (an approval, a client action's result):
+    what changed on screen during a turn reaches the model in that action's result.
+    Returns None mid-turn (a model call already followed the user's message), with no
+    user message, or when the block is the one saved last.
     """
-    block = HumanMessage(content=text, additional_kwargs={VOLATILE_CONTEXT_KEY: True})
-    at = current_step_start(messages)
-    return [*messages[:at], block, *messages[at:]]
-
-
-def current_step_start(messages: list[AnyMessage]) -> int:
-    """The index of the last tool-calling model call when no user message follows it,
-    else the end (a call that only answered is not a step in progress)."""
-    for i in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[i], AIMessage):
-            return i if messages[i].tool_calls else len(messages)
-        if isinstance(messages[i], HumanMessage):
+    for message in reversed(messages):
+        if isinstance(message, AIMessage):
+            return None
+        if is_user_message(message):
             break
-    return len(messages)
+    else:
+        return None
+    previous = next((m for m in reversed(messages) if is_embedded_context(m)), None)
+    if previous is not None and previous.content == text:
+        return None
+    return HumanMessage(content=text, additional_kwargs={EMBEDDED_CONTEXT_KEY: True})

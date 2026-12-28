@@ -44,6 +44,7 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from agent_common.core.model_factory import create_model, get_default_fast_model, require_default_model
+from agent_common.middleware.utils import is_user_message
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     AgentState,
@@ -301,9 +302,9 @@ class ToolsetSelectorMiddleware(AgentMiddleware[AgentState, None]):
             return tools  # fallback: keep all tools
 
     def _get_last_user_message(self, messages: list) -> HumanMessage | None:
-        """Extract the last user message from the conversation."""
+        """Extract the last user message from the conversation (not saved page context)."""
         for message in reversed(messages):
-            if isinstance(message, HumanMessage):
+            if is_user_message(message):
                 return message
         logger.warning("No user message found for tool selection")
         return None

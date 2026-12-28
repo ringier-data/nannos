@@ -38,12 +38,13 @@ from dataclasses import dataclass
 from typing import Annotated, Any
 
 from langchain.agents.middleware.types import AgentMiddleware, AgentState, PrivateStateAttr, hook_config
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolCall, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolCall, ToolMessage
 from langgraph.runtime import Runtime
 from langgraph.typing import ContextT
 from typing_extensions import NotRequired
 
 from agent_common.core.turn_stops import BLOCKED_LEAD, STOPPED_SIBLING_LEAD
+from agent_common.middleware.utils import is_user_message
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,7 @@ _STOPPED_BEFORE_EXECUTION = (
 
 def _previous_turn(messages: list[BaseMessage]) -> list[BaseMessage]:
     """The messages of the turn before the current one (between the last two user messages)."""
-    human = [i for i, message in enumerate(messages) if isinstance(message, HumanMessage)]
+    human = [i for i, message in enumerate(messages) if is_user_message(message)]
     if len(human) < 2:
         return []
     return messages[human[-2] + 1 : human[-1]]

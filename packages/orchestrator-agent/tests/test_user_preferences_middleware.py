@@ -371,75 +371,75 @@ class TestClientObjectsInjection:
         addendum = middleware._build_preferences_addendum(self._context(client_objects=self.MANIFEST))
         assert "<client_objects>" not in addendum
 
-    def test_manifest_is_trailing_message_prefs_stay_in_system(self, middleware):
+    def test_prefs_stay_in_system_and_the_request_is_the_saved_conversation(self, middleware):
+        """Per call only the system prompt changes: the page context is not added to
+        the request (``before_agent`` saved it into the conversation)."""
         from langchain_core.messages import HumanMessage
 
         ctx = self._context(client_objects=self.MANIFEST)
-        request = self._request(
-            ctx, [HumanMessage(content="do it")], system_message=SystemMessage(content="sys")
-        )
+        messages = [HumanMessage(content="do it")]
+        request = self._request(ctx, messages, system_message=SystemMessage(content="sys"))
         out = middleware._apply(request, ctx)
 
-        # Stable prefs land in the system prompt; manifest does not.
         sys_str = str(out.system_message.content)
         assert "<user_preferences>" in sys_str
         assert "German" in sys_str
         assert "<client_objects>" not in sys_str
-        # The user's message is untouched; the manifest is the trailing flagged message.
-        assert out.messages[0].content == "do it"
-        assert "<client_objects>" in str(out.messages[-1].content)
-        assert out.messages[-1].additional_kwargs.get("volatile_context") is True
+        assert out.messages == messages
 
-    def test_manifest_appended_even_without_human_message(self, middleware):
-        from langchain_core.messages import AIMessage
-
-        ctx = self._context(client_objects=self.MANIFEST)
-        request = self._request(
-            ctx, [AIMessage(content="ai")], system_message=SystemMessage(content="sys")
-        )
-        out = middleware._apply(request, ctx)
-        assert "<client_objects>" not in str(out.system_message.content)
-        assert "<client_objects>" in str(out.messages[-1].content)
-
-    def test_no_manifest_leaves_messages_untouched(self, middleware):
+    def test_a_turn_start_saves_the_manifest_after_the_users_message(self, middleware):
+        from agent_common.middleware.utils import is_embedded_context
         from langchain_core.messages import HumanMessage
 
-        ctx = self._context()  # no client_objects
-        request = self._request(
-            ctx, [HumanMessage(content="do it")], system_message=SystemMessage(content="sys")
-        )
-        out = middleware._apply(request, ctx)
-        assert out.messages[0].content == "do it"
-        assert "<client_objects>" not in str(out.messages[0].content)
+        ctx = self._context(client_objects=self.MANIFEST)
+        update = middleware.before_agent({"messages": [HumanMessage(content="do it")]}, MagicMock(context=ctx))
+        [saved] = update["messages"]
+        assert is_embedded_context(saved)
+        assert "<client_objects>" in str(saved.content)
 
-    def test_page_context_precedes_manifest_in_trailing_message(self, middleware):
-        """<current_page> follows the same volatile-context rule as the manifest,
-        and precedes it (the page frames the objects on it)."""
+    def test_a_resumed_turn_saves_nothing(self, middleware):
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+        ctx = self._context(client_objects=self.MANIFEST)
+        call = AIMessage(content="", tool_calls=[{"name": "client_action", "args": {}, "id": "c1"}])
+        state = {"messages": [HumanMessage(content="do it"), call, ToolMessage(content="ok", tool_call_id="c1")]}
+        assert middleware.before_agent(state, MagicMock(context=ctx)) is None
+
+    def test_no_manifest_and_no_page_saves_nothing(self, middleware):
+        from langchain_core.messages import HumanMessage
+
+        ctx = self._context()
+        assert middleware.before_agent({"messages": [HumanMessage(content="do it")]}, MagicMock(context=ctx)) is None
+
+    def test_page_context_precedes_manifest_in_the_saved_message(self, middleware):
+        """The page frames the objects on it."""
         from langchain_core.messages import HumanMessage
 
         ctx = self._context(
             client_objects=self.MANIFEST,
             page_context={"key": "/campaigns/7", "title": "Campaign 7"},
         )
-        request = self._request(
-            ctx, [HumanMessage(content="what is here?")], system_message=SystemMessage(content="sys")
-        )
-        out = middleware._apply(request, ctx)
-
-        content = str(out.messages[-1].content)
-        assert "<current_page>" in content
+        update = middleware.before_agent({"messages": [HumanMessage(content="what is here?")]}, MagicMock(context=ctx))
+        content = str(update["messages"][0].content)
         assert "- path: /campaigns/7" in content
         assert content.index("<current_page>") < content.index("<client_objects>")
-        assert "<current_page>" not in str(out.system_message.content)
 
-    def test_page_context_alone_still_rides_human_message(self, middleware):
-        from langchain_core.messages import HumanMessage
+    def test_three_steps_never_rewrite_what_a_signed_reply_follows(self, middleware):
+        """The Opus 5.6 failure (Bedrock 400 "Content before this block was rewritten"):
+        the page block moved on every step, so the reply step 2 had signed no longer
+        followed the same messages on step 3. Now each step's request is the previous
+        step's plus what happened since."""
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-        ctx = self._context(page_context={"key": "/customers/42"})
-        request = self._request(
-            ctx, [HumanMessage(content="hi")], system_message=SystemMessage(content="sys")
-        )
-        out = middleware._apply(request, ctx)
-        content = str(out.messages[-1].content)
-        assert "<current_page>" in content
-        assert "<client_objects>" not in content
+        ctx = self._context(page_context={"key": "/campaigns/7"})
+        runtime = MagicMock(context=ctx)
+        conversation = [HumanMessage(content="make the deck")]
+        conversation += middleware.before_agent({"messages": conversation}, runtime)["messages"]
+        sent = []
+        for n in (1, 2, 3):
+            request = self._request(ctx, list(conversation), system_message=SystemMessage(content="sys"))
+            sent.append(middleware._apply(request, ctx).messages)
+            call = AIMessage(content="", tool_calls=[{"name": "task", "args": {}, "id": f"c{n}"}])
+            conversation += [call, ToolMessage(content=f"r{n}", tool_call_id=f"c{n}")]
+        for earlier, later in zip(sent, sent[1:]):
+            assert later[: len(earlier)] == earlier

@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from agent_common.core.message_formatting import formatting_prompt_block
-from agent_common.middleware.client_objects_middleware import inject_embedded_context
+from agent_common.middleware.client_objects_middleware import embedded_context_update
 from agent_common.middleware.utils import append_to_system_message
 from langchain.agents.middleware.types import (
     AgentMiddleware,
@@ -128,9 +128,9 @@ class UserPreferencesMiddleware(AgentMiddleware[AgentState, GraphRuntimeContext]
             )
 
         # NOTE: the Embedded Nannos <client_objects> manifest is intentionally NOT
-        # part of this system-prompt addendum. It reflects volatile on-screen state,
-        # so it rides the last human message (see _apply) to keep the cached system
-        # prefix byte-stable across turns.
+        # part of this system-prompt addendum. It reflects on-screen state that changes,
+        # so it is saved into the conversation when a turn starts (see before_agent),
+        # keeping the cached system prefix byte-stable across turns.
 
         # Custom prompt addendum from user settings
         custom_prompt = getattr(user_context, "custom_prompt", None)
@@ -150,25 +150,31 @@ class UserPreferencesMiddleware(AgentMiddleware[AgentState, GraphRuntimeContext]
         return addendum
 
     def _apply(self, request: ModelRequest, user_context: GraphRuntimeContext) -> ModelRequest:
-        """Inject stable per-user prefs into the system prompt, and the volatile
-        Embedded Nannos context (``<current_page>`` + ``<client_objects>``) as a
-        per-call message just before the current step.
-
-        Stable prefs (language/timezone/formatting/custom_prompt) belong in the
-        cached system prefix. The page context and manifest reflect on-screen
-        state that is never checkpointed (see ``inject_embedded_context`` for
-        where they go, and why).
-        """
+        """Inject stable per-user prefs (language/timezone/formatting/custom_prompt)
+        into the cached system prefix. The Embedded Nannos page context is not here:
+        ``before_agent`` saves it into the conversation."""
         addendum = self._build_preferences_addendum(user_context)
         if addendum:
-            request = request.override(
-                system_message=append_to_system_message(request.system_message, addendum)
-            )
-        return inject_embedded_context(
-            request,
+            request = request.override(system_message=append_to_system_message(request.system_message, addendum))
+        return request
+
+    def before_agent(self, state: AgentState, runtime: Any) -> dict[str, Any] | None:
+        """Save the Embedded Nannos context (``<current_page>`` + ``<client_objects>``)
+        into the conversation when a user's message starts a turn and it changed
+        (``embedded_context_update``). Per call, it moved on every step, which broke
+        the prompt cache and, on models that bind thinking signatures to what precedes
+        them, the next request."""
+        user_context = getattr(runtime, "context", None)
+        if not isinstance(user_context, GraphRuntimeContext):
+            return None
+        return embedded_context_update(
+            state.get("messages") or [],
             getattr(user_context, "page_context", None),
             getattr(user_context, "client_objects", None),
         )
+
+    async def abefore_agent(self, state: AgentState, runtime: Any) -> dict[str, Any] | None:
+        return self.before_agent(state, runtime)
 
     def wrap_model_call(
         self,
