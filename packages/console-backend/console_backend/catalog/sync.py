@@ -515,8 +515,10 @@ def _embed_hash(
     summary left blank, and whether an image was embedded. Equal hashes mean the stored vector
     still fits the page, so it is kept; any change to the builder changes the hash by itself.
 
-    The summary is left out on purpose: it is regenerated whenever any page of the file changes,
-    and a page whose own input did not change keeps its vector (as unchanged pages always have).
+    The summary is still embedded (it gives a sparse slide its document's context), but it is left
+    out of this hash on purpose: it is regenerated whenever any page of the file changes, and a page
+    whose own input did not change keeps its vector, embedded with the summary of its last embed
+    (as unchanged pages always have). Bump ``EMBED_RECIPE_VERSION`` to re-embed every page.
     """
     embedded = _embedded_text(
         file_name=file_name,
