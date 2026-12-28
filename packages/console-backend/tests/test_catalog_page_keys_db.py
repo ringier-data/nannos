@@ -474,6 +474,7 @@ async def test_search_shows_a_page_as_postgres_holds_it_now(pg_session: AsyncSes
         "title": "Alpha.",
         "start_page_object_id": "alpha-div",
         "slide_indices": [3, 4],
+        "slide_ids": ["alpha-div", "alpha-1"],
     }
     assert row.thumbnail_key == f"{catalog_id}/{file_db_id}/page_alpha-1.png"
 

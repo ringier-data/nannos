@@ -103,9 +103,12 @@ class CatalogSection(BaseModel):
         description=(
             "The section's visible slides as 0-based deck positions, in deck order, the divider first. "
             "When the divider is hidden it is not in the list (start_page_object_id then names a slide "
-            "search never returns) and the section has no front page to copy. Pass them, or a part that "
-            "keeps the divider first, to a slide tool to take the section."
+            "search never returns) and the section has no front page to copy."
         ),
+    )
+    slide_ids: list[str] = Field(
+        default_factory=list,
+        description="The ids of the same slides, aligned with slide_indices: prefer them where a slide tool takes ids.",
     )
     matched_slide_indices: list[int] | None = Field(
         None,
@@ -113,6 +116,9 @@ class CatalogSection(BaseModel):
             "The slides of this section that matched the query, in deck order (this result's slide among "
             "them): a section is returned once, as its nearest slide."
         ),
+    )
+    matched_slide_ids: list[str] | None = Field(
+        None, description="The ids of the same slides, aligned with matched_slide_indices."
     )
 
 
@@ -307,17 +313,18 @@ async def list_catalogs_mcp(
         "page's text and a source reference for extracting the original page; `documents` summarizes each "
         "file the results come from, once. Several searches for different aspects of a request can run "
         "in parallel; presentation_ids limits a search to given files.\n\n"
-        "A deck section is returned once, as its nearest slide, with source_ref.section.matched_slide_indices "
-        "listing all its slides that matched the query. distance only ranks the results of one search: when no "
+        "A deck section is returned once, as its nearest slide, with source_ref.section.matched_slide_ids "
+        "(and matched_slide_indices) listing all its slides that matched the query. distance only ranks the results of one search: when no "
         "result's title or text is about what you asked, the catalog does not have it, and rewording the "
         "query will not find it.\n\n"
         "source_ref, by its type:\n"
-        "- google_slides: presentation_id; page_object_id (the slide's id); slide_index (0-based position "
-        "in the whole deck, hidden slides counted: what the slide tools take, unlike page_number, which counts "
-        "visible slides from 1); and, when the slide comes after a section divider, section: {title, "
-        "start_page_object_id (the divider), slide_indices (the section's visible slides in deck order, "
-        "divider first; a hidden divider is not in it), matched_slide_indices (those of them that matched the "
-        "query, in deck order)}, to take the whole section or a part of it with its front page.\n"
+        "- google_slides: presentation_id; page_object_id (the slide's id: prefer it where a slide tool takes "
+        "ids, it still names the slide after slides are added or moved); slide_index (0-based position in the "
+        "whole deck, hidden slides counted, as of the last sync; unlike page_number, which counts visible slides "
+        "from 1); and, when the slide comes after a section divider, section: {title, start_page_object_id (the "
+        "divider), slide_ids and slide_indices (the section's visible slides in deck order, divider first; a "
+        "hidden divider is not in it), matched_slide_ids and matched_slide_indices (those of them that matched "
+        "the query, in deck order)}, to take the whole section or a part of it with its front page.\n"
         "- pptx: file_id, slide_index, slide_id.\n"
         "- pdf, google_docs_pdf: file_id, page_number.\n"
         "Hidden slides are never returned. Positions and sections are as of the catalog's last sync; "
@@ -355,8 +362,8 @@ async def catalog_search_mcp(
         notes.append("None of the catalogs to search has indexed pages yet.")
         return CatalogSearchResponse(note=" ".join(notes))
     file_ids: dict[str, list[str]] | None = None
-    if body.presentation_ids:
-        wanted = sorted({p.strip() for p in body.presentation_ids if p.strip()})
+    wanted = sorted({p.strip() for p in body.presentation_ids or [] if p.strip()})
+    if wanted:
         rows = (
             (
                 await db.execute(
@@ -379,6 +386,8 @@ async def catalog_search_mcp(
             notes.append(f"{len(unknown)} of the given presentation_ids are not files of the searched catalogs.")
         if not file_ids:
             return CatalogSearchResponse(searched_catalogs=0, note=" ".join(notes))
+        # Only these catalogs are queried: counted, and an outage of theirs reported, as searched.
+        searchable = [c for c in searchable if c.id in file_ids]
 
     status, alias, reason = await get_embedding_readiness(request, db)
     if status != "ready" or not alias:
@@ -443,6 +452,12 @@ async def catalog_search_mcp(
         )
     if not run.hits:
         notes.append("No relevant pages found.")
+    elif run.short_after_folding:
+        notes.append(
+            f"Fewer results than the {body.top_k} asked: nearby slides were folded into their sections "
+            "(matched_slide_ids), and more sections may lie further out. Narrow the query, or search "
+            "again with a larger top_k."
+        )
 
     names = {c.id: c.name for c in searchable}
     fields = CatalogSearchResult.model_fields

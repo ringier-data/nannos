@@ -1789,15 +1789,27 @@ export type CatalogSection = {
     /**
      * Slide Indices
      *
-     * The section's visible slides as 0-based deck positions, in deck order, the divider first. When the divider is hidden it is not in the list (start_page_object_id then names a slide search never returns) and the section has no front page to copy. Pass them, or a part that keeps the divider first, to a slide tool to take the section.
+     * The section's visible slides as 0-based deck positions, in deck order, the divider first. When the divider is hidden it is not in the list (start_page_object_id then names a slide search never returns) and the section has no front page to copy.
      */
     slide_indices?: Array<number>;
+    /**
+     * Slide Ids
+     *
+     * The ids of the same slides, aligned with slide_indices: prefer them where a slide tool takes ids.
+     */
+    slide_ids?: Array<string>;
     /**
      * Matched Slide Indices
      *
      * The slides of this section that matched the query, in deck order (this result's slide among them): a section is returned once, as its nearest slide.
      */
     matched_slide_indices?: Array<number> | null;
+    /**
+     * Matched Slide Ids
+     *
+     * The ids of the same slides, aligned with matched_slide_indices.
+     */
+    matched_slide_ids?: Array<string> | null;
 };
 
 /**

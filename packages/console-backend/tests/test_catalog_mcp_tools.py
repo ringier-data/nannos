@@ -164,7 +164,7 @@ async def test_search_caps_text_signs_thumbnails_and_filters_slides():
 
 
 def _slide_in(section: str | None, index: int) -> str:
-    ref = {"type": "google_slides", "presentation_id": "deck", "slide_index": index}
+    ref = {"type": "google_slides", "presentation_id": "deck", "slide_index": index, "page_object_id": f"s{index}"}
     if section:
         ref["section"] = {"title": section.title() + ".", "start_page_object_id": section, "slide_indices": [0]}
     return json.dumps(ref)
@@ -189,9 +189,24 @@ async def test_a_section_is_one_result_listing_its_matched_slides():
 
     assert [h.title for h in run.hits] == ["Alpha 2", "Beta 1", "Intro"]
     assert run.hits[0].source_ref["section"]["matched_slide_indices"] == [5, 7, 9]
+    assert run.hits[0].source_ref["section"]["matched_slide_ids"] == ["s5", "s7", "s9"]
     assert run.hits[1].source_ref["section"]["matched_slide_indices"] == [12]
+    assert run.hits[1].source_ref["section"]["matched_slide_ids"] == ["s12"]
+    assert not run.short_after_folding  # the window was not full: there is nothing further out
     assert "section" not in run.hits[2].source_ref
     assert fake.queries[0]["topK"] == 9  # three candidates per result asked for
+
+
+@pytest.mark.asyncio
+async def test_a_full_window_folded_short_is_flagged():
+    """One wide section took the whole candidate window: fewer results than asked, and more
+    sections may lie past it, so the search says so."""
+    wide = [_vector(0.1 + i / 100, file="deck", title=f"A{i}", source_ref=_slide_in("alpha", i)) for i in range(9)]
+    _, patched = _aws({"catalog-a": wide})
+    with patched:
+        run = await search.search_catalogs("q", ["a"], embeddings=_Embeddings(), pages=_fake_pages, top_k=3)
+    assert len(run.hits) == 1 and run.short_after_folding
+    assert run.hits[0].source_ref["section"]["matched_slide_indices"] == list(range(9))
 
 
 @pytest.mark.asyncio
@@ -560,3 +575,44 @@ def test_the_tool_schema_names_the_source_ref_fields():
     schema = json.dumps(endpoint.CatalogSearchResponse.model_json_schema())
     for name in ("slide_index", "presentation_id", "page_object_id", "slide_indices", "start_page_object_id"):
         assert f'"{name}"' in schema
+
+
+class _FileRows:
+    """A db whose only query is the presentation_ids lookup: rows of catalog_files."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    async def execute(self, *_args, **_kwargs):
+        rows = self.rows
+        return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+
+
+@pytest.mark.asyncio
+async def test_an_outage_of_the_only_catalog_queried_is_an_error_not_an_empty_result():
+    """With presentation_ids only the catalogs holding those files are queried: when that one
+    fails, the caller gets the outage, not "no results; they come from the others"."""
+    refused = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "QueryVectors")
+    readiness, provider = _ready()
+    db = _FileRows([{"catalog_id": "b", "file_id": "f-b", "source_file_id": "deck-b"}])
+    request = endpoint.CatalogSearchRequest(query="q", presentation_ids=["deck-b"])
+    fake, patched = _aws({"catalog-a": [_vector(0.2)], "catalog-b": refused})
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        with pytest.raises(HTTPException) as failed:
+            await endpoint.catalog_search_mcp(
+                _req(_Service([_catalog("a"), _catalog("b")])), request, db=db, user=_USER
+            )
+    assert failed.value.status_code == 502
+    assert [q["indexName"] for q in fake.queries] == ["catalog-b"]
+
+
+@pytest.mark.asyncio
+async def test_blank_presentation_ids_are_no_limit():
+    readiness, provider = _ready()
+    request = endpoint.CatalogSearchRequest(query="q", presentation_ids=["  ", ""])
+    _, patched = _aws({"catalog-a": [_vector(0.2)], "catalog-b": [_vector(0.3)]})
+    with patched, readiness, provider, patch.object(endpoint, "GatewayEmbeddings", lambda **kw: _Embeddings()):
+        out = await endpoint.catalog_search_mcp(
+            _req(_Service([_catalog("a"), _catalog("b")])), request, db=None, user=_USER
+        )
+    assert len(out.results) == 2 and out.searched_catalogs == 2 and out.note is None

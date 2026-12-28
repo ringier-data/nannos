@@ -82,6 +82,9 @@ class CatalogSearchRun:
     #: Catalogs that have no index. The store gives the same answer for a vector bucket that
     #: does not exist, so the caller decides what it means: nothing indexed yet, or a fault.
     missing_catalog_ids: list[str] = field(default_factory=list)
+    #: Fewer hits than asked although a catalog returned its whole candidate window: nearby
+    #: slides were folded into their sections, and more sections may lie past the window.
+    short_after_folding: bool = False
 
 
 def _is_missing_index(error: Exception) -> bool:
@@ -225,8 +228,8 @@ def postgres_pages(db: AsyncSession) -> PageLoader:
 
 
 #: A section's visible slides in deck order, as a column expression for a query whose ``s`` is a
-#: catalog_sections row: a JSON array of ``{"slide_index", "title"}`` (one element per slide, so a
-#: position and its title cannot come apart), or NULL for a section with none. An untitled slide
+#: catalog_sections row: a JSON array of ``{"slide_index", "page_object_id", "title"}`` (one element
+#: per slide, so a position, its id and its title cannot come apart), or NULL for a section with none. An untitled slide
 #: (its title is the extraction's fallback "Slide <n>", a counter) shows its text's first line. The order is total:
 #: page_number is not unique (pages trade numbers within a sync), so page_key breaks ties. A page
 #: without a deck position (indexed before positions were recorded) is left out.
@@ -255,7 +258,7 @@ def section_slides(raw: Any) -> list[dict[str, Any]]:
 
 async def _sections(db: AsyncSession, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
     """Each wanted section as a hit shows it: title, divider id, and its visible slides' deck
-    positions in order (the divider's first, unless it is hidden). Read from the deck's pages."""
+    positions and ids in order (the divider's first, unless it is hidden). Read from the deck's pages."""
     if not wanted:
         return {}
     pairs = sorted(wanted)
@@ -274,14 +277,16 @@ async def _sections(db: AsyncSession, wanted: set[tuple[str, str]]) -> dict[tupl
         .mappings()
         .all()
     )
-    return {
-        (r["file_id"], r["section_key"]): {
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in rows:
+        slides = section_slides(r["slides"])
+        out[(r["file_id"], r["section_key"])] = {
             "title": r["title"],
             "start_page_object_id": r["section_key"],
-            "slide_indices": [slide["slide_index"] for slide in section_slides(r["slides"])],
+            "slide_indices": [slide["slide_index"] for slide in slides],
+            "slide_ids": [slide.get("page_object_id") or "" for slide in slides],
         }
-        for r in rows
-    }
+    return out
 
 
 def _query_index(
@@ -313,27 +318,29 @@ _MAX_CANDIDATES = 100
 
 def _one_per_section(hits: list[tuple[PageRef, "CatalogHit"]]) -> list["CatalogHit"]:
     """``hits`` (nearest first) with each deck section kept once, as its nearest hit; that hit's
-    ``source_ref.section.matched_slide_indices`` lists every slide of the section that matched, in
-    deck order. Hits outside a section are kept as they are."""
+    ``source_ref.section`` lists every slide of the section that matched, in deck order, as
+    ``matched_slide_indices`` and the slide ids beside them, ``matched_slide_ids``. Hits outside a
+    section are kept as they are."""
     kept: list[CatalogHit] = []
     by_section: dict[tuple[str, str], CatalogHit] = {}
+    matched: dict[tuple[str, str], dict[int, str]] = {}
     for ref, hit in hits:
         section = hit.source_ref.get("section") if isinstance(hit.source_ref, dict) else None
         key = section.get("start_page_object_id") if isinstance(section, dict) else None
         if not key:
             kept.append(hit)
             continue
-        first = by_section.get((ref.file_id, key))
         index = hit.source_ref.get("slide_index")
-        if first is None:
-            hit.source_ref = {**hit.source_ref, "section": {**section, "matched_slide_indices": [index]}}
+        if index is not None:
+            matched.setdefault((ref.file_id, key), {})[index] = hit.source_ref.get("page_object_id") or ""
+        if (ref.file_id, key) not in by_section:
+            hit.source_ref = {**hit.source_ref, "section": dict(section)}
             by_section[(ref.file_id, key)] = hit
             kept.append(hit)
-        else:
-            first.source_ref["section"]["matched_slide_indices"].append(index)
-    for hit in by_section.values():
-        matched = hit.source_ref["section"]["matched_slide_indices"]
-        hit.source_ref["section"]["matched_slide_indices"] = sorted(i for i in set(matched) if i is not None)
+    for group, hit in by_section.items():
+        slides = sorted(matched.get(group, {}).items())
+        hit.source_ref["section"]["matched_slide_indices"] = [index for index, _ in slides]
+        hit.source_ref["section"]["matched_slide_ids"] = [slide_id for _, slide_id in slides]
     return kept
 
 
@@ -427,6 +434,8 @@ async def search_catalogs(
     # Cosine distance: lower is nearer.
     found.sort(key=lambda pair: pair[1].distance)
     run.hits = _one_per_section(found)[:top_k]
+    window_full = any(not isinstance(a, BaseException) and len(a) >= candidates for a in answers)
+    run.short_after_folding = len(run.hits) < top_k and window_full and len(run.hits) < len(found)
     if thumbnails:
         # Off the event loop: building the S3 client and refreshing credentials both block.
         await asyncio.to_thread(_sign_thumbnails, run.hits)
