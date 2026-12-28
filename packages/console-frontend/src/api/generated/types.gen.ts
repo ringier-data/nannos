@@ -1269,7 +1269,7 @@ export type CatalogDeckSlides = {
     /**
      * Note
      *
-     * Why this pick returned less than asked: deck not found, no match.
+     * Why this pick returned less than asked: deck not found, or sections named that matched none.
      */
     note?: string | null;
 };

@@ -481,12 +481,22 @@ class CatalogDeckSlides(BaseModel):
     presentation_id: str = Field(description="The deck asked for, the source_presentation_id for copy_slides.")
     file_name: str | None = Field(None, description="The deck's file name (absent when no such deck was found).")
     sections: list[CatalogSectionSlides] = Field(default_factory=list)
-    note: str | None = Field(None, description="Why this pick returned less than asked: deck not found, no match.")
+    note: str | None = Field(
+        None, description="Why this pick returned less than asked: deck not found, or sections named that matched none."
+    )
 
 
 class CatalogSectionSlidesResponse(BaseModel):
     decks: list[CatalogDeckSlides] = Field(default_factory=list, description="One entry per pick, in the order asked.")
     note: str | None = None
+
+
+def _unmatched(wanted: list[str], found: list[CatalogSectionSlides]) -> list[str]:
+    """The entries of ``wanted`` that picked none of the sections ``found``: an entry matched by id,
+    or by being text a found section's title contains (case ignored)."""
+    return [
+        e for e in wanted if not any(s.start_page_object_id == e or e.casefold() in s.title.casefold() for s in found)
+    ]
 
 
 async def _section_slides_of(db: DbSession, file_id: str, wanted: list[str]) -> list[CatalogSectionSlides]:
@@ -588,6 +598,8 @@ async def catalog_section_slides_mcp(
             note = "Name at least one section, by title or id."
         elif not found:
             note = "No section of this deck matches, by title or id, any of: " + ", ".join(wanted) + "."
+        elif missed := _unmatched(wanted, found):
+            note = "No section matched, by title or id: " + ", ".join(missed) + "."
         decks.append(
             CatalogDeckSlides(presentation_id=pid, file_name=file["source_file_name"], sections=found, note=note)
         )
