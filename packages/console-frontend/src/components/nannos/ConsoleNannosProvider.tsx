@@ -19,6 +19,7 @@ import {
   IMPERSONATE_USER_HEADER,
 } from '@/api/apiInstanceConfig';
 import { ConsolePageContextBridge } from './ConsoleAssistant';
+import { CHAT_PATH } from './consolePageContext';
 import { consoleObjectTypes } from './consoleObjects';
 
 /**
@@ -65,8 +66,8 @@ export function ConsoleNannosProvider({ children }: { children: ReactNode }) {
         openSettings: () => navigate('/app'),
       },
       chatSurface: {
-        isVisible: () => locationRef.current.pathname === '/app/chat',
-        bringIntoView: () => navigate('/app/chat'),
+        isVisible: () => locationRef.current.pathname === CHAT_PATH,
+        bringIntoView: () => navigate(CHAT_PATH),
       },
       notify: (level, message, opts) =>
         toast[level === 'error' ? 'error' : level === 'success' ? 'success' : 'info'](message, {
@@ -163,4 +164,3 @@ export function ConsoleNannosProvider({ children }: { children: ReactNode }) {
     </NannosProvider>
   );
 }
-

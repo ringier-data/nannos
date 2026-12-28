@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
 import { mainNavItems, groupManagerNavItems, adminNavItems } from '@/config/navigation';
+import { CHAT_PATH, consolePageContext } from './consolePageContext';
 
 /**
  * The console's docked assistant: the console embedding its own Nannos
@@ -107,20 +108,14 @@ export function ConsolePageContextBridge() {
   const queryClient = useQueryClient();
   const { isAdmin, adminMode } = useAuth();
   useEffect(() => {
-    const title = pageTitle(pathname);
-    // Admin pages need admin mode on; without it in view the agent navigated to one,
-    // the route guard bounced the user to Settings, and only then did it explain.
-    setPageContext({
-      key: `${pathname}${hash}`,
-      ...(title ? { title } : {}),
-      ...(isAdmin ? { view: { admin_mode: adminMode ? 'on' : 'off' } } : {}),
-    });
+    setPageContext(consolePageContext(pathname, hash, pageTitle(pathname), { isAdmin, adminMode }));
   }, [pathname, hash, setPageContext, isAdmin, adminMode]);
   // Every page can be refreshed: after the assistant changes something with a server
   // tool, what the page shows is stale, and refetching its data is what a reload would do
   // — without losing the dock or an open form's typed values (forms keep their state).
+  // Not the chat page: there is nothing beside the chat to refresh.
   useEffect(() => {
-    if (!core) return;
+    if (!core || pathname === CHAT_PATH) return;
     const handle = core.register({
       type: 'Page',
       id: pathname,
