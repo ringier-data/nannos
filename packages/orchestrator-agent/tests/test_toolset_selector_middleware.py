@@ -256,6 +256,15 @@ class TestGetLastUserMessage:
         result = middleware._get_last_user_message([])
         assert result is None
 
+    def test_skips_saved_page_context(self, middleware: ToolsetSelectorMiddleware):
+        """The page block is saved right after the user's message: tools are picked
+        for what the user asked, not for the page description."""
+        from agent_common.middleware.utils import embedded_context_message
+
+        asked = HumanMessage(content="pause this job")
+        page = embedded_context_message([asked], "<current_page>- path: /app/scheduler/7</current_page>")
+        assert middleware._get_last_user_message([asked, page]) is asked
+
 
 class TestSelectToolsPhases:
     @pytest.mark.asyncio

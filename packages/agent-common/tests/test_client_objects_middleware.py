@@ -1,133 +1,224 @@
-"""Tests for the shared <client_objects> rendering and its injection sites.
+"""Tests for the shared <client_objects> rendering and where it goes.
 
-Covers the middleware-utils helper (`place_volatile_context_message`) and the
-`ClientObjectsMiddleware` behaviour: the volatile manifest is appended as ONE
-trailing, flagged human message so every persisted message — system prompt and
-conversation history alike — stays byte-stable across tool-loop iterations and
-across turns (the provider prompt cache survives).
+The page context (`<current_page>` then `<client_objects>`, one flagged human message) is
+saved into the conversation when a user's message starts a turn, and only when it
+changed. It never moves afterwards: the history only grows at its end, so the prompt
+cache stays valid and a model that binds thinking signatures to what precedes them (Claude
+Opus 5.6) accepts every later request of the turn.
 """
 
 from unittest.mock import patch
 
 from agent_common.middleware.client_objects_middleware import (
     ClientObjectsMiddleware,
+    embedded_context_update,
     render_client_objects_block,
     render_current_page_block,
 )
 from agent_common.middleware.utils import (
-    VOLATILE_CONTEXT_KEY,
+    EMBEDDED_CONTEXT_KEY,
+    NO_PAGE_CONTEXT,
     append_to_system_message,
-    place_volatile_context_message,
+    embedded_context_message,
+    is_embedded_context,
+    is_user_message,
+    summarization_cutoff,
 )
-from langchain.agents.middleware.types import ModelRequest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 MANIFEST = [{"type": "form", "id": "f1", "scope": "page", "fields": ["name"]}]
 PAGE = {"key": "/campaigns/7", "title": "Campaign 7", "view": {"tab": "targetings"}}
 
 
-def _make_request(messages, system_message=None):
-    return ModelRequest(
-        model=None,
-        messages=messages,
-        system_message=system_message,
-        tool_choice=None,
-        tools=[],
-        response_format=None,
-        state={},
-        runtime=None,
-        model_settings={},
-    )
-
-
 def _call(call_id: str) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": "t", "args": {}, "id": call_id}])
 
 
-class TestPlaceVolatileContextMessage:
-    def test_a_turns_first_step_gets_it_after_the_users_message(self):
-        msgs = [HumanMessage(content="hello")]
-        out = place_volatile_context_message(msgs, "BLOCK")
-        assert len(out) == 2
-        assert out[0] is msgs[0]  # persisted messages are passed through by identity
-        assert isinstance(out[1], HumanMessage)
-        assert out[1].content == "BLOCK"
-        assert out[1].additional_kwargs[VOLATILE_CONTEXT_KEY] is True
-        assert len(msgs) == 1  # original list is not mutated
+def _saved(update):
+    [message] = update["messages"]
+    return message
 
-    def test_mid_tool_loop_the_tool_results_stay_last(self):
-        """After the results a user message reads as a new ask: after a refused save, the
-        models re-sent it or read the page again instead of answering (replayed 5/5)."""
-        msgs = [
-            HumanMessage(content="save it"),
-            _call("c1"),
-            ToolMessage(content="applied", tool_call_id="c1"),
-            _call("c2"),
-            ToolMessage(content="The user clicked Reject", tool_call_id="c2"),
-        ]
-        out = place_volatile_context_message(msgs, "BLOCK")
-        assert [m.content for m in out[3:]] == ["BLOCK", "", "The user clicked Reject"]
-        assert out[:3] == msgs[:3]
 
-    def test_a_steer_or_new_turn_after_the_last_call_gets_it_last(self):
-        msgs = [HumanMessage(content="turn 1"), _call("c1"), ToolMessage(content="r", tool_call_id="c1")]
-        msgs += [AIMessage(content="answer 1"), HumanMessage(content="turn 2")]
-        out = place_volatile_context_message(msgs, "BLOCK")
-        assert out[:-1] == msgs and out[-1].content == "BLOCK"
+class TestEmbeddedContextMessage:
+    def test_a_turn_starting_message_gets_it_saved_after_it(self):
+        message = embedded_context_message([HumanMessage(content="hello")], "BLOCK")
+        assert isinstance(message, HumanMessage) and message.content == "BLOCK"
+        assert message.additional_kwargs[EMBEDDED_CONTEXT_KEY] is True
+        assert is_embedded_context(message) and not is_user_message(message)
 
-    def test_a_step_moves_it_past_one_step_only(self):
-        """The cache cost: the next step's request diverges from this one's at the
-        block, so only the previous call and its results are sent past the cache."""
-        h, c1, t1 = HumanMessage(content="q"), _call("c1"), ToolMessage(content="r1", tool_call_id="c1")
-        c2, t2 = _call("c2"), ToolMessage(content="r2", tool_call_id="c2")
-        step2 = place_volatile_context_message([h, c1, t1], "PAGE")
-        step3 = place_volatile_context_message([h, c1, t1, c2, t2], "PAGE")
-        assert step2[:1] == step3[:1] == [h]
-        assert step3[1:3] == [c1, t1]  # was after the block on step 2: the one step re-sent
+    def test_mid_turn_nothing_is_saved(self):
+        """A resume (an approval, a client action's result) continues the turn: what
+        changed on screen reaches the model in that action's result, not a new block."""
+        msgs = [HumanMessage(content="save it"), _call("c1"), ToolMessage(content="r", tool_call_id="c1")]
+        assert embedded_context_message(msgs, "BLOCK") is None
+
+    def test_an_unchanged_page_is_not_saved_again(self):
+        first = embedded_context_message([HumanMessage(content="turn 1")], "PAGE A")
+        msgs = [HumanMessage(content="turn 1"), first, AIMessage(content="answer"), HumanMessage(content="turn 2")]
+        assert embedded_context_message(msgs, "PAGE A") is None
+
+    def test_a_changed_page_is_saved_with_the_next_turn(self):
+        first = embedded_context_message([HumanMessage(content="turn 1")], "PAGE A")
+        msgs = [HumanMessage(content="turn 1"), first, AIMessage(content="answer"), HumanMessage(content="turn 2")]
+        assert embedded_context_message(msgs, "PAGE B").content == "PAGE B"
+
+    def test_no_user_message_saves_nothing(self):
+        assert embedded_context_message([], "BLOCK") is None
+        assert embedded_context_message([SystemMessage(content="sys")], "BLOCK") is None
+
+    def test_a_turn_only_ever_grows_at_its_end(self):
+        """The Opus 5.6 failure: step 2's reply was signed with the page block in one place,
+        and step 3 sent it somewhere else. Saved once, every step's request starts with the
+        previous one, byte for byte."""
+        h = HumanMessage(content="q")
+        ctx = embedded_context_message([h], "PAGE")
+        step1 = [h, ctx]
+        step2 = [*step1, _call("c1"), ToolMessage(content="r1", tool_call_id="c1")]
+        step3 = [*step2, _call("c2"), ToolMessage(content="r2", tool_call_id="c2")]
+        assert embedded_context_message(step2, "PAGE") is None
+        assert embedded_context_message(step3, "PAGE") is None
+        assert step3[: len(step2)] == step2 and step2[: len(step1)] == step1
+
+
+class TestTheNewestPageTheModelSees:
+    """Review round 1: compare against the page the model can still see, not merely the
+    newest block in state."""
+
+    def test_a_block_summarized_away_is_saved_again(self):
+        """deepagents' summarization keeps state and sends ``messages[cutoff:]``: a block
+        before the cutoff is not in the request, so the unchanged page is saved again."""
+        first = HumanMessage(content="turn 1", id="h1")
+        page = embedded_context_message([first], "PAGE A")
+        msgs = [first, page, AIMessage(content="done", id="a1"), HumanMessage(content="turn 2", id="h2")]
+        event = {"cutoff_index": 2, "cutoff_message_id": "a1"}
+        assert embedded_context_message(msgs, "PAGE A", cutoff=summarization_cutoff(msgs, event)).content == "PAGE A"
+        assert embedded_context_message(msgs, "PAGE A") is None  # still visible: not saved again
+
+    def test_the_cutoff_follows_its_message_id(self):
+        msgs = [HumanMessage(content="a", id="x"), HumanMessage(content="b", id="y")]
+        assert summarization_cutoff(msgs, {"cutoff_index": 5, "cutoff_message_id": "y"}) == 1
+        assert summarization_cutoff(msgs, {"cutoff_index": 1, "cutoff_message_id": "gone"}) == 1
+        assert summarization_cutoff(msgs, None) == 0
+
+    def test_a_page_landed_on_since_forces_a_save_of_an_unchanged_block(self):
+        """The model navigated to B mid-turn (told to act on B); the user went back to A,
+        unchanged: A is saved again, so B no longer reads as the screen."""
+        first = HumanMessage(content="turn 1")
+        page = embedded_context_message([first], "PAGE A")
+        nav = AIMessage(content="", tool_calls=[{"name": "client_action", "args": {}, "id": "n1"}])
+        landed = ToolMessage(
+            content="Navigation done", tool_call_id="n1", name="client_action", artifact={"objects": []}
+        )
+        msgs = [first, page, nav, landed, AIMessage(content="on B"), HumanMessage(content="turn 2")]
+        assert embedded_context_message(msgs, "PAGE A").content == "PAGE A"
+
+    def test_an_apply_result_does_not_force_a_save(self):
+        first = HumanMessage(content="turn 1")
+        page = embedded_context_message([first], "PAGE A")
+        apply = AIMessage(content="", tool_calls=[{"name": "client_action", "args": {}, "id": "p1"}])
+        result = ToolMessage(content="applied", tool_call_id="p1", name="client_action")
+        msgs = [first, page, apply, result, AIMessage(content="filled"), HumanMessage(content="turn 2")]
+        assert embedded_context_message(msgs, "PAGE A") is None
+
+    def test_context_going_empty_after_a_page_saves_the_no_page_marker_once(self):
+        """The dock opened on the main chat page sends no page: the last page must not
+        read as the screen the user is on."""
+        first = HumanMessage(content="turn 1")
+        page = embedded_context_message([first], "PAGE A")
+        msgs = [first, page, AIMessage(content="ok"), HumanMessage(content="turn 2")]
+        marker = embedded_context_message(msgs, "")
+        assert marker.content == NO_PAGE_CONTEXT
+        later = [*msgs, marker, AIMessage(content="ok"), HumanMessage(content="turn 3")]
+        assert embedded_context_message(later, "") is None
+
+    def test_a_page_landed_on_after_the_no_page_marker_saves_it_again(self):
+        """Round 2: on the marker, the agent navigated to Q (told to act on Q); back on a
+        page without context, the marker is saved again so Q does not read as current."""
+        first = HumanMessage(content="turn 1")
+        page = embedded_context_message([first], "PAGE P")
+        msgs = [first, page, AIMessage(content="ok"), HumanMessage(content="turn 2")]
+        marker = embedded_context_message(msgs, "")
+        nav = AIMessage(content="", tool_calls=[{"name": "client_action", "args": {}, "id": "n1"}])
+        landed = ToolMessage(content="landed", tool_call_id="n1", name="client_action", artifact={"objects": []})
+        later = [*msgs, marker, nav, landed, AIMessage(content="on Q"), HumanMessage(content="turn 3")]
+        assert embedded_context_message(later, "").content == NO_PAGE_CONTEXT
+
+    def test_context_going_empty_after_a_summarized_page_saves_the_marker(self):
+        """Round 2: the page block is behind the summarization cutoff; the summary may still
+        describe it as the screen, so going empty saves the marker."""
+        first = HumanMessage(content="turn 1", id="h1")
+        page = embedded_context_message([first], "PAGE P")
+        msgs = [first, page, AIMessage(content="ok", id="a1"), HumanMessage(content="turn 2", id="h2")]
+        assert embedded_context_message(msgs, "", cutoff=2).content == NO_PAGE_CONTEXT
+
+    def test_no_page_ever_saves_nothing(self):
+        assert embedded_context_message([HumanMessage(content="hi")], "") is None
 
 
 class TestClientObjectsMiddleware:
-    def test_injects_manifest_as_trailing_message(self):
-        request = _make_request([HumanMessage(content="do it")], system_message=SystemMessage(content="sys"))
-        mw = ClientObjectsMiddleware()
-        with patch(
-            "agent_common.middleware.client_objects_middleware._client_objects_from_config",
-            return_value=MANIFEST,
+    def _before_agent(self, messages, manifest=MANIFEST, page=None):
+        with (
+            patch(
+                "agent_common.middleware.client_objects_middleware._client_objects_from_config",
+                return_value=manifest,
+            ),
+            patch(
+                "agent_common.middleware.client_objects_middleware._page_context_from_config",
+                return_value=page,
+            ),
         ):
-            out = mw._apply(request)
+            return ClientObjectsMiddleware().before_agent({"messages": messages}, runtime=None)
 
-        # System prompt is untouched (stays byte-stable → cacheable).
-        assert out.system_message.content == "sys"
-        # The user's message is untouched; on a first step the manifest follows it.
-        assert out.messages[0].content == "do it"
-        assert "<client_objects>" in out.messages[-1].content
-        assert out.messages[-1].additional_kwargs[VOLATILE_CONTEXT_KEY] is True
+    def test_saves_the_manifest_when_a_turn_starts(self):
+        message = _saved(self._before_agent([HumanMessage(content="do it")]))
+        assert "<client_objects>" in message.content
+        assert message.additional_kwargs[EMBEDDED_CONTEXT_KEY] is True
 
-    def test_no_manifest_is_a_noop(self):
-        request = _make_request([HumanMessage(content="do it")])
-        mw = ClientObjectsMiddleware()
-        with patch(
-            "agent_common.middleware.client_objects_middleware._client_objects_from_config",
-            return_value=None,
+    def test_no_manifest_and_no_page_saves_nothing(self):
+        assert self._before_agent([HumanMessage(content="do it")], manifest=None) is None
+
+    def test_reads_the_summarization_cutoff_from_state(self):
+        first = HumanMessage(content="turn 1", id="h1")
+        saved = _saved(self._before_agent([first]))
+        msgs = [first, saved, AIMessage(content="done", id="a1"), HumanMessage(content="turn 2", id="h2")]
+        with (
+            patch(
+                "agent_common.middleware.client_objects_middleware._client_objects_from_config",
+                return_value=MANIFEST,
+            ),
+            patch(
+                "agent_common.middleware.client_objects_middleware._page_context_from_config",
+                return_value=None,
+            ),
         ):
-            out = mw._apply(request)
-        assert out is request
-        assert out.messages[0].content == "do it"
+            update = ClientObjectsMiddleware().before_agent(
+                {"messages": msgs, "_summarization_event": {"cutoff_index": 2, "cutoff_message_id": "a1"}}, None
+            )
+        assert _saved(update).content == saved.content
 
-    def test_appends_trailing_message_even_without_human_message(self):
-        request = _make_request(
-            [SystemMessage(content="sys"), AIMessage(content="ai")],
-            system_message=SystemMessage(content="sys"),
-        )
-        mw = ClientObjectsMiddleware()
-        with patch(
-            "agent_common.middleware.client_objects_middleware._client_objects_from_config",
-            return_value=MANIFEST,
-        ):
-            out = mw._apply(request)
-        # Never in the system prompt — that would bust the cached prefix on every navigation.
-        assert "<client_objects>" not in str(out.system_message.content)
-        assert "<client_objects>" in out.messages[-1].content
+    def test_a_resumed_turn_saves_nothing(self):
+        msgs = [HumanMessage(content="do it"), _call("c1"), ToolMessage(content="r", tool_call_id="c1")]
+        assert self._before_agent(msgs) is None
+
+    def test_has_no_model_call_hook(self):
+        """Nothing is added per call any more: the request is the saved conversation."""
+        assert "wrap_model_call" not in ClientObjectsMiddleware.__dict__
+        assert "awrap_model_call" not in ClientObjectsMiddleware.__dict__
+
+
+def test_a_resume_renders_nothing():
+    msgs = [HumanMessage(content="do it"), _call("c1"), ToolMessage(content="r", tool_call_id="c1")]
+    with patch(
+        "agent_common.middleware.client_objects_middleware.render_client_objects_block",
+        side_effect=AssertionError("rendered on a resume"),
+    ):
+        assert embedded_context_update(msgs, PAGE, MANIFEST) is None
+
+
+def test_embedded_context_update_renders_page_before_manifest():
+    message = _saved(embedded_context_update([HumanMessage(content="what is here?")], PAGE, MANIFEST))
+    assert message.content.index("<current_page>") < message.content.index("<client_objects>")
+    assert embedded_context_update([HumanMessage(content="hi")], None, None) is None
 
 
 class TestCurrentPage:
@@ -167,35 +258,7 @@ class TestCurrentPage:
         assert "visible items" not in block
         assert "breadcrumbs" not in block
 
-    def test_middleware_injects_page_before_manifest_in_trailing_message(self):
-        request = _make_request(
-            [HumanMessage(content="what is on this page?")],
-            system_message=SystemMessage(content="sys"),
-        )
-        mw = ClientObjectsMiddleware()
-        with (
-            patch(
-                "agent_common.middleware.client_objects_middleware._client_objects_from_config",
-                return_value=MANIFEST,
-            ),
-            patch(
-                "agent_common.middleware.client_objects_middleware._page_context_from_config",
-                return_value=PAGE,
-            ),
-        ):
-            out = mw._apply(request)
-
-        assert out.messages[0].content == "what is on this page?"
-        content = out.messages[-1].content
-        assert "<current_page>" in content
-        assert "<client_objects>" in content
-        assert content.index("<current_page>") < content.index("<client_objects>")
-        # System prompt stays byte-stable.
-        assert out.system_message.content == "sys"
-
-    def test_page_context_alone_still_injects(self):
-        request = _make_request([HumanMessage(content="hi")])
-        mw = ClientObjectsMiddleware()
+    def test_page_context_alone_is_saved(self):
         with (
             patch(
                 "agent_common.middleware.client_objects_middleware._client_objects_from_config",
@@ -206,10 +269,9 @@ class TestCurrentPage:
                 return_value=PAGE,
             ),
         ):
-            out = mw._apply(request)
-        assert out.messages[0].content == "hi"
-        assert "<current_page>" in out.messages[-1].content
-        assert "<client_objects>" not in out.messages[-1].content
+            update = ClientObjectsMiddleware().before_agent({"messages": [HumanMessage(content="hi")]}, None)
+        content = _saved(update).content
+        assert "<current_page>" in content and "<client_objects>" not in content
 
 
 class TestRenderAndSystemHelper:

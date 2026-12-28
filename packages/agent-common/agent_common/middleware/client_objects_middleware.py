@@ -1,17 +1,18 @@
 """Shared `<client_objects>` rendering for Embedded Nannos.
 
-Renders the on-screen ontology manifest as a per-call message for *any* agent —
-the orchestrator main graph or a LOCAL domain sub-agent (the embedded entrypoint).
+Renders the on-screen page and ontology manifest for *any* agent — the
+orchestrator main graph or a LOCAL domain sub-agent (the embedded entrypoint) —
+and saves it into the conversation when a turn starts.
 The manifest is read from the **RunnableConfig metadata** (provider-neutral), so a
 single implementation serves every build path without depending on the
 orchestrator's typed `GraphRuntimeContext`.
 
 Manifest entry shape: `{type, id, scope, label?, fields?, fieldSpecs?, values?, unsaved?, actions?}`,
 with `actions: [{name, label, description?, params?: [{name, type, description?, enum?}]}]`.
-The orchestrator's `UserPreferencesMiddleware` reuses `inject_embedded_context`
+The orchestrator's `UserPreferencesMiddleware` reuses `embedded_context_update`
 (it sources the manifest from its context); `ClientObjectsMiddleware` is for
-sub-agents that get the manifest via config metadata. Both place the block the
-same way — see `inject_embedded_context`.
+sub-agents that get the manifest via config metadata. Both save the block the
+same way — see `agent_common.middleware.utils.embedded_context_message`.
 """
 
 from __future__ import annotations
@@ -22,18 +23,13 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from langchain.agents.middleware.types import (
-    AgentMiddleware,
-    ModelCallResult,
-    ModelRequest,
-    ModelResponse,
-)
+from langchain.agents.middleware.types import AgentMiddleware
 from langchain.tools.tool_node import ToolCallRequest
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AnyMessage, ToolMessage
 from langgraph.config import get_config
 from langgraph.types import Command
 
-from .utils import place_volatile_context_message
+from .utils import at_turn_start, embedded_context_message, summarization_cutoff
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +158,8 @@ def render_current_page_block(page_context: Any) -> str | None:
 
     ``page_context`` is the live page descriptor the embedding client sends
     with every turn: {key, title?, breadcrumbs?, entity?, view?, visible?}
-    (sanitized client-side; caps + secret-key deny list). It rides the last
-    human message for the same reason as the manifest: it changes as the user
+    (sanitized client-side; caps + secret-key deny list). It is saved into the
+    conversation with the manifest, not the system prompt: it changes as the user
     navigates, and the cached system prefix must stay byte-stable.
     """
     if not isinstance(page_context, dict) or not page_context.get("key"):
@@ -223,26 +219,28 @@ def _page_context_from_config() -> Any:
     return _from_config_metadata(PAGE_CONTEXT_METADATA_KEYS)
 
 
-def inject_embedded_context(
-    request: ModelRequest,
+def embedded_context_update(
+    messages: list[AnyMessage],
     page_context: Any,
     client_objects: Any,
-) -> ModelRequest:
-    """Attach the embedded-client context (`<current_page>` then `<client_objects>`)
-    to a model request as ONE flagged human message, just before the current step.
+    summarization_event: Any = None,
+) -> dict[str, Any] | None:
+    """The state update that saves the embedded-client context (`<current_page>` then
+    `<client_objects>`, as ONE flagged human message) when a turn starts, or None.
 
-    Single placement policy for both injection sites (orchestrator
-    `UserPreferencesMiddleware`, sub-agent `ClientObjectsMiddleware`). See
-    `agent_common.middleware.utils.place_volatile_context_message` for why it sits
-    there: last, it read as a new ask after a refused call; after the user's
-    message, it pushed the turn's tool loop out of the prompt cache.
-    Returns the request unchanged when there is nothing to render.
+    Single policy for both sites (orchestrator `UserPreferencesMiddleware`, sub-agent
+    `ClientObjectsMiddleware`), both from ``before_agent``, which pass the state's
+    ``_summarization_event`` so a block summarized away counts as gone; see
+    `agent_common.middleware.utils.embedded_context_message` for when it saves and why
+    the block is saved rather than sent per call. Nothing is rendered on a resume.
     """
+    if not at_turn_start(messages):
+        return None
     blocks = [render_current_page_block(page_context), render_client_objects_block(client_objects)]
     block = "\n\n".join(b for b in blocks if b)
-    if not block:
-        return request
-    return request.override(messages=place_volatile_context_message(request.messages, block))
+    cutoff = summarization_cutoff(messages, summarization_event)
+    message = embedded_context_message(messages, block, cutoff=cutoff)
+    return {"messages": [message]} if message is not None else None
 
 
 #: Where a host's tool result says its object is shown (the console's ``console_path``).
@@ -289,26 +287,21 @@ def _command_fields(command: Command) -> dict[str, Any]:
 
 
 class ClientObjectsMiddleware(AgentMiddleware):
-    """Append the embedded-client context sections (`<current_page>` and
-    `<client_objects>`) for a LOCAL sub-agent, reading both from RunnableConfig
-    metadata. Attach via `build_sub_agent_graph(extra_middlewares=[...])`."""
+    """Save the embedded-client context sections (`<current_page>` and
+    `<client_objects>`) into a LOCAL sub-agent's conversation when a turn starts,
+    reading both from RunnableConfig metadata. Attach via
+    `build_sub_agent_graph(extra_middlewares=[...])`."""
 
-    def _apply(self, request: ModelRequest) -> ModelRequest:
-        return inject_embedded_context(request, _page_context_from_config(), _client_objects_from_config())
+    def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        return embedded_context_update(
+            state.get("messages") or [],
+            _page_context_from_config(),
+            _client_objects_from_config(),
+            state.get("_summarization_event"),
+        )
 
-    def wrap_model_call(
-        self,
-        request: ModelRequest,
-        handler: Callable[[ModelRequest], ModelResponse],
-    ) -> ModelCallResult:
-        return handler(self._apply(request))
-
-    async def awrap_model_call(
-        self,
-        request: ModelRequest,
-        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
-    ) -> ModelCallResult:
-        return await handler(self._apply(request))
+    async def abefore_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        return self.before_agent(state, runtime)
 
     @staticmethod
     def _with_note(message: ToolMessage, page_context: Any, client_objects: Any = None) -> ToolMessage:
