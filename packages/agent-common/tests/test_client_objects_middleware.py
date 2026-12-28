@@ -131,6 +131,26 @@ class TestTheNewestPageTheModelSees:
         later = [*msgs, marker, AIMessage(content="ok"), HumanMessage(content="turn 3")]
         assert embedded_context_message(later, "") is None
 
+    def test_a_page_landed_on_after_the_no_page_marker_saves_it_again(self):
+        """Round 2: on the marker, the agent navigated to Q (told to act on Q); back on a
+        page without context, the marker is saved again so Q does not read as current."""
+        first = HumanMessage(content="turn 1")
+        page = embedded_context_message([first], "PAGE P")
+        msgs = [first, page, AIMessage(content="ok"), HumanMessage(content="turn 2")]
+        marker = embedded_context_message(msgs, "")
+        nav = AIMessage(content="", tool_calls=[{"name": "client_action", "args": {}, "id": "n1"}])
+        landed = ToolMessage(content="landed", tool_call_id="n1", name="client_action", artifact={"objects": []})
+        later = [*msgs, marker, nav, landed, AIMessage(content="on Q"), HumanMessage(content="turn 3")]
+        assert embedded_context_message(later, "").content == NO_PAGE_CONTEXT
+
+    def test_context_going_empty_after_a_summarized_page_saves_the_marker(self):
+        """Round 2: the page block is behind the summarization cutoff; the summary may still
+        describe it as the screen, so going empty saves the marker."""
+        first = HumanMessage(content="turn 1", id="h1")
+        page = embedded_context_message([first], "PAGE P")
+        msgs = [first, page, AIMessage(content="ok", id="a1"), HumanMessage(content="turn 2", id="h2")]
+        assert embedded_context_message(msgs, "", cutoff=2).content == NO_PAGE_CONTEXT
+
     def test_no_page_ever_saves_nothing(self):
         assert embedded_context_message([HumanMessage(content="hi")], "") is None
 

@@ -4,6 +4,8 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, ContentBlock, HumanMessage, SystemMessage, ToolMessage
 
+from agent_common.core.client_action_tool import CLIENT_ACTION_TOOL_NAME
+
 
 def append_to_system_message(
     system_message: SystemMessage | None,
@@ -50,11 +52,6 @@ NO_PAGE_CONTEXT = (
 """Saved once when the page context goes empty after a page was saved (the console's
 dock opened on its main chat page), so the last page does not read as current."""
 
-#: ``ToolMessage.name`` of a client action, whose navigate/invoke result carries the
-#: page it landed on (``artifact["objects"]``). Kept literal: importing the tool here
-#: would make the middleware utilities depend on the tool module.
-_CLIENT_ACTION = "client_action"
-
 
 def at_turn_start(messages: list[AnyMessage]) -> bool:
     """A user's message starts this run: no model call has followed it yet. False on a
@@ -87,7 +84,7 @@ def _landed_on_a_page(message: Any) -> bool:
     artifact = getattr(message, "artifact", None)
     return (
         isinstance(message, ToolMessage)
-        and message.name == _CLIENT_ACTION
+        and message.name == CLIENT_ACTION_TOOL_NAME
         and isinstance(artifact, dict)
         and isinstance(artifact.get("objects"), list)
     )
@@ -120,9 +117,16 @@ def embedded_context_message(messages: list[AnyMessage], text: str, *, cutoff: i
 
     "The newest page the model can see" is the last saved block after ``cutoff``
     (:func:`summarization_cutoff`: a block summarized away is no longer in the request),
-    unless a client action landed on another page after it — then the screen the model
-    was told to act on is that page, and the block is saved again even if unchanged.
-    An empty ``text`` after a saved page saves :data:`NO_PAGE_CONTEXT` once.
+    unless a client action reported a landed page after it — the model was told to act
+    on that page, so the block is saved again even if unchanged (when the action landed
+    back on the same screen, that is one identical block, placed safely). An empty
+    ``text`` after a saved page, visible or summarized away, saves
+    :data:`NO_PAGE_CONTEXT` once.
+
+    Known gap: summarization that fires on a later step of a turn can cut the turn's
+    block; the remaining steps of that turn see only the summary, and the next turn
+    saves the block again. Saving it mid-turn would put a user message after tool
+    results, which models read as a new ask.
 
     Returns None mid-turn, with no user message, or when nothing changed for the model.
     """
@@ -131,7 +135,10 @@ def embedded_context_message(messages: list[AnyMessage], text: str, *, cutoff: i
     visible = messages[cutoff:]
     last = next((i for i in range(len(visible) - 1, -1, -1) if is_embedded_context(visible[i])), None)
     if not text:
-        if last is None or visible[last].content == NO_PAGE_CONTEXT:
+        if last is None:
+            if not any(is_embedded_context(m) and m.content != NO_PAGE_CONTEXT for m in messages[:cutoff]):
+                return None
+        elif visible[last].content == NO_PAGE_CONTEXT and not any(_landed_on_a_page(m) for m in visible[last + 1 :]):
             return None
         text = NO_PAGE_CONTEXT
     elif last is not None and visible[last].content == text:
