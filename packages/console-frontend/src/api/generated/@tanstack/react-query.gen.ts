@@ -7083,25 +7083,24 @@ export const consoleCatalogSearchMutation = (options?: Partial<Options<ConsoleCa
     return mutationOptions;
 };
 
-export const consoleCatalogSectionSlidesQueryKey = (options: Options<ConsoleCatalogSectionSlidesData>) => createQueryKey('consoleCatalogSectionSlides', options);
-
 /**
- * The slides, with their titles, of the sections you name in one slide deck.
+ * The slides, with their titles, of the sections you pick in your slide decks.
  *
- * For the sections you picked in one deck: each section's slides in deck order, the divider first, each with its 0-based deck position and title, as of the catalog's last sync. A search result's source_ref.section already gives a section's positions; use this to choose which of its slides to take (front page first), then copy them with copy_slides from the deck's presentation_id. Name all the sections in one call.
+ * For the sections you picked, in one or more decks: each section's slides in deck order, the divider first, each with its 0-based deck position and title, as of the catalog's last sync. A search result's source_ref.section already gives a section's positions; use this to choose which of its slides to take (front page first), then copy them with copy_slides from that deck's presentation_id. Put every deck and section in one call. A deck not found, or a section not matched, is noted on that deck's entry without failing the others.
  */
-export const consoleCatalogSectionSlidesOptions = (options: Options<ConsoleCatalogSectionSlidesData>) => queryOptions<ConsoleCatalogSectionSlidesResponse, ConsoleCatalogSectionSlidesError, ConsoleCatalogSectionSlidesResponse, ReturnType<typeof consoleCatalogSectionSlidesQueryKey>>({
-    queryFn: async ({ queryKey, signal }) => {
-        const { data } = await consoleCatalogSectionSlides({
-            ...options,
-            ...queryKey[0],
-            signal,
-            throwOnError: true
-        });
-        return data;
-    },
-    queryKey: consoleCatalogSectionSlidesQueryKey(options)
-});
+export const consoleCatalogSectionSlidesMutation = (options?: Partial<Options<ConsoleCatalogSectionSlidesData>>): UseMutationOptions<ConsoleCatalogSectionSlidesResponse, ConsoleCatalogSectionSlidesError, Options<ConsoleCatalogSectionSlidesData>> => {
+    const mutationOptions: UseMutationOptions<ConsoleCatalogSectionSlidesResponse, ConsoleCatalogSectionSlidesError, Options<ConsoleCatalogSectionSlidesData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await consoleCatalogSectionSlides({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
 
 /**
  * Create a bug report for an unrecoverable error.

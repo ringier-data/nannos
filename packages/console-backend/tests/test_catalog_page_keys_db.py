@@ -505,37 +505,72 @@ async def test_the_section_slides_tool_lists_the_slides_of_named_sections(pg_ses
     )
     user = SimpleNamespace(id="pk-owner", sub="sub-pk-owner")
 
-    async def slides(presentation_id: str, sections: list[str], catalog: str = catalog_id):
-        return await endpoint.catalog_section_slides_mcp(
-            request, db=pg_session, catalog_id=catalog, presentation_id=presentation_id, sections=sections, user=user
+    async def slides(*picks: tuple[str, list[str]], catalog: str = catalog_id):
+        body = endpoint.CatalogSectionSlidesRequest(
+            catalog_id=catalog, picks=[{"presentation_id": pid, "sections": secs} for pid, secs in picks]
         )
+        return await endpoint.catalog_section_slides_mcp(request, body, db=pg_session, user=user)
 
-    # The slides of the sections named, in one call, each with its position and title, in deck order.
-    picked = await slides(DECK_ID, ["alpha", "beta", "  "])
-    assert picked.deck.presentation_id == DECK_ID and picked.deck.file_name == "Deck"
+    def one(out):
+        [deck] = out.decks
+        return deck
+
+    # The slides of the sections named, each with its position and title, in deck order.
+    picked = one(await slides((DECK_ID, ["alpha", "beta", "  "])))
+    assert (picked.presentation_id, picked.file_name, picked.note) == (DECK_ID, "Deck", None)
     assert [(s.title, [(x.slide_index, x.title) for x in s.slides]) for s in picked.sections] == [
         ("Beta.", [(1, "Beta."), (2, "Beta Display")]),
         ("Alpha.", [(3, "Alpha."), (4, "Alpha")]),
     ]
     # A section can also be named by its divider's id (one of several with the same title).
-    assert [s.start_page_object_id for s in (await slides(DECK_ID, ["beta-div"])).sections] == ["beta-div"]
+    assert [s.start_page_object_id for s in one(await slides((DECK_ID, ["beta-div"]))).sections] == ["beta-div"]
     # An id is matched as an id only: a one-letter id ("l") does not also pick every title with an l.
     await pg_session.execute(
         text("INSERT INTO catalog_sections (file_id, section_key, title, position) VALUES (:f, 'l', 'Extra.', 9)"),
         {"f": file_db_id},
     )
     await pg_session.commit()
-    assert all(s.start_page_object_id == "l" for s in (await slides(DECK_ID, ["l"])).sections)
+    assert all(s.start_page_object_id == "l" for s in one(await slides((DECK_ID, ["l"]))).sections)
     # A wildcard in a title is matched as text, and a miss says what was looked for.
-    none = await slides(DECK_ID, ["Y%o"])
+    none = one(await slides((DECK_ID, ["Y%o"])))
     assert none.sections == [] and "Y%o" in none.note
-    assert "at least one section" in (await slides(DECK_ID, ["  "])).note
-    # The deck is named by its exact presentation id: a name, or a deck of another catalog, is not found.
-    for unknown in ("Deck", "deck-elsewhere"):
-        missing = await slides(unknown, ["alpha"])
-        assert missing.deck is None and "No deck" in missing.note
-    foreign = await slides(DECK_ID, ["alpha"], catalog="00000000-0000-0000-0000-000000000001")
-    assert foreign.deck is None and "No such catalog" in foreign.note
+    assert "at least one section" in one(await slides((DECK_ID, ["  "]))).note
+
+    # Several decks in one call, answered in the order asked; a bad pick is noted on its own entry.
+    other = (
+        await pg_session.execute(
+            text(
+                "INSERT INTO catalog_files (catalog_id, source_file_id, source_file_name, mime_type) "
+                "VALUES (:c, 'deck-2', 'Deck 2', :m) RETURNING id"
+            ),
+            {"c": catalog_id, "m": GOOGLE_SLIDES_MIME},
+        )
+    ).scalar_one()
+    await pg_session.execute(
+        text("INSERT INTO catalog_sections (file_id, section_key, title, position) VALUES (:f, 'g-div', 'Gamma.', 0)"),
+        {"f": other},
+    )
+    await pg_session.commit()
+    out = await slides(("deck-2", ["Gamma"]), ("Deck", ["alpha"]), (DECK_ID, ["alpha"]))
+    assert [(d.presentation_id, d.file_name, [s.title for s in d.sections]) for d in out.decks] == [
+        ("deck-2", "Deck 2", ["Gamma."]),
+        ("Deck", None, []),  # a name is not a presentation id
+        (DECK_ID, "Deck", ["Alpha."]),
+    ]
+    assert "No deck" in out.decks[1].note and out.decks[0].note is None and out.decks[2].note is None
+    foreign = await slides((DECK_ID, ["alpha"]), catalog="00000000-0000-0000-0000-000000000001")
+    assert foreign.decks == [] and "No such catalog" in foreign.note
+    # The request is bounded: at least one pick and one section, at most 10 picks and 20 sections each.
+    from pydantic import ValidationError
+
+    for bad in (
+        {"catalog_id": catalog_id, "picks": []},
+        {"catalog_id": catalog_id, "picks": [{"presentation_id": DECK_ID, "sections": []}]},
+        {"catalog_id": catalog_id, "picks": [{"presentation_id": DECK_ID, "sections": ["a"]}] * 11},
+        {"catalog_id": catalog_id, "picks": [{"presentation_id": DECK_ID, "sections": ["a"] * 21}]},
+    ):
+        with pytest.raises(ValidationError):
+            endpoint.CatalogSectionSlidesRequest.model_validate(bad)
 
 
 @pytest.mark.asyncio

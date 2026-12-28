@@ -1245,19 +1245,33 @@ export type CatalogCreate = {
 };
 
 /**
- * CatalogDeckRef
+ * CatalogDeckSlides
+ *
+ * One pick's answer: the deck and the sections of it that matched.
  */
-export type CatalogDeckRef = {
-    /**
-     * File Name
-     */
-    file_name: string;
+export type CatalogDeckSlides = {
     /**
      * Presentation Id
      *
-     * The deck's id, the source_presentation_id for copy_slides.
+     * The deck asked for, the source_presentation_id for copy_slides.
      */
     presentation_id: string;
+    /**
+     * File Name
+     *
+     * The deck's file name (absent when no such deck was found).
+     */
+    file_name?: string | null;
+    /**
+     * Sections
+     */
+    sections?: Array<CatalogSectionSlides>;
+    /**
+     * Note
+     *
+     * Why this pick returned less than asked: deck not found, no match.
+     */
+    note?: string | null;
 };
 
 /**
@@ -1775,6 +1789,26 @@ export type CatalogSection = {
 };
 
 /**
+ * CatalogSectionPick
+ *
+ * The sections wanted from one deck.
+ */
+export type CatalogSectionPick = {
+    /**
+     * Presentation Id
+     *
+     * The deck: a search result's source_ref.presentation_id.
+     */
+    presentation_id: string;
+    /**
+     * Sections
+     *
+     * The sections: each a text its title contains (case ignored, e.g. "Pricing") or its start_page_object_id from a search result's source_ref.section (needed when several sections share a title, or one has none).
+     */
+    sections: Array<string>;
+};
+
+/**
  * CatalogSectionSlides
  */
 export type CatalogSectionSlides = {
@@ -1805,14 +1839,33 @@ export type CatalogSectionSlides = {
 };
 
 /**
+ * CatalogSectionSlidesRequest
+ */
+export type CatalogSectionSlidesRequest = {
+    /**
+     * Catalog Id
+     *
+     * The catalog to read (an id from console_list_catalogs).
+     */
+    catalog_id: string;
+    /**
+     * Picks
+     *
+     * One entry per deck, with the sections wanted from it: every deck and section in one call.
+     */
+    picks: Array<CatalogSectionPick>;
+};
+
+/**
  * CatalogSectionSlidesResponse
  */
 export type CatalogSectionSlidesResponse = {
-    deck?: CatalogDeckRef | null;
     /**
-     * Sections
+     * Decks
+     *
+     * One entry per pick, in the order asked.
      */
-    sections?: Array<CatalogSectionSlides>;
+    decks?: Array<CatalogDeckSlides>;
     /**
      * Note
      */
@@ -21272,28 +21325,9 @@ export type ConsoleCatalogSearchResponses = {
 export type ConsoleCatalogSearchResponse = ConsoleCatalogSearchResponses[keyof ConsoleCatalogSearchResponses];
 
 export type ConsoleCatalogSectionSlidesData = {
-    body?: never;
+    body: CatalogSectionSlidesRequest;
     path?: never;
-    query: {
-        /**
-         * Catalog Id
-         *
-         * The catalog to read (an id from console_list_catalogs).
-         */
-        catalog_id: string;
-        /**
-         * Presentation Id
-         *
-         * The deck: a search result's source_ref.presentation_id.
-         */
-        presentation_id: string;
-        /**
-         * Sections
-         *
-         * The sections: each a text its title contains (case ignored, e.g. "Pricing") or its start_page_object_id from a search result's source_ref.section (needed when several sections share a title, or one has none).
-         */
-        sections: Array<string>;
-    };
+    query?: never;
     url: '/api/v1/catalog-tools/section-slides';
 };
 

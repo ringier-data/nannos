@@ -59,7 +59,14 @@ FORWARDED_HEADERS = ("authorization", "x-nannos-context")
 TRIAGE_ONLY_TOOLS = frozenset({"console_set_bug_report_external_link"})
 #: POST routes that only read: searches whose body is the query, not a change.
 READ_ONLY_POSTS = frozenset(
-    {"console_web_search", "console_web_query", "console_web_fetch", "console_search_skills", "console_catalog_search"}
+    {
+        "console_web_search",
+        "console_web_query",
+        "console_web_fetch",
+        "console_search_skills",
+        "console_catalog_search",
+        "console_catalog_section_slides",
+    }
 )
 #: Non-DELETE routes that destroy something.
 DESTRUCTIVE_TOOLS = frozenset({"console_delete_skill_file"})

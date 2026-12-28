@@ -17,7 +17,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ringier_a2a_sdk.cost_tracking.attribution import attribution_scope
 from ringier_a2a_sdk.embeddings import GatewayEmbeddings
@@ -431,9 +431,33 @@ def _like_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-class CatalogDeckRef(BaseModel):
-    file_name: str
-    presentation_id: str = Field(description="The deck's id, the source_presentation_id for copy_slides.")
+#: Most decks, and most sections per deck, one call may ask for.
+_MAX_PICKS = 10
+_MAX_SECTIONS_PER_PICK = 20
+
+
+class CatalogSectionPick(BaseModel):
+    """The sections wanted from one deck."""
+
+    presentation_id: str = Field(min_length=1, description="The deck: a search result's source_ref.presentation_id.")
+    sections: list[str] = Field(
+        min_length=1,
+        max_length=_MAX_SECTIONS_PER_PICK,
+        description=(
+            'The sections: each a text its title contains (case ignored, e.g. "Pricing") or its '
+            "start_page_object_id from a search result's source_ref.section (needed when several sections share a "
+            "title, or one has none)."
+        ),
+    )
+
+
+class CatalogSectionSlidesRequest(BaseModel):
+    catalog_id: str = Field(description="The catalog to read (an id from console_list_catalogs).")
+    picks: list[CatalogSectionPick] = Field(
+        min_length=1,
+        max_length=_MAX_PICKS,
+        description="One entry per deck, with the sections wanted from it: every deck and section in one call.",
+    )
 
 
 class CatalogSlide(BaseModel):
@@ -451,65 +475,24 @@ class CatalogSectionSlides(BaseModel):
     )
 
 
-class CatalogSectionSlidesResponse(BaseModel):
-    deck: CatalogDeckRef | None = None
+class CatalogDeckSlides(BaseModel):
+    """One pick's answer: the deck and the sections of it that matched."""
+
+    presentation_id: str = Field(description="The deck asked for, the source_presentation_id for copy_slides.")
+    file_name: str | None = Field(None, description="The deck's file name (absent when no such deck was found).")
     sections: list[CatalogSectionSlides] = Field(default_factory=list)
+    note: str | None = Field(None, description="Why this pick returned less than asked: deck not found, no match.")
+
+
+class CatalogSectionSlidesResponse(BaseModel):
+    decks: list[CatalogDeckSlides] = Field(default_factory=list, description="One entry per pick, in the order asked.")
     note: str | None = None
 
 
-@router.get(
-    "/section-slides",
-    response_model=CatalogSectionSlidesResponse,
-    response_model_exclude_none=True,
-    tags=["MCP"],
-    operation_id="console_catalog_section_slides",
-    summary="The slides, with their titles, of the sections you name in one slide deck.",
-    description=(
-        "For the sections you picked in one deck: each section's slides in deck order, the divider first, each "
-        "with its 0-based deck position and title, as of the catalog's last sync. A search result's "
-        "source_ref.section already gives a section's positions; use this to choose which of its slides to take "
-        "(front page first), then copy them with copy_slides from the deck's presentation_id. Name all the "
-        "sections in one call."
-    ),
-)
-async def catalog_section_slides_mcp(
-    request: Request,
-    db: DbSession,
-    catalog_id: str = Query(description="The catalog to read (an id from console_list_catalogs)."),
-    presentation_id: str = Query(description="The deck: a search result's source_ref.presentation_id."),
-    sections: list[str] = Query(
-        description=(
-            'The sections: each a text its title contains (case ignored, e.g. "Pricing") or its '
-            "start_page_object_id from a search result's source_ref.section (needed when several sections share a "
-            "title, or one has none)."
-        )
-    ),
-    user: User = Depends(require_auth_or_bearer_token),
-) -> CatalogSectionSlidesResponse:
-    if catalog_id not in {c.id for c in await _own_catalogs(request, db, user)}:
-        return CatalogSectionSlidesResponse(note="No such catalog among yours (see console_list_catalogs).")
-    file = (
-        (
-            await db.execute(
-                text("""
-                    SELECT cf.id::text AS file_id, cf.source_file_id, cf.source_file_name
-                    FROM catalog_files cf
-                    WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_id = :presentation_id
-                """),
-                {"catalog_id": catalog_id, "presentation_id": presentation_id.strip()},
-            )
-        )
-        .mappings()
-        .first()
-    )
-    if file is None:
-        return CatalogSectionSlidesResponse(
-            note=f"No deck in this catalog has presentation_id {presentation_id!r} (take it from a search result)."
-        )
-    deck = CatalogDeckRef(file_name=file["source_file_name"], presentation_id=file["source_file_id"])
-    wanted = [t.strip() for t in sections if t.strip()]
-    if not wanted:
-        return CatalogSectionSlidesResponse(deck=deck, note="Name at least one section, by title or id.")
+async def _section_slides_of(db: DbSession, file_id: str, wanted: list[str]) -> list[CatalogSectionSlides]:
+    """The sections of one deck that ``wanted`` names, in deck order, each with its slides. An entry that
+    is one of the deck's section ids names that section only; any other entry is a text the title
+    contains (% and _ as themselves)."""
     rows = (
         (
             await db.execute(
@@ -518,8 +501,6 @@ async def catalog_section_slides_mcp(
                 FROM catalog_sections s
                 WHERE s.file_id = CAST(:file_id AS uuid)
                   AND EXISTS (
-                    -- An entry that is one of this deck's section ids names that section only;
-                    -- any other entry is a text the title contains (% and _ as themselves).
                     SELECT 1 FROM unnest(CAST(:entries AS text[]), CAST(:patterns AS text[])) AS e(v, pattern)
                     WHERE s.section_key = e.v
                        OR (
@@ -531,13 +512,13 @@ async def catalog_section_slides_mcp(
                   )
                 ORDER BY s.position
             """),
-                {"file_id": file["file_id"], "entries": wanted, "patterns": [f"%{_like_escape(t)}%" for t in wanted]},
+                {"file_id": file_id, "entries": wanted, "patterns": [f"%{_like_escape(t)}%" for t in wanted]},
             )
         )
         .mappings()
         .all()
     )
-    picked = [
+    return [
         CatalogSectionSlides(
             title=r["title"],
             start_page_object_id=r["section_key"],
@@ -546,5 +527,68 @@ async def catalog_section_slides_mcp(
         )
         for r in rows
     ]
-    note = None if picked else "No section of this deck matches, by title or id, any of: " + ", ".join(wanted) + "."
-    return CatalogSectionSlidesResponse(deck=deck, sections=picked, note=note)
+
+
+@router.post(
+    "/section-slides",
+    response_model=CatalogSectionSlidesResponse,
+    response_model_exclude_none=True,
+    tags=["MCP"],
+    operation_id="console_catalog_section_slides",
+    summary="The slides, with their titles, of the sections you pick in your slide decks.",
+    description=(
+        "For the sections you picked, in one or more decks: each section's slides in deck order, the divider "
+        "first, each with its 0-based deck position and title, as of the catalog's last sync. A search result's "
+        "source_ref.section already gives a section's positions; use this to choose which of its slides to take "
+        "(front page first), then copy them with copy_slides from that deck's presentation_id. Put every deck "
+        "and section in one call. A deck not found, or a section not matched, is noted on that deck's entry "
+        "without failing the others."
+    ),
+)
+async def catalog_section_slides_mcp(
+    request: Request,
+    body: CatalogSectionSlidesRequest,
+    db: DbSession,
+    user: User = Depends(require_auth_or_bearer_token),
+) -> CatalogSectionSlidesResponse:
+    if body.catalog_id not in {c.id for c in await _own_catalogs(request, db, user)}:
+        return CatalogSectionSlidesResponse(note="No such catalog among yours (see console_list_catalogs).")
+    ids = sorted({p.presentation_id.strip() for p in body.picks})
+    files = {
+        r["source_file_id"]: r
+        for r in (
+            await db.execute(
+                text("""
+                    SELECT cf.id::text AS file_id, cf.source_file_id, cf.source_file_name
+                    FROM catalog_files cf
+                    WHERE cf.catalog_id = CAST(:catalog_id AS uuid) AND cf.source_file_id = ANY(CAST(:ids AS text[]))
+                """),
+                {"catalog_id": body.catalog_id, "ids": ids},
+            )
+        )
+        .mappings()
+        .all()
+    }
+    decks: list[CatalogDeckSlides] = []
+    for pick in body.picks:
+        pid = pick.presentation_id.strip()
+        file = files.get(pid)
+        if file is None:
+            decks.append(
+                CatalogDeckSlides(
+                    presentation_id=pid,
+                    note="No deck in this catalog has this presentation_id (take it from a search result).",
+                )
+            )
+            continue
+        wanted = [t.strip() for t in pick.sections if t.strip()]
+        found = await _section_slides_of(db, file["file_id"], wanted) if wanted else []
+        note = None
+        if not wanted:
+            note = "Name at least one section, by title or id."
+        elif not found:
+            note = "No section of this deck matches, by title or id, any of: " + ", ".join(wanted) + "."
+        decks.append(
+            CatalogDeckSlides(presentation_id=pid, file_name=file["source_file_name"], sections=found, note=note)
+        )
+    return CatalogSectionSlidesResponse(decks=decks)
