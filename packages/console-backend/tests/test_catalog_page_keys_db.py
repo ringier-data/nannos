@@ -536,8 +536,9 @@ async def test_the_section_slides_tool_lists_the_slides_of_named_sections(pg_ses
     assert none.sections == [] and "Y%o" in none.note
     assert "at least one section" in one(await slides((DECK_ID, ["  "]))).note
     # Some entries matched and some did not: the matched sections come back, the others are named.
-    partial = one(await slides((DECK_ID, ["Alpha", "Nothing like it", "beta-div"])))
-    assert [s.title for s in partial.sections] == ["Beta.", "Alpha."] and partial.note.endswith(": Nothing like it.")
+    one_missing = one(await slides((DECK_ID, ["Alpha", "Nothing like it", "beta-div"])))
+    assert [s.title for s in one_missing.sections] == ["Beta.", "Alpha."]
+    assert one_missing.note.endswith(": Nothing like it.")
 
     # Several decks in one call, answered in the order asked; a bad pick is noted on its own entry.
     other = (
