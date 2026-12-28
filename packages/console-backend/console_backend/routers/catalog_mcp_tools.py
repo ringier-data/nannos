@@ -104,7 +104,7 @@ class CatalogSection(BaseModel):
             "The section's visible slides as 0-based deck positions, in deck order, the divider first. "
             "When the divider is hidden it is not in the list (start_page_object_id then names a slide "
             "search never returns) and the section has no front page to copy. Pass them, or a part that "
-            "keeps the divider first, to copy_slides to copy the section."
+            "keeps the divider first, to a slide tool to take the section."
         ),
     )
     matched_slide_indices: list[int] | None = Field(
@@ -138,14 +138,16 @@ class CatalogSourceRef(BaseModel):
     )
     file_id: str | None = Field(None, description="Google Drive id of the source file.")
     presentation_id: str | None = Field(
-        None, description="google_slides: the presentation id, the source_presentation_id for copy_slides."
+        None, description="google_slides: the presentation id, the source deck for the slide tools."
     )
-    page_object_id: str | None = Field(None, description="google_slides: the slide's id.")
+    page_object_id: str | None = Field(
+        None, description="google_slides: the slide's id, which still names it after slides are added or moved."
+    )
     slide_index: int | None = Field(
         None,
         description=(
             "google_slides: the slide's 0-based position in the whole deck, hidden slides counted, as "
-            "copy_slides takes it (unlike page_number, which counts visible slides from 1). pptx: the "
+            "the slide tools take it (unlike page_number, which counts visible slides from 1). pptx: the "
             "0-based position among visible slides."
         ),
     )
@@ -510,7 +512,8 @@ class CatalogSectionSlidesRequest(BaseModel):
 
 
 class CatalogSlide(BaseModel):
-    slide_index: int = Field(description="The slide's 0-based position in the deck, as copy_slides takes it.")
+    page_object_id: str | None = Field(None, description="The slide's id: it still names this slide after slides move.")
+    slide_index: int = Field(description="The slide's 0-based position in the deck as of the last sync.")
     title: str = Field(description="The slide's title (an untitled slide: the first line of its text).")
 
 
@@ -527,7 +530,7 @@ class CatalogSectionSlides(BaseModel):
 class CatalogDeckSlides(BaseModel):
     """One pick's answer: the deck and the sections of it that matched."""
 
-    presentation_id: str = Field(description="The deck asked for, the source_presentation_id for copy_slides.")
+    presentation_id: str = Field(description="The deck asked for, as the slide tools take it.")
     file_name: str | None = Field(None, description="The deck's file name (absent when no such deck was found).")
     sections: list[CatalogSectionSlides] = Field(default_factory=list)
     note: str | None = Field(
@@ -582,7 +585,10 @@ async def _section_slides_of(db: DbSession, file_id: str, wanted: list[str]) -> 
             title=r["title"],
             start_page_object_id=r["section_key"],
             divider_hidden=r["divider_hidden"],
-            slides=[CatalogSlide(slide_index=x["slide_index"], title=x["title"]) for x in section_slides(r["slides"])],
+            slides=[
+                CatalogSlide(page_object_id=x.get("page_object_id"), slide_index=x["slide_index"], title=x["title"])
+                for x in section_slides(r["slides"])
+            ],
         )
         for r in rows
     ]
@@ -597,9 +603,10 @@ async def _section_slides_of(db: DbSession, file_id: str, wanted: list[str]) -> 
     summary="The slides, with their titles, of the sections you pick in your slide decks.",
     description=(
         "For the sections you picked, in one or more decks: each section's slides in deck order, the divider "
-        "first, each with its 0-based deck position and title, as of the catalog's last sync. A search result's "
-        "source_ref.section already gives a section's positions; use this to choose which of its slides to take "
-        "(front page first), then copy them with copy_slides from that deck's presentation_id. Put every deck "
+        "first, each with its id (page_object_id), its 0-based deck position as of the catalog's last sync, and "
+        "its title. A search result's source_ref.section already gives a section's positions; use this to choose "
+        "which of its slides to take (front page first). Prefer the ids when a slide tool takes them: a position "
+        "is wrong once slides are added or moved in the deck, an id still names its slide. Put every deck "
         "and section in one call. A deck not found, or a section not matched, is noted on that deck's entry "
         "without failing the others."
     ),

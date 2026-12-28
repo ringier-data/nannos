@@ -1253,7 +1253,7 @@ export type CatalogDeckSlides = {
     /**
      * Presentation Id
      *
-     * The deck asked for, the source_presentation_id for copy_slides.
+     * The deck asked for, as the slide tools take it.
      */
     presentation_id: string;
     /**
@@ -1789,7 +1789,7 @@ export type CatalogSection = {
     /**
      * Slide Indices
      *
-     * The section's visible slides as 0-based deck positions, in deck order, the divider first. When the divider is hidden it is not in the list (start_page_object_id then names a slide search never returns) and the section has no front page to copy. Pass them, or a part that keeps the divider first, to copy_slides to copy the section.
+     * The section's visible slides as 0-based deck positions, in deck order, the divider first. When the divider is hidden it is not in the list (start_page_object_id then names a slide search never returns) and the section has no front page to copy. Pass them, or a part that keeps the divider first, to a slide tool to take the section.
      */
     slide_indices?: Array<number>;
     /**
@@ -1889,9 +1889,15 @@ export type CatalogSectionSlidesResponse = {
  */
 export type CatalogSlide = {
     /**
+     * Page Object Id
+     *
+     * The slide's id: it still names this slide after slides move.
+     */
+    page_object_id?: string | null;
+    /**
      * Slide Index
      *
-     * The slide's 0-based position in the deck, as copy_slides takes it.
+     * The slide's 0-based position in the deck as of the last sync.
      */
     slide_index: number;
     /**
@@ -1961,19 +1967,19 @@ export type CatalogSourceRef = {
     /**
      * Presentation Id
      *
-     * google_slides: the presentation id, the source_presentation_id for copy_slides.
+     * google_slides: the presentation id, the source deck for the slide tools.
      */
     presentation_id?: string | null;
     /**
      * Page Object Id
      *
-     * google_slides: the slide's id.
+     * google_slides: the slide's id, which still names it after slides are added or moved.
      */
     page_object_id?: string | null;
     /**
      * Slide Index
      *
-     * google_slides: the slide's 0-based position in the whole deck, hidden slides counted, as copy_slides takes it (unlike page_number, which counts visible slides from 1). pptx: the 0-based position among visible slides.
+     * google_slides: the slide's 0-based position in the whole deck, hidden slides counted, as the slide tools take it (unlike page_number, which counts visible slides from 1). pptx: the 0-based position among visible slides.
      */
     slide_index?: number | null;
     /**

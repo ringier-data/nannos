@@ -808,7 +808,7 @@ page number), and `sync.plan_pages` is the one place deciding what a sync redoes
 vector is embedded from minus the summary, no longer matches; a NULL or `copied:` hash is the upgrade
 from page-number keys, see its docstring), row-only update, or remove. Bump
 `EMBED_RECIPE_VERSION` whenever `_embedded_text` changes what it writes. The read-only
-`console_catalog_section_slides` (a read-only POST) lists the slides, with titles, of the sections an agent
+`console_catalog_section_slides` (a read-only POST) lists the slides, with ids, positions and titles, of the sections an agent
 picked, as typed picks across decks (`{presentation_id, sections}`, the id from a search result). The catalog worker runs no migrations: it waits for the schema
 it writes (`_wait_for_catalog_schema`).
 

@@ -515,12 +515,12 @@ async def test_the_section_slides_tool_lists_the_slides_of_named_sections(pg_ses
         [deck] = out.decks
         return deck
 
-    # The slides of the sections named, each with its position and title, in deck order.
+    # The slides of the sections named, each with its id, position and title, in deck order.
     picked = one(await slides((DECK_ID, ["alpha", "beta", "  "])))
     assert (picked.presentation_id, picked.file_name, picked.note) == (DECK_ID, "Deck", None)
-    assert [(s.title, [(x.slide_index, x.title) for x in s.slides]) for s in picked.sections] == [
-        ("Beta.", [(1, "Beta."), (2, "Beta Display")]),
-        ("Alpha.", [(3, "Alpha."), (4, "Alpha")]),
+    assert [(s.title, [(x.page_object_id, x.slide_index, x.title) for x in s.slides]) for s in picked.sections] == [
+        ("Beta.", [("beta-div", 1, "Beta."), ("beta-1", 2, "Beta Display")]),
+        ("Alpha.", [("alpha-div", 3, "Alpha."), ("alpha-1", 4, "Alpha")]),
     ]
     # A section can also be named by its divider's id (one of several with the same title).
     assert [s.start_page_object_id for s in one(await slides((DECK_ID, ["beta-div"]))).sections] == ["beta-div"]

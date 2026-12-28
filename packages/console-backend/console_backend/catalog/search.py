@@ -234,6 +234,7 @@ SECTION_SLIDES_SQL = """(
     SELECT jsonb_agg(
                jsonb_build_object(
                    'slide_index', (p.source_ref->>'slide_index')::int,
+                   'page_object_id', p.source_ref->>'page_object_id',
                    'title', CASE WHEN COALESCE(p.title, '') ~ '^Slide [0-9]+$'
                                  THEN left(split_part(COALESCE(p.text_content, ''), E'\n', 1), 80)
                                  ELSE COALESCE(p.title, '') END
@@ -246,7 +247,7 @@ SECTION_SLIDES_SQL = """(
 
 
 def section_slides(raw: Any) -> list[dict[str, Any]]:
-    """``SECTION_SLIDES_SQL``'s value as a list of ``{"slide_index", "title"}``."""
+    """``SECTION_SLIDES_SQL``'s value as a list of ``{"slide_index", "page_object_id", "title"}``."""
     if isinstance(raw, str):
         raw = json.loads(raw)
     return list(raw or [])

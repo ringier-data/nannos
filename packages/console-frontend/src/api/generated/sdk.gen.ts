@@ -3323,7 +3323,7 @@ export const consoleCatalogSearch = <ThrowOnError extends boolean = false>(optio
 /**
  * The slides, with their titles, of the sections you pick in your slide decks.
  *
- * For the sections you picked, in one or more decks: each section's slides in deck order, the divider first, each with its 0-based deck position and title, as of the catalog's last sync. A search result's source_ref.section already gives a section's positions; use this to choose which of its slides to take (front page first), then copy them with copy_slides from that deck's presentation_id. Put every deck and section in one call. A deck not found, or a section not matched, is noted on that deck's entry without failing the others.
+ * For the sections you picked, in one or more decks: each section's slides in deck order, the divider first, each with its id (page_object_id), its 0-based deck position as of the catalog's last sync, and its title. A search result's source_ref.section already gives a section's positions; use this to choose which of its slides to take (front page first). Prefer the ids when a slide tool takes them: a position is wrong once slides are added or moved in the deck, an id still names its slide. Put every deck and section in one call. A deck not found, or a section not matched, is noted on that deck's entry without failing the others.
  */
 export const consoleCatalogSectionSlides = <ThrowOnError extends boolean = false>(options: Options<ConsoleCatalogSectionSlidesData, ThrowOnError>) => (options.client ?? client).post<ConsoleCatalogSectionSlidesResponses, ConsoleCatalogSectionSlidesErrors, ThrowOnError>({
     url: '/api/v1/catalog-tools/section-slides',
