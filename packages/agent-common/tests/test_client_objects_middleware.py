@@ -17,10 +17,12 @@ from agent_common.middleware.client_objects_middleware import (
 )
 from agent_common.middleware.utils import (
     EMBEDDED_CONTEXT_KEY,
+    NO_PAGE_CONTEXT,
     append_to_system_message,
     embedded_context_message,
     is_embedded_context,
     is_user_message,
+    summarization_cutoff,
 )
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
@@ -78,6 +80,61 @@ class TestEmbeddedContextMessage:
         assert step3[: len(step2)] == step2 and step2[: len(step1)] == step1
 
 
+class TestTheNewestPageTheModelSees:
+    """Review round 1: compare against the page the model can still see, not merely the
+    newest block in state."""
+
+    def test_a_block_summarized_away_is_saved_again(self):
+        """deepagents' summarization keeps state and sends ``messages[cutoff:]``: a block
+        before the cutoff is not in the request, so the unchanged page is saved again."""
+        first = HumanMessage(content="turn 1", id="h1")
+        page = embedded_context_message([first], "PAGE A")
+        msgs = [first, page, AIMessage(content="done", id="a1"), HumanMessage(content="turn 2", id="h2")]
+        event = {"cutoff_index": 2, "cutoff_message_id": "a1"}
+        assert embedded_context_message(msgs, "PAGE A", cutoff=summarization_cutoff(msgs, event)).content == "PAGE A"
+        assert embedded_context_message(msgs, "PAGE A") is None  # still visible: not saved again
+
+    def test_the_cutoff_follows_its_message_id(self):
+        msgs = [HumanMessage(content="a", id="x"), HumanMessage(content="b", id="y")]
+        assert summarization_cutoff(msgs, {"cutoff_index": 5, "cutoff_message_id": "y"}) == 1
+        assert summarization_cutoff(msgs, {"cutoff_index": 1, "cutoff_message_id": "gone"}) == 1
+        assert summarization_cutoff(msgs, None) == 0
+
+    def test_a_page_landed_on_since_forces_a_save_of_an_unchanged_block(self):
+        """The model navigated to B mid-turn (told to act on B); the user went back to A,
+        unchanged: A is saved again, so B no longer reads as the screen."""
+        first = HumanMessage(content="turn 1")
+        page = embedded_context_message([first], "PAGE A")
+        nav = AIMessage(content="", tool_calls=[{"name": "client_action", "args": {}, "id": "n1"}])
+        landed = ToolMessage(
+            content="Navigation done", tool_call_id="n1", name="client_action", artifact={"objects": []}
+        )
+        msgs = [first, page, nav, landed, AIMessage(content="on B"), HumanMessage(content="turn 2")]
+        assert embedded_context_message(msgs, "PAGE A").content == "PAGE A"
+
+    def test_an_apply_result_does_not_force_a_save(self):
+        first = HumanMessage(content="turn 1")
+        page = embedded_context_message([first], "PAGE A")
+        apply = AIMessage(content="", tool_calls=[{"name": "client_action", "args": {}, "id": "p1"}])
+        result = ToolMessage(content="applied", tool_call_id="p1", name="client_action")
+        msgs = [first, page, apply, result, AIMessage(content="filled"), HumanMessage(content="turn 2")]
+        assert embedded_context_message(msgs, "PAGE A") is None
+
+    def test_context_going_empty_after_a_page_saves_the_no_page_marker_once(self):
+        """The dock opened on the main chat page sends no page: the last page must not
+        read as the screen the user is on."""
+        first = HumanMessage(content="turn 1")
+        page = embedded_context_message([first], "PAGE A")
+        msgs = [first, page, AIMessage(content="ok"), HumanMessage(content="turn 2")]
+        marker = embedded_context_message(msgs, "")
+        assert marker.content == NO_PAGE_CONTEXT
+        later = [*msgs, marker, AIMessage(content="ok"), HumanMessage(content="turn 3")]
+        assert embedded_context_message(later, "") is None
+
+    def test_no_page_ever_saves_nothing(self):
+        assert embedded_context_message([HumanMessage(content="hi")], "") is None
+
+
 class TestClientObjectsMiddleware:
     def _before_agent(self, messages, manifest=MANIFEST, page=None):
         with (
@@ -100,6 +157,25 @@ class TestClientObjectsMiddleware:
     def test_no_manifest_and_no_page_saves_nothing(self):
         assert self._before_agent([HumanMessage(content="do it")], manifest=None) is None
 
+    def test_reads_the_summarization_cutoff_from_state(self):
+        first = HumanMessage(content="turn 1", id="h1")
+        saved = _saved(self._before_agent([first]))
+        msgs = [first, saved, AIMessage(content="done", id="a1"), HumanMessage(content="turn 2", id="h2")]
+        with (
+            patch(
+                "agent_common.middleware.client_objects_middleware._client_objects_from_config",
+                return_value=MANIFEST,
+            ),
+            patch(
+                "agent_common.middleware.client_objects_middleware._page_context_from_config",
+                return_value=None,
+            ),
+        ):
+            update = ClientObjectsMiddleware().before_agent(
+                {"messages": msgs, "_summarization_event": {"cutoff_index": 2, "cutoff_message_id": "a1"}}, None
+            )
+        assert _saved(update).content == saved.content
+
     def test_a_resumed_turn_saves_nothing(self):
         msgs = [HumanMessage(content="do it"), _call("c1"), ToolMessage(content="r", tool_call_id="c1")]
         assert self._before_agent(msgs) is None
@@ -108,6 +184,15 @@ class TestClientObjectsMiddleware:
         """Nothing is added per call any more: the request is the saved conversation."""
         assert "wrap_model_call" not in ClientObjectsMiddleware.__dict__
         assert "awrap_model_call" not in ClientObjectsMiddleware.__dict__
+
+
+def test_a_resume_renders_nothing():
+    msgs = [HumanMessage(content="do it"), _call("c1"), ToolMessage(content="r", tool_call_id="c1")]
+    with patch(
+        "agent_common.middleware.client_objects_middleware.render_client_objects_block",
+        side_effect=AssertionError("rendered on a resume"),
+    ):
+        assert embedded_context_update(msgs, PAGE, MANIFEST) is None
 
 
 def test_embedded_context_update_renders_page_before_manifest():

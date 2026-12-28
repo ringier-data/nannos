@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from langchain_core.messages import AIMessage, AnyMessage, ContentBlock, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, AnyMessage, ContentBlock, HumanMessage, SystemMessage, ToolMessage
 
 
 def append_to_system_message(
@@ -41,12 +41,65 @@ def is_user_message(message: Any) -> bool:
     return isinstance(message, HumanMessage) and not is_embedded_context(message)
 
 
-def embedded_context_message(messages: list[AnyMessage], text: str) -> HumanMessage | None:
+NO_PAGE_CONTEXT = (
+    "<current_page>\n"
+    "The user is no longer on a page beside the assistant: the earlier <current_page> and "
+    "<client_objects> no longer describe their screen, and the objects listed there cannot be acted on.\n"
+    "</current_page>"
+)
+"""Saved once when the page context goes empty after a page was saved (the console's
+dock opened on its main chat page), so the last page does not read as current."""
+
+#: ``ToolMessage.name`` of a client action, whose navigate/invoke result carries the
+#: page it landed on (``artifact["objects"]``). Kept literal: importing the tool here
+#: would make the middleware utilities depend on the tool module.
+_CLIENT_ACTION = "client_action"
+
+
+def at_turn_start(messages: list[AnyMessage]) -> bool:
+    """A user's message starts this run: no model call has followed it yet. False on a
+    resume (an approval, a client action's result), which continues the run."""
+    for message in reversed(messages):
+        if isinstance(message, AIMessage):
+            return False
+        if is_user_message(message):
+            return True
+    return False
+
+
+def summarization_cutoff(messages: list[AnyMessage], event: Any) -> int:
+    """Where the model's view starts: deepagents' summarization keeps the messages in
+    state but sends ``[summary, *messages[cutoff:]]``. Resolved as deepagents resolves
+    it (by ``cutoff_message_id`` while that message exists, else ``cutoff_index``)."""
+    if not isinstance(event, dict):
+        return 0
+    cutoff_id = event.get("cutoff_message_id")
+    if cutoff_id:
+        for index, message in enumerate(messages):
+            if getattr(message, "id", None) == cutoff_id:
+                return index
+    cutoff = event.get("cutoff_index")
+    return cutoff if isinstance(cutoff, int) and cutoff > 0 else 0
+
+
+def _landed_on_a_page(message: Any) -> bool:
+    """A client action's result that reports the page it landed on."""
+    artifact = getattr(message, "artifact", None)
+    return (
+        isinstance(message, ToolMessage)
+        and message.name == _CLIENT_ACTION
+        and isinstance(artifact, dict)
+        and isinstance(artifact.get("objects"), list)
+    )
+
+
+def embedded_context_message(messages: list[AnyMessage], text: str, *, cutoff: int = 0) -> HumanMessage | None:
     """The page context to save into the conversation for this turn, or None.
 
     The on-screen ``<current_page>`` / ``<client_objects>`` block goes into the
     conversation once, right after the user's message that starts a turn, and only
-    when it differs from the last one saved. Once saved it never moves or changes.
+    when it differs from the newest page the model can see. Once saved it never moves
+    or changes.
 
     Sent per model call instead (it used to be placed just before the current step,
     never saved), it sat somewhere else on every step. Two things depend on the
@@ -64,17 +117,24 @@ def embedded_context_message(messages: list[AnyMessage], text: str) -> HumanMess
     (as a user message after tool results did: models re-sent a save the user had just
     refused). Nothing is saved on a resume (an approval, a client action's result):
     what changed on screen during a turn reaches the model in that action's result.
-    Returns None mid-turn (a model call already followed the user's message), with no
-    user message, or when the block is the one saved last.
+
+    "The newest page the model can see" is the last saved block after ``cutoff``
+    (:func:`summarization_cutoff`: a block summarized away is no longer in the request),
+    unless a client action landed on another page after it — then the screen the model
+    was told to act on is that page, and the block is saved again even if unchanged.
+    An empty ``text`` after a saved page saves :data:`NO_PAGE_CONTEXT` once.
+
+    Returns None mid-turn, with no user message, or when nothing changed for the model.
     """
-    for message in reversed(messages):
-        if isinstance(message, AIMessage):
+    if not at_turn_start(messages):
+        return None
+    visible = messages[cutoff:]
+    last = next((i for i in range(len(visible) - 1, -1, -1) if is_embedded_context(visible[i])), None)
+    if not text:
+        if last is None or visible[last].content == NO_PAGE_CONTEXT:
             return None
-        if is_user_message(message):
-            break
-    else:
-        return None
-    previous = next((m for m in reversed(messages) if is_embedded_context(m)), None)
-    if previous is not None and previous.content == text:
-        return None
+        text = NO_PAGE_CONTEXT
+    elif last is not None and visible[last].content == text:
+        if not any(_landed_on_a_page(m) for m in visible[last + 1 :]):
+            return None
     return HumanMessage(content=text, additional_kwargs={EMBEDDED_CONTEXT_KEY: True})

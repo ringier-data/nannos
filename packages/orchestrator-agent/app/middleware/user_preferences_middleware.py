@@ -171,6 +171,7 @@ class UserPreferencesMiddleware(AgentMiddleware[AgentState, GraphRuntimeContext]
             state.get("messages") or [],
             getattr(user_context, "page_context", None),
             getattr(user_context, "client_objects", None),
+            state.get("_summarization_event"),
         )
 
     async def abefore_agent(self, state: AgentState, runtime: Any) -> dict[str, Any] | None:

@@ -29,7 +29,7 @@ from langchain_core.messages import AnyMessage, ToolMessage
 from langgraph.config import get_config
 from langgraph.types import Command
 
-from .utils import embedded_context_message
+from .utils import at_turn_start, embedded_context_message, summarization_cutoff
 
 logger = logging.getLogger(__name__)
 
@@ -223,20 +223,23 @@ def embedded_context_update(
     messages: list[AnyMessage],
     page_context: Any,
     client_objects: Any,
+    summarization_event: Any = None,
 ) -> dict[str, Any] | None:
     """The state update that saves the embedded-client context (`<current_page>` then
     `<client_objects>`, as ONE flagged human message) when a turn starts, or None.
 
     Single policy for both sites (orchestrator `UserPreferencesMiddleware`, sub-agent
-    `ClientObjectsMiddleware`), both from ``before_agent``; see
+    `ClientObjectsMiddleware`), both from ``before_agent``, which pass the state's
+    ``_summarization_event`` so a block summarized away counts as gone; see
     `agent_common.middleware.utils.embedded_context_message` for when it saves and why
-    the block is saved rather than sent per call.
+    the block is saved rather than sent per call. Nothing is rendered on a resume.
     """
+    if not at_turn_start(messages):
+        return None
     blocks = [render_current_page_block(page_context), render_client_objects_block(client_objects)]
     block = "\n\n".join(b for b in blocks if b)
-    if not block:
-        return None
-    message = embedded_context_message(messages, block)
+    cutoff = summarization_cutoff(messages, summarization_event)
+    message = embedded_context_message(messages, block, cutoff=cutoff)
     return {"messages": [message]} if message is not None else None
 
 
@@ -291,7 +294,10 @@ class ClientObjectsMiddleware(AgentMiddleware):
 
     def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         return embedded_context_update(
-            state.get("messages") or [], _page_context_from_config(), _client_objects_from_config()
+            state.get("messages") or [],
+            _page_context_from_config(),
+            _client_objects_from_config(),
+            state.get("_summarization_event"),
         )
 
     async def abefore_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:

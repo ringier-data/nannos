@@ -197,12 +197,9 @@ def _tag_last_message(messages: list[Any], cache_control: dict[str, str]) -> lis
     or a tool result (both carry content), so a breakpoint is placed on virtually
     every turn.
     """
-    idx = len(messages) - 1
-    if idx < 0:
+    if not messages:
         return messages
-    new_content = _tag_last_block(messages[idx].content, cache_control)
+    new_content = _tag_last_block(messages[-1].content, cache_control)
     if new_content is None:
         return messages
-    new_messages = list(messages)
-    new_messages[idx] = messages[idx].model_copy(update={"content": new_content})
-    return new_messages
+    return [*messages[:-1], messages[-1].model_copy(update={"content": new_content})]
