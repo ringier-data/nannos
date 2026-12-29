@@ -5,6 +5,7 @@ Tests cover:
 - Folder path resolution
 - Page extraction for Google Slides (mocked Slides API)
 - Text extraction helpers
+- The Slides request's partial-response mask
 - Shared drive listing
 """
 
@@ -15,6 +16,7 @@ import pytest
 
 from console_backend.catalog.adapters.base import SourceFile
 from console_backend.catalog.adapters.google_drive import (
+    _SLIDES_EXTRACT_FIELDS,
     GoogleDriveAdapter,
     _build_folder_path,
     _parse_drive_time,
@@ -224,6 +226,171 @@ class TestGoogleDriveAdapterExtractPages:
 
         assert pages[1].page_number == 2
         assert "Regional Breakdown" in pages[1].title
+
+
+def _parse_fields_mask(mask: str) -> dict:
+    """Parse a Google partial-response mask (``a,b(c,d(e))``) into a nested dict of kept fields."""
+
+    def parse(pos: int) -> tuple[dict, int]:
+        tree: dict = {}
+        name = ""
+        while pos < len(mask):
+            ch = mask[pos]
+            if ch == "(":
+                tree[name], pos = parse(pos + 1)
+                name = ""
+            elif ch == ")":
+                break
+            elif ch == ",":
+                if name:
+                    tree[name] = {}
+                name = ""
+            else:
+                name += ch
+            pos += 1
+        if name:
+            tree[name] = {}
+        return tree, pos
+
+    tree, _ = parse(0)
+    return tree
+
+
+def _apply_fields_mask(value, tree: dict):
+    """What the API returns for ``value`` under a mask: only the masked fields, lists element-wise."""
+    if not tree:
+        return value
+    if isinstance(value, list):
+        return [_apply_fields_mask(v, tree) for v in value]
+    if isinstance(value, dict):
+        return {k: _apply_fields_mask(v, tree[k]) for k, v in value.items() if k in tree}
+    return value
+
+
+def _text(content: str) -> dict:
+    return {
+        "textElements": [
+            {"startIndex": 0, "paragraphMarker": {"style": {"alignment": "START"}}},
+            {"textRun": {"content": content, "style": {"fontFamily": "Arial", "bold": True}}},
+        ]
+    }
+
+
+#: A full Slides API response, with the fields the extraction never reads that make a real one large.
+_FULL_PRESENTATION = {
+    "presentationId": "file-1",
+    "pageSize": {"width": {"magnitude": 9144000, "unit": "EMU"}},
+    "masters": [{"objectId": "m1", "pageElements": [{"objectId": "m1-e", "shape": {"text": _text("Master\n")}}]}],
+    "layouts": [{"objectId": "l1", "layoutProperties": {"name": "TITLE"}, "pageElements": []}],
+    "slides": [
+        {
+            "objectId": "cover",
+            "revisionId": "r1",
+            "slideProperties": {"layoutObjectId": "l1", "masterObjectId": "m1"},
+            "pageElements": [
+                {
+                    "objectId": "e1",
+                    "size": {"width": {"magnitude": 100}},
+                    "transform": {"scaleX": 1, "translateX": 10, "unit": "EMU"},
+                    "shape": {
+                        "shapeType": "TEXT_BOX",
+                        "placeholder": {"type": "CENTERED_TITLE", "index": 0, "parentObjectId": "l1-t"},
+                        "shapeProperties": {"outline": {"weight": {"magnitude": 1}}},
+                        "text": _text("Product\vcatalog\n"),
+                    },
+                },
+            ],
+        },
+        {
+            "objectId": "divider",
+            "slideProperties": {"isSkipped": False, "layoutObjectId": "l1"},
+            "pageElements": [
+                {"objectId": "e2", "shape": {"placeholder": {"type": "CENTERED_TITLE"}, "text": _text("Section A\n")}},
+                {"objectId": "img", "image": {"contentUrl": "https://example.invalid/i.png", "sourceUrl": "x"}},
+            ],
+        },
+        {
+            "objectId": "content",
+            "pageElements": [
+                {"objectId": "e3", "shape": {"placeholder": {"type": "TITLE"}, "text": _text("Offer\n")}},
+                {"objectId": "e4", "shape": {"shapeType": "TEXT_BOX", "text": _text("Body text\n")}},
+                {"objectId": "tbl", "table": {"rows": 1, "columns": 1, "tableRows": [{"tableCells": [{}]}]}},
+            ],
+            "slideProperties": {
+                "notesPage": {
+                    "objectId": "notes",
+                    "notesProperties": {"speakerNotesObjectId": "n2"},
+                    "pageElements": [
+                        {"objectId": "n1", "shape": {"placeholder": {"type": "SLIDE_IMAGE"}}},
+                        {"objectId": "n2", "shape": {"placeholder": {"type": "BODY"}, "text": _text("Say this\n")}},
+                    ],
+                },
+            },
+        },
+        {
+            "objectId": "hidden",
+            "slideProperties": {"isSkipped": True},
+            "pageElements": [{"shape": {"placeholder": {"type": "TITLE"}, "text": _text("Gone\n")}}],
+        },
+    ],
+}
+
+
+class TestGoogleSlidesFieldsMask:
+    """The Slides request asks only for the fields the extraction reads, and loses nothing by it."""
+
+    @staticmethod
+    async def _extract(presentation: dict) -> tuple[list, MagicMock]:
+        service = MagicMock()
+        service.presentations.return_value.get.return_value.execute.return_value = presentation
+        source_file = SourceFile(
+            id="file-1",
+            name="Deck",
+            mime_type="application/vnd.google-apps.presentation",
+            modified_at=datetime.now(timezone.utc),
+        )
+        with (
+            patch("console_backend.catalog.adapters.google_drive._build_slides_service", return_value=service),
+            patch(
+                "console_backend.catalog.adapters.google_drive._run_in_executor",
+                side_effect=lambda func, *args: func(*args) if not args else func(),
+            ),
+        ):
+            pages = await GoogleDriveAdapter().extract_pages(source_file, MagicMock())
+        return pages, service
+
+    @pytest.mark.asyncio
+    async def test_the_presentation_is_requested_with_the_fields_mask(self):
+        _, service = await self._extract(_FULL_PRESENTATION)
+        service.presentations.return_value.get.assert_called_once_with(
+            presentationId="file-1", fields=_SLIDES_EXTRACT_FIELDS
+        )
+
+    def test_the_mask_keeps_only_slide_ids_visibility_placeholders_and_text_runs(self):
+        shape = {"shape": {"placeholder": {"type": {}}, "text": {"textElements": {"textRun": {"content": {}}}}}}
+        assert _parse_fields_mask(_SLIDES_EXTRACT_FIELDS) == {
+            "slides": {
+                "objectId": {},
+                "slideProperties": {"isSkipped": {}, "notesPage": {"pageElements": shape}},
+                "pageElements": shape,
+            }
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_masked_response_extracts_the_same_pages_as_the_full_one(self):
+        masked = _apply_fields_mask(_FULL_PRESENTATION, _parse_fields_mask(_SLIDES_EXTRACT_FIELDS))
+        assert "masters" not in masked
+        assert "transform" not in masked["slides"][0]["pageElements"][0]
+
+        full_pages, _ = await self._extract(_FULL_PRESENTATION)
+        masked_pages, _ = await self._extract(masked)
+
+        assert masked_pages == full_pages
+        assert [p.title for p in masked_pages] == ["Product catalog", "Section A", "Offer"]
+        assert masked_pages[2].text_content == "Body text"
+        assert masked_pages[2].speaker_notes == "Say this"
+        assert masked_pages[2].metadata["section"]["key"] == "divider"
+        assert masked_pages[2].metadata["deck_has_hidden_slides"] is True
 
 
 class TestGoogleDriveAdapterSharedDrives:
