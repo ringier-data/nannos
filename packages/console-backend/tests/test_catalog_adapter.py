@@ -153,7 +153,11 @@ class TestGoogleDriveAdapterExtractPages:
                             "shape": {
                                 "text": {
                                     "textElements": [
-                                        {"textRun": {"content": "Q1 revenue was $10M\n"}},
+                                        {
+                                            "textRun": {
+                                                "content": "Q1 revenue was $10M\n"
+                                            }
+                                        },
                                     ]
                                 },
                             }
@@ -166,7 +170,11 @@ class TestGoogleDriveAdapterExtractPages:
                                     "shape": {
                                         "text": {
                                             "textElements": [
-                                                {"textRun": {"content": "Discuss growth trends\n"}},
+                                                {
+                                                    "textRun": {
+                                                        "content": "Discuss growth trends\n"
+                                                    }
+                                                },
                                             ]
                                         },
                                         "placeholder": {"type": "BODY"},
@@ -184,7 +192,11 @@ class TestGoogleDriveAdapterExtractPages:
                                 "placeholder": {"type": "TITLE"},
                                 "text": {
                                     "textElements": [
-                                        {"textRun": {"content": "Regional Breakdown\n"}},
+                                        {
+                                            "textRun": {
+                                                "content": "Regional Breakdown\n"
+                                            }
+                                        },
                                     ]
                                 },
                             }
@@ -256,14 +268,16 @@ def _parse_fields_mask(mask: str) -> dict:
     return tree
 
 
-def _apply_fields_mask(value, tree: dict):
+def _apply_fields_mask(value: object, tree: dict) -> object:
     """What the API returns for ``value`` under a mask: only the masked fields, lists element-wise."""
     if not tree:
         return value
     if isinstance(value, list):
         return [_apply_fields_mask(v, tree) for v in value]
     if isinstance(value, dict):
-        return {k: _apply_fields_mask(v, tree[k]) for k, v in value.items() if k in tree}
+        return {
+            k: _apply_fields_mask(v, tree[k]) for k, v in value.items() if k in tree
+        }
     return value
 
 
@@ -271,7 +285,12 @@ def _text(content: str) -> dict:
     return {
         "textElements": [
             {"startIndex": 0, "paragraphMarker": {"style": {"alignment": "START"}}},
-            {"textRun": {"content": content, "style": {"fontFamily": "Arial", "bold": True}}},
+            {
+                "textRun": {
+                    "content": content,
+                    "style": {"fontFamily": "Arial", "bold": True},
+                }
+            },
         ]
     }
 
@@ -280,8 +299,17 @@ def _text(content: str) -> dict:
 _FULL_PRESENTATION = {
     "presentationId": "file-1",
     "pageSize": {"width": {"magnitude": 9144000, "unit": "EMU"}},
-    "masters": [{"objectId": "m1", "pageElements": [{"objectId": "m1-e", "shape": {"text": _text("Master\n")}}]}],
-    "layouts": [{"objectId": "l1", "layoutProperties": {"name": "TITLE"}, "pageElements": []}],
+    "masters": [
+        {
+            "objectId": "m1",
+            "pageElements": [
+                {"objectId": "m1-e", "shape": {"text": _text("Master\n")}}
+            ],
+        }
+    ],
+    "layouts": [
+        {"objectId": "l1", "layoutProperties": {"name": "TITLE"}, "pageElements": []}
+    ],
     "slides": [
         {
             "objectId": "cover",
@@ -294,7 +322,11 @@ _FULL_PRESENTATION = {
                     "transform": {"scaleX": 1, "translateX": 10, "unit": "EMU"},
                     "shape": {
                         "shapeType": "TEXT_BOX",
-                        "placeholder": {"type": "CENTERED_TITLE", "index": 0, "parentObjectId": "l1-t"},
+                        "placeholder": {
+                            "type": "CENTERED_TITLE",
+                            "index": 0,
+                            "parentObjectId": "l1-t",
+                        },
                         "shapeProperties": {"outline": {"weight": {"magnitude": 1}}},
                         "text": _text("Product\vcatalog\n"),
                     },
@@ -305,24 +337,77 @@ _FULL_PRESENTATION = {
             "objectId": "divider",
             "slideProperties": {"isSkipped": False, "layoutObjectId": "l1"},
             "pageElements": [
-                {"objectId": "e2", "shape": {"placeholder": {"type": "CENTERED_TITLE"}, "text": _text("Section A\n")}},
-                {"objectId": "img", "image": {"contentUrl": "https://example.invalid/i.png", "sourceUrl": "x"}},
+                {
+                    "objectId": "e2",
+                    "shape": {
+                        "placeholder": {"type": "CENTERED_TITLE"},
+                        "text": _text("Section A\n"),
+                    },
+                },
+                {
+                    "objectId": "img",
+                    "image": {
+                        "contentUrl": "https://example.invalid/i.png",
+                        "sourceUrl": "x",
+                    },
+                },
             ],
         },
         {
             "objectId": "content",
             "pageElements": [
-                {"objectId": "e3", "shape": {"placeholder": {"type": "TITLE"}, "text": _text("Offer\n")}},
-                {"objectId": "e4", "shape": {"shapeType": "TEXT_BOX", "text": _text("Body text\n")}},
-                {"objectId": "tbl", "table": {"rows": 1, "columns": 1, "tableRows": [{"tableCells": [{}]}]}},
+                {
+                    "objectId": "e3",
+                    "shape": {
+                        "placeholder": {"type": "TITLE"},
+                        "text": _text("Offer\n"),
+                    },
+                },
+                {
+                    "objectId": "e4",
+                    "shape": {"shapeType": "TEXT_BOX", "text": _text("Body text\n")},
+                },
+                # Text the extraction does not read today (table cells, grouped shapes). The mask leaves it
+                # out, so a future read of it that is not added to the mask changes the masked pages below.
+                {
+                    "objectId": "tbl",
+                    "table": {
+                        "rows": 1,
+                        "columns": 1,
+                        "tableRows": [{"tableCells": [{"text": _text("Cell text\n")}]}],
+                    },
+                },
+                {
+                    "objectId": "grp",
+                    "elementGroup": {
+                        "children": [
+                            {
+                                "objectId": "g1",
+                                "shape": {
+                                    "shapeType": "TEXT_BOX",
+                                    "text": _text("Grouped\n"),
+                                },
+                            }
+                        ]
+                    },
+                },
             ],
             "slideProperties": {
                 "notesPage": {
                     "objectId": "notes",
                     "notesProperties": {"speakerNotesObjectId": "n2"},
                     "pageElements": [
-                        {"objectId": "n1", "shape": {"placeholder": {"type": "SLIDE_IMAGE"}}},
-                        {"objectId": "n2", "shape": {"placeholder": {"type": "BODY"}, "text": _text("Say this\n")}},
+                        {
+                            "objectId": "n1",
+                            "shape": {"placeholder": {"type": "SLIDE_IMAGE"}},
+                        },
+                        {
+                            "objectId": "n2",
+                            "shape": {
+                                "placeholder": {"type": "BODY"},
+                                "text": _text("Say this\n"),
+                            },
+                        },
                     ],
                 },
             },
@@ -330,7 +415,9 @@ _FULL_PRESENTATION = {
         {
             "objectId": "hidden",
             "slideProperties": {"isSkipped": True},
-            "pageElements": [{"shape": {"placeholder": {"type": "TITLE"}, "text": _text("Gone\n")}}],
+            "pageElements": [
+                {"shape": {"placeholder": {"type": "TITLE"}, "text": _text("Gone\n")}}
+            ],
         },
     ],
 }
@@ -342,7 +429,9 @@ class TestGoogleSlidesFieldsMask:
     @staticmethod
     async def _extract(presentation: dict) -> tuple[list, MagicMock]:
         service = MagicMock()
-        service.presentations.return_value.get.return_value.execute.return_value = presentation
+        service.presentations.return_value.get.return_value.execute.return_value = (
+            presentation
+        )
         source_file = SourceFile(
             id="file-1",
             name="Deck",
@@ -350,7 +439,10 @@ class TestGoogleSlidesFieldsMask:
             modified_at=datetime.now(timezone.utc),
         )
         with (
-            patch("console_backend.catalog.adapters.google_drive._build_slides_service", return_value=service),
+            patch(
+                "console_backend.catalog.adapters.google_drive._build_slides_service",
+                return_value=service,
+            ),
             patch(
                 "console_backend.catalog.adapters.google_drive._run_in_executor",
                 side_effect=lambda func, *args: func(*args) if not args else func(),
@@ -367,18 +459,28 @@ class TestGoogleSlidesFieldsMask:
         )
 
     def test_the_mask_keeps_only_slide_ids_visibility_placeholders_and_text_runs(self):
-        shape = {"shape": {"placeholder": {"type": {}}, "text": {"textElements": {"textRun": {"content": {}}}}}}
+        shape = {
+            "shape": {
+                "placeholder": {"type": {}},
+                "text": {"textElements": {"textRun": {"content": {}}}},
+            }
+        }
         assert _parse_fields_mask(_SLIDES_EXTRACT_FIELDS) == {
             "slides": {
                 "objectId": {},
-                "slideProperties": {"isSkipped": {}, "notesPage": {"pageElements": shape}},
+                "slideProperties": {
+                    "isSkipped": {},
+                    "notesPage": {"pageElements": shape},
+                },
                 "pageElements": shape,
             }
         }
 
     @pytest.mark.asyncio
     async def test_a_masked_response_extracts_the_same_pages_as_the_full_one(self):
-        masked = _apply_fields_mask(_FULL_PRESENTATION, _parse_fields_mask(_SLIDES_EXTRACT_FIELDS))
+        masked = _apply_fields_mask(
+            _FULL_PRESENTATION, _parse_fields_mask(_SLIDES_EXTRACT_FIELDS)
+        )
         assert "masters" not in masked
         assert "transform" not in masked["slides"][0]["pageElements"][0]
 
@@ -386,8 +488,18 @@ class TestGoogleSlidesFieldsMask:
         masked_pages, _ = await self._extract(masked)
 
         assert masked_pages == full_pages
-        assert [p.title for p in masked_pages] == ["Product catalog", "Section A", "Offer"]
+        assert [p.title for p in masked_pages] == [
+            "Product catalog",
+            "Section A",
+            "Offer",
+        ]
         assert masked_pages[2].text_content == "Body text"
+        # Not read today, in either response: if extraction starts reading it, extend the mask too, or
+        # the masked pages above lose it and this test fails.
+        assert not any(
+            "Cell text" in p.text_content or "Grouped" in p.text_content
+            for p in full_pages
+        )
         assert masked_pages[2].speaker_notes == "Say this"
         assert masked_pages[2].metadata["section"]["key"] == "divider"
         assert masked_pages[2].metadata["deck_has_hidden_slides"] is True
