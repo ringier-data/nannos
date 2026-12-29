@@ -1,5 +1,5 @@
 ---
-status: proposed (2026-12-04). Amended 2026-12-08 (agents and skills in the public subset); 2026-12-18 (tool sets in the public subset)
+status: proposed (2026-12-04). Amended 2026-12-08 (agents and skills in the public subset); 2026-12-18 (tool sets in the public subset); 2026-12-30 (an agent's group permissions, read only)
 ---
 
 # Service accounts, resource-scoped roles and a public API subset
@@ -230,6 +230,7 @@ write path, the config save, with all its rules (ADR-0011 to ADR-0013).
    | `console_list_sub_agents` | `GET /api/v1/sub-agents` |
    | `get_sub_agent` | `GET /api/v1/sub-agents/{id}` |
    | `list_sub_agent_versions` | `GET /api/v1/sub-agents/{id}/versions` |
+   | `list_sub_agent_permissions` | `GET /api/v1/sub-agents/{id}/permissions` (read only; amended 2026-12-30) |
    | `console_update_sub_agent` | `PATCH /api/v1/sub-agents/{id}` (the config save) |
    | `submit_sub_agent_version` | `POST /api/v1/sub-agents/{id}/versions/{version}/submit` |
    | `search_skills` | `GET /api/v1/skills/registry/search` |
@@ -316,3 +317,16 @@ its own to the groups it is assigned to) are managed from the CLI too (`nannos t
 CLI admin token, or a service account with a platform role. Tool sets are not a resource type
 of the grant model: a set gives nobody a tool, so there is nothing to scope a role to. A set's
 `slug` never changes, and a set's `tools` may hold `<server>/*` (every tool of a server).
+
+## Amendment (2026-12-30): an agent's group permissions, read only
+
+The CLI gives an agent's own tool set the groups that have access to the agent, so it reads
+them: `list_sub_agent_permissions` (`GET /api/v1/sub-agents/{id}/permissions`) joins the public
+subset and is Bearer-capable. Who may read is unchanged: the agent's owner, a platform
+administrator in admin mode (a browser session only; admin mode is never honoured for a Bearer
+token), or anyone who may write the agent, which a `maintainer` or `owner` grant does. A `viewer`
+grant does not: who has access is read like a write.
+
+The write (`PUT /api/v1/sub-agents/{id}/permissions`) stays out of the subset and is reached
+only from a session or a service account's own token: deciding who may use an agent is the
+owner's (Amendment 2026-12-08, point 2), and no other client's token may reach it.

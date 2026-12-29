@@ -19,8 +19,8 @@ import {
 } from '@/components/ui/tooltip';
 import { GrantedGroupsTable, GroupGrantPicker } from '@/components/GroupGrantPicker';
 import {
-  getSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsGetOptions,
-  getSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsGetQueryKey,
+  listSubAgentPermissionsOptions,
+  listSubAgentPermissionsQueryKey,
   updateSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsPutMutation,
   getGroupAccessibleAgentsApiV1GroupsGroupIdAccessibleAgentsGetOptions,
   addGroupDefaultAgentApiV1GroupsGroupIdDefaultAgentsSubAgentIdPostMutation,
@@ -82,7 +82,7 @@ function SubAgentPermissionsBody({
     isLoading: isLoadingPermissions,
     error: permissionsError,
   } = useQuery({
-    ...getSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsGetOptions({
+    ...listSubAgentPermissionsOptions({
       path: { sub_agent_id: subAgentId },
     }),
     retry: false,
@@ -163,7 +163,7 @@ function SubAgentPermissionsBody({
 
       await Promise.all([
         queryClient.invalidateQueries({
-          queryKey: getSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsGetQueryKey({
+          queryKey: listSubAgentPermissionsQueryKey({
             path: { sub_agent_id: subAgentId },
           }),
         }),
