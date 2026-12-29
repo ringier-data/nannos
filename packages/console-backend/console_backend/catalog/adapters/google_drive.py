@@ -136,6 +136,26 @@ _PPTX_THUMBNAILS_ENABLED = os.environ.get("CATALOG_PPTX_THUMBNAILS", "0") == "1"
 # Fields to request from Drive API
 _DRIVE_FILE_FIELDS = "id, name, mimeType, modifiedTime, parents, size, owners, webViewLink"
 
+#: Partial-response mask for ``presentations().get`` in :meth:`GoogleDriveAdapter._extract_google_slides`.
+#: Without it the API returns the whole presentation (masters, layouts, every element's transform,
+#: style and image URLs): tens of MB of JSON for a large deck, parsed in an executor thread whose
+#: freed memory the allocator keeps. The extraction reads only these fields; add one here before
+#: reading it there, or it comes back absent. Per slide:
+#:   - ``objectId``: the page's ``page_object_id`` and a section's ``key``;
+#:   - ``slideProperties.isSkipped``: hidden slides (left out, ``DECK_HAS_HIDDEN_SLIDES``);
+#:   - ``slideProperties.notesPage.pageElements[].shape``: the speaker notes, the ``BODY``
+#:     placeholder's (``placeholder.type``) text runs (``text.textElements[].textRun.content``);
+#:   - ``pageElements[].shape``: each shape's placeholder type (title, section divider) and its
+#:     text runs (the slide's title and text).
+_SLIDES_SHAPE_TEXT_FIELDS = "shape(placeholder(type),text(textElements(textRun(content))))"
+_SLIDES_EXTRACT_FIELDS = (
+    "slides("
+    "objectId,"
+    f"slideProperties(isSkipped,notesPage(pageElements({_SLIDES_SHAPE_TEXT_FIELDS}))),"
+    f"pageElements({_SLIDES_SHAPE_TEXT_FIELDS})"
+    ")"
+)
+
 
 # Timeout for Drive API HTTP requests (seconds).
 # Short timeout for metadata/list calls; longer for file downloads/exports.
@@ -963,7 +983,7 @@ class GoogleDriveAdapter(CatalogSourceAdapter):
         Slides before the first divider have no section.
         """
         service = _build_slides_service(credentials)
-        request = service.presentations().get(presentationId=file.id)
+        request = service.presentations().get(presentationId=file.id, fields=_SLIDES_EXTRACT_FIELDS)
         presentation = await _run_in_executor(request.execute)
 
         slides = presentation.get("slides", [])
