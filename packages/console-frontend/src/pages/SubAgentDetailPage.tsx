@@ -98,7 +98,7 @@ import {
   submitForApprovalApiV1SubAgentsSubAgentIdSubmitPostMutation,
   reviewVersionApiV1SubAgentsSubAgentIdVersionsVersionReviewPostMutation,
   listSecretsApiV1SecretsGetOptions,
-  getSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsGetOptions,
+  listSubAgentPermissionsOptions,
   listSkillActivationsOptions,
   listSkillActivationsQueryKey,
   createSkillActivationMutation,
@@ -313,7 +313,7 @@ function SubAgentDetail() {
 
   // Fetch group permissions for the sub-agent
   const { data: groupPermissions } = useQuery({
-    ...getSubAgentPermissionsApiV1SubAgentsSubAgentIdPermissionsGetOptions({
+    ...listSubAgentPermissionsOptions({
       path: { sub_agent_id: parseInt(id || '0', 10) },
     }),
     enabled: !!id,

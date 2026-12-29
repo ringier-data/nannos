@@ -25,6 +25,7 @@ CLI_OPERATIONS = {
     "console_list_sub_agents",
     "get_sub_agent",
     "list_sub_agent_versions",
+    "list_sub_agent_permissions",
     "console_update_sub_agent",
     "submit_sub_agent_version",
     "search_skills",

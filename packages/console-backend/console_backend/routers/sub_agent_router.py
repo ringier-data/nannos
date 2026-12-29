@@ -729,21 +729,29 @@ async def approve_sub_agent(
         raise HTTPException(status_code=500, detail="Failed to approve/reject sub-agent")
 
 
-@router.get("/{sub_agent_id}/permissions", response_model=list[SubAgentGroupPermissionResponse])
+@router.get(
+    "/{sub_agent_id}/permissions",
+    response_model=list[SubAgentGroupPermissionResponse],
+    tags=[PUBLIC_TAG],
+    operation_id="list_sub_agent_permissions",
+)
 async def get_sub_agent_permissions(
     request: Request,
     response: Response,
     sub_agent_id: int,
     db: DbSession,
-    user: User = Depends(require_session_or_service_account),
+    user: User = Depends(require_auth_or_bearer_token),
     search: str | None = Query(None, description="Search by group name"),
     page: int = Query(1, ge=1, description="Page number"),
     limit: int | None = Query(None, ge=1, le=100, description="Items per page"),
 ) -> list[SubAgentGroupPermissionResponse]:
-    """Get group permissions (read/write) for this sub-agent.
+    """List the groups this sub-agent is shared with and what each may do (read/write).
 
-    Owner, admin (with admin mode enabled), or users with write permission can view permissions.
-    `X-Total-Count` carries how many grants match.
+    Owner, admin (with admin mode enabled, a browser session only), or users with write
+    permission (a ``maintainer`` or ``owner`` grant included) can view permissions; a
+    ``viewer`` grant cannot. Changing them (``PUT``) is managing the agent and is not public:
+    only a session or a service account reaches it (ADR-0019). Unpaged unless `limit` is
+    given; `X-Total-Count` carries how many grants match.
     """
     sub_agent_service = get_sub_agent_service(request)
     try:
